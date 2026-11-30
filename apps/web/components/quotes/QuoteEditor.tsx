@@ -159,6 +159,7 @@ export function QuoteEditor({ id }: { id: string }) {
           <p>{quote.clientName}</p>
         </div>
         <div>
+          {editable&&quote.canEditPrices&&<Link className="secondary" href={'/quotes/'+id+'/materials'} onClick={e=>{if(dirty){e.preventDefault();setError('Save quote changes before opening materials.')}}}>Supplier materials</Link>}
           <Link
             className="secondary"
             href={'/quotes/' + id + '/preview'}

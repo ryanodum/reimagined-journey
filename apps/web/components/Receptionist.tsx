@@ -20,7 +20,10 @@ type Config = {
   voice: string;
   voiceEnabled: boolean;
   smsEnabled: boolean;
-  recoveryEnabled: boolean;allowCancel:boolean;allowReschedule:boolean;recordCalls:boolean;
+  recoveryEnabled: boolean;
+  allowCancel: boolean;
+  allowReschedule: boolean;
+  recordCalls: boolean;
 };
 type Activity = {
   id: string;
@@ -39,10 +42,12 @@ type Timeline = {
   conversation: Activity;
   turns: { sequence: number; speaker: string; text: string; at: string }[];
   callbacks: { id: string; reason: string; state: string }[];
-  transferState: string | null;recorded:boolean;
+  transferState: string | null;
+  recorded: boolean;
 };
 const fields = 'id channel remote state outcome recognized requestId visitId greeting startedAt endedAt',
-  cf = 'number formId timezone pauseAtCap fallback voice voiceEnabled smsEnabled recoveryEnabled allowCancel allowReschedule recordCalls',
+  cf =
+    'number formId timezone pauseAtCap fallback voice voiceEnabled smsEnabled recoveryEnabled allowCancel allowReschedule recordCalls',
   defaultConfig: Config = {
     number: '',
     formId: null,
@@ -52,7 +57,10 @@ const fields = 'id channel remote state outcome recognized requestId visitId gre
     voice: 'marin',
     voiceEnabled: true,
     smsEnabled: false,
-    allowCancel:false,allowReschedule:false,recordCalls:false,recoveryEnabled: false
+    allowCancel: false,
+    allowReschedule: false,
+    recordCalls: false,
+    recoveryEnabled: false
   };
 const date = (d: string) =>
   new Date(d).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -129,7 +137,9 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
       </div>
       {error && <Alert>{error}</Alert>}
       {feedback && <p role="status">{feedback}</p>}
-      {settings&&!usage&&!error ? <p>Loading settings…</p> : settings ? (
+      {settings && !usage && !error ? (
+        <p>Loading settings…</p>
+      ) : settings ? (
         <form className="voice-panel voice-settings" onSubmit={save}>
           <h2>Telephone and booking</h2>
           <label>
@@ -186,7 +196,10 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
             [
               ['voiceEnabled', 'Answer calls'],
               ['smsEnabled', 'Answer text messages'],
-              ['recoveryEnabled', 'Send consented missed-call texts'],['allowCancel','Allow verified callers to cancel visits'],['allowReschedule','Allow verified callers to reschedule visits'],['recordCalls','Offer recording with keypad consent'],
+              ['recoveryEnabled', 'Send consented missed-call texts'],
+              ['allowCancel', 'Allow verified callers to cancel visits'],
+              ['allowReschedule', 'Allow verified callers to reschedule visits'],
+              ['recordCalls', 'Offer recording with keypad consent'],
               ['pauseAtCap', 'Pause at the included allowance']
             ] as const
           ).map(([key, label]) => (
@@ -227,7 +240,15 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
                 {c.reason}
               </p>
             ))}
-            {timeline.recorded&&<audio controls preload="none" aria-label="Consented recording" src={'/api/staff/receptionist/'+id+'/recording'}/>}<h2>Transcript</h2>
+            {timeline.recorded && (
+              <audio
+                controls
+                preload="none"
+                aria-label="Consented recording"
+                src={'/api/staff/receptionist/' + id + '/recording'}
+              />
+            )}
+            <h2>Transcript</h2>
             <ol className="voice-turns">
               {timeline.turns.map((r) => (
                 <li key={r.sequence}>

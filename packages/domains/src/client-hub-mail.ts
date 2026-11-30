@@ -8,6 +8,7 @@ interface Mail {
   subject: string;
   body: string;
   attachments?: { filename: string; content: string }[];
+  replyTo?:string;
 }
 function key(): Buffer {
   const v = process.env.FSM_HUB_MAIL_KEY ?? '';
@@ -53,11 +54,11 @@ export async function sendHubNotification(db: PoolClient, t: string, contact: st
   if (process.env.NODE_ENV === 'production' && !production)
     throw new Error('Production portal requires a production mail transport');
   if (!production) {
-    const fields=[t, deliveryId??randomUUID(), contact, mail.recipient, mail.subject, mail.body];
+    const fields=[t, deliveryId??randomUUID(), contact, mail.recipient, mail.subject, mail.body,mail.replyTo??null];
     if(mail.attachments?.length){
-      await db.query('INSERT INTO fsm_hub_mail.local_mailbox(tenant_id,id,contact_id,recipient,subject,body_text,attachments) VALUES($1,$2,$3,$4,$5,$6,$7)',[...fields,JSON.stringify(mail.attachments)]);
+      await db.query('INSERT INTO fsm_hub_mail.local_mailbox(tenant_id,id,contact_id,recipient,subject,body_text,reply_to,attachments) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[...fields,JSON.stringify(mail.attachments)]);
     } else {
-      await db.query('INSERT INTO fsm_hub_mail.local_mailbox(tenant_id,id,contact_id,recipient,subject,body_text) VALUES($1,$2,$3,$4,$5,$6)',fields);
+      await db.query('INSERT INTO fsm_hub_mail.local_mailbox(tenant_id,id,contact_id,recipient,subject,body_text,reply_to) VALUES($1,$2,$3,$4,$5,$6,$7)',fields);
     }
     return;
   }
@@ -103,7 +104,7 @@ export async function deliverHubMail(pool: Pool, tenant: string): Promise<boolea
           'Content-Type': 'application/json',
           'Idempotency-Key': row.id,
         },
-        body: JSON.stringify({ from, to: [mail.recipient], subject: mail.subject, text: mail.body,attachments:mail.attachments }),
+        body: JSON.stringify({ from, to: [mail.recipient], subject: mail.subject, text: mail.body,reply_to:mail.replyTo,attachments:mail.attachments }),
         signal: AbortSignal.timeout(5000),
       });
       ok = response.ok;

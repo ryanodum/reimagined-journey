@@ -115,6 +115,73 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
    if(dataset==='visits')assert.equal(selected.rows[0].assignees.length,2);else assert.equal(selected.rows[0].profitMinor,'2900');
   }
   const productivity=await view({dataset:'team-productivity',clientId:b});assert.deepEqual(productivity.rows.map((r:{amountMinor:string})=>r.amountMinor).sort(),['1500','1500']);
+  const leadSource=randomUUID(), request=randomUUID(), recurring=randomUUID();
+  await fixture.query("INSERT INTO lead_sources(tenant_id,id,name,slot,origin) VALUES($1,$2,'Trade fair',88,'custom')",[tenant,leadSource]);
+  await fixture.query('UPDATE clients SET lead_source_id=$2 WHERE tenant_id=$1 AND id=ANY($3::uuid[])',[tenant,leadSource,[a,b]]);
+  await fixture.query("INSERT INTO client_attributions(tenant_id,client_id,lead_source_id,utm_source,utm_medium,utm_campaign) VALUES($1,$2,$3,'expo','scan','spring')",[tenant,b,leadSource]);
+  await fixture.query("INSERT INTO requests(tenant_id,id,client_id,property_id,origin,status,summary,submission_key) VALUES($1,$2,$3,$4,'staff','converted','Furnace maintenance',$2::uuid::text)",[tenant,request,b,map2]);
+  await fixture.query("INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,status,currency,starts_on,created_by,request_id) VALUES($1,$2,$3,$4,8001,'recurring','Quarterly furnace','active','USD','2026-10-01',$5,$6)",[tenant,recurring,b,map2,member,request]);
+  await fixture.query("INSERT INTO visit_patterns(tenant_id,job_id,tzid,starts_on,rrule,local_time,duration_minutes) VALUES($1,$2,'Etc/UTC','2026-10-01','FREQ=MONTHLY;INTERVAL=3','11:00',45)",[tenant,recurring]);
+  await fixture.query("INSERT INTO billing_schedules(tenant_id,job_id,mode,rrule,tzid,anchor_date,fixed_amount_minor) VALUES($1,$2,'periodic','FREQ=MONTHLY','Etc/UTC','2026-10-01',3000)",[tenant,recurring]);
+  const contracts=await view({dataset:'recurring-jobs',clientId:b});
+  assert.deepEqual(contracts.rows[0].visitSchedules,['FREQ=MONTHLY;INTERVAL=3']);
+  assert.equal(contracts.rows[0].billingSchedule,'FREQ=MONTHLY');
+  const inquiries=await view({dataset:'requests',clientId:b,status:'converted'});
+  assert.equal(inquiries.rows[0].id,request);
+  assert.ok(inquiries.rows[0].convertedAt);assert.equal(inquiries.rows[0].quotedAt,null);
+  const acquisition=await view({dataset:'clients',clientId:b});
+  assert.equal(acquisition.rows[0].utmCampaign,'spring');assert.equal(acquisition.rows[0].jobs,2);assert.equal(acquisition.rows[0].amountMinor,'16000');
+  const origins=await view({dataset:'lead-sources'}), fair=origins.rows.find((r:{label:string})=>r.label==='Trade fair');
+  assert.equal(fair.leadCount,2);assert.equal(fair.amountMinor,'11000');
+  const dormant=await view({dataset:'reengagement',clientId:b});
+  assert.equal(dormant.rows[0].status,'active_recurring');
+  const utilization=await view({dataset:'products-services',clientId:b,status:'invoiced'});
+  assert.equal(utilization.rows[0].label,'Cleaning');assert.equal(Number(utilization.rows[0].quantity),3);assert.equal(utilization.rows[0].amountMinor,'16000');
+  const balances=await view({dataset:'client-balances',clientId:b,to:'2026-09-30'});
+  assert.equal(balances.rows[0].receivableMinor,'16000');assert.equal(balances.rows[0].availableCreditMinor,'0');
+  const thread=randomUUID(), msg=randomUUID(), first=randomUUID(), other=randomUUID();
+  await fixture.query("INSERT INTO communication_threads(tenant_id,id,client_id,remote_address) VALUES($1,$2,$3,'first@example.test')",[tenant,thread,b]);
+  await fixture.query("INSERT INTO communication_messages(tenant_id,id,thread_id,source,channel,direction,body_ciphertext,subject,command_key,sent_at) VALUES($1,$2,$3,'transactional','email','outbound',$4,'Your appointment',$2::uuid::text,now())",[tenant,msg,thread,Buffer.from([1])]);
+  await fixture.query("INSERT INTO message_recipients(tenant_id,id,message_id,address,kind) VALUES($1,$2,$4,'first@example.test','to'),($1,$3,$4,'second@example.test','cc')",[tenant,first,other,msg]);
+  await fixture.query("INSERT INTO message_delivery_events(tenant_id,message_id,recipient_id,event_type,provider_event_key,occurred_at,reason_code) VALUES($1,$2,$3,'opened','recipient-open',now(),NULL),($1,$2,$4,'failed','recipient-failed',now(),'mailbox_rejected')",[tenant,msg,first,other]);
+  const delivery=await view({dataset:'communications',clientId:b});
+  assert.equal(delivery.rows.find((r:{status:string})=>r.status==='opened').openCount,1);
+  const failed=delivery.rows.find((r:{status:string})=>r.status==='failed');
+  assert.equal(failed.openCount,0);assert.equal(failed.lastOpenedAt,null);assert.equal(failed.failureReason,'mailbox_rejected');
+  for (const [number,sent,converted,cents] of [['Q-001',true,true,9000],['Q-002',true,false,6000],['Q-003',false,true,1000]] as const) {
+    const q=randomUUID();
+    await fixture.query(`INSERT INTO quotes(tenant_id,id,client_id,property_id,quote_number,currency,status,issued_at,converted_at)
+      VALUES($1,$2,$3,$4,$5,'USD',$6,$7,$8)`,[tenant,q,b,map2,number,converted?'converted':'awaiting_response',sent?'2026-09-01T12:00:00Z':null,converted?'2026-10-01T12:00:00Z':null]);
+    await fixture.query("INSERT INTO quote_revisions(tenant_id,quote_id,revision,render_input,grand_total_minor,currency) VALUES($1,$2,1,'{}',$3,'USD')",[tenant,q,cents]);
+  }
+  const sent=await view({dataset:'quote-conversion',clientId:b,from:'2026-09-01',to:'2026-09-30',dateBasis:'sent'});
+  assert.equal(sent.summary[0].sentCount,2);assert.equal(sent.summary[0].sentAndConvertedCount,1);assert.equal(sent.summary[0].sentMinor,'15000');assert.equal(sent.summary[0].convertedMinor,'9000');
+  const converted=await view({dataset:'quote-conversion',clientId:b,from:'2026-10-01',to:'2026-10-31',dateBasis:'converted'});
+  assert.equal(converted.summary[0].unsentConvertedCount,1);assert.equal(converted.summary[0].convertedMinor,'10000');
+  const checklist=randomUUID(), ver=randomUUID(), q1=randomUUID(), q2=randomUUID(), sheet=randomUUID();
+  const item=(await fixture.query('SELECT s.id,v.job_id FROM schedule_items s JOIN visits v ON(v.tenant_id,v.schedule_item_id)=(s.tenant_id,s.id) WHERE s.tenant_id=$1 AND s.property_id=$2 LIMIT 1',[tenant,map2])).rows[0];
+  await fixture.query("INSERT INTO checklist_templates(tenant_id,id,name,template_slot) VALUES($1,$2,'Pressure test',18)",[tenant,checklist]);
+  await fixture.query('INSERT INTO checklist_versions(tenant_id,id,template_id,revision,published_at) VALUES($1,$2,$3,1,now())',[tenant,ver,checklist]);
+  await fixture.query("INSERT INTO checklist_questions(tenant_id,id,version_id,section_title,position,question_type,prompt,required) VALUES($1,$2,$4,'Intake',0,'number','Pressure',true),($1,$3,$4,'Outlet',1,'number','Pressure',true)",[tenant,q1,q2,ver]);
+  await fixture.query("INSERT INTO checklist_instances(tenant_id,id,version_id,schedule_item_id,job_id,saved_at) VALUES($1,$2,$3,$4,$5,now())",[tenant,sheet,ver,item.id,item.job_id]);
+  await fixture.query("INSERT INTO checklist_answers(tenant_id,instance_id,question_id,value,answered_by,updated_at) VALUES($1,$2,$3,'12'::jsonb,$5,now()),($1,$2,$4,'18'::jsonb,$5,now())",[tenant,sheet,q1,q2,member]);
+  const saved={dataset:'checklist-responses',checklistId:checklist,questionIds:[q1,q2],columns:['label','answers']};
+  const sheets=await view({...saved,questionIds:[q2]});assert.deepEqual(sheets.rows[0].answers,{[q2]:18});
+  const fieldChoices=await gql('query($t:ID){checklistReportChoices(template:$t)}',{t:checklist});
+  assert.deepEqual(fieldChoices.data.checklistReportChoices.questions.map((q:{heading:string})=>q.heading),['Pressure (v1, Q1)','Pressure (v1, Q2)']);
+  const sheetExport=await gql('mutation($i:ReportSelection!){exportReportOrDocument(input:$i)}',{i:saved});
+  assert.ok(sheetExport.data?.exportReportOrDocument,JSON.stringify(sheetExport.errors));
+  const device=randomUUID();
+  await fixture.query("INSERT INTO field_devices(tenant_id,id,member_id,install_key,platform) VALUES($1,$2,$3,$4,'android')",[tenant,device,member,randomUUID()]);
+  await fixture.query("INSERT INTO field_waypoints(tenant_id,member_id,device_id,schedule_item_id,operation_id,kind,observed_at,point,accuracy_m) VALUES($1,$2,$3,$4,$5,'visit_start','2026-09-10 09:00Z',ST_SetSRID(ST_Point(-73.56,45.52),4326),8)",[tenant,member,device,item.id,randomUUID()]);
+  const category=randomUUID();
+  await fixture.query("INSERT INTO time_categories(tenant_id,id,code,label,is_payable,custom_slot) VALUES($1,$2,'inspection','Inspect pump',true,5)",[tenant,category]);
+  await fixture.query("INSERT INTO time_entries(tenant_id,member_id,job_id,schedule_item_id,category_id,label_snapshot,is_payable,source,started_at,ended_at,frozen_hourly_minor,currency) VALUES($1,$2,$3,$4,$5,'Inspect pump',true,'manual','2026-09-11 09:00Z','2026-09-11 09:30Z',2000,'USD')",[tenant,member,item.job_id,item.id,category]);
+  const times=await view({dataset:'timesheets',clientId:b});assert.equal(times.rows[0].seconds,1800);assert.equal(times.rows[0].activity,'Inspect pump');
+  const fixes=await view({dataset:'waypoints',clientId:b,status:'visit_start'});assert.equal(fixes.rows[0].longitude,-73.56);assert.equal(Number(fixes.rows[0].accuracyMeters),8);
+  const sheetCsv=await fetch(origin+'/v1/reports/exports/'+sheetExport.data.exportReportOrDocument.id,{headers:{authorization:'Bearer '+token}});
+  assert.match(await sheetCsv.text(),/Pressure \(v1, Q1\)","Pressure \(v1, Q2\)"\r?\n"Install pump","12","18"/);
+  assert.equal(await drainReportExport(worker,tenant),true);
   const filter = {
     dataset: 'invoices',
     clientId: b,
@@ -184,6 +251,22 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
   assert.equal(csv.trim().split('\r\n').length, 3);
   assert.ok(csv.includes('"clientName"'));
   assert.ok(!csv.includes('Anna'));
+  // Assignment changes do not change a staff account's grants. Revalidate each original
+  // row before delivering or reopening a stored field report, including a CSV without IDs.
+  await fixture.query("INSERT INTO member_permissions(tenant_id,member_id,capability,action,effect,scope,changed_by) VALUES($1,$2,'schedule','read','allow','assigned',$2)", [tenant,member]);
+  const scoped = await gql('mutation($i:ReportSelection!){exportReportOrDocument(input:$i)}', {i:{dataset:'visits', clientId:b, columns:['label']}});
+  const scopedFile = scoped.data?.exportReportOrDocument;
+  assert.ok(scopedFile, JSON.stringify(scoped.errors)); assert.equal(scopedFile.rows,1);
+  const restrictedUrl = origin+'/v1/reports/exports/'+scopedFile.id;
+  const signedHeaders = {headers:{authorization:'Bearer '+token}};
+  assert.equal((await fetch(restrictedUrl,signedHeaders)).status,200);
+  const removed=await fixture.query(`DELETE FROM schedule_assignments a USING schedule_items s,properties pr
+    WHERE (a.tenant_id,a.schedule_item_id)=(s.tenant_id,s.id) AND (s.tenant_id,s.property_id)=(pr.tenant_id,pr.id)
+    AND a.tenant_id=$1 AND a.member_id=$2 AND pr.client_id=$3`,[tenant,member,b]);
+  assert.equal(removed.rowCount,1);
+  assert.equal((await fetch(restrictedUrl,signedHeaders)).status,404);
+  assert.equal(await drainReportExport(worker,tenant),true);
+  assert.equal((await fixture.query('SELECT status FROM report_exports WHERE tenant_id=$1 AND id=$2',[tenant,scopedFile.id])).rows[0].status,'expired');
   await fixture.query(
     "INSERT INTO member_permissions(tenant_id,member_id,capability,action,effect,scope,changed_by) VALUES($1,$2,'pricing','read','deny',NULL,$2)",
     [tenant, member]

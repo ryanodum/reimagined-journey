@@ -25,8 +25,8 @@ try {
     VALUES($1,$2,'Local owner','owner','active',now())`,[id,identity.rows[0].id]);
   if (process.env.FSM_SEED_WORKSPACE === 'true') {
     await db.query(`INSERT INTO portal_settings(tenant_id,public_business_name,show_referrals) VALUES($1,'Linden Field Services',true)`,[id]);
-    await db.query(`INSERT INTO payment_gateways(tenant_id,provider,country,credential_ref,merchant_ref,enabled)
-      VALUES($1,'stripe_connect','US','simulator:wallet','acct_local',true)`,[id]);
+    await db.query(`INSERT INTO payment_gateways(tenant_id,provider,country,credential_ref,merchant_ref,enabled,ach_transaction_limit_minor,ach_day_limit_minor,ach_30_day_limit_minor)
+      VALUES($1,'stripe_connect','US','simulator:wallet','acct_local',true,250000,1000000,5000000)`,[id]);
   }
   if(process.env.FSM_SEED_FIELD_DAY==='true')await (await import('../apps/mobile/tests/seed-field-day.ts')).seedFieldDay(db,id);
   await db.query('COMMIT');

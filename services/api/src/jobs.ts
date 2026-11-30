@@ -1,3 +1,8 @@
+import {requireAdmin} from '../../../packages/domains/src/team.ts';
+import {permit,jobTarget} from '../../../packages/domains/src/jobs-access.ts';
+import {windowMinutes} from '../../../packages/domains/src/jobs.ts';
+import {crmMutation} from '../../../packages/domains/src/crm.ts';
+import {fieldWorkspace,visitNavigation,fieldItinerary} from '../../../packages/domains/src/jobs-field-workspace.ts';
 import { GraphQLError } from 'graphql';
 import type { PoolClient } from 'pg';
 import { CrmError } from '../../../packages/domains/src/crm.ts';
@@ -33,7 +38,9 @@ const changes =
   'title:String,propertyId:ID,jobNumber:String,instructions:String,jobType:String,startsOn:String,endsOn:String,arrivalWindowMinutes:Int,memberIds:[ID!],lines:[ServiceJobLineInput!]';
 const key = 'requestId:ID!,jobId:ID!,expectedVersion:Int!';
 export const jobsSchema = `
-type JobSummary {${base}}
+type FieldSearchPage {clients:[ClientSummary!]!,jobs:[JobSummary!]!}
+ type VisitNavigation {id:ID!,jobId:ID!,clientId:ID!,clientName:String!,title:String!,instructions:String!,address:String!,latitude:Float,longitude:Float,localDay:String,timezone:String!,routePosition:Int}
+ type JobSummary {${base}}
 type ServiceJobLine {id:ID!,description:String!,quantity:String!,unitPriceMinor:String,unitCostMinor:String,sourceQuoteLineId:ID,imageId:ID}
 type ServiceJobVisit {id:ID!,scheduleItemId:ID!,version:Int!,state:String!,day:String,startsAt:String,endsAt:String,tzid:String!,durationMinutes:Int!,memberIds:[ID!]!,instructions:String!,instructionOverride:String,roundId:ID,oneOffSlot:Int}
 type ServiceJobPattern {id:ID!,rrule:String!,tzid:String!,startsOn:String!,endsOn:String,localTime:String,durationMinutes:Int!,through:String,fillError:String,retryAt:String}
@@ -44,12 +51,14 @@ type CompletedJobVisit {visitId:ID!,jobId:ID!,version:Int!,completedAt:String!}
 type JobImportResult {id:ID!,count:Int!}
 input JobCsvInput {requestId:ID!,csv:String!}
 type WorkCounts {jobs:Int!,quotes:Int,invoices:Int}
-type JobWorkspaceAccess {createJobs:Boolean!,imports:Boolean!,rounds:Boolean!}
+type JobWorkspaceAccess {createJobs:Boolean!,imports:Boolean!,rounds:Boolean!,manageArrivalWindow:Boolean!}
 type JobTeamChoice {id:ID!,name:String!}
 input ServiceJobLineInput {id:ID,description:String!,quantity:String,unitPriceMinor:String,unitCostMinor:String}
 input ServiceJobVisitInput {day:String,localTime:String,tzid:String,durationMinutes:Int!,memberIds:[ID!]}
 input ServiceJobPatternInput {frequency:String!,interval:Int,weekdays:[Int!],startsOn:String!,endsOn:String,through:String!,localTime:String,durationMinutes:Int!,tzid:String}
 input ServiceJobBillingInput {mode:String!,fixedAmountMinor:String,anchorDate:String!,tzid:String,frequency:String,interval:Int,autocollect:Boolean}
+input SetJobWindowInput {requestId:ID!,jobId:ID!,expectedVersion:Int!,minutes:Int}
+input DefaultWindowInput {requestId:ID!,minutes:Int}
 input CreateJobInput {requestId:ID!,clientId:ID!,kind:String!,title:String!,propertyId:ID!,jobNumber:String,instructions:String,jobType:String,startsOn:String,endsOn:String,arrivalWindowMinutes:Int,memberIds:[ID!],lines:[ServiceJobLineInput!],pattern:ServiceJobPatternInput,billing:ServiceJobBillingInput,visits:[ServiceJobVisitInput!]}
 input ReviseJobInput {${key},${changes}}
 input JobStatusInput {${key},status:String!,cancelOpenVisits:Boolean}
@@ -60,8 +69,8 @@ input ConfigureBillingScheduleInput {${key},billing:ServiceJobBillingInput!}
 input VisitInstructionsInput {${key},visitId:ID!,instructions:String}
 input CompleteJobVisitInput {requestId:ID!,visitId:ID!,expectedVersion:Int!,acceptWarnings:Boolean}
 input ServiceRoundInput {requestId:ID!,name:String!,jobIds:[ID!]!,visit:ServiceJobVisitInput!}
-extend type Query {jobs(search:String,queue:String,limit:Int=50,offset:Int=0):[JobSummary!]!,job(id:ID!):ServiceJob!,jobQueues(queue:String!,limit:Int=50,offset:Int=0):[JobSummary!]!,workCounts:WorkCounts!,jobTeamChoices:[JobTeamChoice!]!,jobWorkspaceAccess:JobWorkspaceAccess!}
-extend type Mutation {importJobsCsv(input:JobCsvInput!):JobImportResult!,createJob(input:CreateJobInput!):ServiceJob!,reviseJob(input:ReviseJobInput!):ServiceJob!,setJobStatus(input:JobStatusInput!):ServiceJob!,addOneOffVisit(input:AddOneOffVisitInput!):ServiceJob!,configureVisitPattern(input:ConfigureJobPatternInput!):ServiceJob!,extendRecurringJob(input:ExtendRecurringJobInput!):ServiceJob!,configureBillingSchedule(input:ConfigureBillingScheduleInput!):ServiceJob!,setVisitInstructions(input:VisitInstructionsInput!):ServiceJob!,dispatchServiceRound(input:ServiceRoundInput!):ServiceRound!,completeJobVisit(input:CompleteJobVisitInput!):CompletedJobVisit!}
+extend type Query {defaultArrivalWindow:Int,fieldWorkspace(search:String!,limit:Int=30):FieldSearchPage!,visitNavigation(visitId:ID!):VisitNavigation!,mobileItinerary(day:String!):[VisitNavigation!]!,fieldItinerary(day:String!):[VisitNavigation!]!,jobs(search:String,queue:String,limit:Int=50,offset:Int=0):[JobSummary!]!,job(id:ID!):ServiceJob!,jobQueues(queue:String!,limit:Int=50,offset:Int=0):[JobSummary!]!,workCounts:WorkCounts!,jobTeamChoices:[JobTeamChoice!]!,jobWorkspaceAccess:JobWorkspaceAccess!}
+extend type Mutation {setDefaultArrivalWindow(input:DefaultWindowInput!):Int,setJobArrivalWindow(input:SetJobWindowInput!):ServiceJob!,setVisitPattern(input:ConfigureJobPatternInput!):ServiceJob!,importJobsCsv(input:JobCsvInput!):JobImportResult!,createJob(input:CreateJobInput!):ServiceJob!,reviseJob(input:ReviseJobInput!):ServiceJob!,setJobStatus(input:JobStatusInput!):ServiceJob!,addOneOffVisit(input:AddOneOffVisitInput!):ServiceJob!,configureVisitPattern(input:ConfigureJobPatternInput!):ServiceJob!,extendRecurringJob(input:ExtendRecurringJobInput!):ServiceJob!,configureBillingSchedule(input:ConfigureBillingScheduleInput!):ServiceJob!,setVisitInstructions(input:VisitInstructionsInput!):ServiceJob!,dispatchServiceRound(input:ServiceRoundInput!):ServiceRound!,completeJobVisit(input:CompleteJobVisitInput!):CompletedJobVisit!}
 `;
 export async function jobsTx<T>(
   ctx: ApiContext,
@@ -96,6 +105,11 @@ function edit<I>(fn: (db: PoolClient, ctx: JobContext, i: I) => Promise<{ id: st
 }
 export const jobsResolvers = {
   Query: {
+    defaultArrivalWindow:(_:unknown,_args:unknown,c:ApiContext)=>jobsTx(c,false,async(db,b)=>{await requireAdmin(db,b.actor,'settings',false);return (await db.query('SELECT arrival_window_minutes FROM field_settings WHERE tenant_id=$1',[b.actor.tenantId])).rows[0]?.arrival_window_minutes??null;}),
+    fieldWorkspace:(_:unknown,a:{search:string;limit:number},c:ApiContext)=>jobsTx(c,false,(db,b)=>fieldWorkspace(db,b,a.search,a.limit)),
+    fieldItinerary:(_:unknown,a:{day:string},c:ApiContext)=>jobsTx(c,false,(db,b)=>fieldItinerary(db,b,a.day)),
+    mobileItinerary:(_:unknown,a:{day:string},c:ApiContext)=>jobsTx(c,false,(db,b)=>fieldItinerary(db,b,a.day)),
+    visitNavigation:(_:unknown,a:{visitId:string},c:ApiContext)=>jobsTx(c,false,(db,b)=>visitNavigation(db,b,a.visitId)),
     jobs: (_: unknown, args: ListJobsInput, ctx: ApiContext) =>
       jobsTx(ctx, false, (db, b) => listJobs(db, b, args)),
     jobQueues: (_: unknown, args: ListJobsInput, ctx: ApiContext) =>
@@ -110,6 +124,7 @@ export const jobsResolvers = {
           ['owner', 'admin'].includes(String(b.policy.principal.role)) &&
           grantedScope(b.policy.grants, 'jobs', 'import') === 'all',
         rounds: !!grantedScope(b.policy.grants, 'schedule', 'edit'),
+        manageArrivalWindow:['owner','admin'].includes(String(b.policy.principal.role))&&grantedScope(b.policy.grants,'settings','configure')==='all'&&grantedScope(b.policy.grants,'schedule','edit')==='all',
       })),
     jobTeamChoices: (_: unknown, _args: unknown, ctx: ApiContext) =>
       jobsTx(ctx, false, async (db, b) => {
@@ -130,6 +145,20 @@ export const jobsResolvers = {
     setJobStatus: edit(setJobStatus),
     addOneOffVisit: edit(addOneOffVisit),
     configureVisitPattern: edit(configureVisitPattern),
+    setVisitPattern: edit(configureVisitPattern),
+    setJobArrivalWindow:edit(async(db,b,i:{requestId:string;jobId:string;expectedVersion:number;minutes?:number|null})=>{
+      const target=await jobTarget(db,b.actor.tenantId,i.jobId);permit(b,target,'OPS045');
+      return reviseJob(db,b,{requestId:i.requestId,jobId:i.jobId,expectedVersion:i.expectedVersion,arrivalWindowMinutes:i.minutes??null});
+    }),
+    setDefaultArrivalWindow:(_:unknown,{input}:{input:{requestId:string;minutes?:number|null}},c:ApiContext)=>jobsTx(c,true,async(db,b)=>{
+      await requireAdmin(db,b.actor,'settings',true);
+      permit(b,{tenantId:b.actor.tenantId,id:b.actor.tenantId},'OPS045');
+      const value=windowMinutes(input.minutes);
+      const changed=await crmMutation(db,b.actor,'schedule.default_arrival_window',input,'settings',b.actor.tenantId,async()=>{
+        await db.query("INSERT INTO field_settings(tenant_id,arrival_window_minutes,location_timer_mode,geofence_radius_m) VALUES($1,$2,'off',100) ON CONFLICT(tenant_id) DO UPDATE SET arrival_window_minutes=excluded.arrival_window_minutes",[b.actor.tenantId,value]);
+        return {minutes:value};
+      });return changed.minutes;
+    }),
     extendRecurringJob: edit(extendRecurringJob),
     configureBillingSchedule: edit(configureBillingSchedule),
     setVisitInstructions: edit(setVisitInstructions),

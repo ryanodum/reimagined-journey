@@ -193,9 +193,13 @@ describe('Passwordless Client Hub', () => {
       'UPDATE jobs SET arrival_window_minutes=60 FROM visits WHERE (jobs.tenant_id,jobs.id)=(visits.tenant_id,visits.job_id) AND visits.tenant_id=$1 AND visits.schedule_item_id=$2',
       [tenant, appointment]
     );
+    await fixture.query("INSERT INTO field_settings(tenant_id,arrival_window_minutes,location_timer_mode,geofence_radius_m) VALUES($1,45,'off',100) ON CONFLICT(tenant_id) DO UPDATE SET arrival_window_minutes=45",[tenant]);
     const home = await hubOverview(db, session),
       next = await hubOverview(db, session, { pastOffset: 5 });
     assert.equal(home.upcoming[0].arrivalWindowMinutes, 60);
+    await fixture.query('UPDATE jobs SET arrival_window_minutes=NULL FROM visits WHERE (jobs.tenant_id,jobs.id)=(visits.tenant_id,visits.job_id) AND visits.tenant_id=$1 AND visits.schedule_item_id=$2',[tenant,appointment]);
+    assert.equal((await hubOverview(db,session)).upcoming.find(x=>x.id===appointment)?.arrivalWindowMinutes,45);
+
     assert.deepEqual(home.upcoming[0].staff, ['Rae']);
     assert.equal(home.business.name, 'North Plumbing');
     assert.equal(home.properties.length, 1);

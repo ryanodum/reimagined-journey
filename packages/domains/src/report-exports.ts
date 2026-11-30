@@ -50,6 +50,20 @@ async function exportScope(db: PoolClient, p: TrustedPolicyContext, input: Repor
     throw new TeamError('FORBIDDEN', 'You need permission to export all selected sources.');
   return source;
 }
+/** Restricted exports carry provenance even when the requested CSV hides its ID column. */
+async function originalRecordsStillVisible(
+  db: PoolClient, p: TrustedPolicyContext, selection: ReportInput, captured: string[] | null
+) {
+  const current = await exportScope(db, p, selection);
+  if (!current.recordScoped) return true;
+  if (captured === null) return false;
+  const eligible = await buildScopedReportSource(db, p, { dataset: selection.dataset, columns: ['id'] });
+  const result = await db.query<{ allowed: boolean }>(
+    `SELECT NOT EXISTS (SELECT unnest($8::uuid[]) EXCEPT SELECT id::uuid FROM (${eligible.sql}) visible) AS allowed`,
+    [...eligible.values, captured]
+  );
+  return result.rows[0].allowed;
+}
 export async function createReportExport(db: PoolClient, p: TrustedPolicyContext, input: ReportInput) {
   const source = await exportScope(db, p, input);
   const row = (
@@ -59,16 +73,24 @@ export async function createReportExport(db: PoolClient, p: TrustedPolicyContext
     ])
   ).rows[0];
   if (!row?.recipient) throw new TeamError('FORBIDDEN', 'A verified staff mailbox is required.');
-  await db.query('DECLARE report_rows NO SCROLL CURSOR FOR ' + source.sql, source.values);
-  const parts = [Buffer.from('\uFEFF' + source.columns.map(csvCell).join(',') + '\r\n')];
+  const captured: string[] | null = source.recordScoped ? [] : null;
+  const query = captured && !source.columns.includes('id')
+    ? await buildScopedReportSource(db, p, { ...input, columns: [...source.columns, 'id'] })
+    : source;
+  await db.query('DECLARE report_rows NO SCROLL CURSOR FOR ' + query.sql, query.values);
+  const questions=source.columns.includes('answers') ? source.questionColumns : [];
+  const ordinary=source.columns.filter(k=>k!=='answers' || !questions.length);
+  const headings=[...ordinary,...questions.map(q=>q.heading)];
+  const parts = [Buffer.from('\uFEFF' + headings.map(csvCell).join(',') + '\r\n')];
   let bytes = parts[0].length,
     count = 0;
   try {
     while (true) {
       const next = await db.query('FETCH FORWARD 1000 FROM report_rows');
       if (!next.rowCount) break;
+      if (captured) captured.push(...next.rows.map(row => row.id));
       const block = Buffer.from(
-        next.rows.map((r) => source.columns.map((k) => csvCell(r[k])).join(',') + '\r\n').join('')
+        next.rows.map((r) => [...ordinary.map(k=>r[k]),...questions.map(q=>r.answers?.[q.id])].map(csvCell).join(',') + '\r\n').join('')
       );
       bytes += block.length;
       count += next.rowCount;
@@ -89,27 +111,28 @@ export async function createReportExport(db: PoolClient, p: TrustedPolicyContext
     [p.account.id, id, p.principal.memberId, input.dataset, input, row.recipient]
   );
   await db.query(
-    'INSERT INTO report_export_files(tenant_id,id,body,sha256,row_count,policy_epoch) VALUES($1,$2,$3,$4,$5,$6)',
-    [p.account.id, id, body, createHash('sha256').update(body).digest(), count, row.policy_epoch]
+    'INSERT INTO report_export_files(tenant_id,id,body,sha256,row_count,policy_epoch,authorized_record_ids) VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [p.account.id, id, body, createHash('sha256').update(body).digest(), count, row.policy_epoch, captured]
   );
   return { id, rows: count, destination: row.recipient, status: 'queued' };
 }
 export async function reportFile(db: PoolClient, p: TrustedPolicyContext, id: string) {
   const r = (
     await db.query(
-      `SELECT f.body,e.report_key,e.selection FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) JOIN tenants t ON t.id=e.tenant_id WHERE e.tenant_id=$1 AND e.id=$2 AND e.requested_by=$3 AND f.policy_epoch=t.policy_epoch AND e.expires_at>now()`,
+      `SELECT f.body,f.authorized_record_ids,e.report_key,e.selection FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) JOIN tenants t ON t.id=e.tenant_id WHERE e.tenant_id=$1 AND e.id=$2 AND e.requested_by=$3 AND f.policy_epoch=t.policy_epoch AND e.expires_at>now()`,
       [p.account.id, id, p.principal.memberId]
     )
   ).rows[0];
   if (!r) throw new TeamError('NOT_FOUND', 'This report is unavailable.');
-  await exportScope(db, p, r.selection);
+  if (!(await originalRecordsStillVisible(db, p, r.selection, r.authorized_record_ids)))
+    throw new TeamError('NOT_FOUND', 'This report is unavailable.');
   return { bytes: r.body as Buffer, name: r.report_key + '.csv' };
 }
 export async function drainReportExport(pool: Pool, t: string) {
   return recurringTransaction(pool, t, async (db) => {
     const row = (
       await db.query(
-        `SELECT e.id,e.requested_by,e.report_key,e.selection,e.destination,e.expires_at>now() unexpired,f.body,f.attempts,f.policy_epoch FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) WHERE e.tenant_id=$1 AND e.status='queued' AND f.retry_at<=now() ORDER BY f.retry_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
+        `SELECT e.id,e.requested_by,e.report_key,e.selection,e.destination,e.expires_at>now() unexpired,f.body,f.attempts,f.policy_epoch,f.authorized_record_ids FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) WHERE e.tenant_id=$1 AND e.status='queued' AND f.retry_at<=now() ORDER BY f.retry_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
         [t]
       )
     ).rows[0];
@@ -123,10 +146,10 @@ export async function drainReportExport(pool: Pool, t: string) {
     let allowed = !!member && row.unexpired && String(member.epoch) === String(row.policy_epoch);
     if (allowed) {
       try {
-        await exportScope(
+        allowed = await originalRecordsStillVisible(
           db,
           policyFromMemberRow(member, t, row.requested_by, 'authenticated_service', true),
-          row.selection
+          row.selection, row.authorized_record_ids
         );
       } catch (err) {
         if (!(err instanceof TeamError)) throw err;

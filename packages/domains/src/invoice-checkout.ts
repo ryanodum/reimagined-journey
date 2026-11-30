@@ -19,7 +19,7 @@ async function merchant(db: PoolClient, t: string, id?: string): Promise<Merchan
     await db.query<Merchant>(
       'SELECT ' +
         merchantCols +
-        " FROM payment_gateways WHERE tenant_id=$1 AND provider='stripe_connect' AND " +
+        " FROM payment_gateways WHERE tenant_id=$1 AND provider IN('stripe_connect','stripe','square','authorize_net','paypal_express') AND " +
         (id ? 'id=$2' : 'enabled'),
       id ? [t, id] : [t]
     )
@@ -63,6 +63,7 @@ export async function receiveInvoiceCharge(db: PoolClient, o: InvoiceOrder, char
       ...ids,
       actualAmountMinor: charge.principalMinor,
       actualTipMinor: charge.tipMinor,
+      walletBrand: charge.walletBrand,
       currency: charge.currency,
       receivedAt: new Date().toISOString()
     });
@@ -87,7 +88,7 @@ export function hubPaymentOptions(pool: Pool, token: string, invoice: string) {
     const pending = (
       await db.query<{ attemptId: string; checkoutUrl: string | null }>(
         `SELECT a.id AS "attemptId",s.checkout_url AS "checkoutUrl" FROM payment_attempts a JOIN invoice_checkout_sessions s ON(s.tenant_id,s.attempt_id)=(a.tenant_id,a.id)
- WHERE a.tenant_id=$1 AND a.invoice_id=$2 AND a.channel='card' AND a.client_id=$3 AND a.state IN ('created','requires_action','processing') ORDER BY a.created_at DESC LIMIT 1`,
+ WHERE a.tenant_id=$1 AND a.invoice_id=$2 AND a.channel IN('card','ach') AND a.client_id=$3 AND a.state IN ('created','requires_action','processing') ORDER BY a.created_at DESC LIMIT 1`,
         [c.tenantId, invoice, c.clientId]
       )
     ).rows[0];
@@ -98,6 +99,8 @@ export function hubPaymentOptions(pool: Pool, token: string, invoice: string) {
       availableMinor: inv.availableMinor,
       allowPartial: inv.allowPartial && !inv.isProgress,
       allowCard: !!g && inv.allowCard && inv.state === 'issued',
+      allowAch: !!g && g.country === 'US' && inv.currency === 'USD' && inv.allowAch && inv.state === 'issued' &&
+        !!(await db.query('SELECT FROM payment_gateways WHERE tenant_id=$1 AND id=$2 AND ach_transaction_limit_minor IS NOT NULL',[c.tenantId,g.id])).rowCount,
       state: inv.state
     };
   });
@@ -106,7 +109,7 @@ export async function startHubCheckout(
   pool: Pool,
   token: string,
   invoice: string,
-  input: { commandId: string; amountMinor: string; tipMinor?: string }
+  input: { commandId: string; amountMinor: string; tipMinor?: string; channel?: 'card'|'ach' }
 ) {
   const attempt = await withHubInvoice(pool, token, invoice, true, async (db, c, check) => {
     const g = await merchant(db, c.tenantId),
@@ -117,7 +120,7 @@ export async function startHubCheckout(
       const partial = BigInt(input.amountMinor) < BigInt(inv.outstandingMinor);
       if (partial && (inv.isProgress || !inv.allowPartial))
         throw new HubError('CONFLICT', 'This invoice requires its full outstanding balance.');
-      await check(partial, { progress: inv.isProgress, partialEnabled: inv.allowPartial });
+      await check(partial, { progress: inv.isProgress, partialEnabled: inv.allowPartial },input.channel ?? 'card');
     }
     const result = await reserveInvoiceCharge(db, {
       tenantId: c.tenantId,
@@ -127,7 +130,7 @@ export async function startHubCheckout(
       commandId: input.commandId,
       amountMinor: input.amountMinor,
       tipMinor: input.tipMinor ?? '0',
-      channel: 'card',
+      channel: input.channel ?? 'card',
       initiator: 'customer'
     });
     return result.attemptId;
@@ -174,11 +177,11 @@ export async function refreshHubCheckout(
   token: string,
   invoice: string,
   attempt: string,
-  choice?: 'approve' | 'decline' | 'delay' | 'cancel'
+  choice?: 'approve' | 'decline' | 'delay' | 'cancel' | 'apple_pay' | 'google_pay'
 ) {
   return withHubInvoice(pool, token, invoice, true, async (db, c) => {
     const o = await loadInvoiceOrder(db, c.tenantId, attempt);
-    if (o.clientId !== c.clientId || o.invoiceId !== invoice || o.channel !== 'card') throw unavailable();
+    if (o.clientId !== c.clientId || o.invoiceId !== invoice || !['card','ach'].includes(o.channel)) throw unavailable();
     if (o.state === 'succeeded' || o.state === 'failed')
       return { status: o.state === 'succeeded' ? 'succeeded' : 'declined' };
     const s = (

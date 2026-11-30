@@ -116,11 +116,12 @@ export async function checkVersion(db: PoolClient, t: string, input: JobKey, ope
         client_id: string;
         property_id: string;
         title: string;
+        arrival_window_minutes:number|null;
         ends_on: string | null;
         starts_on: string | null;
         tzid: string;
       }>(
-        'SELECT j.version::int,j.kind,j.status,j.client_id,j.property_id,j.title,j.ends_on::text,j.starts_on::text,t.timezone tzid FROM jobs j JOIN tenants t ON t.id=j.tenant_id WHERE j.tenant_id=$1 AND j.id=$2 FOR UPDATE OF j',
+        'SELECT j.version::int,j.kind,j.status,j.client_id,j.property_id,j.title,j.arrival_window_minutes,j.ends_on::text,j.starts_on::text,t.timezone tzid FROM jobs j JOIN tenants t ON t.id=j.tenant_id WHERE j.tenant_id=$1 AND j.id=$2 FOR UPDATE OF j',
         [t, input.jobId],
       )
     ).rows[0] ?? missing();

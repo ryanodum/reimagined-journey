@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import ReportClientFilter from './ReportClientFilter';
+import ReportChecklistFields, {type ChecklistFilter} from './ReportChecklistFields';
 import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
 import { Alert } from './ui';
@@ -16,6 +17,8 @@ interface Metric {
   currency: string | null;
   count: number;
   amountMinor: string | null;
+  sentCount?: number; sentAndConvertedCount?: number; unsentConvertedCount?: number;
+  sentMinor?: string; convertedMinor?: string;
 }
 interface Result {
   columns: string[];
@@ -53,6 +56,7 @@ function amount(m: Metric) {
 }
 export default function Reports({ initialKey }: { initialKey?: string }) {
   const [exported, setExported] = useState<{ id: string; destination: string }>();
+  const [checklist,setChecklist]=useState<ChecklistFilter>({checklistId:'',questionIds:[]});
   const [catalog, setCatalog] = useState<Dataset[]>([]),
     [dataset, setDataset] = useState<Dataset>(),
     [result, setResult] = useState<Result>(),
@@ -95,6 +99,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
     try {
       const input = {
         dataset: dataset.key,
+        ...(dataset.key==='checklist-responses' && checklist.checklistId ? checklist : {}),
         from: from || null,
         to: to || null,
         status: status.trim() || null,
@@ -128,6 +133,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
     try {
       const input = {
         dataset: dataset.key,
+        ...(dataset.key==='checklist-responses' && checklist.checklistId ? checklist : {}),
         from: from || null,
         to: to || null,
         dateBasis: basis,
@@ -154,6 +160,14 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
       void load(0);
     }
   }, [dataset]);
+  function quoteMetrics(m:Metric) {
+    if (m.sentCount===undefined) return null;
+    return <div><dt>Sent quote conversion</dt><dd>{m.sentAndConvertedCount} of {m.sentCount} sent quotes
+      {m.sentCount>0 ? ' ('+((m.sentAndConvertedCount ?? 0)*100/m.sentCount).toFixed(1)+'%)' : ''}</dd>
+      <dt>Sent value</dt><dd>{amount({...m,amountMinor:m.sentMinor ?? '0'})}</dd>
+      <dt>Converted value</dt><dd>{amount({...m,amountMinor:m.convertedMinor ?? '0'})}</dd>
+      {!!m.unsentConvertedCount && <><dt>Converted before sending</dt><dd>{m.unsentConvertedCount}</dd></>}</div>;
+  }
   return (
     <section className="wf-page">
       <header>
@@ -216,6 +230,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                   Through
                   <input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
                 </label>
+                {dataset.key==='checklist-responses' && <ReportChecklistFields value={checklist} onChange={setChecklist}/>}
                 <ReportClientFilter value={clientId} onChange={setClient}/>
                 <label>
                   Status
@@ -285,6 +300,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                   </div>
                 ))}
               </dl>
+              <dl>{result.summary.map(m=><div key={m.currency}>{quoteMetrics(m)}</div>)}</dl>
               <div className="wf-scroll">
                 <table>
                   <thead>

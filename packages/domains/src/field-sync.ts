@@ -121,7 +121,7 @@ export async function fieldDaySnapshot(
   const eligible = await db.query<
     Omit<DayVisit, 'allowNotes' | 'allowTimer' | 'allowComplete' | 'checklists'>
   >(
-    `SELECT v.id,j.id AS "jobId",s.title,c.display_name AS "clientName",concat_ws(', ',p.address_line,p.city,p.region,p.postal_code) AS address,
+    `SELECT v.id,j.id AS "jobId",s.title,c.id AS "clientId",ST_Y(p.location::geometry) latitude,ST_X(p.location::geometry) longitude,c.display_name AS "clientName",concat_ws(', ',p.address_line,p.city,p.region,p.postal_code) AS address,
  coalesce(v.instruction_override,j.instructions,'') AS instructions,s.version::int,s.starts_at AS "startsAt",s.ends_at AS "endsAt",s.local_day::text AS "localDay",s.tzid AS timezone,ds.position AS "routePosition",s.state='completed' AS completed,
  (SELECT te.id FROM time_entries te WHERE te.tenant_id=v.tenant_id AND te.schedule_item_id=s.id AND te.member_id=$2 AND te.ended_at IS NULL LIMIT 1) AS "activeTimerId"
  FROM visits v JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id)

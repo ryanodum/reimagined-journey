@@ -11,21 +11,24 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
     req.headers.get('origin') !== process.env.FSM_CENTRAL_ORIGIN
   )
     return NextResponse.json({ error: 'Cross-origin request denied.' }, { status: 403 });
-  if (!['login', 'logout', 'graphql', 'switch'].includes(action))
+  if (!['login', 'confirmLogin', 'logout', 'graphql', 'switch'].includes(action))
     return new NextResponse(null, { status: 404 });
   const token = req.cookies.get(cookie)?.value;
-  if (action !== 'login' && !token)
+  if (!['login', 'confirmLogin'].includes(action) && !token)
     return NextResponse.json({ error: 'Sign in to Central.' }, { status: 401, headers: cache });
   const body = await req.json(),
-    path = action === 'login' || action === 'logout' ? '/v1/session/' + action : '/api/graphql/2026-11-01';
-  const payload =
-    action === 'switch'
-      ? {
-          query: 'mutation($t:ID!){switchBusinessAccount(tenantId:$t){accessToken expiresAt}}',
-          variables: { t: body.tenantId },
-        }
-      : body;
+    path =
+      action === 'confirmLogin'
+        ? '/v1/security/confirm-login'
+        : action === 'switch'
+          ? '/v1/session/switch-location'
+          : action === 'login' || action === 'logout'
+            ? '/v1/session/' + action
+            : '/api/graphql/2026-11-01';
+  const payload = body;
   const headers = new Headers({ 'content-type': 'application/json' });
+  const trusted = req.cookies.get('fw_central_owner_device')?.value;
+  if (trusted && ['login', 'switch'].includes(action)) headers.set('x-fieldwork-device-trust', trusted);
   if (token) headers.set('authorization', 'Bearer ' + token);
   const forwarded = signedIngressHeaders(req.headers, 'POST', path);
   if (forwarded) for (const [k, v] of Object.entries(forwarded)) headers.set(k, v);
@@ -37,7 +40,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
     redirect: 'error',
   });
   const data = upstream.status === 204 ? null : await upstream.json();
-  const cred = action === 'login' ? data : action === 'switch' ? data?.data?.switchBusinessAccount : null;
+  const cred = ['login', 'confirmLogin', 'switch'].includes(action) ? data : null;
   const out =
     data === null
       ? new NextResponse(null, { status: upstream.status, headers: cache })
@@ -45,6 +48,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
           status: upstream.status,
           headers: cache,
         });
+  if (cred?.deviceProof)
+    out.cookies.set('fw_central_owner_device', cred.deviceProof, {
+      httpOnly: true,
+      sameSite: 'strict',
+      path: '/api/central',
+      maxAge: 2592000,
+      secure: req.nextUrl.protocol === 'https:',
+    });
   if (cred?.accessToken)
     out.cookies.set(cookie, cred.accessToken, {
       httpOnly: true,

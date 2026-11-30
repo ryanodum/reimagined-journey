@@ -49,6 +49,8 @@ export default function Billing() {
       {home && (
         <>
           <nav className="wf-tabs" aria-label="Billing sections">
+            <a href="/financial-services">Financial services</a>
+            <a href="/invoice-content">Invoice attachments</a>
             {['Invoices', 'Progress billing', 'Statements', 'Batches'].map((s) => (
               <button key={s} aria-current={section === s ? 'page' : undefined} onClick={() => setSection(s)}>
                 {s}

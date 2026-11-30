@@ -1,4 +1,5 @@
 'use client';
+import NetworkReport,{reports} from './NetworkReport';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 type Unit = { id: string; name: string; locationId: string; state: string };
 type Head = { tenantId: string; canManage: boolean; canViewFinances: boolean; locations: Unit[] };
@@ -10,6 +11,7 @@ const labels: Record<string, string> = {
   'locations/invitations': 'Locations',
   members: 'Member access',
   financials: 'Financial overview',
+  ...Object.fromEntries(Object.entries(reports).map(([route,report])=>[route,report.label])),
   'royalties/rules': 'Royalty rules',
   'royalties/statements': 'Royalty statements',
   exports: 'Export reports',
@@ -40,6 +42,7 @@ async function graph(query: string, variables: object = {}) {
   return (await api('graphql', { query, variables })).data;
 }
 export default function Workspace({ route }: { route: string }) {
+  const [verify,setVerify]=useState<{handle:string;maskedPhone:string}|null>(null);
   const [signed, setSigned] = useState<boolean | null>(null),
     [model, setModel] = useState<Head | null>(null),
     [error, setError] = useState(''),
@@ -121,6 +124,7 @@ export default function Workspace({ route }: { route: string }) {
       name
     ];
   }
+  if(verify)return <main className="login"><form onSubmit={onForm(async d=>{await api('confirmLogin',{handle:verify.handle,code:d.get('code'),remember:d.get('remember')==='on'});setVerify(null);await reload();})}><h1>Verify sign-in</h1><label>SMS code sent to {verify.maskedPhone}<input name="code" required pattern="[0-9]{6}" autoComplete="one-time-code"/></label><label><input type="checkbox" name="remember"/>Remember this device</label><button>Verify code</button></form></main>;
   if (signed === false)
     return (
       <div className="login">
@@ -129,12 +133,12 @@ export default function Workspace({ route }: { route: string }) {
         </div>
         <form
           onSubmit={onForm(async (d) => {
-            await api('login', {
+            const result=await api('login', {
               tenantId: d.get('tenant'),
               email: d.get('email'),
-              password: d.get('password'),
+              password:d.get('password'),
             });
-            await reload();
+            if(result.verificationRequired){setVerify(result);return;}await reload();
           })}
         >
           <h1>Sign in to your location</h1>
@@ -184,8 +188,7 @@ export default function Workspace({ route }: { route: string }) {
                 value={model?.tenantId ?? ''}
                 onChange={(e) =>
                   void action(async () => {
-                    await api('switch', { tenantId: e.target.value });
-                    location.reload();
+                    const result=await api('switch',{tenantId:e.target.value});if(result.verificationRequired){setVerify(result);return;}location.reload();
                   })
                 }
               >
@@ -210,6 +213,7 @@ export default function Workspace({ route }: { route: string }) {
             {msg}
           </p>
         )}
+        {model?.canViewFinances && route in reports && <NetworkReport key={route} route={route as keyof typeof reports} locations={approved} graph={graph}/>}
         {route === 'join' && (
           <form
             onSubmit={onForm(async () => {
@@ -221,8 +225,7 @@ export default function Workspace({ route }: { route: string }) {
           >
             <h2>Connect this location</h2>
             <p>
-              Accepting grants the inviting head office access to this location’s financial reporting and
-              royalty calculations.
+              Accepting grants the inviting head office access to this location’s operational and financial reports, marketing analytics where licensed, and royalty calculations.
             </p>
             <button disabled={busy}>Accept location invitation</button>
           </form>
@@ -235,14 +238,14 @@ export default function Workspace({ route }: { route: string }) {
                 <thead>
                   <tr>
                     <th>Location</th>
-                    <th>Connection</th>
+                    <th>Connection</th>{model.canManage&&<th>Access</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {model.locations.map((u) => (
                     <tr key={u.id}>
                       <td>{u.name}</td>
-                      <td>{u.state}</td>
+                      <td>{u.state}</td>{model.canManage&&<td>{u.state!=='revoked'&&<button className="quiet" disabled={busy} onClick={()=>void action(async()=>{if(!window.confirm('Disconnect '+u.name+' from head-office reporting?'))return;await run('disconnectOperatingUnit','DisconnectUnitInput',{commandId:crypto.randomUUID(),unitId:u.id});await reload();})}>Disconnect</button>}</td>}
                     </tr>
                   ))}
                 </tbody>

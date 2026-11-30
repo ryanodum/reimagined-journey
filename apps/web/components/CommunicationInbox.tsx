@@ -4,7 +4,7 @@ import { graph, message } from '../lib/staff';
 import { Alert } from './ui';
 import './receptionist.css';
 type Thread = { id: string; name: string | null; remote: string; unread: boolean };
-type Message = { id: string; author: string | null; direction: string; body: string;images:string[] };
+type Message = { id: string; author: string | null; direction: string; body: string; images: string[] };
 export function CommunicationInbox({ human }: { human: boolean }) {
   const [query, setQuery] = useState(''),
     [threads, setThreads] = useState<Thread[]>([]),
@@ -12,7 +12,8 @@ export function CommunicationInbox({ human }: { human: boolean }) {
     [messages, setMessages] = useState<Message[]>([]),
     [draft, setDraft] = useState(''),
     [error, setError] = useState(''),
-    [busy, setBusy] = useState(false),[files,setFiles]=useState<File[]>([]);
+    [busy, setBusy] = useState(false),
+    [files, setFiles] = useState<File[]>([]);
   const list = useCallback(async () => {
     const field = human ? 'searchMessageThreads' : 'communicationInbox';
     const r = await graph<Record<string, Thread[]>>(
@@ -41,11 +42,23 @@ export function CommunicationInbox({ human }: { human: boolean }) {
     setBusy(true);
     setError('');
     try {
-      const mediaIds:string[]=[];for(const file of files){if(file.size>5_000_000||!['image/jpeg','image/png','image/webp'].includes(file.type))throw new Error('Choose a JPEG, PNG or WebP up to 5 MB.');const response=await fetch('/api/staff/messages/'+id+'/uploads/'+crypto.randomUUID(),{method:'POST',headers:{'content-type':file.type},body:file});if(!response.ok)throw new Error('The image could not be uploaded.');mediaIds.push((await response.json()).assetId);}
+      const mediaIds: string[] = [];
+      for (const file of files) {
+        if (file.size > 5_000_000 || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type))
+          throw new Error('Choose a JPEG, PNG or WebP up to 5 MB.');
+        const response = await fetch('/api/staff/messages/' + id + '/uploads/' + crypto.randomUUID(), {
+          method: 'POST',
+          headers: { 'content-type': file.type },
+          body: file
+        });
+        if (!response.ok) throw new Error('The image could not be uploaded.');
+        mediaIds.push((await response.json()).assetId);
+      }
       await graph('mutation($i:StaffTextInput!){sendStaffText(input:$i){id}}', {
-        i: { threadId: id, commandId: crypto.randomUUID(), body: draft,mediaIds }
+        i: { threadId: id, commandId: crypto.randomUUID(), body: draft, mediaIds }
       });
-      setDraft('');setFiles([]);
+      setDraft('');
+      setFiles([]);
       await read();
     } catch (e) {
       setError(message(e));
@@ -94,7 +107,20 @@ export function CommunicationInbox({ human }: { human: boolean }) {
                 {messages.map((m) => (
                   <li key={m.id}>
                     <strong>{m.author ?? (m.direction === 'inbound' ? 'Customer' : 'Office')}</strong>
-                    <span>{m.body}{m.images.map((img,i)=><a key={img} href={'/api/staff/messages/'+id+'/media/'+img+(human?'':'?history=1')} target="_blank" rel="noreferrer"> Image {i+1}</a>)}</span>
+                    <span>
+                      {m.body}
+                      {m.images.map((img, i) => (
+                        <a
+                          key={img}
+                          href={'/api/staff/messages/' + id + '/media/' + img + (human ? '' : '?history=1')}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {' '}
+                          Image {i + 1}
+                        </a>
+                      ))}
+                    </span>
                   </li>
                 ))}
               </ol>
@@ -114,8 +140,24 @@ export function CommunicationInbox({ human }: { human: boolean }) {
                       onChange={(e) => setDraft(e.target.value)}
                     />
                   </label>
-                  <label>Attach photos<input type="file" multiple accept="image/jpeg,image/png,image/webp" onChange={e=>{const list=Array.from(e.target.files??[]);if(list.length>10){setError('Select up to ten images.');e.target.value='';return;}setFiles(list);}}/></label>
-                  <button className="voice-btn" disabled={busy || (!draft.trim()&&!files.length)}>
+                  <label>
+                    Attach photos
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => {
+                        const list = Array.from(e.target.files ?? []);
+                        if (list.length > 10) {
+                          setError('Select up to ten images.');
+                          e.target.value = '';
+                          return;
+                        }
+                        setFiles(list);
+                      }}
+                    />
+                  </label>
+                  <button className="voice-btn" disabled={busy || (!draft.trim() && !files.length)}>
                     Send text
                   </button>
                 </form>

@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import {useFleetMarkers} from './useFleetMarkers';
 import { xyzStreetMap, type StreetMap } from './map-tiles';
 import type { Item, Route } from './model';
 
@@ -21,6 +22,7 @@ export function ScheduleMap({
   routes: Route[];
   open: (item: Item) => void;
 }) {
+  const vehicles=useFleetMarkers();
   const canvas = useRef<HTMLCanvasElement>(null),
     holder = useRef<HTMLDivElement>(null),
     drag = useRef<{ x: number; y: number; cx: number; cy: number } | null>(null);
@@ -85,10 +87,9 @@ export function ScheduleMap({
   }, []);
   const view = useMemo(() => {
     if (manual) return manual;
-    if (!located.length) return { cx: 0.28, cy: 0.34, scale: 640 };
-    const anchor = located[0].pt[0],
-      xs = located.map((p) => anchor + wrap(p.pt[0] - anchor)),
-      ys = located.map((p) => p.pt[1]);
+    const tracks=[...located.map(p=>p.pt),...vehicles.map(v=>project(v.longitude,v.latitude))];
+    if (!tracks.length) return { cx: 0.28, cy: 0.34, scale: 640 };
+    const anchor=tracks[0][0],xs=tracks.map(p=>anchor+wrap(p[0]-anchor)),ys=tracks.map(p=>p[1]);
     const x0 = Math.min(...xs),
       x1 = Math.max(...xs),
       y0 = Math.min(...ys),
@@ -105,7 +106,7 @@ export function ScheduleMap({
         )
       )
     };
-  }, [manual, located, size]);
+  }, [manual, located, size,vehicles]);
   const order = useMemo(
     () => new Map(routes.flatMap((r) => r.stops.map((s) => [s.itemId, s.position] as const))),
     [routes]
@@ -236,6 +237,7 @@ export function ScheduleMap({
         }}
       >
         <canvas ref={canvas} aria-hidden="true" />
+        {vehicles.map(v=>{const [x,y]=pos(project(v.longitude,v.latitude));return <button type="button" className="dc-pin" style={{left:x,top:y,backgroundColor:'#815118'}} key={v.id} aria-label={v.vehicle+' · '+v.motion} title={v.provider+' · '+v.vehicle+' · '+v.motion+' · '+(v.assignedName??'Unassigned')} onClick={()=>{setFocus(v.id);document.getElementById('fleet-'+v.id)?.scrollIntoView({block:'nearest'})}}>V</button>})}
         {located.map(({ item, pt }, i) => {
           const [x, y] = pos(pt);
           return (
@@ -270,6 +272,7 @@ export function ScheduleMap({
         <h3>Stops on the map</h3>
         {mapError && <p role="status">{mapError}</p>}
         {!items.length && <p>No work matches these filters.</p>}
+        {vehicles.map(v=><div id={'fleet-'+v.id} key={v.id}><button type="button" onClick={()=>{const p=project(v.longitude,v.latitude);setManual({...view,cx:p[0],cy:p[1]});setFocus(v.id)}}><span><strong>{v.vehicle}</strong><small>{v.provider} · {v.assignedName??'Unassigned'} · {v.motion} · {new Date(v.observedAt).toLocaleTimeString()}</small></span></button></div>)}
         {items.map((i, index) => (
           <div id={'map-item-' + i.id} className={i.id === focus ? 'dc-map-focus' : ''} key={i.id}>
             <button

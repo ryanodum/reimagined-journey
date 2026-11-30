@@ -115,9 +115,9 @@ export const reportDatasets: ReportDataset[] = [
   {
     ...pieces(
       'lead-sources',
-      `SELECT c.id,c.id client_id,coalesce(s.name,'Unattributed') label,c.lifecycle status,c.created_at::date event_date,coalesce(i.currency,t.currency) currency,coalesce(i.total_minor,0) amount_minor FROM clients c JOIN tenants t ON t.id=c.tenant_id LEFT JOIN lead_sources s ON(s.tenant_id,s.id)=(c.tenant_id,c.lead_source_id) LEFT JOIN LATERAL(SELECT currency,total_minor FROM invoices WHERE tenant_id=c.tenant_id AND client_id=c.id AND state IN('issued','paid','written_off') ORDER BY issued_on,id LIMIT 1)i ON true WHERE c.tenant_id=$1 AND c.merged_into IS NULL`,
+      `SELECT c.id,c.id client_id,coalesce(s.name,'Unattributed') label,c.lifecycle status,c.created_at::date event_date,coalesce(i.currency,t.currency) currency,coalesce(i.total_minor,0) amount_minor,1::int "leadCount" FROM clients c JOIN tenants t ON t.id=c.tenant_id LEFT JOIN lead_sources s ON(s.tenant_id,s.id)=(c.tenant_id,c.lead_source_id) LEFT JOIN LATERAL(SELECT currency,total_minor FROM invoices WHERE tenant_id=c.tenant_id AND client_id=c.id AND state IN('issued','paid','written_off') ORDER BY issued_on,id LIMIT 1)i ON true WHERE c.tenant_id=$1 AND c.merged_into IS NULL`,
       'OPS112',
-      ['clients', 'invoices']
+      ['clients', 'invoices'], ['leadCount']
     ),
     aggregate: 'source'
   },
@@ -130,10 +130,10 @@ export const reportDatasets: ReportDataset[] = [
   ),
   pieces(
     'checklist-responses',
-    `SELECT x.id,j.client_id,s.title label,'saved' status,x.saved_at::date event_date,NULL::text currency,NULL::numeric amount_minor,x.version_id "templateVersion",x.job_id "jobId",coalesce((SELECT jsonb_object_agg(question_id,value) FROM checklist_answers WHERE tenant_id=x.tenant_id AND instance_id=x.id),'{}') answers FROM checklist_instances x JOIN schedule_items s ON(s.tenant_id,s.id)=(x.tenant_id,x.schedule_item_id) LEFT JOIN jobs j ON(j.tenant_id,j.id)=(x.tenant_id,x.job_id) WHERE x.tenant_id=$1 AND x.saved_at IS NOT NULL`,
+    `SELECT x.id,j.client_id,s.title label,'saved' status,x.saved_at::date event_date,NULL::text currency,NULL::numeric amount_minor,v.template_id "templateId",x.version_id "templateVersion",x.job_id "jobId",coalesce((SELECT jsonb_object_agg(question_id,value) FROM checklist_answers WHERE tenant_id=x.tenant_id AND instance_id=x.id),'{}') answers FROM checklist_instances x JOIN checklist_versions v ON(v.tenant_id,v.id)=(x.tenant_id,x.version_id) JOIN schedule_items s ON(s.tenant_id,s.id)=(x.tenant_id,x.schedule_item_id) LEFT JOIN jobs j ON(j.tenant_id,j.id)=(x.tenant_id,x.job_id) WHERE x.tenant_id=$1 AND x.saved_at IS NOT NULL`,
     'OPS114',
     ['checklists', 'schedule'],
-    ['templateVersion', 'jobId', 'answers']
+    ['templateId', 'templateVersion', 'jobId', 'answers']
   ),
   pieces(
     'timesheets',
@@ -154,12 +154,14 @@ export const reportDatasets: ReportDataset[] = [
   },
   pieces(
     'quote-conversion',
-    `SELECT q.id,q.client_id,q.quote_number label,q.status,q.issued_at::date event_date,q.currency,r.grand_total_minor amount_minor,q.revision,q.converted_at "convertedAt",q.approved_at "approvedAt",q.created_at::date created_date,q.deposit_amount_minor::text "depositMinor" FROM quotes q LEFT JOIN quote_revisions r ON(r.tenant_id,r.quote_id,r.revision)=(q.tenant_id,q.id,q.revision) WHERE q.tenant_id=$1 AND q.issued_at IS NOT NULL`,
+    `SELECT q.id,q.client_id,q.quote_number label,q.status,q.issued_at::date event_date,q.currency,r.grand_total_minor amount_minor,q.revision,q.issued_at "sentAt",q.converted_at "convertedAt",q.converted_at::date converted_date,q.approved_at "approvedAt",q.created_at::date created_date,
+ ARRAY(SELECT DISTINCT c.display_name FROM quote_deliveries d JOIN contacts c ON(c.tenant_id,c.id)=(d.tenant_id,d.contact_id) WHERE d.tenant_id=q.tenant_id AND d.quote_id=q.id ORDER BY c.display_name) recipients,
+ ARRAY(SELECT l.name FROM quote_lines l WHERE l.tenant_id=q.tenant_id AND l.quote_id=q.id AND l.is_selected ORDER BY l.position,l.id) "lineItems" ,q.deposit_amount_minor::text "depositMinor" FROM quotes q LEFT JOIN quote_revisions r ON(r.tenant_id,r.quote_id,r.revision)=(q.tenant_id,q.id,q.revision) WHERE q.tenant_id=$1 AND (q.issued_at IS NOT NULL OR q.converted_at IS NOT NULL)`,
     'OPS-SUP01',
     ['quotes', 'clients', 'pricing'],
-    ['revision', 'convertedAt', 'approvedAt', 'depositMinor'],
+    ['revision', 'sentAt', 'convertedAt', 'approvedAt', 'depositMinor', 'recipients', 'lineItems'],
     ['depositMinor'],
-    { sent: 'event_date', created: 'created_date' }
+    { sent: 'event_date', created: 'created_date', converted:'converted_date' }
   ),
   pieces(
     'invoices',
@@ -211,20 +213,23 @@ reportDatasets.push(
   pieces(
     'client-balances',
     `SELECT c.id,c.id client_id,c.display_name label,'posted' status,${cutoff} event_date,e.currency,sum(l.debit_minor-l.credit_minor) amount_minor,
- sum(l.debit_minor)::text "debitsMinor",sum(l.credit_minor)::text "creditsMinor" FROM journal_entries e JOIN journal_lines l ON(l.tenant_id,l.entry_id)=(e.tenant_id,e.id) JOIN chart_accounts a ON(a.tenant_id,a.id)=(l.tenant_id,l.account_id) JOIN clients c ON(c.tenant_id,c.id)=(l.tenant_id,l.client_id) WHERE e.tenant_id=$1 AND e.posted AND e.effective_on<=${cutoff} AND a.control_role IN('accounts_receivable','client_credit_liability') GROUP BY c.tenant_id,c.id,e.currency`,
+ sum(l.debit_minor)::text "debitsMinor",sum(l.credit_minor)::text "creditsMinor",
+ coalesce(sum(l.debit_minor-l.credit_minor) FILTER (WHERE a.control_role='accounts_receivable'),0)::text "receivableMinor",
+ coalesce(sum(l.credit_minor-l.debit_minor) FILTER (WHERE a.control_role='client_credit_liability'),0)::text "availableCreditMinor" FROM journal_entries e JOIN journal_lines l ON(l.tenant_id,l.entry_id)=(e.tenant_id,e.id) JOIN chart_accounts a ON(a.tenant_id,a.id)=(l.tenant_id,l.account_id) JOIN clients c ON(c.tenant_id,c.id)=(l.tenant_id,l.client_id) WHERE e.tenant_id=$1 AND e.posted AND e.effective_on<=${cutoff} AND a.control_role IN('accounts_receivable','client_credit_liability') GROUP BY c.tenant_id,c.id,e.currency`,
     'OPS-SUP06',
     ['ledger', 'clients', 'pricing'],
-    ['debitsMinor', 'creditsMinor'],
-    ['debitsMinor', 'creditsMinor']
+    ['debitsMinor', 'creditsMinor', 'receivableMinor', 'availableCreditMinor'],
+    ['debitsMinor', 'creditsMinor', 'receivableMinor', 'availableCreditMinor']
   ),
   pieces(
     'communications',
-    `SELECT coalesce(r.id,m.id) id,t.client_id,coalesce(r.address,t.remote_address) label,coalesce(last.event_type,'queued') status,coalesce(m.sent_at,m.scheduled_at,t.latest_activity_at)::date event_date,NULL::text currency,NULL::numeric amount_minor,m.channel,m.subject,
- CASE WHEN m.channel='email' THEN (SELECT max(occurred_at) FROM message_delivery_events WHERE tenant_id=m.tenant_id AND message_id=m.id AND event_type='opened') END "lastOpenedAt",m.sent_document_asset_id "attachmentId"
- FROM communication_messages m JOIN communication_threads t ON(t.tenant_id,t.id)=(m.tenant_id,m.thread_id) LEFT JOIN message_recipients r ON r.tenant_id=m.tenant_id AND r.message_id=m.id LEFT JOIN LATERAL(SELECT event_type FROM message_delivery_events WHERE tenant_id=m.tenant_id AND message_id=m.id AND (recipient_id IS NULL OR recipient_id=r.id) ORDER BY occurred_at DESC,id DESC LIMIT 1)last ON true WHERE m.tenant_id=$1 AND m.direction='outbound'`,
+    `SELECT coalesce(r.id,m.id) id,t.client_id,coalesce(r.address,t.remote_address) label,coalesce(last.event_type,'queued') status,coalesce(m.sent_at,m.scheduled_at,t.latest_activity_at)::date event_date,NULL::text currency,NULL::numeric amount_minor,m.channel,m.subject,m.id "messageId",last.reason_code "failureReason",
+ (SELECT count(*)::int FROM message_delivery_events WHERE tenant_id=m.tenant_id AND message_id=m.id AND (recipient_id IS NULL OR recipient_id=r.id) AND event_type='opened') "openCount",
+ CASE WHEN m.channel='email' THEN (SELECT max(occurred_at) FROM message_delivery_events WHERE tenant_id=m.tenant_id AND message_id=m.id AND (recipient_id IS NULL OR recipient_id=r.id) AND event_type='opened') END "lastOpenedAt",m.sent_document_asset_id "attachmentId"
+ FROM communication_messages m JOIN communication_threads t ON(t.tenant_id,t.id)=(m.tenant_id,m.thread_id) LEFT JOIN message_recipients r ON r.tenant_id=m.tenant_id AND r.message_id=m.id LEFT JOIN LATERAL(SELECT event_type,reason_code FROM message_delivery_events WHERE tenant_id=m.tenant_id AND message_id=m.id AND (recipient_id IS NULL OR recipient_id=r.id) ORDER BY occurred_at DESC,id DESC LIMIT 1)last ON true WHERE m.tenant_id=$1 AND m.direction='outbound'`,
     'OPS-SUP07',
     ['comms'],
-    ['channel', 'subject', 'lastOpenedAt', 'attachmentId']
+    ['channel', 'subject', 'messageId', 'failureReason', 'openCount', 'lastOpenedAt', 'attachmentId']
   ),
   {
     ...pieces(

@@ -180,7 +180,10 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
             voice: 'marin',
             voiceEnabled: true,
             smsEnabled: true,
-            recoveryEnabled: true,recordCalls:true,allowCancel:true,allowReschedule:true,
+            recoveryEnabled: true,
+            recordCalls: true,
+            allowCancel: true,
+            allowReschedule: true,
             callbackOwner: owner
           }
         });
@@ -237,7 +240,9 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     assert(first.ticket && first.id);
     assert.equal((await offer(a, a.from, first.sid)).id, first.id);
     const call = await streamSandbox(a.tenant, a.key, first);
-    assert.match(first.xml,/consent to recording/);call.digit('*');call.digit('1');
+    assert.match(first.xml, /consent to recording/);
+    call.digit('*');
+    call.digit('1');
     await call.say('request');
     await call.say('confirm');
     await call.say('human');
@@ -263,7 +268,13 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     assert.equal(timeline.callbacks[0].assignee, a.owner);
     assert(timeline.turns.some((turn: { text: string }) => turn.text.includes('Key 1: booking')));
     assert(timeline.turns.some((turn: { text: string }) => turn.text.includes('Yes, please book')));
-    const recording=await fetch(origin+'/v1/receptionist/'+first.id+'/recording.wav',{headers:{authorization:'Bearer '+a.token}});assert.equal(recording.status,200);const wav=Buffer.from(await recording.arrayBuffer());assert.equal(wav.subarray(0,4).toString(),'RIFF');assert(wav.length>40000);
+    const recording = await fetch(origin + '/v1/receptionist/' + first.id + '/recording.wav', {
+      headers: { authorization: 'Bearer ' + a.token }
+    });
+    assert.equal(recording.status, 200);
+    const wav = Buffer.from(await recording.arrayBuffer());
+    assert.equal(wav.subarray(0, 4).toString(), 'RIFF');
+    assert(wav.length > 40000);
     assert.equal((await usage(a)).used, 100);
     await gql(a.token, '{ searchMessageThreads {id} }', {}, true);
     await gql(a.token, '{ communicationInbox {id} }');
@@ -327,15 +338,88 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
       { recipient: b.other, n: 1 }
     ]);
     assert.equal((await usage(b)).used, 102);
-    const testVerification=(await gql(a.token,'mutation($number:String!){beginReceptionistTestNumber(number:$number){code}}',{number:a.from})).beginReceptionistTestNumber.code;
-    const signedText=(from:string,body:string)=>simCallback(a.key,providerPath(a.tenant,'sms'),{MessageSid:'SM'+randomUUID().replaceAll('-',''),To:a.number,From:from,Body:body});
-    assert.equal((await signedText(a.from,testVerification)).status,200);
-    const modify=await offer(a);assert(modify.id&&modify.ticket);const ms=await streamSandbox(a.tenant,a.key,modify);await ms.say('verify');let challenge='';for(let i=0;i<60&&!challenge;i++){const r=(await fixture.query("SELECT result->>'instructions' text FROM receptionist_tool_results WHERE tenant_id=$1 AND conversation_id=$2 AND kind='verify_caller'",[a.tenant,modify.id])).rows[0];challenge=r?.text?.match(/CALL [A-F0-9]{10}/)?.[0]??'';if(!challenge)await pause(100);}assert(challenge,'The live stream should issue a telephone challenge.');
-    assert.equal((await signedText(a.other,challenge)).status,200);assert.equal((await fixture.query('SELECT possession_verified_at FROM receptionist_conversations WHERE tenant_id=$1 AND id=$2',[a.tenant,modify.id])).rows[0].possession_verified_at,null);assert.equal((await signedText(a.from,challenge)).status,200);await fixture.query("INSERT INTO booking_work_windows(tenant_id,form_id,member_id,iso_weekday,local_start,local_end) SELECT tenant_id,form_id,member_id,iso_weekday,'10:00','10:30' FROM booking_work_windows WHERE tenant_id=$1 LIMIT 1",[a.tenant]);await ms.say('list');await ms.say('options');await ms.say('move');await ms.say('cancel');assert(await ms.close()>0);await end(a,modify.sid);
-    const cancelled=(await fixture.query(`SELECT s.local_day,s.starts_at,v.job_id FROM schedule_items s JOIN visits v ON(v.tenant_id,v.schedule_item_id)=(s.tenant_id,s.id) WHERE v.tenant_id=$1 AND v.id=$2`,[a.tenant,timeline.conversation.visitId])).rows[0];assert.equal(cancelled.local_day,null);assert.equal(cancelled.starts_at,null);const changes=(await fixture.query('SELECT note,prior_start,new_start FROM receptionist_visit_changes WHERE tenant_id=$1 AND visit_id=$2 ORDER BY created_at',[a.tenant,timeline.conversation.visitId])).rows;assert.equal(changes.length,2);assert.match(changes[0].note,/verified caller moved/);assert.equal(changes[0].new_start.valueOf()-changes[0].prior_start.valueOf(),3600000);assert.match(changes[1].note,/verified caller cancelled/);assert.equal((await usage(a)).used,100);const none=await fetch(origin+'/v1/receptionist/'+modify.id+'/recording.wav',{headers:{authorization:'Bearer '+a.token}});assert.equal(none.status,404);
-    const visibleNotes=(await gql(a.token,'query($parent:WorkParent!){fieldNotes(parent:$parent){id body authorId}}',{parent:{kind:'job',id:cancelled.job_id}})).fieldNotes;
-    assert.equal(visibleNotes.filter((n:{authorId:string})=>n.authorId===modify.id).length,2);
-    testContext.diagnostic('A phone-verified test caller rescheduled and cancelled its visit. Both changes appear on the job, and the unconsented call has no audio recording.');
+    const testVerification = (
+      await gql(a.token, 'mutation($number:String!){beginReceptionistTestNumber(number:$number){code}}', {
+        number: a.from
+      })
+    ).beginReceptionistTestNumber.code;
+    const signedText = (from: string, body: string) =>
+      simCallback(a.key, providerPath(a.tenant, 'sms'), {
+        MessageSid: 'SM' + randomUUID().replaceAll('-', ''),
+        To: a.number,
+        From: from,
+        Body: body
+      });
+    assert.equal((await signedText(a.from, testVerification)).status, 200);
+    const modify = await offer(a);
+    assert(modify.id && modify.ticket);
+    const ms = await streamSandbox(a.tenant, a.key, modify);
+    await ms.say('verify');
+    let challenge = '';
+    for (let i = 0; i < 60 && !challenge; i++) {
+      const r = (
+        await fixture.query(
+          "SELECT result->>'instructions' text FROM receptionist_tool_results WHERE tenant_id=$1 AND conversation_id=$2 AND kind='verify_caller'",
+          [a.tenant, modify.id]
+        )
+      ).rows[0];
+      challenge = r?.text?.match(/CALL [A-F0-9]{10}/)?.[0] ?? '';
+      if (!challenge) await pause(100);
+    }
+    assert(challenge, 'The live stream should issue a telephone challenge.');
+    assert.equal((await signedText(a.other, challenge)).status, 200);
+    assert.equal(
+      (
+        await fixture.query(
+          'SELECT possession_verified_at FROM receptionist_conversations WHERE tenant_id=$1 AND id=$2',
+          [a.tenant, modify.id]
+        )
+      ).rows[0].possession_verified_at,
+      null
+    );
+    assert.equal((await signedText(a.from, challenge)).status, 200);
+    await fixture.query(
+      "INSERT INTO booking_work_windows(tenant_id,form_id,member_id,iso_weekday,local_start,local_end) SELECT tenant_id,form_id,member_id,iso_weekday,'10:00','10:30' FROM booking_work_windows WHERE tenant_id=$1 LIMIT 1",
+      [a.tenant]
+    );
+    await ms.say('list');
+    await ms.say('options');
+    await ms.say('move');
+    await ms.say('cancel');
+    assert((await ms.close()) > 0);
+    await end(a, modify.sid);
+    const cancelled = (
+      await fixture.query(
+        `SELECT s.local_day,s.starts_at,v.job_id FROM schedule_items s JOIN visits v ON(v.tenant_id,v.schedule_item_id)=(s.tenant_id,s.id) WHERE v.tenant_id=$1 AND v.id=$2`,
+        [a.tenant, timeline.conversation.visitId]
+      )
+    ).rows[0];
+    assert.equal(cancelled.local_day, null);
+    assert.equal(cancelled.starts_at, null);
+    const changes = (
+      await fixture.query(
+        'SELECT note,prior_start,new_start FROM receptionist_visit_changes WHERE tenant_id=$1 AND visit_id=$2 ORDER BY created_at',
+        [a.tenant, timeline.conversation.visitId]
+      )
+    ).rows;
+    assert.equal(changes.length, 2);
+    assert.match(changes[0].note, /verified caller moved/);
+    assert.equal(changes[0].new_start.valueOf() - changes[0].prior_start.valueOf(), 3600000);
+    assert.match(changes[1].note, /verified caller cancelled/);
+    assert.equal((await usage(a)).used, 100);
+    const none = await fetch(origin + '/v1/receptionist/' + modify.id + '/recording.wav', {
+      headers: { authorization: 'Bearer ' + a.token }
+    });
+    assert.equal(none.status, 404);
+    const visibleNotes = (
+      await gql(a.token, 'query($parent:WorkParent!){fieldNotes(parent:$parent){id body authorId}}', {
+        parent: { kind: 'job', id: cancelled.job_id }
+      })
+    ).fieldNotes;
+    assert.equal(visibleNotes.filter((n: { authorId: string }) => n.authorId === modify.id).length, 2);
+    testContext.diagnostic(
+      'A phone-verified test caller rescheduled and cancelled its visit. Both changes appear on the job, and the unconsented call has no audio recording.'
+    );
     const forgery = await fetch(origin + providerPath(a.tenant, 'call'), {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-fsm-telephony-signature': 'wrong' },

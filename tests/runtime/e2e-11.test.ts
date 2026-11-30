@@ -32,11 +32,15 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
     const r = await fetch(base + path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
+        connection: 'close',
         'content-type': 'application/json',
         ...(bearer ? { authorization: 'Bearer ' + bearer } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: 'manual',
+    }).catch((cause:unknown)=>{
+      const operation=body&&typeof body==='object'&&'query' in body ? String(body.query).match(/\{\s*(\w+)/)?.[1] : undefined;
+      throw new Error('HTTP transport failed at '+path.split('?')[0]+(operation?' ('+operation+')':''),{cause});
     });
     const text = await r.text();
     return { code: r.status, value: text ? JSON.parse(text) : null, headers: r.headers };

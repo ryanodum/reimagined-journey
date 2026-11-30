@@ -106,7 +106,11 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
     [target, setTarget] = useState(''),
     [error, setError] = useState(''),
     [check, setCheck] = useState('');
+  const requestVersion = useRef(0);
+  const editVersion = useRef(0);
   async function load() {
+    const requested = ++requestVersion.current;
+    const edited = editVersion.current;
     setError('');
     try {
       const f = { from: from || null, to: to || null, clientId: client || null };
@@ -115,15 +119,16 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
           'query($f:ReportFilters!){revenueHeatmap(input:$f)}',
           { f }
         );
-        setBuckets(r.revenueHeatmap);
+        if (requested === requestVersion.current) setBuckets(r.revenueHeatmap);
       } else {
         const r = await graph<{ businessInsights: Stats; annualRevenueGoal: Goal | null }>(
           'query($f:ReportFilters!,$y:Int!){businessInsights(input:$f) annualRevenueGoal(year:$y)}',
           { f, y: year }
         );
+        if (requested !== requestVersion.current) return;
         setStats(r.businessInsights);
         setGoal(r.annualRevenueGoal);
-        setTarget(r.annualRevenueGoal ? fmt(r.annualRevenueGoal.targetMinor).replaceAll(',', '') : '');
+        if (edited === editVersion.current) setTarget(r.annualRevenueGoal ? fmt(r.annualRevenueGoal.targetMinor).replaceAll(',', '') : '');
       }
     } catch (e) {
       setError(message(e));
@@ -257,7 +262,12 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
                   value={year}
                   min={1900}
                   max={9999}
-                  onChange={(e) => setYear(Number(e.target.value))}
+                  onChange={(e) => {
+                    requestVersion.current++;
+                    editVersion.current++;
+                    setCheck(''); setGoal(null); setTarget('');
+                    setYear(Number(e.target.value));
+                  }}
                 />
               </label>
               <label>
@@ -265,7 +275,7 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
                 <input
                   required
                   value={target}
-                  onChange={(e) => setTarget(e.target.value)}
+                  onChange={(e) => { editVersion.current++; setCheck(''); setTarget(e.target.value); }}
                   inputMode="decimal"
                 />
               </label>

@@ -4,6 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { graph, message, staffPost, titleCase } from '../lib/staff';
 import { WorkspaceContext } from './WorkspaceContext';
+import {useWebLocale} from './WebLocale';
 import { Icon } from './ui';
 export function Shell({
   role,
@@ -14,6 +15,7 @@ export function Shell({
   portalOrigin: string;
   children: ReactNode;
 }) {
+  const {t}=useWebLocale();
   const path = usePathname();
   const router = useRouter();
   const [error, setError] = useState('');
@@ -60,17 +62,23 @@ export function Shell({
           <Link className="brand" href="/clients">
             Fieldwork<span aria-hidden="true">.</span>
           </Link>
-          <nav aria-label="Workspace navigation">
+          <nav aria-label={t('Workspace navigation')}>
             {[
               { href: '/clients', label: 'Clients', icon: 'users' as const },
               { href: '/requests', label: 'Requests', icon: 'clipboard' as const },
               { href: '/quotes', label: 'Quotes', icon: 'form' as const },
               { href: '/schedule', label: 'Schedule', icon:'calendar' as const },
               ...(showExpenses?[{ href: '/expenses', label: 'Expenses', icon:'form' as const }]:[]),
+              {href:'/settings/language',label:'Language',icon:'profile' as const},
+              { href:'/activity',label:'Account activity',icon:'clipboard' as const },
               { href: '/billing', label: 'Billing', icon:'form' as const },
               {href:'/reports',label:'Reports',icon:'clipboard' as const},
+              {href:'/accounts',label:'Switch workspace',icon:'profile' as const},
               { href: '/ai', label: 'Assistant', icon:'form' as const },
+              ...(['owner','admin'].includes(role)?[{href:'/marketplace',label:'App Marketplace',icon:'form' as const}]:[]),
               { href: '/developers', label: 'Developer applications', icon:'form' as const },
+              { href: '/support', label: 'Support and onboarding', icon:'form' as const },
+              ...(['owner','admin'].includes(role)?[{href:'/settings/security',label:'Account security',icon:'form' as const}]:[]),
               ...(websiteAvailable?[{href:'/website',label:'Website',icon:'form' as const}]:[]),
               ...(comms.receptionist?[{href:'/receptionist',label:'Receptionist',icon:'form' as const}]:[]),
               ...(comms.history?[{href:'/communications',label:'Communications',icon:'form' as const}]:[]),
@@ -101,27 +109,27 @@ export function Shell({
                 aria-current={path.startsWith(item.href) ? 'page' : undefined}
               >
                 <Icon name={item.icon} />
-                {item.label}
+                {t(item.label)}
               </Link>
             ))}
           </nav>
           <div className="account">
             <div>
               <Icon name="profile" />
-              {titleCase(role)}
+              {t(titleCase(role))}
             </div>
             <button disabled={busy} onClick={signout}>
               <Icon name="logout" />
-              Sign out
+              {t('Sign out')}
             </button>
-            {error && <span role="alert">{error}</span>}
+            {error && <span role="alert">{t(error)}</span>}
           </div>
         </aside>
         <main>
           <div className="crumb">
-            <span>Workspace</span>
+            <span>{t('Workspace')}</span>
             <span aria-hidden="true">/</span>
-            <Link href={group.url}>{group.name}</Link>
+            <Link href={group.url}>{t(group.name)}</Link>
           </div>
           {children}
         </main>

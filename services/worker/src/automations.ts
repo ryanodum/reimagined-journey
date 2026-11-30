@@ -242,8 +242,8 @@ export async function drainAutomationNotice(pool: Pool, t: string) {
     if (!n) return false;
     const consent = (
       await db.query(
-        `SELECT FROM contact_methods m JOIN contacts c ON (c.tenant_id,c.id)=(m.tenant_id,m.contact_id) WHERE c.tenant_id=$1 AND c.client_id=$2 AND m.kind=$3 AND m.normalized_value=$4 AND CASE WHEN $5='email' THEN coalesce((c.communication_preferences->>'emailAllowed')::boolean,true) ELSE coalesce((c.communication_preferences->>'smsAllowed')::boolean,false) END AND NOT EXISTS(SELECT FROM channel_suppressions WHERE tenant_id=$1 AND channel=$5 AND address=$4 AND scope='all' AND resumed_at IS NULL)`,
-        [t, n.client_id, n.channel === 'email' ? 'email' : 'phone', n.recipient, n.channel]
+        `SELECT FROM contact_methods m JOIN contacts c ON (c.tenant_id,c.id)=(m.tenant_id,m.contact_id) WHERE c.tenant_id=$1 AND c.client_id=$2 AND m.kind=$3 AND m.normalized_value=$4 AND CASE WHEN $5='email' THEN coalesce((c.communication_preferences->>'emailAllowed')::boolean,true) ELSE coalesce((c.communication_preferences->>'smsAllowed')::boolean,false) END AND NOT EXISTS(SELECT FROM channel_suppressions WHERE tenant_id=$1 AND channel=$5 AND address=$4 AND scope='all' AND resumed_at IS NULL) AND NOT EXISTS(SELECT FROM contact_notice_preferences p WHERE p.tenant_id=c.tenant_id AND p.contact_id=c.id AND p.purpose=$6 AND NOT p.allowed)`,
+        [t, n.client_id, n.channel === 'email' ? 'email' : 'phone', n.recipient, n.channel,n.quote_id?'quote_followup':'invoice_followup']
       )
     ).rowCount;
     let state = 'suppressed',

@@ -1,4 +1,9 @@
-import {issueCallerChallenge,appointmentsForCaller,changeCallerAppointment,replacementOptions} from './receptionist-changes.ts';
+import {
+  issueCallerChallenge,
+  appointmentsForCaller,
+  changeCallerAppointment,
+  replacementOptions
+} from './receptionist-changes.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { bookingAreaEligibility, bookingSlots, submitBooking, listBookableServices } from './booking.ts';
@@ -27,7 +32,11 @@ export type AgentCommand =
   | 'book_appointment'
   | 'escalate'
   | 'callback'
-  | 'knowledge'|'verify_caller'|'list_appointments'|'change_appointment'|'replacement_options';
+  | 'knowledge'
+  | 'verify_caller'
+  | 'list_appointments'
+  | 'change_appointment'
+  | 'replacement_options';
 export interface IntakeArgs {
   summary: string;
   addressLine: string;
@@ -328,10 +337,18 @@ export async function agentTool(
   await engage(db, t, c);
   let result: Record<string, unknown>;
   switch (kind) {
-    case 'verify_caller': result=await issueCallerChallenge(db,t,c);break;
-    case 'list_appointments': result=await appointmentsForCaller(db,t,c);break;
-    case 'replacement_options':result=await replacementOptions(db,t,c,input);break;
-    case 'change_appointment': result=await changeCallerAppointment(db,t,c,input);break;
+    case 'verify_caller':
+      result = await issueCallerChallenge(db, t, c);
+      break;
+    case 'list_appointments':
+      result = await appointmentsForCaller(db, t, c);
+      break;
+    case 'replacement_options':
+      result = await replacementOptions(db, t, c, input);
+      break;
+    case 'change_appointment':
+      result = await changeCallerAppointment(db, t, c, input);
+      break;
     case 'create_request':
       result = await intake(db, t, c, input as unknown as IntakeArgs);
       break;

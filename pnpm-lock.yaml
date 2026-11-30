@@ -332,6 +332,9 @@ importers:
       heic-decode:
         specifier: 2.1.0
         version: 2.1.0
+      libphonenumber-js:
+        specifier: ^1.13.17
+        version: 1.13.17
       pdfkit:
         specifier: ^0.17.2
         version: 0.17.2
@@ -3018,6 +3021,9 @@ packages:
   libheif-js@1.23.5:
     resolution: {integrity: sha512-umXZPthnWZtF3iG/5mQG+AZ2V6i0UeYpo3z2CkggTEgL8dKmIIwJT6TDuAMuabXa1yTW8uJ1ZAgR+CxNTklYYw==}
     engines: {node: '>=8.0.0'}
+
+  libphonenumber-js@1.13.17:
+    resolution: {integrity: sha512-V92dxRHhYTsHF5B6IjR8rtKW6qL7xKuERPFFqZt7XQl8A+NikbwEzjhxGpM+R6JnWjaL7/wokWSdTG/eyYAscQ==}
 
   light-my-request@6.8.1:
     resolution: {integrity: sha512-20biUK0HAIPG9BZOK3/4s8uVAkAoi1+qW55lciHZCR0puTWipBgyMPEUjqXDWLjsZeqfO6DGsuwW5eyfsTGtyg==}
@@ -7146,6 +7152,8 @@ snapshots:
   leven@3.1.0: {}
 
   libheif-js@1.23.5: {}
+
+  libphonenumber-js@1.13.17: {}
 
   light-my-request@6.8.1:
     dependencies:

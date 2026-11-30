@@ -54,7 +54,8 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     path
   );
   const allowed = new Map([
-    ['/v1/session/login', 'POST'],
+    ['/v1/session/login', 'POST'], ['/v1/security/confirm-login','POST'], ['/v1/credential/recover','POST'], ['/v1/credential/reset','POST'],
+    ['/v1/session/switch-location','POST'],
     ['/v1/session/logout', 'POST'],
     ['/v1/me', 'GET'],
     ['/v1/session/invited-language','GET'],
@@ -102,7 +103,9 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     .split('; ')
     .find((c) => c.startsWith(cookie + '='))
     ?.slice(cookie.length + 1);
-  if (path !== '/v1/session/login' && !bearer) return fail(res, 401, 'Sign in to continue.');
+  if (!['/v1/session/login','/v1/security/confirm-login','/v1/credential/recover','/v1/credential/reset'].includes(path) && !bearer) return fail(res, 401, 'Sign in to continue.');
+  const trusted=(req.headers.cookie??'').split('; ').find(c=>c.startsWith('fw_mobile_device='))?.slice('fw_mobile_device='.length);
+  if(['/v1/session/login','/v1/session/switch-location'].includes(path)&&trusted)headers.set('x-fieldwork-device-trust',trusted);
   if (bearer) headers.set('authorization', 'Bearer ' + bearer);
   const max = expenseFile?500000000:fieldAsset?(query.get('purpose')==='checklist'?49999999:500000000):media ? (media[1] === 'line' || media[1] === 'attachment' ? 100 : 25) * 1000000 : 1024 * 1024;
   if (Number(req.headers['content-length'] ?? 0) > max)
@@ -126,14 +129,15 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   }
   const upstream = await fetch(forward.href,options);
   res.setHeader('cache-control', 'private, no-store');
-  if (path === '/v1/session/login' && upstream.ok) {
-    const data = (await upstream.json()) as { accessToken: string; expiresAt: string };
+  if(['/v1/session/login','/v1/session/switch-location'].includes(path)&&upstream.status===202){res.writeHead(202,{'content-type':'application/json'});res.end(JSON.stringify(await upstream.json()));return;}
+  if ((path === '/v1/session/login' || path==='/v1/security/confirm-login' || path==='/v1/session/switch-location') && upstream.ok) {
+    const data = (await upstream.json()) as { accessToken: string; expiresAt: string; deviceProof?:string; viewer?:{memberId:string;tenantId:string;roleKey:string} };
     res.setHeader(
       'Set-Cookie',
-      cookie + '=' + data.accessToken + '; Expires=' + new Date(data.expiresAt).toUTCString() + cookieFlags
+      [cookie + '=' + data.accessToken + '; Expires=' + new Date(data.expiresAt).toUTCString() + cookieFlags,...(data.deviceProof?['fw_mobile_device='+data.deviceProof+'; Max-Age=2592000'+cookieFlags]:[])]
     );
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({expiresAt:data.expiresAt}));
+    res.end(JSON.stringify({expiresAt:data.expiresAt,viewer:data.viewer}));
     return;
   }
   if (path === '/v1/session/logout' || (bearer && upstream.status === 401))

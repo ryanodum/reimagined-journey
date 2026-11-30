@@ -1,0 +1,1 @@
+GRANT SELECT ON checklist_templates,checklist_versions,checklist_questions,checklist_answers,checklist_instances TO fsm_worker_runtime;

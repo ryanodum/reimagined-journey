@@ -31,7 +31,7 @@ export function SandboxConsole() {
         headers: { authorization: 'Bearer ' + token },
         cache: 'no-store',
       });
-      if (!shape.ok) throw new Error('Could not load the sandbox schema.');
+      if (!shape.ok) {const failure=await shape.json();throw new Error(failure.error_description??failure.error??'Could not load the sandbox schema.');}
       setSchema(buildClientSchema(await shape.json()));
       setInfo(session.openDeveloperSandbox);
     } catch (e) {

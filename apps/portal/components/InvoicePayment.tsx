@@ -9,6 +9,7 @@ type Options = {
   availableMinor: string;
   allowPartial: boolean;
   allowCard: boolean;
+  allowAch: boolean;
   state: string;
   pending: Pending | null;
 };
@@ -31,6 +32,7 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
   const [options, setOptions] = useState<Options | null>(null),
     [amount, setAmount] = useState(''),
     [tip, setTip] = useState(''),
+    [channel, setChannel] = useState<'card'|'ach'>('card'),
     [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false),
     [note, setNote] = useState(''),
@@ -40,6 +42,7 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
   const call = <T,>(name: string, body?: unknown) => hubApi<T>(name + '?id=' + invoice, body);
   function display(o: Options) {
     setOptions(o);
+    if (!o.allowCard && o.allowAch) setChannel('ach');
     setAmount(units(o.availableMinor, places(o.currency)));
     setPending(o.pending);
   }
@@ -103,10 +106,11 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
       tipMinor = minor(tip || '0', digits);
     if (BigInt(amountMinor) <= 0n || BigInt(amountMinor) > BigInt(options.availableMinor))
       throw new Error('Enter an amount up to the available balance.');
-    const body = JSON.stringify({ invoice, amountMinor, tipMinor });
+    const body = JSON.stringify({ invoice, amountMinor, tipMinor, channel });
     if (key.current.body !== body) key.current = { body, id: crypto.randomUUID() };
     const result = await call<Pending & { status: string }>('invoiceCheckout', {
       commandId: key.current.id,
+      channel: options?.allowCard ? channel : 'ach',
       amountMinor,
       tipMinor
     });
@@ -157,7 +161,7 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
           </button>
         </fieldset>
       ) : (
-        options?.allowCard &&
+        options && (options.allowCard || options.allowAch) &&
         BigInt(options.availableMinor) > 0n && (
           <form
             onSubmit={(e) => {
@@ -167,6 +171,11 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
           >
             <fieldset disabled={busy}>
               <legend>Pay this invoice</legend>
+              {options.allowCard && options.allowAch && <label>Payment method
+                <select aria-label="Payment method" value={channel} onChange={e=>setChannel(e.target.value as 'card'|'ach')}>
+                  <option value="card">Card or digital wallet</option><option value="ach">US bank account</option>
+                </select>
+              </label>}
               <label>
                 Payment amount ({options.currency})
                 <input
@@ -185,7 +194,7 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
                   placeholder="0"
                 />
               </label>
-              <button type="submit">Continue to card payment</button>
+              <button type="submit">{(!options.allowCard || channel==='ach') ? 'Continue to bank payment' : 'Continue to card payment'}</button>
             </fieldset>
           </form>
         )

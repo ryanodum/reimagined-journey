@@ -343,7 +343,7 @@ function dates(s?: string | null, e?: string | null) {
   if (e) date(e);
   if (s && e && e < s) invalid('The end date precedes the start.');
 }
-function windowMinutes(n?: number | null) {
+export function windowMinutes(n?: number | null) {
   if (n != null && (!Number.isInteger(n) || n < 15 || n > 240))
     invalid('Arrival windows range from 15 minutes to four hours.');
   return n ?? null;
@@ -407,15 +407,18 @@ export async function insertJob(db: PoolClient, ctx: JobContext, input: CreateIn
   return { id: job };
 }
 export async function createJob(db: PoolClient, ctx: JobContext, input: CreateInput) {
-  await newJobTarget(db, ctx, uuid(input.clientId));
+  const target=await newJobTarget(db,ctx,uuid(input.clientId));
+  if(input.arrivalWindowMinutes!=null)permit(ctx,target,'OPS045');
   return crmMutation(db, ctx.actor, 'job.created', input, 'job', null, () => insertJob(db, ctx, input));
 }
 export async function reviseJob(db: PoolClient, ctx: JobContext, input: JobKey & Changes) {
   const t = ctx.actor.tenantId,
     j = uuid(input.jobId);
-  permit(ctx, await jobTarget(db, t, j), 'OPS060');
+  const target=await jobTarget(db,t,j);
+  permit(ctx,target,'OPS060');
   return crmMutation(db, ctx.actor, 'job.updated', input, 'job', j, async () => {
     const old = await checkVersion(db, t, input);
+    if(input.arrivalWindowMinutes!==undefined && input.arrivalWindowMinutes!==old.arrival_window_minutes)permit(ctx,target,'OPS045');
     const start = input.startsOn === undefined ? old.starts_on : input.startsOn,
       end = input.endsOn === undefined ? old.ends_on : input.endsOn;
     dates(start, end);

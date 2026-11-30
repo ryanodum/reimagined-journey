@@ -61,29 +61,47 @@
     ]
   },
   "AP-147": {
-    "verified": "Password authentication issues an expiring tenant-bound session. Logout revokes it. The internal recovery command redeems a single-use password-reset token and invalidates prior sessions.",
+    "verified": "Password authentication issues an expiring tenant-bound session. Logout revokes it. The internal recovery command redeems a single-use password-reset token and invalidates prior sessions. Valid and unknown recovery addresses receive the same public acknowledgment. The worker emits a link only for an active account. A successful password reset revokes existing sessions and rejects re-use.",
     "entryPoints": [
       "POST /v1/session/login",
       "POST /v1/session/logout",
-      "GET /v1/me"
+      "GET /v1/me",
+      "Mutation.resetPassword",
+      "POST /v1/credential/recover",
+      "POST /v1/credential/reset"
     ],
     "code": [
       "packages/domains/src/identity.ts",
-      "services/api/src/server.ts"
+      "services/api/src/server.ts",
+      "services/api/src/account-security.ts",
+      "packages/domains/src/account-security.ts",
+      "db/169-support.sql",
+      "db/169-z-security-recovery.sql"
     ],
     "tests": [
       "tests/runtime/identity.test.ts",
-      "tests/runtime/core-http.test.ts"
-    ]
+      "tests/runtime/core-http.test.ts",
+      "tests/runtime/support-security.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Valid and unknown recovery addresses receive the same public acknowledgment. The worker emits a link only for an active account. A successful password reset revokes existing sessions and rejects re-use."
+      }
+    ],
+    "surfaces": []
   },
   "AP-110": {
-    "verified": "Deactivating the authorizing member revokes database grants. A durable worker stops pending sync jobs for the disconnected grant and acknowledges the event once. The marketplace lists registered apps and their scopes. The authorizing user’s deactivation revokes tokens, suppresses a queued export and preserves purchased seats.",
+    "verified": "Deactivating the authorizing member revokes database grants. A durable worker stops pending sync jobs for the disconnected grant and acknowledges the event once. The marketplace lists registered apps and their scopes. The authorizing user’s deactivation revokes tokens, suppresses a queued export and preserves purchased seats. Restricted read of published providers and configure routes in the actual marketplace listing API.",
     "entryPoints": [
       "Mutation.deactivateTeamMember",
       "identity.member.deactivated",
       "Query.marketplaceListings",
       "Query.connectedApplications",
-      "Mutation.revokePartner"
+      "Mutation.revokePartner",
+      "web:/marketplace",
+      "Mutation.beginProviderConsent"
     ],
     "code": [
       "packages/domains/src/team.ts",
@@ -91,14 +109,24 @@
       "db/50-platform.sql",
       "packages/domains/src/developer-oauth.ts",
       "services/api/src/developer.ts",
-      "db/155-developer-ai.sql"
+      "db/155-developer-ai.sql",
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "apps/web/components/Marketplace.tsx",
+      "apps/web/components/ProviderWorkspace.tsx"
     ],
     "tests": [
       "tests/runtime/team.test.ts",
       "tests/worker/delivery.test.ts",
       "tests/blueprint/sql/platform.sql",
       "tests/runtime/e2e-11.test.ts",
-      "tests/browser/assistant_access.py"
+      "tests/browser/assistant_access.py",
+      "tests/runtime/marketplace-integrations.test.ts",
+      "tests/browser/marketplace_providers.py"
     ],
     "assertions": [
       {
@@ -5846,7 +5874,7 @@
     ]
   },
   "AP-019": {
-    "verified": "The simulator delivered signed HTTP callbacks. An invalid signature was rejected, repeated open was counted once and click independently appeared in the staff dashboard. A suppressed contact was excluded.",
+    "verified": "The simulator delivered signed HTTP callbacks. An invalid signature was rejected, repeated open was counted once and click independently appeared in the staff dashboard. A suppressed contact was excluded. The simulator delivered signed HTTP callbacks. An invalid signature was rejected, repeated open was counted once and click independently appeared in the staff dashboard. A suppressed contact was excluded. Opening the unsubscribe page preserved consent. Confirming it suppressed future delivery, and the previously approved campaign completed with no message to the opted-out address.",
     "entryPoints": [
       "POST /webhooks/retention/simulator/:tenant/:id/:event",
       "Query.retentionDashboard"
@@ -5968,33 +5996,47 @@
     ]
   },
   "AP-043": {
-    "verified": "Staff reviewed the actual audience and approved the campaign before scheduling through both GraphQL and Chromium. This verifies campaign approvals; the broader marketing calendar is separate.",
+    "verified": "Staff reviewed the actual audience and approved the campaign before scheduling through both GraphQL and Chromium. This verifies campaign approvals; the broader marketing calendar is separate. An edited calendar suggestion required explicit approval before it produced a scheduled social post. The independent retention workflow also verifies audience approval before email delivery.",
     "entryPoints": [
-      "Mutation.decideRetentionCampaign"
+      "Mutation.decideRetentionCampaign",
+      "Mutation.changeMarketingActivity"
     ],
     "code": [
       "services/api/src/retention.ts",
       "packages/domains/src/retention-campaigns.ts",
-      "services/worker/src/retention.ts"
+      "services/worker/src/retention.ts",
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-calendar.ts"
     ],
     "tests": [
       "tests/runtime/e2e-10.test.ts",
-      "tests/browser/retention.py"
+      "tests/browser/retention.py",
+      "tests/runtime/marketing-studio.test.ts"
     ]
   },
   "AP-050": {
-    "verified": "A business connected an existing verified listing in the local directory. The production adapter refreshed Google OAuth credentials and requested business details and merchant verification using a mocked remote endpoint. This proof does not cover listing creation or live Google credentials.",
+    "verified": "A business connected an existing verified listing in the local directory. The production adapter refreshed Google OAuth credentials and requested business details and merchant verification using a mocked remote endpoint. This proof does not cover listing creation or live Google credentials. Existing verified Google listings used the OAuth consent flow. Creating a new business address, service category and phone yielded a pending record. Review access required provider confirmation. The local verification endpoint exercised the provider transition. Existing verified Google listings used the OAuth consent flow. Creating a new business address, service category and phone yielded a pending record. Review access required provider confirmation. The local verification endpoint and staff browser exercised the provider transition.",
     "entryPoints": [
-      "Mutation.connectReviewListing"
+      "Mutation.connectReviewListing",
+      "Mutation.createMerchantProfile",
+      "Mutation.confirmLocalMerchant",
+      "Query.merchantProfiles",
+      "Mutation.startMerchantConsent"
     ],
     "code": [
       "services/api/src/retention.ts",
       "packages/domains/src/retention-reviews.ts",
-      "services/worker/src/retention.ts"
+      "services/worker/src/retention.ts",
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-profile-publishing.ts",
+      "packages/domains/src/marketing-social.ts",
+      "packages/connectors/src/merchant.ts"
     ],
     "tests": [
       "tests/runtime/e2e-10.test.ts",
-      "tests/browser/retention.py"
+      "tests/browser/retention.py",
+      "tests/runtime/marketing-studio.test.ts",
+      "tests/browser/marketing_studio.py"
     ]
   },
   "AP-057": {
@@ -6613,21 +6655,34 @@
     "surfaces": []
   },
   "AP-111": {
-    "verified": "An application receives a tenant-bound authorization code only with a registered redirect, S256 challenge and explicit scopes. Refresh rotation detects reuse. Deactivating the signer invalidates access, refresh and queued sync.",
+    "verified": "An application receives a tenant-bound authorization code only with a registered redirect, S256 challenge and explicit scopes. Refresh rotation detects reuse. Deactivating the signer invalidates access, refresh and queued sync. Expiring member-bound consent, scoped grants and disconnect revoke the installation, secret and queued work. Field crew consent and another administrator redeeming the wrong state are rejected.",
     "entryPoints": [
       "Mutation.authorizePartner",
       "GET /oauth/authorize",
       "POST /oauth/token",
-      "POST /oauth/revoke"
+      "POST /oauth/revoke",
+      "web:/marketplace",
+      "Query.marketplaceListings",
+      "Mutation.beginProviderConsent"
     ],
     "code": [
       "packages/domains/src/developer-oauth.ts",
       "services/api/src/developer.ts",
-      "db/155-developer-ai.sql"
+      "db/155-developer-ai.sql",
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "apps/web/components/Marketplace.tsx",
+      "apps/web/components/ProviderWorkspace.tsx"
     ],
     "tests": [
       "tests/runtime/e2e-11.test.ts",
-      "tests/browser/assistant_access.py"
+      "tests/browser/assistant_access.py",
+      "tests/runtime/marketplace-integrations.test.ts",
+      "tests/browser/marketplace_providers.py"
     ],
     "assertions": [
       {
@@ -6697,6 +6752,701 @@
       }
     ],
     "surfaces": []
+  },
+  "FR-01": {
+    "verified": "Two active memberships in the same linked-account contract allow switching without re-entering a password. The destination bearer hides the original location’s clients; a third location cannot be selected. Two active memberships in the same linked-account contract allow switching without re-entering a password. The destination bearer hides the original location’s clients; a third location cannot be selected. The independent staff and Expo clients switched to the branch and back. The destination’s admin role and independent customer directory were verified.",
+    "entryPoints": [
+      "Query.linkedBusinessAccounts",
+      "Mutation.switchBusinessAccount"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts",
+      "packages/domains/src/identity.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts",
+      "apps/mobile/tests/location-switch.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "Two active memberships in the same linked-account contract allow switching without re-entering a password. The destination bearer hides the original location’s clients; a third location cannot be selected."
+      },
+      {
+        "test": "apps/mobile/tests/location-switch.py",
+        "case": "def run():",
+        "proves": "Both staff web and the Expo web build switch between two active seats; the destination authenticates as admin and hides the originating branch’s customer."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/accounts",
+        "test": "apps/mobile/tests/location-switch.py",
+        "proves": "Both staff web and the Expo web build switch between two active seats; the destination authenticates as admin and hides the originating branch’s customer."
+      },
+      {
+        "route": "mobile:/accounts",
+        "test": "apps/mobile/tests/location-switch.py",
+        "proves": "Both staff web and the Expo web build switch between two active seats; the destination authenticates as admin and hides the originating branch’s customer."
+      }
+    ],
+    "limits": [
+      "The central API and bound-session switch were exercised. Native and operating-staff switch controls require separate surface verification.",
+      "A physical iOS or Android device was not used in the switching smoke."
+    ]
+  },
+  "FR-02": {
+    "verified": "The same person accepts independent staff invitations in both operating locations. Each has an active admin seat in addition to its local owner. A shared human has an independent seat and permissions in both consented locations. An administrator verified in both may manage a secondary shared worker’s permission from its original business. The direct secondary mutation and a mismatched token are denied, and only the destination permission and its audit record change.",
+    "entryPoints": [
+      "POST /v1/team/invitations",
+      "POST /v1/team/invitations/accept",
+      "Query.originalWorkspaceSeats",
+      "POST /v1/franchise/member-permission"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts",
+      "packages/domains/src/staff-invitations.ts",
+      "db/166-shared-seat-management.sql",
+      "packages/domains/src/team.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts",
+      "apps/mobile/tests/location-switch.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "The same person accepts independent staff invitations in both operating locations. Each has an active admin seat in addition to its local owner."
+      },
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "A shared human has an independent seat and permissions in both consented locations. An administrator verified in both may manage a secondary shared worker’s permission from its original business. The direct secondary mutation and a mismatched token are denied, and only the destination permission and its audit record change."
+      },
+      {
+        "test": "apps/mobile/tests/location-switch.py",
+        "case": "def run():",
+        "proves": "From the normal staff web switcher, the originating owner selects a shared crew member and the destination branch, changes its jobs/read permission and receives confirmation. PostgreSQL confirms only the destination seat received the override."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/accounts",
+        "test": "apps/mobile/tests/location-switch.py",
+        "proves": "From the normal staff web switcher, the originating owner selects a shared crew member and the destination branch, changes its jobs/read permission and receives confirmation. PostgreSQL confirms only the destination seat received the override."
+      }
+    ],
+    "limits": [
+      "Managing shared permissions from the original business was not part of this acceptance run."
+    ]
+  },
+  "FR-03": {
+    "verified": "A head-office financial CSV includes accepted assigned operating units, pre-tax and tax amounts, and excludes unrelated or pending locations.",
+    "entryPoints": [
+      "Mutation.exportLinkedAccounts"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts",
+      "tests/browser/central.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "A head-office financial CSV includes accepted assigned operating units, pre-tax and tax amounts, and excludes unrelated or pending locations."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "central:/exports",
+        "test": "tests/browser/central.py",
+        "proves": "The browser downloads location-financials.csv from the operative export screen."
+      }
+    ],
+    "limits": []
+  },
+  "FR-04": {
+    "verified": "The shared person connects the simulated QuickBooks realm to one business and Xero to the other. Each bound session exposes only that location’s accounting connection.",
+    "entryPoints": [
+      "Mutation.connectQuickBooks",
+      "Mutation.connectXero",
+      "Query.accountingWorkspace"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts",
+      "services/api/src/accounting.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "The shared person connects the simulated QuickBooks realm to one business and Xero to the other. Each bound session exposes only that location’s accounting connection."
+      }
+    ],
+    "surfaces": [],
+    "limits": [
+      "Live accounting credentials were not used."
+    ]
+  },
+  "JC-01": {
+    "verified": "An active head-office member sees its invited units and is limited to accepted locations for financial reporting.",
+    "entryPoints": [
+      "Query.headOfficeWorkspace"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts",
+      "tests/browser/central.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "An active head-office member sees its invited units and is limited to accepted locations for financial reporting."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "central:/locations/invitations",
+        "test": "tests/browser/central.py",
+        "proves": "The authorized head office sees the invited unit transition from pending to accepted."
+      }
+    ],
+    "limits": []
+  },
+  "JC-02": {
+    "verified": "A head office sends a time-limited invitation to each operating location. The independently authenticated local owner approves; the cross-location report expands only after that approval. A head office sends a time-limited invitation to each operating location. The independently authenticated local owner approves; the cross-location report expands only after that approval. A head-office administrator can revoke an accepted unit; existing sessions then lose its reporting visibility.",
+    "entryPoints": [
+      "Mutation.inviteOperatingUnit",
+      "Mutation.acceptOperatingUnit"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts",
+      "db/166-central-deliveries.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts",
+      "tests/browser/central.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "A head office sends a time-limited invitation to each operating location. The independently authenticated local owner approves; the cross-location report expands only after that approval."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "central:/locations/invitations",
+        "test": "tests/browser/central.py",
+        "proves": "Staff send an invitation to the designated location administrator."
+      },
+      {
+        "route": "central:/join",
+        "test": "tests/browser/central.py",
+        "proves": "The branch administrator consents through the actual mailed link."
+      }
+    ],
+    "limits": []
+  },
+  "JC-04": {
+    "verified": "Only accepted and assigned locations contribute financial metrics. Values are grouped by location, currency and royalty basis. The pre-tax amount excludes the proportional tax on payments.",
+    "entryPoints": [
+      "Query.centralFinancialOverview"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts",
+      "tests/browser/central.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "Only accepted and assigned locations contribute financial metrics. Values are grouped by location, currency and royalty basis. The pre-tax amount excludes the proportional tax on payments."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "central:/financials",
+        "test": "tests/browser/central.py",
+        "proves": "The date-filtered browser report displays the accepted Hudson Valley location."
+      }
+    ],
+    "limits": [
+      "This scenario exercises financial basis and tax totals. Additional head-office metrics have independent verification requirements."
+    ]
+  },
+  "JC-13": {
+    "verified": "A $100 net invoice with $10 tax and a $55 payment produces $100 issued, $50 paid-principal and zero fully-paid basis. After the second $55 payment, all three bases are $100. Statements remain distinct versioned calculations. A $100 net invoice with $10 tax and a $55 payment produces $100 issued, $50 paid-principal and zero fully-paid basis. After the second $55 payment, all three bases are $100. Statements remain distinct versioned calculations. A real settled $55 principal refund of a fully paid $110 taxable invoice reverses $50 of payment basis and $100 of fully-paid basis. Tip adjustments stay outside royalties. Recalculation is idempotent.",
+    "entryPoints": [
+      "Mutation.calculateRoyaltyStatement"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts",
+      "db/166-central-metrics.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts",
+      "tests/browser/central.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "A $100 net invoice with $10 tax and a $55 payment produces $100 issued, $50 paid-principal and zero fully-paid basis. After the second $55 payment, all three bases are $100. Statements remain distinct versioned calculations."
+      },
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "A $100 net invoice with $10 tax and a $55 payment produces $100 issued, $50 paid-principal and zero fully-paid basis. After the second $55 payment, all three bases are $100. Statements remain distinct versioned calculations. A real settled $55 principal refund of a fully paid $110 taxable invoice reverses $50 of payment basis and $100 of fully-paid basis. Tip adjustments stay outside royalties. Recalculation is idempotent."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "central:/royalties/statements",
+        "test": "tests/browser/central.py",
+        "proves": "The manager calculates and sees the zero-activity statement for an accepted linked unit."
+      }
+    ],
+    "limits": [
+      "The scenario uses uncomplicated positive invoices and cash payments. Refund/correction and credit-funded paid transitions have independent verification requirements."
+    ]
+  },
+  "JC-14": {
+    "verified": "Concurrent 5% rules are independently assigned by basis. Adding a 2% issued-invoice rule for a later $200 net invoice changes royalties from $15 to $29 and applies no part of the added rule to the earlier invoice. Concurrent 5% rules are independently assigned by basis. Adding a 2% issued-invoice rule for a later $200 net invoice changes royalties from $15 to $29 and applies no part of the added rule to the earlier invoice. Voiding a $200 net invoice under overlapping 5% and 2% rules reduces the new statement by $14. Original $29 remains immutable. A later revision with the same rule name is accepted.",
+    "entryPoints": [
+      "Mutation.assignRoyaltyRule",
+      "Mutation.calculateRoyaltyStatement"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts",
+      "db/166-central-metrics.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts",
+      "tests/browser/central.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "Concurrent 5% rules are independently assigned by basis. Adding a 2% issued-invoice rule for a later $200 net invoice changes royalties from $15 to $29 and applies no part of the added rule to the earlier invoice."
+      },
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "Concurrent 5% rules are independently assigned by basis. Adding a 2% issued-invoice rule for a later $200 net invoice changes royalties from $15 to $29 and applies no part of the added rule to the earlier invoice. Voiding a $200 net invoice under overlapping 5% and 2% rules reduces the new statement by $14. Original $29 remains immutable. A later revision with the same rule name is accepted."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "central:/royalties/rules",
+        "test": "tests/browser/central.py",
+        "proves": "The browser assigns a named 5% issued-invoice rule to a selected accepted location."
+      }
+    ],
+    "limits": []
+  },
+  "GAP-007": {
+    "verified": "A scoped administrator downloads a ZIP64 workspace archive of CSV, vCard, PDF and original field attachment bytes. File checksums match. Importing relationships into separate SQLite reconstructs the property, job, invoice and two payment allocations totaling $110. The other location cannot retrieve it.",
+    "entryPoints": [
+      "Mutation.requestDataExport",
+      "GET /v1/exports/:id"
+    ],
+    "code": [
+      "db/156-central.sql",
+      "packages/domains/src/central.ts",
+      "services/api/src/central.ts",
+      "packages/domains/src/portability.ts",
+      "packages/domains/src/portable-zip.ts",
+      "db/166-central-export-sources.sql",
+      "apps/web/app/(workspace)/settings/exports/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "A scoped administrator downloads a ZIP64 workspace archive of CSV, vCard, PDF and original field attachment bytes. File checksums match. Importing relationships into separate SQLite reconstructs the property, job, invoice and two payment allocations totaling $110. The other location cannot retrieve it."
+      }
+    ],
+    "surfaces": [],
+    "limits": [
+      "The scenario tests invoice/job PDFs and one historical invoice attachment link. The same exporter supports quote PDFs and catalog CSV, which need additional snapshot/field coverage."
+    ]
+  },
+  "BK-01": {
+    "verified": "Separate US paid subscription and signed rate quote provision a dedicated specialist. Their case-scoped setup builds the chart without a member seat.",
+    "entryPoints": [
+      "POST /v1/bookkeepers/login",
+      "POST /v1/bookkeepers/cases/:caseId/setup",
+      "tools/manage-bookkeeper.ts"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-access.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts",
+      "tests/browser/bookkeeping.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "Separate US paid subscription and signed rate quote provision a dedicated specialist. Their case-scoped setup builds the chart without a member seat."
+      },
+      {
+        "test": "tests/browser/bookkeeping.py",
+        "case": "Bookkeeper and subscriber browser workflow passed.",
+        "proves": "Separate real browser sessions perform setup, authorize bank connection, exchange a case message and download the tax packet."
+      }
+    ]
+  },
+  "BK-02": {
+    "verified": "A consent-bound read-only Link connects checking and credit feeds, imports cursor-based changes and recovers from institution failure.",
+    "entryPoints": [
+      "Mutation.createBookLink",
+      "Mutation.finishBookLink",
+      "Mutation.refreshBookFeed",
+      "services/worker/src/bookkeeping.ts"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-banks.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx",
+      "packages/connectors/src/book-bank.ts",
+      "services/worker/src/bookkeeping.ts"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts",
+      "packages/domains/test/book-rails.test.ts",
+      "tests/browser/bookkeeping.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "A consent-bound read-only Link connects checking and credit feeds, imports cursor-based changes and recovers from institution failure."
+      },
+      {
+        "test": "packages/domains/test/book-rails.test.ts",
+        "case": "Plaid consent, account polarity and paginated read-only import use the real wire contract",
+        "proves": "Local wire fixtures exercise the production adapter requests and response validation."
+      },
+      {
+        "test": "tests/browser/bookkeeping.py",
+        "case": "Bookkeeper and subscriber browser workflow passed.",
+        "proves": "Separate real browser sessions perform setup, authorize bank connection, exchange a case message and download the tax packet."
+      }
+    ]
+  },
+  "BK-03": {
+    "verified": "A deterministic or OpenAI category suggestion awaits human review. Uncertain items escalate to the subscriber, whose answer precedes a balanced posting. The assigned specialist can read a validated supplier document.",
+    "entryPoints": [
+      "POST /v1/bookkeepers/cases/:caseId/transactions/categorize",
+      "POST /v1/bookkeepers/cases/:caseId/transactions/escalate",
+      "Mutation.answerBookTask",
+      "GET /v1/bookkeepers/cases/:caseId/expense-documents/:documentId/source"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-cases.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx",
+      "packages/connectors/src/book-classifier.ts"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts",
+      "packages/domains/test/book-rails.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "A deterministic or OpenAI category suggestion awaits human review. Uncertain items escalate to the subscriber, whose answer precedes a balanced posting. The assigned specialist can read a validated supplier document."
+      },
+      {
+        "test": "packages/domains/test/book-rails.test.ts",
+        "case": "OpenAI suggested categories are validated against this case chart before a human can post",
+        "proves": "Local wire fixtures exercise the production adapter requests and response validation."
+      }
+    ]
+  },
+  "BK-04": {
+    "verified": "Unclassified transactions, unresolved questions and mismatched independent statement balances block monthly close. Successful reconciliation seals the period.",
+    "entryPoints": [
+      "POST /v1/bookkeepers/cases/:caseId/months/reconcile",
+      "POST /v1/bookkeepers/cases/:caseId/months/close"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-cases.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "Unclassified transactions, unresolved questions and mismatched independent statement balances block monthly close. Successful reconciliation seals the period."
+      }
+    ]
+  },
+  "BK-05": {
+    "verified": "Subscriber and assigned specialist workspaces show the correct case status and tasks. An unrelated specialist and an expired subscription cannot access the case.",
+    "entryPoints": [
+      "Query.bookWorkspace",
+      "GET /v1/bookkeepers/cases/:caseId"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-workspace.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts",
+      "tests/browser/bookkeeping.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "Subscriber and assigned specialist workspaces show the correct case status and tasks. An unrelated specialist and an expired subscription cannot access the case."
+      },
+      {
+        "test": "tests/browser/bookkeeping.py",
+        "case": "Bookkeeper and subscriber browser workflow passed.",
+        "proves": "Separate real browser sessions perform setup, authorize bank connection, exchange a case message and download the tax packet."
+      }
+    ]
+  },
+  "BK-06": {
+    "verified": "The dashboard projects income, expense, and profit from posted ledger rows. The tested monthly P&L returns 125000, 30000 and 95000 minor units.",
+    "entryPoints": [
+      "Query.bookWorkspace",
+      "Query.bookReport"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-reports.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "The dashboard projects income, expense, and profit from posted ledger rows. The tested monthly P&L returns 125000, 30000 and 95000 minor units."
+      }
+    ]
+  },
+  "BK-07": {
+    "verified": "P&L, income, expense, balance sheet, cash flow and trial balance share exact signed account projections. Trial balance debits equal credits, and ending cash reconciles.",
+    "entryPoints": [
+      "Query.bookReport",
+      "POST /v1/bookkeepers/cases/:caseId/reports/view"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-reports.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "P&L, income, expense, balance sheet, cash flow and trial balance share exact signed account projections. Trial balance debits equal credits, and ending cash reconciles."
+      }
+    ]
+  },
+  "BK-08": {
+    "verified": "Month, quarter, year and custom report filters support account or category aggregation, collapse and real immutable CSV/PDF snapshots. The verified quarterly trial-balance export includes debit/credit columns.",
+    "entryPoints": [
+      "Mutation.exportBookReport",
+      "POST /v1/bookkeepers/cases/:caseId/reports/export"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-reports.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "Month, quarter, year and custom report filters support account or category aggregation, collapse and real immutable CSV/PDF snapshots. The verified quarterly trial-balance export includes debit/credit columns."
+      }
+    ]
+  },
+  "BK-09": {
+    "verified": "Both sides send messages in their assigned case. Queued emails and consented SMS reach the real local provider mailbox; SMS without a consented destination is rejected.",
+    "entryPoints": [
+      "Mutation.sendBookMessage",
+      "POST /v1/bookkeepers/cases/:caseId/messages",
+      "services/worker/src/bookkeeping.ts"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-cases.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx",
+      "services/worker/src/bookkeeping.ts"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts",
+      "tests/browser/bookkeeping.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "Both sides send messages in their assigned case. Queued emails and consented SMS reach the real local provider mailbox; SMS without a consented destination is rejected."
+      },
+      {
+        "test": "tests/browser/bookkeeping.py",
+        "case": "Bookkeeper and subscriber browser workflow passed.",
+        "proves": "Separate real browser sessions perform setup, authorize bank connection, exchange a case message and download the tax packet."
+      }
+    ]
+  },
+  "BK-10": {
+    "verified": "A dated annual multi-report tax packet is generated and stored as downloadable PDF bytes.",
+    "entryPoints": [
+      "Mutation.exportBookReport",
+      "POST /v1/bookkeepers/cases/:caseId/reports/export"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-reports.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts",
+      "tests/browser/bookkeeping.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "A dated annual multi-report tax packet is generated and stored as downloadable PDF bytes."
+      },
+      {
+        "test": "tests/browser/bookkeeping.py",
+        "case": "Bookkeeper and subscriber browser workflow passed.",
+        "proves": "Separate real browser sessions perform setup, authorize bank connection, exchange a case message and download the tax packet."
+      }
+    ]
+  },
+  "BK-11": {
+    "verified": "The specialist quotes a separate agreement of at most 24 historical months. The subscriber must approve its exact quote before the operator opens the covered months.",
+    "entryPoints": [
+      "Mutation.bookCatchup",
+      "POST /v1/bookkeepers/cases/:caseId/catch-up"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-reports.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "The specialist quotes a separate agreement of at most 24 historical months. The subscriber must approve its exact quote before the operator opens the covered months."
+      }
+    ]
+  },
+  "BK-12": {
+    "verified": "Managed bookkeeping and accounting integration retain independent state. Ending Bookkeeping immediately revokes access on both sides while the preexisting QBO connection remains active.",
+    "entryPoints": [
+      "Query.bookWorkspace",
+      "GET /v1/bookkeepers/cases/:caseId"
+    ],
+    "code": [
+      "db/160-bookkeeping.sql",
+      "services/api/src/bookkeeping.ts",
+      "packages/domains/src/bookkeeping-access.ts",
+      "packages/ui/src/books/Books.tsx",
+      "apps/backoffice/app/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/bookkeeping.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/bookkeeping.test.ts",
+        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
+        "proves": "Managed bookkeeping and accounting integration retain independent state. Ending Bookkeeping immediately revokes access on both sides while the preexisting QBO connection remains active."
+      }
+    ]
   },
   "AP-066": {
     "verified": "After-hours voice admission, real 8 kHz media frames, booking tools and two simultaneous incoming calls are exercised via signed HTTP and WebSocket callbacks.",
@@ -6984,102 +7734,553 @@
       "tests/runtime/communication-inbox.test.ts"
     ]
   },
-  "FR-01": {
-    "verified": "Two active memberships in the same linked-account contract allow switching without re-entering a password. The destination bearer hides the original location’s clients; a third location cannot be selected.",
+  "AP-022": {
+    "verified": "Verified local Google merchant reviews were imported into the inbox. An edited response was published back to the simulated merchant and its remote receipt state was checked.",
     "entryPoints": [
-      "Query.linkedBusinessAccounts",
-      "Mutation.switchBusinessAccount"
+      "Query.merchantReviews",
+      "Mutation.syncMerchantReviews",
+      "Mutation.respondMerchantReview"
     ],
     "code": [
-      "db/156-central.sql",
-      "packages/domains/src/central.ts",
-      "services/api/src/central.ts",
-      "packages/domains/src/identity.ts"
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-merchant.ts",
+      "packages/connectors/src/merchant.ts"
     ],
     "tests": [
-      "tests/runtime/e2e-12.test.ts"
-    ],
-    "assertions": [
-      {
-        "test": "tests/runtime/e2e-12.test.ts",
-        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "Two active memberships in the same linked-account contract allow switching without re-entering a password. The destination bearer hides the original location’s clients; a third location cannot be selected."
-      }
-    ],
-    "surfaces": [],
-    "limits": [
-      "The central API and bound-session switch were exercised. Native and operating-staff switch controls require separate surface verification."
+      "tests/runtime/marketing-studio.test.ts"
     ]
   },
-  "FR-02": {
-    "verified": "The same person accepts independent staff invitations in both operating locations. Each has an active admin seat in addition to its local owner.",
+  "AP-023": {
+    "verified": "An individually editable response was generated from the selected five-star review and its reviewer; a different final response was published after review. Production text generation uses the configured assistant rail.",
     "entryPoints": [
-      "POST /v1/team/invitations",
-      "POST /v1/team/invitations/accept"
+      "Mutation.respondMerchantReview"
     ],
     "code": [
-      "db/156-central.sql",
-      "packages/domains/src/central.ts",
-      "services/api/src/central.ts",
-      "packages/domains/src/staff-invitations.ts"
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-merchant.ts",
+      "packages/connectors/src/merchant.ts",
+      "packages/domains/src/marketing-brand.ts"
     ],
     "tests": [
-      "tests/runtime/e2e-12.test.ts"
-    ],
-    "assertions": [
-      {
-        "test": "tests/runtime/e2e-12.test.ts",
-        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "The same person accepts independent staff invitations in both operating locations. Each has an active admin seat in addition to its local owner."
-      }
-    ],
-    "surfaces": [],
-    "limits": [
-      "Managing shared permissions from the original business was not part of this acceptance run."
+      "tests/runtime/marketing-studio.test.ts"
     ]
   },
-  "FR-03": {
-    "verified": "A head-office financial CSV includes accepted assigned operating units, pre-tax and tax amounts, and excludes unrelated or pending locations.",
+  "AP-024": {
+    "verified": "The verified merchant collected a competitor observation and the staff dashboard returned its rating and count. The ten-slot constraint is schema-enforced; the runtime scenario exercised one competitor.",
     "entryPoints": [
-      "Mutation.exportLinkedAccounts"
+      "Mutation.compareMerchant",
+      "Query.merchantBenchmarks"
     ],
     "code": [
-      "db/156-central.sql",
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-merchant.ts",
+      "packages/connectors/src/merchant.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-025": {
+    "verified": "Comparison used the actual synchronized merchant and competitor data and reported the competitor average of 4.7 stars. The deterministic text rail supplied the local insight.",
+    "entryPoints": [
+      "Query.merchantInsights"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-merchant.ts",
+      "packages/connectors/src/merchant.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-032": {
+    "verified": "Single-use member-bound consent linked Facebook, Instagram and verified Google destinations locally. A replay was rejected and disconnect removed the destination from active publication options. Live merchant partner credentials were not available in the verification environment.",
+    "entryPoints": [
+      "Mutation.startSocialConsent",
+      "Mutation.finishSocialConsent",
+      "Mutation.disconnectSocial"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-social.ts",
+      "packages/connectors/src/social-publishing.ts",
+      "services/worker/src/marketing.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts",
+      "tests/browser/marketing_studio.py"
+    ]
+  },
+  "AP-033": {
+    "verified": "One idea generated Facebook and Google Business drafts plus an email draft. The texts were independently editable and carried the selected Brand Center voice and channel-specific emoji rules.",
+    "entryPoints": [
+      "Mutation.generateSocialPosts"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-social.ts",
+      "packages/connectors/src/social-publishing.ts",
+      "services/worker/src/marketing.ts",
+      "packages/domains/src/marketing-brand.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-034": {
+    "verified": "Staff composed an Instagram text draft. The publish command correctly required an actual image with approved publication rights before scheduling. The automated staff test does not claim a live-device photo upload.",
+    "entryPoints": [
+      "Mutation.saveSocialPost"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-social.ts",
+      "packages/connectors/src/social-publishing.ts",
+      "services/worker/src/marketing.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts",
+      "tests/browser/marketing_studio.py"
+    ]
+  },
+  "AP-035": {
+    "verified": "The tenant worker claimed an approved Facebook draft, wrote a stateful provider publication and recorded its receipt. A calendar entry scheduled for a future time published when the simulated clock reached it. The Meta Page API request and composite post receipt were contract-tested; no partner post was sent.",
+    "entryPoints": [
+      "Mutation.scheduleSocialPost",
+      "Worker.drainMarketing"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-social.ts",
+      "packages/connectors/src/social-publishing.ts",
+      "services/worker/src/marketing.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-036": {
+    "verified": "The scoped publishing query returned each draft and published state including channel and provider receipt. The domain supports state and body searches.",
+    "entryPoints": [
+      "Query.publishingPosts",
+      "Query.publishingAccounts"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-social.ts",
+      "packages/connectors/src/social-publishing.ts",
+      "services/worker/src/marketing.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-037": {
+    "verified": "A verified five-star review became a draft showcase. Unapproved usage was rejected; approval produced both a public website asset and an email campaign draft. Withdraw immediately returned 404 for the customer page.",
+    "entryPoints": [
+      "Mutation.createMarketingShowcase",
+      "Mutation.decideMarketingShowcase",
+      "Mutation.withdrawMarketingShowcase"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-showcases.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-040": {
+    "verified": "Staff queried an approved website showcase using a channel filter, obtained its public address, and withdrew it. Job suggestions and calendar linkage have independent source paths.",
+    "entryPoints": [
+      "Query.marketingShowcases",
+      "Mutation.withdrawMarketingShowcase"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-showcases.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-041": {
+    "verified": "The business line and selected frequencies generated a quarterly plan with seven channel activities for the upcoming quarter. The scenario used an explicit seasonal idea. The generator does not currently incorporate complete work-history or customer demographics.",
+    "entryPoints": [
+      "Mutation.generateMarketingCalendar",
+      "Query.marketingCalendar"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-calendar.ts",
+      "packages/domains/src/marketing-brand.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts",
+      "tests/browser/marketing_studio.py"
+    ]
+  },
+  "AP-042": {
+    "verified": "A staff-entered idea generated separate suggested activities for available channels. The planner returned persistent draft content and dates.",
+    "entryPoints": [
+      "Mutation.generateMarketingCalendar",
+      "Query.marketingCalendar"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-calendar.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts",
+      "tests/browser/marketing_studio.py"
+    ]
+  },
+  "AP-044": {
+    "verified": "A calendar item was moved to a new date, edited, approved, scheduled and transitioned to published by the restricted worker at the new due time.",
+    "entryPoints": [
+      "Query.marketingCalendar",
+      "Mutation.changeMarketingActivity",
+      "Worker.drainMarketing"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-calendar.ts",
+      "services/worker/src/marketing.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-045": {
+    "verified": "A business line was created and selected for an independent quarterly plan. Up to three ranked distinct priority services are supported; explicit per-service rank cases await separate test evidence.",
+    "entryPoints": [
+      "Query.marketingLines",
+      "Mutation.saveMarketingLine"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-calendar.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts",
+      "tests/browser/marketing_studio.py"
+    ]
+  },
+  "AP-046": {
+    "verified": "Reduced email and increased social frequency yielded one email and six social activities for the selected line, with only authorized channels eligible.",
+    "entryPoints": [
+      "Mutation.saveMarketingLine",
+      "Mutation.generateMarketingCalendar"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-calendar.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts",
+      "tests/browser/marketing_studio.py"
+    ]
+  },
+  "AP-047": {
+    "verified": "Saved primary and accent colors propagated to a new quote brand snapshot and the customer-facing Hub configuration. Core without Marketing Suite was denied the Brand Center. Logo decoding and rendering reuse verified business logo handling.",
+    "entryPoints": [
+      "Mutation.saveMarketingBrand",
+      "Query.marketingBrand"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-brand.ts",
+      "packages/domains/src/quote-brand.ts",
+      "packages/domains/src/client-hub.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts",
+      "tests/browser/marketing_studio.py"
+    ]
+  },
+  "AP-048": {
+    "verified": "Three voice previews gave distinct copy for the same starting idea, and an enabled Google Business emoji appeared after changing to friendly voice.",
+    "entryPoints": [
+      "Query.marketingVoices",
+      "Mutation.saveMarketingBrand"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-brand.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts",
+      "tests/browser/marketing_studio.py"
+    ]
+  },
+  "AP-049": {
+    "verified": "Opt-in refresh queued only the still-eligible generated post and campaign draft. A previously scheduled post retained its sealed text and was published, while the other draft changed revision, text and emoji settings.",
+    "entryPoints": [
+      "Mutation.saveMarketingBrand",
+      "Worker.drainMarketing"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-brand.ts",
+      "services/worker/src/marketing.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-051": {
+    "verified": "The verified merchant submitted a title, description, primary Google category and freeform service list. The local remote change and increased listing revision are persisted. No live Google merchant was modified.",
+    "entryPoints": [
+      "Mutation.saveMerchantDetails"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-merchant.ts",
+      "packages/connectors/src/merchant.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-054": {
+    "verified": "A Core account without the Marketing Suite could read the base dashboard while its paid campaign metric was absent.",
+    "entryPoints": [
+      "Query.marketingPerformance"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-performance.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-058": {
+    "verified": "The base account without a connected verified listing received a recommendation to connect Google Business Profile.",
+    "entryPoints": [
+      "Query.marketingPerformance"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-performance.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-055": {
+    "verified": "An opted-in view of a live tenant website generated a scoped tracking grant. Linking it to the actual booked request using its private intake receipt produced one visit, one visitor and one conversion in the 90-day dashboard. The renderer refuses to collect before consent.",
+    "entryPoints": [
+      "POST /public/sites/:host/visits",
+      "POST /public/sites/:host/visits/:id/receipt",
+      "Query.marketingPerformance"
+    ],
+    "code": [
+      "packages/domains/src/marketing-performance.ts",
+      "services/api/src/marketing.ts",
+      "apps/sites/app/api/sites/attribution.ts"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-016": {
+    "verified": "A specific client outside the city segment was included and a matching client was explicitly excluded. An inclusion exception never overrode marketing suppression. The normal audience preview and accepted delivery used primary client contacts.",
+    "entryPoints": [
+      "Query.retentionAudience",
+      "Mutation.saveRetentionCampaign"
+    ],
+    "code": [
+      "packages/domains/src/retention-campaigns.ts",
+      "services/api/src/retention.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-10.test.ts",
+      "tests/browser/retention.py"
+    ]
+  },
+  "AP-001": {
+    "verified": "A scoped staff member generates a reusable draft home and service page with an assistant adapter; 1001 characters fail and retries return the original release.",
+    "entryPoints": [
+      "Mutation.generateBusinessSite"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-002": {
+    "verified": "Validated navigation accepts a nested service page and rejects a cyclic tree; a subsequent revision copies the site while preserving the live version.",
+    "entryPoints": [
+      "Mutation.reorderSiteNavigation"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-003": {
+    "verified": "A revisioned editor persists ordered hero, FAQ, gallery, form and review sections. Invalid raw HTML and external button addresses are rejected.",
+    "entryPoints": [
+      "Mutation.editSiteSections"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-004": {
+    "verified": "Private draft previews retain scoped brand, font, accent, normalized logo and galleries independently from live releases.",
+    "entryPoints": [
+      "Query.previewSiteRelease"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-005": {
+    "verified": "A posted form uses the exact current booking token, verified Google reviews disappear after credential revocation, and a site chat visitor books a real job through the embedded form.",
+    "entryPoints": [
+      "Mutation.configureSiteEmbeds"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx",
+      "apps/sites/app/site/[host]/[[...slug]]/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-006": {
+    "verified": "A review worker atomically publishes a paid release, rejection keeps the prior release live, and a trial can draft while publication and live rendering are unavailable.",
+    "entryPoints": [
+      "Mutation.submitSiteForPublication"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx",
+      "services/worker/src/websites.ts"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-007": {
+    "verified": "The published page projection serves the revised page title and description; the public Next renderer uses them for title, description and canonical metadata.",
+    "entryPoints": [
+      "Mutation.editPageMetadata"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx",
+      "apps/sites/app/site/[host]/[[...slug]]/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-008": {
+    "verified": "Chat answers tenant-scoped published FAQ text, requires its own expiring session and submits a typed booking with an actual staff reservation and no telephone conversation charge.",
+    "entryPoints": [
+      "POST /public/sites/:host/chat"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx",
+      "apps/sites/app/site/[host]/[[...slug]]/page.tsx",
+      "packages/domains/src/website-chat.ts"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-009": {
+    "verified": "A public hostname serves a tenant only after its configured ownership proof and TLS certificate are present. DNS configuration records are visible to the authorized publisher.",
+    "entryPoints": [
+      "Mutation.verifySiteHostname"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx",
+      "packages/connectors/src/website-domains.ts",
+      "packages/domains/src/site-domains.ts"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "AP-010": {
+    "verified": "IONOS via Entri Sell requires explicit partner checkout authority. Signed local purchase/registration callbacks can replay without duplicating the order, and verified DNS/TLS activates it.",
+    "entryPoints": [
+      "Mutation.orderSiteDomain"
+    ],
+    "code": [
+      "packages/domains/src/websites.ts",
+      "services/api/src/websites.ts",
+      "apps/web/components/websites/WebsiteEditor.tsx",
+      "packages/connectors/src/website-domains.ts",
+      "packages/domains/src/site-domains.ts"
+    ],
+    "tests": [
+      "tests/runtime/websites.test.ts"
+    ]
+  },
+  "JC-03": {
+    "verified": "An invited analyst sees only Albany, cannot request Buffalo explicitly and loses access immediately when the head office deactivates membership.",
+    "entryPoints": [
+      "Mutation.changeCentralMemberAccess"
+    ],
+    "code": [
       "packages/domains/src/central.ts",
       "services/api/src/central.ts"
     ],
     "tests": [
-      "tests/runtime/e2e-12.test.ts",
-      "tests/browser/central.py"
+      "tests/runtime/e2e-12.test.ts"
     ],
     "assertions": [
       {
         "test": "tests/runtime/e2e-12.test.ts",
         "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "A head-office financial CSV includes accepted assigned operating units, pre-tax and tax amounts, and excludes unrelated or pending locations."
+        "proves": "An invited analyst sees only Albany, cannot request Buffalo explicitly and loses access immediately when the head office deactivates membership."
       }
     ],
-    "surfaces": [
-      {
-        "route": "central:/exports",
-        "test": "tests/browser/central.py",
-        "proves": "The browser downloads location-financials.csv from the operative export screen."
-      }
-    ],
+    "surfaces": [],
     "limits": []
   },
-  "FR-04": {
-    "verified": "The shared person connects the simulated QuickBooks realm to one business and Xero to the other. Each bound session exposes only that location’s accounting connection.",
+  "JC-05": {
+    "verified": "The issued-value monthly summary reads the signed ledger. Issuing $300 net and voiding $200 leaves $100 across the selected branches and date window.",
     "entryPoints": [
-      "Mutation.connectQuickBooks",
-      "Mutation.connectXero",
-      "Query.accountingWorkspace"
+      "Query.locationPerformance"
     ],
     "code": [
-      "db/156-central.sql",
-      "packages/domains/src/central.ts",
+      "db/166-central-performance.sql",
+      "packages/domains/src/central-reports.ts",
       "services/api/src/central.ts",
-      "services/api/src/accounting.ts"
+      "apps/central/components/NetworkReport.tsx"
     ],
     "tests": [
       "tests/runtime/e2e-12.test.ts"
@@ -7088,55 +8289,152 @@
       {
         "test": "tests/runtime/e2e-12.test.ts",
         "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "The shared person connects the simulated QuickBooks realm to one business and Xero to the other. Each bound session exposes only that location’s accounting connection."
+        "proves": "The issued-value monthly summary reads the signed ledger. Issuing $300 net and voiding $200 leaves $100 across the selected branches and date window."
       }
     ],
     "surfaces": [],
     "limits": [
-      "Live accounting credentials were not used."
+      "The closed-job average and monthly trend calculation were implemented, with direct assertions limited to issued value in this scenario."
     ]
   },
-  "JC-01": {
-    "verified": "An active head-office member sees its invited units and is limited to accepted locations for financial reporting.",
+  "JC-06": {
+    "verified": "The selected branch reports a distinct booked customer. Omitting dates yields a 90-day local activity window.",
     "entryPoints": [
-      "Query.headOfficeWorkspace"
+      "Query.centralLeadFunnel"
     ],
     "code": [
-      "db/156-central.sql",
-      "packages/domains/src/central.ts",
-      "services/api/src/central.ts"
+      "db/166-central-performance.sql",
+      "packages/domains/src/central-reports.ts",
+      "services/api/src/central.ts",
+      "apps/central/components/NetworkReport.tsx"
     ],
     "tests": [
-      "tests/runtime/e2e-12.test.ts",
-      "tests/browser/central.py"
+      "tests/runtime/e2e-12.test.ts"
     ],
     "assertions": [
       {
         "test": "tests/runtime/e2e-12.test.ts",
         "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "An active head-office member sees its invited units and is limited to accepted locations for financial reporting."
+        "proves": "The selected branch reports a distinct booked customer. Omitting dates yields a 90-day local activity window."
       }
     ],
-    "surfaces": [
+    "surfaces": [],
+    "limits": [
+      "This scenario does not assert a second quoted lead or repeated quote conversion."
+    ]
+  },
+  "JC-07": {
+    "verified": "Source totals attribute the first $100 invoice and sum the customer’s independent $32 quote, with lead counts separate from revenue.",
+    "entryPoints": [
+      "Query.centralLeadAttribution"
+    ],
+    "code": [
+      "db/166-central-performance.sql",
+      "packages/domains/src/central-reports.ts",
+      "services/api/src/central.ts",
+      "apps/central/components/NetworkReport.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts"
+    ],
+    "assertions": [
       {
-        "route": "central:/locations/invitations",
-        "test": "tests/browser/central.py",
-        "proves": "The authorized head office sees the invited unit transition from pending to accepted."
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "Source totals attribute the first $100 invoice and sum the customer’s independent $32 quote, with lead counts separate from revenue."
       }
     ],
+    "surfaces": [],
+    "limits": [
+      "This test asserts revenue and estimated totals independently; imported multi-currency attribution is not exercised."
+    ]
+  },
+  "JC-08": {
+    "verified": "A seven-source fixture returns five ranked sources and includes all $121 of first-invoice revenue in its summary and emailed CSV. Revoking the unit denies export replay.",
+    "entryPoints": [
+      "Mutation.exportSourceTrends"
+    ],
+    "code": [
+      "db/166-central-performance.sql",
+      "packages/domains/src/central-reports.ts",
+      "services/api/src/central.ts",
+      "apps/central/components/NetworkReport.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "A seven-source fixture returns five ranked sources and includes all $121 of first-invoice revenue in its summary and emailed CSV. Revoking the unit denies export replay."
+      }
+    ],
+    "surfaces": [],
     "limits": []
   },
-  "JC-02": {
-    "verified": "A head office sends a time-limited invitation to each operating location. The independently authenticated local owner approves; the cross-location report expands only after that approval.",
+  "JC-09": {
+    "verified": "A newly created $32 draft feeds the scoped quote directory and summary using the accepted unit and date filters.",
     "entryPoints": [
-      "Mutation.inviteOperatingUnit",
-      "Mutation.acceptOperatingUnit"
+      "Query.networkQuotes"
     ],
     "code": [
-      "db/156-central.sql",
-      "packages/domains/src/central.ts",
+      "db/166-central-performance.sql",
+      "packages/domains/src/central-reports.ts",
       "services/api/src/central.ts",
-      "db/166-central-deliveries.sql"
+      "apps/central/components/NetworkReport.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "A newly created $32 draft feeds the scoped quote directory and summary using the accepted unit and date filters."
+      }
+    ],
+    "surfaces": [],
+    "limits": [
+      "Converted quote ratio and delivery of the quote-specific CSV need their own assertions."
+    ]
+  },
+  "JC-10": {
+    "verified": "The invoice directory and summary use identical records and retain face value by lifecycle. The filtered $330 face value, $30 tax and zero open balance reconcile to a paid and void invoice.",
+    "entryPoints": [
+      "Query.networkInvoices"
+    ],
+    "code": [
+      "db/166-central-performance.sql",
+      "packages/domains/src/central-reports.ts",
+      "services/api/src/central.ts",
+      "apps/central/components/NetworkReport.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-12.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-12.test.ts",
+        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
+        "proves": "The invoice directory and summary use identical records and retain face value by lifecycle. The filtered $330 face value, $30 tax and zero open balance reconcile to a paid and void invoice."
+      }
+    ],
+    "surfaces": [],
+    "limits": [
+      "The filtered invoice amounts were verified; an invoice-specific emailed CSV was not inspected."
+    ]
+  },
+  "JC-11": {
+    "verified": "The Google listing simulator supplies two reviews through the location sync API. Publishing one reply yields a 4-star average, 50% response rate and approximately one-hour response time, excluding the unanswered review. Downgrading a different unit removes its review projection.",
+    "entryPoints": [
+      "Query.networkReviewMetrics"
+    ],
+    "code": [
+      "db/166-central-performance.sql",
+      "packages/domains/src/central-reports.ts",
+      "services/api/src/central.ts",
+      "apps/central/components/NetworkReport.tsx"
     ],
     "tests": [
       "tests/runtime/e2e-12.test.ts",
@@ -7146,132 +8444,33 @@
       {
         "test": "tests/runtime/e2e-12.test.ts",
         "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "A head office sends a time-limited invitation to each operating location. The independently authenticated local owner approves; the cross-location report expands only after that approval."
-      }
-    ],
-    "surfaces": [
-      {
-        "route": "central:/locations/invitations",
-        "test": "tests/browser/central.py",
-        "proves": "Staff send an invitation to the designated location administrator."
+        "proves": "The Google listing simulator supplies two reviews through the location sync API. Publishing one reply yields a 4-star average, 50% response rate and approximately one-hour response time, excluding the unanswered review. Downgrading a different unit removes its review projection."
       },
       {
-        "route": "central:/join",
         "test": "tests/browser/central.py",
-        "proves": "The branch administrator consents through the actual mailed link."
+        "case": "def run():",
+        "proves": "In the built Central workspace the operator selects a licensed accepted unit, runs its date-filtered review comparison and requests the report by email."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "central:/reviews",
+        "test": "tests/browser/central.py",
+        "proves": "The licensed location comparison loads the filtered review metrics. The email action confirms delivery has been queued to the operator."
       }
     ],
     "limits": []
   },
-  "JC-04": {
-    "verified": "Only accepted and assigned locations contribute financial metrics. Values are grouped by location, currency and royalty basis. The pre-tax amount excludes the proportional tax on payments.",
+  "JC-12": {
+    "verified": "An authorized location campaign emits one sent and delivered recipient. Two signed opens and one click count as one opened and one clicked. A downgraded unit contributes no recipients; disconnecting removes subsequent access.",
     "entryPoints": [
-      "Query.centralFinancialOverview"
+      "Query.networkCampaignMetrics"
     ],
     "code": [
-      "db/156-central.sql",
-      "packages/domains/src/central.ts",
-      "services/api/src/central.ts"
-    ],
-    "tests": [
-      "tests/runtime/e2e-12.test.ts",
-      "tests/browser/central.py"
-    ],
-    "assertions": [
-      {
-        "test": "tests/runtime/e2e-12.test.ts",
-        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "Only accepted and assigned locations contribute financial metrics. Values are grouped by location, currency and royalty basis. The pre-tax amount excludes the proportional tax on payments."
-      }
-    ],
-    "surfaces": [
-      {
-        "route": "central:/financials",
-        "test": "tests/browser/central.py",
-        "proves": "The date-filtered browser report displays the accepted Hudson Valley location."
-      }
-    ],
-    "limits": [
-      "This scenario exercises financial basis and tax totals. Additional head-office metrics have independent verification requirements."
-    ]
-  },
-  "JC-13": {
-    "verified": "A $100 net invoice with $10 tax and a $55 payment produces $100 issued, $50 paid-principal and zero fully-paid basis. After the second $55 payment, all three bases are $100. Statements remain distinct versioned calculations.",
-    "entryPoints": [
-      "Mutation.calculateRoyaltyStatement"
-    ],
-    "code": [
-      "db/156-central.sql",
-      "packages/domains/src/central.ts",
-      "services/api/src/central.ts"
-    ],
-    "tests": [
-      "tests/runtime/e2e-12.test.ts",
-      "tests/browser/central.py"
-    ],
-    "assertions": [
-      {
-        "test": "tests/runtime/e2e-12.test.ts",
-        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "A $100 net invoice with $10 tax and a $55 payment produces $100 issued, $50 paid-principal and zero fully-paid basis. After the second $55 payment, all three bases are $100. Statements remain distinct versioned calculations."
-      }
-    ],
-    "surfaces": [
-      {
-        "route": "central:/royalties/statements",
-        "test": "tests/browser/central.py",
-        "proves": "The manager calculates and sees the zero-activity statement for an accepted linked unit."
-      }
-    ],
-    "limits": [
-      "The scenario uses uncomplicated positive invoices and cash payments. Refund/correction and credit-funded paid transitions have independent verification requirements."
-    ]
-  },
-  "JC-14": {
-    "verified": "Concurrent 5% rules are independently assigned by basis. Adding a 2% issued-invoice rule for a later $200 net invoice changes royalties from $15 to $29 and applies no part of the added rule to the earlier invoice.",
-    "entryPoints": [
-      "Mutation.assignRoyaltyRule",
-      "Mutation.calculateRoyaltyStatement"
-    ],
-    "code": [
-      "db/156-central.sql",
-      "packages/domains/src/central.ts",
-      "services/api/src/central.ts"
-    ],
-    "tests": [
-      "tests/runtime/e2e-12.test.ts",
-      "tests/browser/central.py"
-    ],
-    "assertions": [
-      {
-        "test": "tests/runtime/e2e-12.test.ts",
-        "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "Concurrent 5% rules are independently assigned by basis. Adding a 2% issued-invoice rule for a later $200 net invoice changes royalties from $15 to $29 and applies no part of the added rule to the earlier invoice."
-      }
-    ],
-    "surfaces": [
-      {
-        "route": "central:/royalties/rules",
-        "test": "tests/browser/central.py",
-        "proves": "The browser assigns a named 5% issued-invoice rule to a selected accepted location."
-      }
-    ],
-    "limits": []
-  },
-  "GAP-007": {
-    "verified": "A scoped administrator downloads a ZIP64 workspace archive of CSV, vCard, PDF and original field attachment bytes. File checksums match. Importing relationships into separate SQLite reconstructs the property, job, invoice and two payment allocations totaling $110. The other location cannot retrieve it.",
-    "entryPoints": [
-      "Mutation.requestDataExport",
-      "GET /v1/exports/:id"
-    ],
-    "code": [
-      "db/156-central.sql",
-      "packages/domains/src/central.ts",
+      "db/166-central-performance.sql",
+      "packages/domains/src/central-reports.ts",
       "services/api/src/central.ts",
-      "packages/domains/src/portability.ts",
-      "packages/domains/src/portable-zip.ts",
-      "db/166-central-export-sources.sql",
-      "apps/web/app/(workspace)/settings/exports/page.tsx"
+      "apps/central/components/NetworkReport.tsx"
     ],
     "tests": [
       "tests/runtime/e2e-12.test.ts"
@@ -7280,322 +8479,1865 @@
       {
         "test": "tests/runtime/e2e-12.test.ts",
         "case": "E2E-12 | Consented franchise units, independent seats and accounts, concurrent pre-tax rules and reconstructible workspace ZIP",
-        "proves": "A scoped administrator downloads a ZIP64 workspace archive of CSV, vCard, PDF and original field attachment bytes. File checksums match. Importing relationships into separate SQLite reconstructs the property, job, invoice and two payment allocations totaling $110. The other location cannot retrieve it."
+        "proves": "An authorized location campaign emits one sent and delivered recipient. Two signed opens and one click count as one opened and one clicked. A downgraded unit contributes no recipients; disconnecting removes subsequent access."
       }
     ],
     "surfaces": [],
     "limits": [
-      "The scenario tests invoice/job PDFs and one historical invoice attachment link. The same exporter supports quote PDFs and catalog CSV, which need additional snapshot/field coverage."
+      "The selected local campaign had zero converted recipients. E2E-10 separately exercises local last-touch conversion and revenue."
     ]
   },
-  "BK-01": {
-    "verified": "Separate US paid subscription and signed rate quote provision a dedicated specialist. Their case-scoped setup builds the chart without a member seat.",
+  "OPS108": {
+    "verified": "The recurring contract report returns an independent quarterly visit rule and monthly billing rule.",
     "entryPoints": [
-      "POST /v1/bookkeepers/login",
-      "POST /v1/bookkeepers/cases/:caseId/setup",
-      "tools/manage-bookkeeper.ts"
+      "Query.recurringJobsReport"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-access.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx"
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "apps/web/components/Reports.tsx"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "The recurring contract report returns an independent quarterly visit rule and monthly billing rule."
+    ]
+  },
+  "OPS110": {
+    "verified": "A converted staff request reports its real linked job conversion timestamp while its absent quote timestamp stays empty.",
+    "entryPoints": [
+      "Query.requestsReport"
+    ],
+    "code": [
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "A converted staff request reports its real linked job conversion timestamp while its absent quote timestamp stays empty."
+    ]
+  },
+  "OPS111": {
+    "verified": "A client conversion row joins first-touch UTM campaign, two linked jobs, and $160 of invoiced work.",
+    "entryPoints": [
+      "Query.clientConversionsReport"
+    ],
+    "code": [
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "A client conversion row joins first-touch UTM campaign, two linked jobs, and $160 of invoiced work."
+    ]
+  },
+  "OPS112": {
+    "verified": "A source with two customers reports two leads and $110 from each customer’s first invoice. Later invoices are excluded.",
+    "entryPoints": [
+      "Query.leadSourceReport"
+    ],
+    "code": [
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "A source with two customers reports two leads and $110 from each customer’s first invoice. Later invoices are excluded."
+    ]
+  },
+  "OPS113": {
+    "verified": "A client eligible by the twelve-month closure rule is explicitly labelled as having an active recurring contract.",
+    "entryPoints": [
+      "Query.reengagementCandidates"
+    ],
+    "code": [
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "A client eligible by the twelve-month closure rule is explicitly labelled as having an active recurring contract."
+    ]
+  },
+  "OPS-SUP02": {
+    "verified": "Invoiced quantities and net line value aggregate by product, customer, currency and work stage. Three cleaning charges total $160.",
+    "entryPoints": [
+      "Query.productUtilizationReport"
+    ],
+    "code": [
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "Invoiced quantities and net line value aggregate by product, customer, currency and work stage. Three cleaning charges total $160."
+    ]
+  },
+  "OPS-SUP06": {
+    "verified": "A selected client’s historical posted balance splits $160 in receivables from its available credit of $0.",
+    "entryPoints": [
+      "Query.clientBalanceReport"
+    ],
+    "code": [
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "A selected client’s historical posted balance splits $160 in receivables from its available credit of $0."
+    ]
+  },
+  "OPS-SUP07": {
+    "verified": "Each outgoing recipient has its own open count, last open and failure code. A bounced copy does not inherit another recipient’s open.",
+    "entryPoints": [
+      "Query.communicationDeliveryReport"
+    ],
+    "code": [
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "Each outgoing recipient has its own open count, last open and failure code. A bounced copy does not inherit another recipient’s open."
+    ]
+  },
+  "CC-018": {
+    "verified": "The communication report distinguishes the original recipient opening an email from a copy that fails with a mailbox rejection.",
+    "entryPoints": [
+      "Query.communicationDeliveryReport"
+    ],
+    "code": [
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "The communication report distinguishes the original recipient opening an email from a copy that fails with a mailbox rejection."
+    ]
+  },
+  "AP-012": {
+    "verified": "A recurring referral campaign activated at the frozen clock ignored a prior completed job. Each newly qualifying job was evaluated once against its scoped, opted-in audience. An inaccessible source image excluded one future occurrence without creating an orphan run.",
+    "entryPoints": [
+      "Mutation.configureCampaignTrigger",
+      "Worker.drainMarketing"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-campaign-trigger.ts",
+      "services/worker/src/marketing.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-campaign.test.ts"
+    ]
+  },
+  "AP-013": {
+    "verified": "A generated email draft was saved as a reusable template, duplicated as a separate campaign, edited, and sent via an independent recipient run.",
+    "entryPoints": [
+      "Mutation.duplicateCampaign",
+      "Mutation.saveRetentionCampaign"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-campaign-content.ts",
+      "apps/web/components/retention/CampaignTools.tsx"
+    ],
+    "tests": [
+      "tests/runtime/marketing-campaign.test.ts"
+    ]
+  },
+  "AP-014": {
+    "verified": "A staff user generated a campaign with a subject, body, selected tone, copy length and CTA, reused the draft and sent edited content. Production generation delegates to the selected text provider. A staff user generated a campaign with a subject, body, selected tone, copy length and CTA, reused the draft and sent edited content. The browser also generated a draft from the campaign editor. Production generation delegates to the selected text provider.",
+    "entryPoints": [
+      "Mutation.generateCampaign"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-campaign-content.ts",
+      "packages/domains/src/marketing-brand.ts",
+      "apps/web/components/retention/CampaignTools.tsx"
+    ],
+    "tests": [
+      "tests/runtime/marketing-campaign.test.ts",
+      "tests/browser/marketing_studio.py"
+    ]
+  },
+  "AP-017": {
+    "verified": "The delivered rich email contained escaped bullet formatting, the recipient name in the body and subject, an HTTPS CTA, and a source-authorized JPEG. An actual retrieval of the mailed image followed the original asset revocation.",
+    "entryPoints": [
+      "Mutation.configureCampaignCopy",
+      "Mutation.decideRetentionCampaign"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-campaign-content.ts",
+      "services/worker/src/retention.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-campaign.test.ts"
+    ]
+  },
+  "AP-018": {
+    "verified": "A sender challenge went through the restricted durable worker. Opening the link left ownership unverified, the confirmation POST verified it, and a preview arrived in the sender mailbox. Beginning a new verification prevented the previously queued send.",
+    "entryPoints": [
+      "Mutation.verifyCampaignSender",
+      "Mutation.previewCampaignEmail",
+      "Query.campaignSenders"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-sender.ts",
+      "services/worker/src/retention.ts",
+      "tools/local-campaign-mail.sh"
+    ],
+    "tests": [
+      "tests/runtime/marketing-campaign.test.ts"
+    ]
+  },
+  "AP-028": {
+    "verified": "A future qualifying job produced a personalized email for the opted-in contact. Its referral URL used the persistent Hub code for that customer while the paid referral program and default request form were enabled.",
+    "entryPoints": [
+      "Mutation.configureCampaignCopy",
+      "Mutation.configureCampaignTrigger"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-campaign-content.ts",
+      "packages/domains/src/marketing-campaign-trigger.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-campaign.test.ts"
+    ]
+  },
+  "AP-038": {
+    "verified": "A staff member selected an original note photo from a completed job, approved a job showcase for its hosted website, retrieved its JPEG, and withdrew the showcase. Denying access to the source also denied its published derivative.",
+    "entryPoints": [
+      "Mutation.createMarketingShowcase",
+      "Mutation.decideMarketingShowcase",
+      "Mutation.withdrawMarketingShowcase"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-showcases.ts",
+      "apps/web/components/marketing/Showcases.tsx"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-039": {
+    "verified": "The completed-job recommender returned a scoped job and its original, authorized photo. Publication required a separate approval. The production recommender consumes bounded eligible records and validates every returned selection.",
+    "entryPoints": [
+      "Query.showcaseSuggestions"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-showcases.ts",
+      "packages/domains/src/marketing-recommendations.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-052": {
+    "verified": "An actual assessment form was published and connected to a merchant location. The provider received its current public scheduling URL, including the original published form token.",
+    "entryPoints": [
+      "Mutation.linkMerchantForm",
+      "Query.merchantForms"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-merchant.ts",
+      "packages/connectors/src/merchant.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-053": {
+    "verified": "A completed-job photo appeared for a verified merchant. Publication without rights confirmation was rejected. After approval the worker reauthorized the original and obtained the external simulator receipt. The fetchable JPEG became unavailable when its source became restricted.",
+    "entryPoints": [
+      "Query.profilePhotoOptions",
+      "Mutation.decideProfilePhoto",
+      "Worker.drainMarketing"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-profile-publishing.ts",
+      "packages/domains/src/marketing-recommendations.ts",
+      "packages/connectors/src/merchant.ts",
+      "services/worker/src/marketing.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "AP-056": {
+    "verified": "Two jobs for one labelled lead were separately invoiced. The 30-day acquisition count returned one and the 90-day first-job revenue returned only the first issued invoice, 1,800 minor units.",
+    "entryPoints": [
+      "Query.marketingPerformance"
+    ],
+    "code": [
+      "services/api/src/marketing.ts",
+      "packages/domains/src/marketing-performance.ts",
+      "apps/web/components/marketing/Performance.tsx"
+    ],
+    "tests": [
+      "tests/runtime/marketing-studio.test.ts"
+    ]
+  },
+  "OPS063": {
+    "verified": "A field-crew member can find an assigned job by title, cannot find a job assigned to another crew, and the regular job detail masks price and cost under the field preset.",
+    "entryPoints": [
+      "Query.fieldWorkspace",
+      "Query.job"
+    ],
+    "code": [
+      "packages/domains/src/jobs-field-workspace.ts",
+      "services/api/src/jobs.ts",
+      "apps/mobile/src/field/WorkspaceSearch.tsx"
+    ],
+    "tests": [
+      "tests/runtime/jobs.test.ts",
+      "apps/mobile/tests/field-day.py"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "Separate US paid subscription and signed rate quote provision a dedicated specialist. Their case-scoped setup builds the chart without a member seat."
-      }
-    ]
-  },
-  "BK-02": {
-    "verified": "A consent-bound read-only Link connects checking and credit feeds, imports cursor-based changes and recovers from institution failure.",
-    "entryPoints": [
-      "Mutation.createBookLink",
-      "Mutation.finishBookLink",
-      "Mutation.refreshBookFeed",
-      "services/worker/src/bookkeeping.ts"
-    ],
-    "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-banks.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx",
-      "packages/connectors/src/book-bank.ts",
-      "services/worker/src/bookkeeping.ts"
-    ],
-    "tests": [
-      "tests/runtime/bookkeeping.test.ts",
-      "packages/domains/test/book-rails.test.ts"
-    ],
-    "assertions": [
-      {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "A consent-bound read-only Link connects checking and credit feeds, imports cursor-based changes and recovers from institution failure."
+        "test": "tests/runtime/jobs.test.ts",
+        "case": "OPS063/064 · assigned crew search, scoped mobile itinerary in dispatch order and protected job prices",
+        "proves": "A field-crew member can find an assigned job by title, cannot find a job assigned to another crew, and the regular job detail masks price and cost under the field preset."
       },
       {
-        "test": "packages/domains/test/book-rails.test.ts",
-        "case": "Plaid consent, account polarity and paginated read-only import use the real wire contract",
-        "proves": "Local wire fixtures exercise the production adapter requests and response validation."
+        "test": "apps/mobile/tests/field-day.py",
+        "case": "def run():",
+        "proves": "The Expo web field application searches for Field day work and opens the matching record with operational instructions."
       }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/search",
+        "test": "apps/mobile/tests/field-day.py",
+        "proves": "The Expo web field application searches for Field day work and opens the matching record with operational instructions."
+      }
+    ],
+    "limits": [
+      "Native iOS/Android installation and handoff to an external native maps application have not been exercised on physical hardware."
     ]
   },
-  "BK-03": {
-    "verified": "A deterministic or OpenAI category suggestion awaits human review. Uncertain items escalate to the subscriber, whose answer precedes a balanced posting. The assigned specialist can read a validated supplier document.",
+  "OPS064": {
+    "verified": "Two owned visits are returned in the dispatch route’s stored stop order with adjusted coordinates, customer name and effective job instructions. Opening another crew’s visit is denied.",
     "entryPoints": [
-      "POST /v1/bookkeepers/cases/:caseId/transactions/categorize",
-      "POST /v1/bookkeepers/cases/:caseId/transactions/escalate",
-      "Mutation.answerBookTask",
-      "GET /v1/bookkeepers/cases/:caseId/expense-documents/:documentId/source"
+      "Query.mobileItinerary",
+      "Query.visitNavigation"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-cases.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx",
-      "packages/connectors/src/book-classifier.ts"
+      "packages/domains/src/jobs-field-workspace.ts",
+      "services/api/src/jobs.ts",
+      "apps/mobile/src/field/WorkspaceSearch.tsx"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts",
-      "packages/domains/test/book-rails.test.ts"
+      "tests/runtime/jobs.test.ts",
+      "apps/mobile/tests/field-day.py"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "A deterministic or OpenAI category suggestion awaits human review. Uncertain items escalate to the subscriber, whose answer precedes a balanced posting. The assigned specialist can read a validated supplier document."
+        "test": "tests/runtime/jobs.test.ts",
+        "case": "OPS063/064 · assigned crew search, scoped mobile itinerary in dispatch order and protected job prices",
+        "proves": "Two owned visits are returned in the dispatch route’s stored stop order with adjusted coordinates, customer name and effective job instructions. Opening another crew’s visit is denied."
       },
       {
-        "test": "packages/domains/test/book-rails.test.ts",
-        "case": "OpenAI suggested categories are validated against this case chart before a human can post",
-        "proves": "Local wire fixtures exercise the production adapter requests and response validation."
+        "test": "apps/mobile/tests/field-day.py",
+        "case": "def run():",
+        "proves": "An assigned mobile itinerary opens an external maps handoff using the adjusted pin (44.478, -73.211); tomorrow’s visit remains outside today’s result."
       }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/schedule",
+        "test": "apps/mobile/tests/field-day.py",
+        "proves": "An assigned mobile itinerary opens an external maps handoff using the adjusted pin (44.478, -73.211); tomorrow’s visit remains outside today’s result."
+      }
+    ],
+    "limits": [
+      "Native iOS/Android installation and handoff to an external native maps application have not been exercised on physical hardware."
     ]
   },
-  "BK-04": {
-    "verified": "Unclassified transactions, unresolved questions and mismatched independent statement balances block monthly close. Successful reconciliation seals the period.",
+  "FIN-052": {
+    "verified": "Stripe hosted checkout accepts card wallets on eligible devices. The production transport recognizes expanded Apple Pay and Google Pay receipts, and a simulated customer settles both types into distinct payment records.",
     "entryPoints": [
-      "POST /v1/bookkeepers/cases/:caseId/months/reconcile",
-      "POST /v1/bookkeepers/cases/:caseId/months/close"
+      "POST /hub/invoices/:invoice/checkout",
+      "POST /hub/invoices/:invoice/refresh"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-cases.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx"
+      "packages/connectors/src/invoice-payments.ts",
+      "packages/domains/src/invoice-checkout.ts",
+      "packages/domains/src/financial-payments.ts",
+      "services/api/src/invoice-checkout.ts",
+      "apps/portal/components/InvoicePayment.tsx"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/invoice-rail.test.ts",
+      "tests/runtime/invoice-checkout.test.ts"
+    ],
+    "assertions": [
+      "Stripe hosted checkout accepts card wallets on eligible devices. The production transport recognizes expanded Apple Pay and Google Pay receipts, and a simulated customer settles both types into distinct payment records."
+    ]
+  },
+  "FIN-056": {
+    "verified": "A US merchant with approved limits accepts a hosted USD bank debit on a delivered, bank-enabled invoice. Pending reservations consume daily and rolling limits. A debit in processing posts exactly once after settlement.",
+    "entryPoints": [
+      "POST /hub/invoices/:invoice/checkout",
+      "POST /hub/invoices/:invoice/refresh"
+    ],
+    "code": [
+      "packages/connectors/src/invoice-payments.ts",
+      "packages/domains/src/invoice-checkout.ts",
+      "packages/domains/src/financial-payments.ts",
+      "services/api/src/invoice-checkout.ts",
+      "apps/portal/components/InvoicePayment.tsx"
+    ],
+    "tests": [
+      "tests/runtime/invoice-rail.test.ts",
+      "tests/runtime/invoice-checkout.test.ts"
+    ],
+    "assertions": [
+      "A US merchant with approved limits accepts a hosted USD bank debit on a delivered, bank-enabled invoice. Pending reservations consume daily and rolling limits. A debit in processing posts exactly once after settlement."
+    ]
+  },
+  "FIN-059": {
+    "verified": "The Client Hub honors invoice-level bank opt-in and processor approval independently. An ineligible or disabled bank method stays unavailable for collection.",
+    "entryPoints": [
+      "POST /hub/invoices/:invoice/checkout",
+      "POST /hub/invoices/:invoice/refresh"
+    ],
+    "code": [
+      "packages/connectors/src/invoice-payments.ts",
+      "packages/domains/src/invoice-checkout.ts",
+      "packages/domains/src/financial-payments.ts",
+      "services/api/src/invoice-checkout.ts",
+      "apps/portal/components/InvoicePayment.tsx"
+    ],
+    "tests": [
+      "tests/runtime/invoice-rail.test.ts",
+      "tests/runtime/invoice-checkout.test.ts"
+    ],
+    "assertions": [
+      "The Client Hub honors invoice-level bank opt-in and processor approval independently. An ineligible or disabled bank method stays unavailable for collection."
+    ]
+  },
+  "FIN-065": {
+    "verified": "A customer can add an explicit tip to an online partial charge. A $25 principal and $3 tip settle to separate amounts in the immutable transaction.",
+    "entryPoints": [
+      "POST /hub/invoices/:invoice/checkout",
+      "POST /hub/invoices/:invoice/refresh"
+    ],
+    "code": [
+      "packages/connectors/src/invoice-payments.ts",
+      "packages/domains/src/invoice-checkout.ts",
+      "packages/domains/src/financial-payments.ts",
+      "services/api/src/invoice-checkout.ts",
+      "apps/portal/components/InvoicePayment.tsx"
+    ],
+    "tests": [
+      "tests/runtime/invoice-rail.test.ts",
+      "tests/runtime/invoice-checkout.test.ts"
+    ],
+    "assertions": [
+      "A customer can add an explicit tip to an online partial charge. A $25 principal and $3 tip settle to separate amounts in the immutable transaction."
+    ]
+  },
+  "AP-142": {
+    "verified": "Plus books a fourth dedicated appointment with the assigned specialist.",
+    "entryPoints": [
+      "Mutation.scheduleDedicatedOnboarding"
+    ],
+    "code": [
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "Unclassified transactions, unresolved questions and mismatched independent statement balances block monthly close. Successful reconciliation seals the period."
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Plus books a fourth dedicated appointment with the assigned specialist."
       }
-    ]
+    ],
+    "surfaces": []
   },
-  "BK-05": {
-    "verified": "Subscriber and assigned specialist workspaces show the correct case status and tasks. An unrelated specialist and an expired subscription cannot access the case.",
+  "AP-143": {
+    "verified": "An unrecognized import header produces a staged error. The assigned specialist maps it, then the tenant admin approves the atomic CRM import. Exporting the resulting customer through the support case requires its owner.",
     "entryPoints": [
-      "Query.bookWorkspace",
-      "GET /v1/bookkeepers/cases/:caseId"
+      "Mutation.stageAssistedImport",
+      "Mutation.approveAssistedImport",
+      "Mutation.ownerSupportExport"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-workspace.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx"
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql",
+      "packages/domains/src/crm-files.ts"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/support-security.test.ts"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "Subscriber and assigned specialist workspaces show the correct case status and tasks. An unrelated specialist and an expired subscription cannot access the case."
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "An unrecognized import header produces a staged error. The assigned specialist maps it, then the tenant admin approves the atomic CRM import. Exporting the resulting customer through the support case requires its owner."
       }
-    ]
+    ],
+    "surfaces": []
   },
-  "BK-06": {
-    "verified": "The dashboard projects income, expense, and profit from posted ledger rows. The tested monthly P&L returns 125000, 30000 and 95000 minor units.",
+  "AP-144": {
+    "verified": "Plus opens a priority case and the support roster claims it before standard cases. A Connect customer is denied a priority case. Dedicated phone routes use configured service numbers.",
     "entryPoints": [
-      "Query.bookWorkspace",
-      "Query.bookReport"
+      "Mutation.openPriorityCase",
+      "Query.supportAvailability"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-reports.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx"
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/support-security.test.ts"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "The dashboard projects income, expense, and profit from posted ledger rows. The tested monthly P&L returns 125000, 30000 and 95000 minor units."
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Plus opens a priority case and the support roster claims it before standard cases. A Connect customer is denied a priority case. Dedicated phone routes use configured service numbers."
       }
-    ]
+    ],
+    "surfaces": []
   },
-  "BK-07": {
-    "verified": "P&L, income, expense, balance sheet, cash flow and trial balance share exact signed account projections. Trial balance debits equal credits, and ending cash reconciles.",
+  "AP-145": {
+    "verified": "An assigned API specialist completes the booked tour before its customer links a real tenant-isolated developer sandbox.",
     "entryPoints": [
-      "Query.bookReport",
-      "POST /v1/bookkeepers/cases/:caseId/reports/view"
+      "Mutation.bookApiSpecialistTour",
+      "Mutation.connectTourSandbox"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-reports.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx"
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql",
+      "packages/domains/src/developer-oauth.ts"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/support-security.test.ts"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "P&L, income, expense, balance sheet, cash flow and trial balance share exact signed account projections. Trial balance debits equal credits, and ending cash reconciles."
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "An assigned API specialist completes the booked tour before its customer links a real tenant-isolated developer sandbox."
       }
-    ]
+    ],
+    "surfaces": []
   },
-  "BK-08": {
-    "verified": "Month, quarter, year and custom report filters support account or category aggregation, collapse and real immutable CSV/PDF snapshots. The verified quarterly trial-balance export includes debit/credit columns.",
+  "AP-146": {
+    "verified": "TLS-required ingress rejects plaintext and untrusted forwarding headers. Enrolled phone factors use tenant-bound authenticated encryption. Independent infrastructure certification and deployment are outside these local checks.",
     "entryPoints": [
-      "Mutation.exportBookReport",
-      "POST /v1/bookkeepers/cases/:caseId/reports/export"
+      "Query.securityStatus"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-reports.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx"
+      "services/api/src/account-security.ts",
+      "packages/domains/src/account-security.ts",
+      "db/169-support.sql",
+      "services/api/src/server.ts"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/support-security.test.ts"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "Month, quarter, year and custom report filters support account or category aggregation, collapse and real immutable CSV/PDF snapshots. The verified quarterly trial-balance export includes debit/credit columns."
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "TLS-required ingress rejects plaintext and untrusted forwarding headers. Enrolled phone factors use tenant-bound authenticated encryption. Independent infrastructure certification and deployment are outside these local checks."
       }
-    ]
+    ],
+    "surfaces": []
   },
-  "BK-09": {
-    "verified": "Both sides send messages in their assigned case. Queued emails and consented SMS reach the real local provider mailbox; SMS without a consented destination is rejected.",
+  "AP-148": {
+    "verified": "An active payments owner enrolls an SMS phone using a fresh password. Payout challenges bind tenant, owner session, purpose, destination and cadence. Unrecognized devices require a single-use code. Remembered-device proof releases only its owner session in the originating tenant.",
     "entryPoints": [
-      "Mutation.sendBookMessage",
-      "POST /v1/bookkeepers/cases/:caseId/messages",
-      "services/worker/src/bookkeeping.ts"
+      "Mutation.issuePayoutVerification",
+      "Mutation.verifyOwnerChallenge",
+      "POST /v1/security/enroll",
+      "POST /v1/security/confirm-login"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-cases.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx",
-      "services/worker/src/bookkeeping.ts"
+      "services/api/src/account-security.ts",
+      "packages/domains/src/account-security.ts",
+      "db/169-support.sql",
+      "packages/connectors/src/owner-verification.ts",
+      "services/api/src/central.ts"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/support-security.test.ts",
+      "tests/runtime/security-rails.test.ts",
+      "tests/browser/support_security.py"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "Both sides send messages in their assigned case. Queued emails and consented SMS reach the real local provider mailbox; SMS without a consented destination is rejected."
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "An active payments owner enrolls an SMS phone using a fresh password. Payout challenges bind tenant, owner session, purpose, destination and cadence. Unrecognized devices require a single-use code. Remembered-device proof releases only its owner session in the originating tenant."
+      },
+      {
+        "test": "tests/runtime/security-rails.test.ts",
+        "case": "Twilio owner verification requires the selected account and confirmed provider message receipt",
+        "proves": "The production Twilio transport posts to the configured account over HTTPS, validates the returned message and rejects incorrect or declined provider receipts. The test uses simulated HTTP responses."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/security",
+        "test": "tests/browser/support_security.py",
+        "proves": "The owner enrolls an SMS number, completes an SMS challenge, and uses the remembered device at the next login."
+      },
+      {
+        "route": "web:/login",
+        "test": "tests/browser/support_security.py",
+        "proves": "The owner enrolls an SMS number, completes an SMS challenge, and uses the remembered device at the next login."
       }
     ]
   },
-  "BK-10": {
-    "verified": "A dated annual multi-report tax packet is generated and stored as downloadable PDF bytes.",
+  "AP-151": {
+    "verified": "Staff use chat, email, telephone and self-service channels. Live hours follow America/New_York through daylight saving. Customer and specialist messages persist in the assigned case. Field users cannot authorize access. Guides describe customer records, dispatch, quoting and progress billing.",
     "entryPoints": [
-      "Mutation.exportBookReport",
-      "POST /v1/bookkeepers/cases/:caseId/reports/export"
+      "Query.supportAvailability",
+      "Mutation.openSupportCase",
+      "Mutation.messageSupportCase"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-reports.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx"
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql",
+      "packages/domains/src/support-guides.ts",
+      "apps/mobile/src/Support.tsx"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/support-security.test.ts",
+      "apps/mobile/tests/assistant.py",
+      "tests/browser/support_security.py"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "A dated annual multi-report tax packet is generated and stored as downloadable PDF bytes."
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Staff use chat, email, telephone and self-service channels. Live hours follow America/New_York through daylight saving. Customer and specialist messages persist in the assigned case. Field users cannot authorize access. Guides describe customer records, dispatch, quoting and progress billing."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/help",
+        "test": "apps/mobile/tests/assistant.py",
+        "proves": "At 390 px, the Expo user opens the customer directory guide, submits a new case and sees their reply in the persisted conversation."
+      },
+      {
+        "route": "web:/support",
+        "test": "tests/browser/support_security.py",
+        "proves": "Staff find the published help guide, open a support case, exchange messages with an assigned operator and revoke case access."
+      },
+      {
+        "route": "web:/help/:topic",
+        "test": "tests/browser/support_security.py",
+        "proves": "Staff find the published help guide, open a support case, exchange messages with an assigned operator and revoke case access."
+      },
+      {
+        "route": "backoffice:/support",
+        "test": "tests/browser/support_security.py",
+        "proves": "Staff find the published help guide, open a support case, exchange messages with an assigned operator and revoke case access."
       }
     ]
   },
-  "BK-11": {
-    "verified": "The specialist quotes a separate agreement of at most 24 historical months. The subscriber must approve its exact quote before the operator opens the covered months.",
+  "AP-152": {
+    "verified": "A separately authenticated case specialist receives a short-lived, read-only preview only after tenant admin consent. Wrong-case operators, extra sections, expiry, revoked grants and writes are denied. Case history shows specialty identity, action and outcome.",
     "entryPoints": [
-      "Mutation.bookCatchup",
-      "POST /v1/bookkeepers/cases/:caseId/catch-up"
+      "Mutation.approveSupportAccess",
+      "Mutation.revokeSupportAccess",
+      "Query.supportCase"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-reports.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx"
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/support-security.test.ts",
+      "tests/browser/support_security.py"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "The specialist quotes a separate agreement of at most 24 historical months. The subscriber must approve its exact quote before the operator opens the covered months."
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "A separately authenticated case specialist receives a short-lived, read-only preview only after tenant admin consent. Wrong-case operators, extra sections, expiry, revoked grants and writes are denied. Case history shows specialty identity, action and outcome."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/support",
+        "test": "tests/browser/support_security.py",
+        "proves": "Case-scoped consent exposes the customer-authorized preview to an assigned operator, then revocation removes it."
+      },
+      {
+        "route": "backoffice:/support",
+        "test": "tests/browser/support_security.py",
+        "proves": "Case-scoped consent exposes the customer-authorized preview to an assigned operator, then revocation removes it."
       }
     ]
   },
-  "BK-12": {
-    "verified": "Managed bookkeeping and accounting integration retain independent state. Ending Bookkeeping immediately revokes access on both sides while the preexisting QBO connection remains active.",
+  "EXT-011": {
+    "verified": "Connect permits two appointments totaling 120 minutes. Grow permits three totaling 180 minutes. The fourth session can be scheduled on Plus.",
     "entryPoints": [
-      "Query.bookWorkspace",
-      "GET /v1/bookkeepers/cases/:caseId"
+      "Mutation.reserveOnboardingAllowance",
+      "Mutation.scheduleDedicatedOnboarding"
     ],
     "code": [
-      "db/160-bookkeeping.sql",
-      "services/api/src/bookkeeping.ts",
-      "packages/domains/src/bookkeeping-access.ts",
-      "packages/ui/src/books/Books.tsx",
-      "apps/backoffice/app/page.tsx"
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql"
     ],
     "tests": [
-      "tests/runtime/bookkeeping.test.ts"
+      "tests/runtime/support-security.test.ts"
     ],
     "assertions": [
       {
-        "test": "tests/runtime/bookkeeping.test.ts",
-        "case": "Managed bookkeeping | Assigned human, read-only feeds, escalation, exact close, case reports and isolated subscription",
-        "proves": "Managed bookkeeping and accounting integration retain independent state. Ending Bookkeeping immediately revokes access on both sides while the preexisting QBO connection remains active."
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Connect permits two appointments totaling 120 minutes. Grow permits three totaling 180 minutes. The fourth session can be scheduled on Plus."
       }
+    ],
+    "surfaces": []
+  },
+  "FIN-074": {
+    "verified": "Approved support reference switches one active gateway. A verified Hub customer pays using the new Square simulator. Wire fixtures verify Square, PayPal and Authorize.Net authoritative order and capture matching. Live account certification was unavailable.",
+    "entryPoints": [
+      "Mutation.activatePaymentGateway",
+      "GET /hub/invoices/:invoice/payment-options",
+      "POST /hub/invoices/:invoice/checkout",
+      "POST /webhooks/alternative/:tenant/:gateway"
+    ],
+    "code": [
+      "db/170-financial-services.sql",
+      "packages/domains/src/money-services.ts",
+      "packages/domains/src/money-services-events.ts",
+      "packages/connectors/src/money-services.ts",
+      "services/api/src/money-services.ts",
+      "packages/connectors/src/alternative-payments.ts",
+      "services/api/src/alternative-payments.ts"
+    ],
+    "tests": [
+      "tests/runtime/money-services.test.ts",
+      "packages/domains/test/financial-service-rails.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/money-services.test.ts",
+        "case": "Money services | approved consumer completion and funding, Capital obligations, linked beta treasury, spend controls and isolated disclosures",
+        "proves": "Approved support reference switches one active gateway. A verified Hub customer pays using the new Square simulator. Wire fixtures verify Square, PayPal and Authorize.Net authoritative order and capture matching. Live account certification was unavailable."
+      },
+      {
+        "test": "packages/domains/test/financial-service-rails.test.ts",
+        "case": "Square, PayPal and Authorize.net hosted charges settle only after verified order, amount and currency",
+        "proves": "The documented production transport was exercised with controlled responses. Live provider authorization and settlement were unavailable."
+      }
+    ]
+  },
+  "FIN-075": {
+    "verified": "A verified Client Hub borrower consents to a US residential one-off financing application, receives a signed simulator approval and is bound to the selected job and its captured 100000-minor-unit price. Private Wisetack vendor protocol and credentials were unavailable.",
+    "entryPoints": [
+      "Mutation.requestConsumerFinancing",
+      "POST /hub/financing/:id/application"
+    ],
+    "code": [
+      "db/170-financial-services.sql",
+      "packages/domains/src/money-services.ts",
+      "packages/domains/src/money-services-events.ts",
+      "packages/connectors/src/money-services.ts",
+      "services/api/src/money-services.ts",
+      "apps/portal/components/ConsumerFunding.tsx"
+    ],
+    "tests": [
+      "tests/runtime/money-services.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/money-services.test.ts",
+        "case": "Money services | approved consumer completion and funding, Capital obligations, linked beta treasury, spend controls and isolated disclosures",
+        "proves": "A verified Client Hub borrower consents to a US residential one-off financing application, receives a signed simulator approval and is bound to the selected job and its captured 100000-minor-unit price. Private Wisetack vendor protocol and credentials were unavailable."
+      }
+    ]
+  },
+  "FIN-076": {
+    "verified": "Verified borrower confirms completed work. Signed lender funding settles a matching invoice, posts the 3.9% fee and issues one receipt. Replayed funding returns the original payment and a changed amount or fee is rejected. Live Wisetack funding was unavailable.",
+    "entryPoints": [
+      "POST /hub/financing/:id/confirm",
+      "POST /webhooks/money-services/:tenant/:product"
+    ],
+    "code": [
+      "db/170-financial-services.sql",
+      "packages/domains/src/money-services.ts",
+      "packages/domains/src/money-services-events.ts",
+      "packages/connectors/src/money-services.ts",
+      "services/api/src/money-services.ts",
+      "packages/domains/src/financial-receipts.ts"
+    ],
+    "tests": [
+      "tests/runtime/money-services.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/money-services.test.ts",
+        "case": "Money services | approved consumer completion and funding, Capital obligations, linked beta treasury, spend controls and isolated disclosures",
+        "proves": "Verified borrower confirms completed work. Signed lender funding settles a matching invoice, posts the 3.9% fee and issues one receipt. Replayed funding returns the original payment and a changed amount or fee is rejected. Live Wisetack funding was unavailable."
+      }
+    ]
+  },
+  "FIN-077": {
+    "verified": "Two eligible individualized simulator offers carry principal, fixed fee and distinct repayment terms. Owner consent creates the obligation on signed funding. Stripe offer retrieval and connected-account isolation were verified with wire fixtures. Unprovided lender contracts and live underwriting remain unverified.",
+    "entryPoints": [
+      "Query.moneyServicesWorkspace",
+      "Mutation.refreshCapitalOffers",
+      "Mutation.acceptCapitalOffer"
+    ],
+    "code": [
+      "db/170-financial-services.sql",
+      "packages/domains/src/money-services.ts",
+      "packages/domains/src/money-services-events.ts",
+      "packages/connectors/src/money-services.ts",
+      "services/api/src/money-services.ts"
+    ],
+    "tests": [
+      "tests/runtime/money-services.test.ts",
+      "packages/domains/test/financial-service-rails.test.ts",
+      "tests/browser/financial_services.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/money-services.test.ts",
+        "case": "Money services | approved consumer completion and funding, Capital obligations, linked beta treasury, spend controls and isolated disclosures",
+        "proves": "Two eligible individualized simulator offers carry principal, fixed fee and distinct repayment terms. Owner consent creates the obligation on signed funding. Stripe offer retrieval and connected-account isolation were verified with wire fixtures. Unprovided lender contracts and live underwriting remain unverified."
+      },
+      {
+        "test": "packages/domains/test/financial-service-rails.test.ts",
+        "case": "Stripe Treasury, Issuing and Capital contracts retain connected-account and offer boundaries",
+        "proves": "The documented production transport was exercised with controlled responses. Live provider authorization and settlement were unavailable."
+      },
+      {
+        "test": "tests/browser/financial_services.py",
+        "case": "Owner retrieved Capital offers, transferred funds, froze a card and issued a physical card.",
+        "proves": "Authenticated owner retrieves individualized Capital offers through the staff workspace."
+      }
+    ]
+  },
+  "FIN-078": {
+    "verified": "Verified owner-authorized voluntary repayment, 9% withholding from an eligible card sale and two independent 14-day repayments update principal and fee journals. Immutable receipt replay preserves balances and all journals remain balanced. Live Capital servicing contract and credentials were unavailable.",
+    "entryPoints": [
+      "Mutation.requestCapitalRepayment",
+      "POST /webhooks/money-services/:tenant/:product",
+      "drainMoneyServiceQueue"
+    ],
+    "code": [
+      "db/170-financial-services.sql",
+      "packages/domains/src/money-services.ts",
+      "packages/domains/src/money-services-events.ts",
+      "packages/connectors/src/money-services.ts",
+      "services/api/src/money-services.ts",
+      "services/worker/src/money-capital.ts"
+    ],
+    "tests": [
+      "tests/runtime/money-services.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/money-services.test.ts",
+        "case": "Money services | approved consumer completion and funding, Capital obligations, linked beta treasury, spend controls and isolated disclosures",
+        "proves": "Verified owner-authorized voluntary repayment, 9% withholding from an eligible card sale and two independent 14-day repayments update principal and fee journals. Immutable receipt replay preserves balances and all journals remain balanced. Live Capital servicing contract and credentials were unavailable."
+      }
+    ]
+  },
+  "FIN-079": {
+    "verified": "An enrolled treasury participant transfers to a verified destination with fresh reauthentication. The reservation reduces availability, posting moves cash and a returned transfer reverses the original journal exactly once. Connected-account Stripe Treasury requests and event envelopes passed wire fixtures. Live bank credentials and handset tests were unavailable.",
+    "entryPoints": [
+      "Query.moneyServicesWorkspace",
+      "Mutation.requestTreasuryTransfer",
+      "POST /webhooks/money-services/:tenant/:product"
+    ],
+    "code": [
+      "db/170-financial-services.sql",
+      "packages/domains/src/money-services.ts",
+      "packages/domains/src/money-services-events.ts",
+      "packages/connectors/src/money-services.ts",
+      "services/api/src/money-services.ts",
+      "apps/mobile/src/Money.tsx"
+    ],
+    "tests": [
+      "tests/runtime/money-services.test.ts",
+      "packages/domains/test/financial-service-rails.test.ts",
+      "tests/browser/financial_services.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/money-services.test.ts",
+        "case": "Money services | approved consumer completion and funding, Capital obligations, linked beta treasury, spend controls and isolated disclosures",
+        "proves": "An enrolled treasury participant transfers to a verified destination with fresh reauthentication. The reservation reduces availability, posting moves cash and a returned transfer reverses the original journal exactly once. Connected-account Stripe Treasury requests and event envelopes passed wire fixtures. Live bank credentials and handset tests were unavailable."
+      },
+      {
+        "test": "packages/domains/test/financial-service-rails.test.ts",
+        "case": "Stripe Treasury, Issuing and Capital contracts retain connected-account and offer boundaries",
+        "proves": "The documented production transport was exercised with controlled responses. Live provider authorization and settlement were unavailable."
+      },
+      {
+        "test": "tests/browser/financial_services.py",
+        "case": "Owner retrieved Capital offers, transferred funds, froze a card and issued a physical card.",
+        "proves": "Fresh owner reauthentication creates a $125.50 transfer to a verified business account and displays the pending amount."
+      }
+    ]
+  },
+  "FIN-080": {
+    "verified": "Owner issues an inactive physical card for a verified cardholder and changes card controls after reauthentication. Simulator enforces freeze, category and ATM limits, treasury holds and captures. Stripe Issuing requests were exercised against wire fixtures. Physical issuer, card stock and handset tests were unavailable.",
+    "entryPoints": [
+      "Mutation.issueSpendCard",
+      "Mutation.setSpendCardControls",
+      "POST /webhooks/money-services/:tenant/:product"
+    ],
+    "code": [
+      "db/170-financial-services.sql",
+      "packages/domains/src/money-services.ts",
+      "packages/domains/src/money-services-events.ts",
+      "packages/connectors/src/money-services.ts",
+      "services/api/src/money-services.ts",
+      "apps/mobile/src/Money.tsx",
+      "packages/connectors/src/stripe-money-callbacks.ts"
+    ],
+    "tests": [
+      "tests/runtime/money-services.test.ts",
+      "packages/domains/test/financial-service-rails.test.ts",
+      "tests/browser/financial_services.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/money-services.test.ts",
+        "case": "Money services | approved consumer completion and funding, Capital obligations, linked beta treasury, spend controls and isolated disclosures",
+        "proves": "Owner issues an inactive physical card for a verified cardholder and changes card controls after reauthentication. Simulator enforces freeze, category and ATM limits, treasury holds and captures. Stripe Issuing requests were exercised against wire fixtures. Physical issuer, card stock and handset tests were unavailable."
+      },
+      {
+        "test": "packages/domains/test/financial-service-rails.test.ts",
+        "case": "Stripe Treasury, Issuing and Capital contracts retain connected-account and offer boundaries",
+        "proves": "The documented production transport was exercised with controlled responses. Live provider authorization and settlement were unavailable."
+      },
+      {
+        "test": "tests/browser/financial_services.py",
+        "case": "Owner retrieved Capital offers, transferred funds, froze a card and issued a physical card.",
+        "proves": "The staff browser sets and retains a $800 daily limit and freeze after reload, then issues a second card for the verified holder."
+      }
+    ]
+  },
+  "FIN-090": {
+    "verified": "Explicit underwriting consent and eligible invoice selection create a scoped disclosure and pending Fundbox application. Submitting that application posts zero proceeds. An installed partner translation relay receives only the typed request. Live Fundbox onboarding and underwriting were unavailable.",
+    "entryPoints": [
+      "Mutation.submitFundboxApplication",
+      "POST /webhooks/money-services/:tenant/:product"
+    ],
+    "code": [
+      "db/170-financial-services.sql",
+      "packages/domains/src/money-services.ts",
+      "packages/domains/src/money-services-events.ts",
+      "packages/connectors/src/money-services.ts",
+      "services/api/src/money-services.ts"
+    ],
+    "tests": [
+      "tests/runtime/money-services.test.ts",
+      "packages/domains/test/financial-service-rails.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/money-services.test.ts",
+        "case": "Money services | approved consumer completion and funding, Capital obligations, linked beta treasury, spend controls and isolated disclosures",
+        "proves": "Explicit underwriting consent and eligible invoice selection create a scoped disclosure and pending Fundbox application. Submitting that application posts zero proceeds. An installed partner translation relay receives only the typed request. Live Fundbox onboarding and underwriting were unavailable."
+      },
+      {
+        "test": "packages/domains/test/financial-service-rails.test.ts",
+        "case": "Private financing partners send consented data only to their explicitly installed HTTPS contract",
+        "proves": "The documented production transport was exercised with controlled responses. Live provider authorization and settlement were unavailable."
+      }
+    ]
+  },
+  "AP-113": {
+    "verified": "Demo company template draft prefills quote/job revision and client fields, explicit send, signed callback with replay safety, persisted signed PDF download. Production OAuth and DocuSign REST/Connect are implemented; no live account was exercised.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/docusign",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "AP-114": {
+    "verified": "An approved US pay period exports mapped employee regular time and reimbursement once to an unprocessed local payroll. Production Gusto OAuth/prepare/update is implemented; no external payroll was run.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/gusto",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "AP-115": {
+    "verified": "A stateful post-call event reaches the real receiver and produces a request with campaign, recording and caller data. The live adapter accepts documented company HMAC-SHA1 post-call callbacks.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/callrail",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "packages/connectors/src/partner-leads.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "AP-120": {
+    "verified": "Simulator fleet observations and member assignments flow through the restricted worker into dispatch map markers. Production needs the enrolled Linxup/FleetSharp API operation and field mapping; vendor contract and hardware were unavailable.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/fleetsharp",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "packages/domains/src/partner-fleet.ts",
+      "apps/web/components/schedule/ScheduleMap.tsx"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "AP-121": {
+    "verified": "Assigned live positions and motion state reach the dispatcher after a simulator observation and worker refresh. The production adapter uses Azuga v3 JWT and latestlocation. Hardware/live credentials were unavailable.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/azuga",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "packages/domains/src/partner-fleet.ts",
+      "apps/web/components/schedule/ScheduleMap.tsx"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "AP-122": {
+    "verified": "An assigned vehicle produces a scoped SMS arrival link. The public endpoint resolves a fresh position, then returns unavailable after the appointment revision changes. Production requires enrolled Force Fleet REST contract and credentials.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/force",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "packages/domains/src/partner-fleet.ts",
+      "apps/web/components/schedule/ScheduleMap.tsx"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "AP-125": {
+    "verified": "Direct lead delivery matches by phone, produces distinct requests across two projects, deduplicates signed callbacks, and retains an unknown street address.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/thumbtack",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "AP-126": {
+    "verified": "A signed simulated Angi lead reaches the receiver, creates the service request and acknowledges it with the provider success contract. Production validates partner-provided x-api-key on documented lead JSON.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/angi",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "packages/connectors/src/partner-leads.ts",
+      "apps/web/components/Marketplace.tsx",
+      "apps/web/components/ProviderWorkspace.tsx"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts",
+      "tests/browser/marketplace_providers.py"
+    ]
+  },
+  "AP-127": {
+    "verified": "A simulated subscription and NEW_EVENT callback fetch the isolated remote lead, match/create the customer and request. OAuth PKCE, claimed-business scope, subscription renewal and provider Ed25519 verification were implemented for live operation; Partner credentials were unavailable.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/yelp",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "packages/connectors/src/yelp-leads.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "AP-149": {
+    "verified": "A simulated inquiry produces separate property-bound estimates for lawn, building, driveway and walkway in square feet, then adds those values to the selected draft quote. External live field mapping requires licensed Deep Lawn documentation.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/deep_lawn",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "packages/connectors/src/property-advertising.ts",
+      "packages/domains/src/partner-properties.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "AP-150": {
+    "verified": "Published service form association produces separate entity and action feeds and descriptor files. The actual public form token resolves and the action URL carries Local Services Ads attribution. Production SFTP requires an approved Google Actions Center partner dropbox and enrolled merchant.",
+    "entryPoints": [
+      "web:/marketplace",
+      "web:/integrations/google_local_services",
+      "Query.providerWorkspace"
+    ],
+    "code": [
+      "services/api/src/partner-marketplace.ts",
+      "packages/domains/src/partner-installs.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/domains/src/partner-callbacks.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "db/168-integration-connectors.sql",
+      "packages/connectors/src/property-advertising.ts",
+      "packages/domains/src/partner-properties.ts"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-integrations.test.ts"
+    ]
+  },
+  "OPS114": {
+    "verified": "Authorized users choose printed checklist versions and individual response fields. Two historical questions both labelled Pressure produce distinct CSV columns and the selected answer maps to the correct visit.",
+    "entryPoints": [
+      "Query.checklistResponsesReport"
+    ],
+    "code": [
+      "packages/domains/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-exports.ts",
+      "apps/web/components/Reports.tsx",
+      "apps/web/components/ReportChecklistFields.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "Authorized users choose printed checklist versions and individual response fields. Two historical questions both labelled Pressure produce distinct CSV columns and the selected answer maps to the correct visit."
+    ]
+  },
+  "OPS115": {
+    "verified": "Worker time and waypoint reports return the linked client’s half-hour stopped work entry, activity, observed coordinates and measured GPS accuracy.",
+    "entryPoints": [
+      "Query.workerTimeAndWaypoints"
+    ],
+    "code": [
+      "packages/domains/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-exports.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "Worker time and waypoint reports return the linked client’s half-hour stopped work entry, activity, observed coordinates and measured GPS accuracy."
+    ]
+  },
+  "OPS-SUP01": {
+    "verified": "Sent and converted dates form independent cohorts with filter-consistent values. An unsent conversion is counted separately. Two September sends worth $150 include one $90 conversion. October also includes a $10 unsent conversion.",
+    "entryPoints": [
+      "Query.quoteConversionReport"
+    ],
+    "code": [
+      "packages/domains/src/reporting.ts",
+      "packages/domains/src/report-datasets.ts",
+      "services/api/src/reporting.ts",
+      "packages/domains/src/report-exports.ts",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts"
+    ],
+    "assertions": [
+      "Sent and converted dates form independent cohorts with filter-consistent values. An unsent conversion is counted separately. Two September sends worth $150 include one $90 conversion. October also includes a $10 unsent conversion."
+    ]
+  },
+  "CC-008": {
+    "verified": "Appointment-link suppression removes the link in a delivered SMS while authenticated YES still confirms the current revision. Re-enabled links open the recipient’s confirmed appointment.",
+    "entryPoints": [
+      "Mutation.setAppointmentLinkVisibility"
+    ],
+    "code": [
+      "db/171-service-notices.sql",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/service-notices.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/notices/ServiceNotices.tsx",
+      "apps/web/components/notices/NoticeSettings.tsx"
+    ],
+    "tests": [
+      "tests/runtime/service-notices.test.ts",
+      "tests/browser/service_notices.py"
+    ],
+    "assertions": [
+      "Appointment-link suppression removes the link in a delivered SMS while authenticated YES still confirms the current revision. Re-enabled links open the recipient’s confirmed appointment."
+    ]
+  },
+  "CC-009": {
+    "verified": "A dispatcher can preview and send a personalized confirmation to a scheduled visit contact. Approving a pending assessment produces email confirmations. Cross-border North American SMS is refused.",
+    "entryPoints": [
+      "Mutation.confirmScheduledBooking"
+    ],
+    "code": [
+      "db/171-service-notices.sql",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/service-notices.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/notices/ServiceNotices.tsx",
+      "apps/mobile/src/field/NoticeControls.tsx",
+      "apps/portal/components/ServiceResponse.tsx"
+    ],
+    "tests": [
+      "tests/runtime/service-notices.test.ts",
+      "tests/browser/service_notices.py"
+    ],
+    "assertions": [
+      "A dispatcher can preview and send a personalized confirmation to a scheduled visit contact. Approving a pending assessment produces email confirmations. Cross-border North American SMS is refused."
+    ]
+  },
+  "CC-010": {
+    "verified": "Two timed or fixed assessment/visit reminder rules are supported. A third is rejected. Anytime SMS requires a fixed time, reminder length/URL/emoji restrictions are enforced and contact opt-out cancels a waiting manual reminder.",
+    "entryPoints": [
+      "Mutation.scheduleAppointmentReminders"
+    ],
+    "code": [
+      "db/171-service-notices.sql",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/service-notices.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/notices/ServiceNotices.tsx",
+      "apps/web/components/notices/NoticeSettings.tsx",
+      "apps/mobile/src/field/NoticeControls.tsx"
+    ],
+    "tests": [
+      "tests/runtime/service-notices.test.ts"
+    ],
+    "assertions": [
+      "Two timed or fixed assessment/visit reminder rules are supported. A third is rejected. Anytime SMS requires a fixed time, reminder length/URL/emoji restrictions are enforced and contact opt-out cancels a waiting manual reminder."
+    ]
+  },
+  "CC-011": {
+    "verified": "Moving a visit cancels its old reminder revisions and schedules replacements while another visit retains its original reminder revision. A dispatcher can preview or skip a new reschedule notice; assessments reject this action.",
+    "entryPoints": [
+      "Mutation.rescheduleVisitNotice"
+    ],
+    "code": [
+      "db/171-service-notices.sql",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/service-notices.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/notices/ServiceNotices.tsx",
+      "apps/mobile/src/field/NoticeControls.tsx"
+    ],
+    "tests": [
+      "tests/runtime/service-notices.test.ts"
+    ],
+    "assertions": [
+      "Moving a visit cancels its old reminder revisions and schedules replacements while another visit retains its original reminder revision. A dispatcher can preview or skip a new reschedule notice; assessments reject this action."
+    ]
+  },
+  "CC-012": {
+    "verified": "A field worker previews the selected contact’s ETA text, chooses a 5–60 minute travel estimate, sends it and sees the previous estimate. A personal callback overrides the office number.",
+    "entryPoints": [
+      "Mutation.sendOnMyWay"
+    ],
+    "code": [
+      "db/171-service-notices.sql",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/service-notices.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/notices/ServiceNotices.tsx",
+      "apps/mobile/src/field/NoticeControls.tsx"
+    ],
+    "tests": [
+      "tests/runtime/service-notices.test.ts"
+    ],
+    "assertions": [
+      "A field worker previews the selected contact’s ETA text, chooses a 5–60 minute travel estimate, sends it and sees the previous estimate. A personal callback overrides the office number."
+    ]
+  },
+  "CC-013": {
+    "verified": "A job close generates opted-in follow-up emails; a separate manual email can carry a satisfaction survey. Scores 0 and 10 persist with written feedback, while 11 and duplicate submissions fail.",
+    "entryPoints": [
+      "Mutation.sendJobSurvey"
+    ],
+    "code": [
+      "db/171-service-notices.sql",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/service-notices.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/notices/ServiceNotices.tsx",
+      "apps/portal/components/ServiceResponse.tsx"
+    ],
+    "tests": [
+      "tests/runtime/service-notices.test.ts",
+      "tests/browser/service_notices.py"
+    ],
+    "assertions": [
+      "A job close generates opted-in follow-up emails; a separate manual email can carry a satisfaction survey. Scores 0 and 10 persist with written feedback, while 11 and duplicate submissions fail."
+    ]
+  },
+  "CC-014": {
+    "verified": "Personalized templates validate known variables. General emails include organization branding, source-controlled sender identity, separately stored CC/BCC and a complete authorized PDF attachment.",
+    "entryPoints": [
+      "Mutation.composeBrandedMessage"
+    ],
+    "code": [
+      "db/171-service-notices.sql",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/service-notices.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/notices/ServiceNotices.tsx",
+      "apps/web/components/notices/NoticeSettings.tsx"
+    ],
+    "tests": [
+      "tests/runtime/service-notices.test.ts"
+    ],
+    "assertions": [
+      "Personalized templates validate known variables. General emails include organization branding, source-controlled sender identity, separately stored CC/BCC and a complete authorized PDF attachment."
+    ]
+  },
+  "CC-015": {
+    "verified": "An eligible delegate receives visit messages and invoice notifications. A per-message override changes Reply-To; member deactivation restores the original sender. General mail goes to the company inbox.",
+    "entryPoints": [
+      "Mutation.setReplyRouting"
+    ],
+    "code": [
+      "db/171-service-notices.sql",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/service-notices.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/notices/ServiceNotices.tsx",
+      "apps/web/components/notices/NoticeSettings.tsx",
+      "packages/domains/src/financial-batches.ts",
+      "services/worker/src/quote-delivery.ts"
+    ],
+    "tests": [
+      "tests/runtime/service-notices.test.ts"
+    ],
+    "assertions": [
+      "An eligible delegate receives visit messages and invoice notifications. A per-message override changes Reply-To; member deactivation restores the original sender. General mail goes to the company inbox."
+    ]
+  },
+  "CC-016": {
+    "verified": "Per-contact reminder opt-out suppresses queued work on the sending worker. A billing contact who enables receipt email receives the immutable PDF; disabling the preference stops the following receipt.",
+    "entryPoints": [
+      "Mutation.configureContactNotices"
+    ],
+    "code": [
+      "db/171-service-notices.sql",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/service-notices.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/notices/ServiceNotices.tsx"
+    ],
+    "tests": [
+      "tests/runtime/service-notices.test.ts",
+      "tests/browser/service_notices.py"
+    ],
+    "assertions": [
+      "Per-contact reminder opt-out suppresses queued work on the sending worker. A billing contact who enables receipt email receives the immutable PDF; disabling the preference stops the following receipt."
+    ]
+  },
+  "OPS044": {
+    "verified": "Changing a recurring contract from anytime to a timed pattern preserves separately configured monthly billing. Weekly local start times span DST correctly and repeated expansion retains the same visit IDs.",
+    "entryPoints": [
+      "Mutation.setVisitPattern",
+      "Mutation.extendRecurringJob"
+    ],
+    "code": [
+      "packages/domains/src/jobs-schedules.ts",
+      "services/api/src/jobs.ts"
+    ],
+    "tests": [
+      "tests/runtime/jobs.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/jobs.test.ts",
+        "case": "OPS044 · recurring work can move to a timed DST-spanning pattern without revising billing or duplicating expansion",
+        "proves": "Changing a recurring contract from anytime to a timed pattern preserves separately configured monthly billing. Weekly local start times span DST correctly and repeated expansion retains the same visit IDs."
+      }
+    ],
+    "surfaces": [],
+    "limits": []
+  },
+  "OPS045": {
+    "verified": "A timed visit inherits the account arrival window, uses an explicit per-job override and reverts on reset. Out-of-range inputs and unauthorized edits are denied.",
+    "entryPoints": [
+      "Mutation.setJobArrivalWindow",
+      "Mutation.setDefaultArrivalWindow",
+      "Query.defaultArrivalWindow"
+    ],
+    "code": [
+      "db/166-job-arrival-settings.sql",
+      "packages/domains/src/client-hub.ts",
+      "packages/domains/src/service-notices.ts",
+      "services/api/src/jobs.ts"
+    ],
+    "tests": [
+      "tests/runtime/jobs.test.ts",
+      "tests/runtime/client-hub.test.ts",
+      "tests/runtime/service-notices.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/jobs.test.ts",
+        "case": "OPS045 · effective window inherits account default, accepts a job override and restores the default on reset",
+        "proves": "A timed visit inherits the account arrival window, uses an explicit per-job override and reverts on reset. Out-of-range inputs and unauthorized edits are denied."
+      },
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "returns branded, contact-scoped records, five future appointments and paginated history; confirms a revision once",
+        "proves": "Client Hub returns the inherited window on a timed visit and the job-specific override when present, while respecting time visibility."
+      },
+      {
+        "test": "tests/runtime/service-notices.test.ts",
+        "case": "Appointment notices, reply confirmation, reschedule, job feedback and delivery preferences",
+        "proves": "A delivered booking confirmation displays the time range calculated using the job override."
+      }
+    ],
+    "surfaces": [],
+    "limits": []
+  },
+  "AP-091": {
+    "verified": "Connect and Plus can create an unsent, editable draft from a property-qualified request. Staff Chromium exercised the real review page. An HTTP contract test confirmed the LLM only receives authorized names and descriptions while prices are taken from source rows. Missing property and Core are denied. A real Spanish-language Expo web export in Chromium created a draft and opened it in the quote editor, preserving the customer-written summary and original request lineage.",
+    "entryPoints": [
+      "Mutation.draftQuoteFromRequest",
+      "Query.requestAiDraftStatus",
+      "Query.requestAiDraftAccess"
+    ],
+    "code": [
+      "services/api/src/request-ai.ts",
+      "packages/domains/src/request-ai.ts",
+      "packages/domains/src/request-ai-draft.ts",
+      "apps/web/components/RequestAi.tsx",
+      "apps/mobile/src/RequestAiDraft.tsx"
+    ],
+    "tests": [
+      "tests/runtime/request-ai.test.ts",
+      "tests/browser/request_ai.py",
+      "apps/mobile/tests/request-ai.py"
+    ]
+  },
+  "AP-092": {
+    "verified": "Three successful deliveries of reviewed one-off drafts activated the suggestion. Administrator opt-in processed new requests once; manual drafts and deliveries stayed distinct and subsequently disabled queued work was skipped.",
+    "entryPoints": [
+      "Mutation.configureRequestAi",
+      "Query.requestAiSetup",
+      "Worker.drainRequestAi"
+    ],
+    "code": [
+      "services/api/src/request-ai.ts",
+      "packages/domains/src/request-ai.ts",
+      "services/worker/src/request-ai.ts",
+      "db/173-request-ai.sql",
+      "apps/web/components/RequestAi.tsx"
+    ],
+    "tests": [
+      "tests/runtime/request-ai.test.ts",
+      "tests/browser/request_ai.py"
+    ]
+  },
+  "AP-093": {
+    "verified": "Only a new automatic draft strictly above the configured threshold generated a notice. Replay produced no duplicate, the named manager saw and acknowledged the notice, and unrelated members had no access.",
+    "entryPoints": [
+      "Mutation.configureRequestAi",
+      "Query.quoteAiRecipients",
+      "Query.myQuoteValueAlerts",
+      "Mutation.markQuoteValueAlertRead"
+    ],
+    "code": [
+      "services/api/src/request-ai.ts",
+      "packages/domains/src/request-ai.ts",
+      "services/worker/src/request-ai.ts",
+      "db/173-request-ai.sql",
+      "apps/web/components/RequestAi.tsx"
+    ],
+    "tests": [
+      "tests/runtime/request-ai.test.ts",
+      "tests/browser/request_ai.py"
+    ]
+  },
+  "AP-094": {
+    "verified": "An explicit administrator-approved retention interval archived qualifying unconverted requests and delivered unanswered quotes after the tenant’s local midnight. It preserved approved quotes, unsent drafts and work attached to live jobs. Archive actions retained lineage and are visible in the staff execution history.",
+    "entryPoints": [
+      "Mutation.configureRequestAi",
+      "Query.requestAiWork",
+      "Worker.drainRequestAi"
+    ],
+    "code": [
+      "services/api/src/request-ai.ts",
+      "packages/domains/src/request-ai.ts",
+      "services/worker/src/request-ai.ts",
+      "db/173-request-ai.sql",
+      "apps/web/components/RequestAi.tsx"
+    ],
+    "tests": [
+      "tests/runtime/request-ai.test.ts",
+      "tests/browser/request_ai.py"
+    ]
+  },
+  "AP-134": {
+    "verified": "Core-tier US material lookup returned specifications, local inventory and a national online fallback through the policy-checked authenticated API.",
+    "entryPoints": [
+      "web:/integrations/home_depot",
+      "web:/quotes/:id/materials",
+      "Query.homeDepotProducts",
+      "Mutation.refreshSupplierCatalog"
+    ],
+    "code": [
+      "packages/domains/src/supplier-materials.ts",
+      "packages/connectors/src/material-supply.ts",
+      "services/api/src/supplier-materials.ts",
+      "db/168-z-materials.sql",
+      "apps/web/components/MaterialWorkspace.tsx",
+      "architecture/marketplace-providers.md"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-materials.test.ts",
+      "tests/browser/supplier_materials.py"
+    ],
+    "limitations": [
+      "Local provider simulation verified with real PostgreSQL and HTTP. The vendor-issued transport contract, partner enrollment and live credentials were unavailable."
+    ]
+  },
+  "AP-135": {
+    "verified": "Selected nearest eligible stocked store within 50 miles, outside-radius and unavailable-stock fallback, stable quote price/source, replay-safe line append, stale-price rejection and active legacy QBO exclusion.",
+    "entryPoints": [
+      "web:/quotes/:id/materials",
+      "Mutation.addHomeDepotMaterial",
+      "Mutation.setBuyingLocation"
+    ],
+    "code": [
+      "packages/domains/src/supplier-materials.ts",
+      "packages/connectors/src/material-supply.ts",
+      "services/api/src/supplier-materials.ts",
+      "db/168-z-materials.sql",
+      "apps/web/components/MaterialWorkspace.tsx",
+      "architecture/marketplace-providers.md"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-materials.test.ts",
+      "tests/browser/supplier_materials.py"
+    ],
+    "limitations": [
+      "Local provider simulation verified with real PostgreSQL and HTTP. The vendor-issued transport contract, partner enrollment and live credentials were unavailable."
+    ]
+  },
+  "GAP-002": {
+    "verified": "Core quote source survives approval and job conversion. Durable worker reserves truck supplies, insufficient stock is visible, release and consumption balance inventory. Purchase orders support partial/final receipts and prevent over-receipt or duplicate credit. Disconnected grants lose access.",
+    "entryPoints": [
+      "web:/integrations/ply",
+      "web:/jobs/:id/materials",
+      "Mutation.reservePlyMaterials",
+      "Mutation.closePlyReservation",
+      "Mutation.createStockOrder",
+      "Mutation.receiveStockOrder",
+      "Worker.ply.reserve"
+    ],
+    "code": [
+      "packages/domains/src/supplier-materials.ts",
+      "packages/connectors/src/material-supply.ts",
+      "services/api/src/supplier-materials.ts",
+      "db/168-z-materials.sql",
+      "apps/web/components/MaterialWorkspace.tsx",
+      "architecture/marketplace-providers.md"
+    ],
+    "tests": [
+      "tests/runtime/marketplace-materials.test.ts",
+      "tests/browser/supplier_materials.py"
+    ],
+    "limitations": [
+      "Local provider simulation verified with real PostgreSQL and HTTP. The vendor-issued transport contract, partner enrollment and live credentials were unavailable."
+    ]
+  },
+  "OPS125": {
+    "verified": "The account feed returns the latest 100 visible request events after the member’s record permissions and category preferences. The CSV applies the same restrictions, Core access is denied, and unsafe event metadata is omitted.",
+    "entryPoints": [
+      "Query.activityFeed",
+      "Query.exportActivity",
+      "Mutation.setActivityPreference"
+    ],
+    "code": [
+      "db/176-team-audit.sql",
+      "packages/domains/src/team-activity.ts",
+      "services/api/src/team-activity.ts",
+      "services/api/src/staff-context.ts"
+    ],
+    "tests": [
+      "tests/runtime/team-activity.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/team-activity.test.ts",
+        "case": "Account activity and record history apply real record, role, preference and pricing scopes before limiting results",
+        "proves": "The account feed returns the latest 100 visible request events after the member’s record permissions and category preferences. The CSV applies the same restrictions, Core access is denied, and unsafe event metadata is omitted."
+      }
+    ],
+    "surfaces": []
+  },
+  "OPS126": {
+    "verified": "A field member can read changes to an authorized request and is denied another member’s request and another tenant’s record. A real issuance and cash settlement contribute dated invoice changes and state transitions. Pricing denial masks monetary changes, and Core retains authorized invoice history while denying timesheet history.",
+    "entryPoints": [
+      "Query.recordHistory"
+    ],
+    "code": [
+      "db/176-team-audit.sql",
+      "packages/domains/src/team-activity.ts",
+      "services/api/src/team-activity.ts",
+      "services/api/src/staff-context.ts"
+    ],
+    "tests": [
+      "tests/runtime/team-activity.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/team-activity.test.ts",
+        "case": "Account activity and record history apply real record, role, preference and pricing scopes before limiting results",
+        "proves": "A field member can read changes to an authorized request and is denied another member’s request and another tenant’s record. A real issuance and cash settlement contribute dated invoice changes and state transitions. Pricing denial masks monetary changes, and Core retains authorized invoice history while denying timesheet history."
+      }
+    ],
+    "surfaces": []
+  },
+  "OPS-SUP10": {
+    "verified": "Owner uploaded labeled file bytes to an issued Plus invoice. A duplicate upload preserved its original ID. A verified Hub contact downloaded identical bytes on that invoice. Unrelated invoice access returned 404 and the rendered signed PDF contains the named attachment URL. Existing library selection, Grow/Core-with-add-on and browser paths remain unverified.",
+    "entryPoints": [
+      "POST /v1/invoices/:invoice/files",
+      "GET /hub/invoices/:invoice/files",
+      "GET /hub/invoices/:invoice/files/:file"
+    ],
+    "code": [
+      "db/177-invoice-content.sql",
+      "packages/domains/src/invoice-content.ts",
+      "packages/domains/src/invoice-pdf-content.ts",
+      "services/api/src/invoice-content.ts",
+      "apps/portal/components/InvoiceFiles.tsx",
+      "apps/web/components/billing/InvoiceContent.tsx"
+    ],
+    "tests": [
+      "tests/runtime/invoice-content.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/invoice-content.test.ts",
+        "case": "Invoice content | published bytes, Hub authorization, signed PDF note and replay",
+        "proves": "Owner uploaded labeled file bytes to an issued Plus invoice. A duplicate upload preserved its original ID. A verified Hub contact downloaded identical bytes on that invoice. Unrelated invoice access returned 404 and the rendered signed PDF contains the named attachment URL. Existing library selection, Grow/Core-with-add-on and browser paths remain unverified."
+      }
+    ]
+  },
+  "FIN-036": {
+    "verified": "Drawn, consented on-site signature binds the issuing revision and signer to one signed PDF and one invoice note. Replaying the same command returns the original note. The stored PDF contains the invoice attachment URL. The Expo capture UI compiled, and a handset capture was unavailable.",
+    "entryPoints": [
+      "Mutation.signInvoiceOnDevice"
+    ],
+    "code": [
+      "db/177-invoice-content.sql",
+      "packages/domains/src/invoice-content.ts",
+      "packages/domains/src/invoice-pdf-content.ts",
+      "services/api/src/invoice-content.ts",
+      "apps/mobile/src/SignInvoice.tsx"
+    ],
+    "tests": [
+      "tests/runtime/invoice-content.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/invoice-content.test.ts",
+        "case": "Invoice content | published bytes, Hub authorization, signed PDF note and replay",
+        "proves": "Drawn, consented on-site signature binds the issuing revision and signer to one signed PDF and one invoice note. Replaying the same command returns the original note. The stored PDF contains the invoice attachment URL. The Expo capture UI compiled, and a handset capture was unavailable."
+      }
+    ]
+  },
+  "EXT-009": {
+    "verified": "Owners, administrators and field crew can choose English or Spanish independently through their authenticated member profile. A new login retains Spanish, a second member can stay in English, and unsupported locales, cross-member input, stale changes and role-denied edits are rejected.",
+    "entryPoints": [
+      "Query.webLanguage",
+      "Mutation.setWebLanguage",
+      "GET /v1/me"
+    ],
+    "code": [
+      "db/166-web-language.sql",
+      "services/api/src/web-language.ts",
+      "packages/domains/src/identity.ts",
+      "apps/web/components/WebLocale.tsx",
+      "apps/web/components/LanguageSettings.tsx"
+    ],
+    "tests": [
+      "tests/runtime/web-language.test.ts",
+      "apps/mobile/tests/location-switch.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/web-language.test.ts",
+        "case": "EXT-009 · active users choose their own English or Spanish web experience across sessions",
+        "proves": "Owners, administrators and field crew can choose English or Spanish independently through their authenticated member profile. A new login retains Spanish, a second member can stay in English, and unsupported locales, cross-member input, stale changes and role-denied edits are rejected."
+      },
+      {
+        "test": "apps/mobile/tests/location-switch.py",
+        "case": "def run():",
+        "proves": "An English-speaking owner selects Español and saves. The heading, confirmation, navigation and HTML language change to Spanish. The rendered directory shows Directorio de clientes, Buscar clientes and a localized empty state while preserving the customer name Avery Morgan. The staff jobs directory, search, new-job link, and arrival-window controls are displayed in Spanish and survive a fresh page load."
+      },
+      {
+        "test": "apps/mobile/tests/location-switch.py",
+        "case": "def run():",
+        "proves": "An English-speaking owner selects Español and saves. The heading, confirmation, navigation and HTML language change to Spanish. The rendered directory shows Directorio de clientes, Buscar clientes and a localized empty state while preserving the customer name Avery Morgan. The staff jobs directory, search, new-job link, and arrival-window controls are displayed in Spanish and survive a fresh page load. A new browser context signs in again and sees the saved Spanish directory and original customer name. The same human’s branch seat remains in English."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/language",
+        "test": "apps/mobile/tests/location-switch.py",
+        "proves": "An English-speaking owner selects Español and saves. The heading, confirmation, navigation and HTML language change to Spanish."
+      },
+      {
+        "route": "web:/clients",
+        "test": "apps/mobile/tests/location-switch.py",
+        "proves": "The rendered directory shows Directorio de clientes, Buscar clientes and a localized empty state while preserving the customer name Avery Morgan."
+      },
+      {
+        "route": "web:/jobs",
+        "test": "apps/mobile/tests/location-switch.py",
+        "proves": "The staff jobs directory, search, new-job link, and arrival-window controls are displayed in Spanish and survive a fresh page load."
+      }
+    ],
+    "limits": [
+      "Spanish localization is implemented for the shared staff navigation, language settings, customer directory and job directory. The full staff workspace translation is incomplete. Browser confirmation of these localized screens is pending.",
+      "Verified Spanish surfaces cover the shared navigation, language settings, customer directory and job directory. Other staff screens still contain English."
     ]
   }
 }

@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { rankMarketingCandidates } from './marketing-recommendations.ts';
 import { randomUUID } from 'node:crypto';
 import type { PolicyDecision } from '../../policy/src/index.ts';
 import {
@@ -16,7 +17,7 @@ import { currentBrand, marketingCopy } from './marketing-brand.ts';
 import { saveSocialPost, scheduleSocial, type PostPhoto } from './marketing-social.ts';
 import { saveCampaign } from './retention-campaigns.ts';
 function evidence(proof: PolicyDecision) {
-  if(!proof.allowed)fail('FORBIDDEN','The showcase source is unavailable.');
+  if (!proof.allowed) fail('FORBIDDEN', 'The showcase source is unavailable.');
   return {
     requiredChecks: [{ kind: 'parent_media' as const, featureId: proof.featureId, targetId: proof.targetId }],
     nestedChecks: [{ kind: 'parent_media' as const, decision: proof }]
@@ -50,7 +51,7 @@ async function source(
   retentionGuard(c, feature, action, target, evidence(proof));
   return null;
 }
-async function photosFor(db: PoolClient, c: FieldScopeContext, job: string) {
+export async function jobMarketingPhotos(db: PoolClient, c: FieldScopeContext, job: string) {
   const t = c.actor.tenantId,
     refs = (
       await db.query(
@@ -58,7 +59,7 @@ async function photosFor(db: PoolClient, c: FieldScopeContext, job: string) {
         [t, job]
       )
     ).rows;
-  const found: {assetId:string;originKey:string;name:string}[] = [];
+  const found: { assetId: string; originKey: string; name: string }[] = [];
   for (const ref of refs) {
     if (found.some((x) => x.assetId === ref.asset_id)) continue;
     try {
@@ -83,7 +84,7 @@ export async function suggestShowcases(db: PoolClient, c: FieldRecordContext, of
   for (const j of candidates) {
     try {
       await source(db, c, j.id, null, 'AP-039', 'read');
-      const photos = await photosFor(db, c, j.id);
+      const photos = await jobMarketingPhotos(db, c, j.id);
       if (photos.length)
         out.push({
           id: j.id,
@@ -102,7 +103,11 @@ export async function suggestShowcases(db: PoolClient, c: FieldRecordContext, of
       if (!['FORBIDDEN', 'NOT_FOUND'].includes((e as { code: string }).code)) throw e;
     }
   }
-  return out;
+  return rankMarketingCandidates(
+    t,
+    'showcase',
+    out.map((v) => ({ value: v, title: v.title, reason: v.reason, photos: v.photos.map((x) => x.name) }))
+  );
 }
 export async function createShowcase(
   db: PoolClient,
@@ -137,7 +142,7 @@ export async function createShowcase(
         ])
       ).rows[0];
       if (!j) fail('INVALID_INPUT', 'Select a completed job.');
-      const photos = await photosFor(db, c, i.jobId);
+      const photos = await jobMarketingPhotos(db, c, i.jobId);
       if (i.photos.some((p) => !photos.some((q) => q.assetId === p.assetId && q.originKey === p.originKey)))
         fail('INVALID_INPUT', 'Select photos belonging to the completed job.');
       summary = i.summary

@@ -54,7 +54,7 @@ export async function workerPermission(
   retentionGuard(c, featureId, operation, target, evidence);
   const grants = (
     await db.query<Grant>(
-      "SELECT capability resource,action,'all' scope,'allow' effect FROM principal_capabilities WHERE principal='worker' AND capability IN('ledger','marketing')"
+      "SELECT capability resource,action,'all' scope,'allow' effect FROM principal_capabilities WHERE principal='worker' AND capability IN('ledger','marketing','automations')"
     )
   ).rows;
   const policy: TrustedPolicyContext = {

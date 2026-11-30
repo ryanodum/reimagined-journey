@@ -12,7 +12,11 @@ export type ReceptionTool =
   | 'book_appointment'
   | 'escalate'
   | 'callback'
-  | 'knowledge'|'verify_caller'|'list_appointments'|'change_appointment'|'replacement_options';
+  | 'knowledge'
+  | 'verify_caller'
+  | 'list_appointments'
+  | 'change_appointment'
+  | 'replacement_options';
 export interface RealtimeSink {
   audio(base64: string): void;
   transcript(event: string, speaker: 'caller' | 'assistant', text: string): Promise<void>;
@@ -30,10 +34,38 @@ const toolSchemas: {
   properties: Record<string, unknown>;
   required: string[];
 }[] = [
-  {name:'verify_caller',description:'Start a phone possession challenge before reading or changing an existing visit. Ask the caller to send the returned verification text.',properties:{},required:[]},
-  {name:'list_appointments',description:'List eligible future visits after the SMS possession challenge.',properties:{},required:[]},
-  {name:'replacement_options',description:'Find live replacement times for the verified caller’s selected appointment. Ask the caller to confirm the specific date and time.',properties:{visitId:{type:'string'}},required:['visitId']},
-  {name:'change_appointment',description:'Cancel or reschedule only the verified caller’s selected visit after explicit verbal confirmation.',properties:{visitId:{type:'string'},revision:{type:'integer'},action:{type:'string',enum:['cancel','reschedule']},startsAt:{type:'string'}},required:['visitId','revision','action']},
+  {
+    name: 'verify_caller',
+    description:
+      'Start a phone possession challenge before reading or changing an existing visit. Ask the caller to send the returned verification text.',
+    properties: {},
+    required: []
+  },
+  {
+    name: 'list_appointments',
+    description: 'List eligible future visits after the SMS possession challenge.',
+    properties: {},
+    required: []
+  },
+  {
+    name: 'replacement_options',
+    description:
+      'Find live replacement times for the verified caller’s selected appointment. Ask the caller to confirm the specific date and time.',
+    properties: { visitId: { type: 'string' } },
+    required: ['visitId']
+  },
+  {
+    name: 'change_appointment',
+    description:
+      'Cancel or reschedule only the verified caller’s selected visit after explicit verbal confirmation.',
+    properties: {
+      visitId: { type: 'string' },
+      revision: { type: 'integer' },
+      action: { type: 'string', enum: ['cancel', 'reschedule'] },
+      startsAt: { type: 'string' }
+    },
+    required: ['visitId', 'revision', 'action']
+  },
   {
     name: 'create_request',
     description:
@@ -96,12 +128,10 @@ export const localVoicePhrases = {
   verify: 'I want to change my appointment. Please verify my phone.',
   list: 'I sent the verification text. Which appointments can I change?',
   cancel: 'Yes, please cancel my appointment.',
-  options:'Is there another appointment time?',
-  move:'Yes, please reschedule my appointment to that time.'
+  options: 'Is there another appointment time?',
+  move: 'Yes, please reschedule my appointment to that time.'
 } as const;
-export async function fixtureAudio(
-  name: keyof typeof localVoicePhrases | 'available' | 'booked' | 'callback' | 'restate'
-) {
+export async function fixtureAudio(name: keyof typeof localVoicePhrases) {
   return readFile(new URL(name + '.ulaw', fixtureRoot));
 }
 const render = promisify(execFile);
@@ -143,12 +173,12 @@ export async function simulatorVoice(sink: RealtimeSink): Promise<RealtimeVoice>
       return { name, length: bytes.length, hash: digest(bytes) };
     })
   );
-  let pendingAppointment:{visitId:string;revision:number}|undefined,replacement:string|undefined;
+  let pendingAppointment: { visitId: string; revision: number } | undefined, replacement: string | undefined;
   let chunks: Buffer[] = [],
     size = 0,
     counter = 0,
     closed = false;
-  async function speak(key: string, name: 'available' | 'booked' | 'callback' | 'restate', text: string) {
+  async function speak(key: string, text: string) {
     await sink.transcript(key, 'assistant', text);
     const audio = await localSpeech(text);
     for (let i = 0; i < audio.length && !closed; i += 160)
@@ -164,7 +194,7 @@ export async function simulatorVoice(sink: RealtimeSink): Promise<RealtimeVoice>
         if (size > Math.max(...samples.map((s) => s.length)) + 8000) {
           chunks = [];
           size = 0;
-          await speak('local:' + ++counter, 'restate', 'Please repeat your service request.');
+          await speak('local:' + ++counter, 'Please repeat your service request.');
         }
         return;
       }
@@ -185,7 +215,6 @@ export async function simulatorVoice(sink: RealtimeSink): Promise<RealtimeVoice>
         const slot = await sink.tool(id + ':slot', 'find_appointment', {});
         await speak(
           id + ':reply',
-          slot.available ? 'available' : 'callback',
           slot.available
             ? `The next appointment starts at ${slot.startsAt} (${slot.timezone}). Would you like to book it?`
             : 'There is no current availability.'
@@ -194,20 +223,49 @@ export async function simulatorVoice(sink: RealtimeSink): Promise<RealtimeVoice>
         const result = await sink.tool(id + ':book', 'book_appointment', {});
         await speak(
           id + ':reply',
-          result.visitId || result.assessmentId ? 'booked' : 'restate',
           result.visitId || result.assessmentId
             ? 'Your appointment has been booked.'
             : 'Please confirm an offered appointment.'
         );
-      } else if(sample.name==='verify'){const result=await sink.tool(id+':challenge','verify_caller',{});await speak(id+':reply','restate',String(result.instructions));}
-      else if(sample.name==='list'){const result=await sink.tool(id+':list','list_appointments',{});pendingAppointment=Array.isArray(result.appointments)?result.appointments[0]:undefined;await speak(id+':reply','restate',pendingAppointment?'An upcoming appointment is available. Confirm if you would like to cancel.':'No upcoming appointment is available.');}
-      else if(sample.name==='options'&&pendingAppointment){const result=await sink.tool(id+':options','replacement_options',{visitId:pendingAppointment.visitId});replacement=Array.isArray(result.startsAt)?result.startsAt[0]:undefined;await speak(id+':reply','available',replacement?'The appointment can be moved to '+replacement+'. Confirm this time to reserve it.':'No alternative time is open this week.');}
-      else if(sample.name==='move'&&pendingAppointment&&replacement){const result=await sink.tool(id+':move','change_appointment',{...pendingAppointment,action:'reschedule',startsAt:replacement});pendingAppointment={visitId:String(result.visitId),revision:Number(result.revision)};replacement=undefined;await speak(id+':reply','booked','Your appointment has been rescheduled.');}
-      else if(sample.name==='cancel'&&pendingAppointment){await sink.tool(id+':cancel','change_appointment',{...pendingAppointment,action:'cancel'});await speak(id+':reply','callback','Your visit is now unscheduled.');}
-      else if (sample.name === 'human') {
+      } else if (sample.name === 'verify') {
+        const result = await sink.tool(id + ':challenge', 'verify_caller', {});
+        await speak(id + ':reply', String(result.instructions));
+      } else if (sample.name === 'list') {
+        const result = await sink.tool(id + ':list', 'list_appointments', {});
+        pendingAppointment = Array.isArray(result.appointments) ? result.appointments[0] : undefined;
+        await speak(
+          id + ':reply',
+          pendingAppointment
+            ? 'An upcoming appointment is available. Confirm if you would like to cancel.'
+            : 'No upcoming appointment is available.'
+        );
+      } else if (sample.name === 'options' && pendingAppointment) {
+        const result = await sink.tool(id + ':options', 'replacement_options', {
+          visitId: pendingAppointment.visitId
+        });
+        replacement = Array.isArray(result.startsAt) ? result.startsAt[0] : undefined;
+        await speak(
+          id + ':reply',
+          replacement
+            ? 'The appointment can be moved to ' + replacement + '. Confirm this time to reserve it.'
+            : 'No alternative time is open this week.'
+        );
+      } else if (sample.name === 'move' && pendingAppointment && replacement) {
+        const result = await sink.tool(id + ':move', 'change_appointment', {
+          ...pendingAppointment,
+          action: 'reschedule',
+          startsAt: replacement
+        });
+        pendingAppointment = { visitId: String(result.visitId), revision: Number(result.revision) };
+        replacement = undefined;
+        await speak(id + ':reply', 'Your appointment has been rescheduled.');
+      } else if (sample.name === 'cancel' && pendingAppointment) {
+        await sink.tool(id + ':cancel', 'change_appointment', { ...pendingAppointment, action: 'cancel' });
+        await speak(id + ':reply', 'Your visit is now unscheduled.');
+      } else if (sample.name === 'human') {
         await sink.tool(id + ':transfer', 'escalate', { reason: words });
-        await speak(id + ':reply', 'callback', 'Connecting you to a team member.');
-      } else await speak(id + ':reply', 'restate', 'How may I help you today?');
+        await speak(id + ':reply', 'Connecting you to a team member.');
+      } else await speak(id + ':reply', 'How may I help you today?');
     },
     async digit() {},
     close() {

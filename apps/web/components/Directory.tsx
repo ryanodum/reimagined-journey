@@ -1,4 +1,5 @@
 'use client';
+import {useWebLocale} from './WebLocale';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { clientFields, type ClientRow } from '../lib/models';
@@ -7,6 +8,7 @@ import { useWorkspace } from './WorkspaceContext';
 import { Alert, Icon, Monogram } from './ui';
 const directory = `query Directory($search:String,$archived:Boolean,$limit:Int,$afterId:ID){clientDirectory(search:$search,archived:$archived,limit:$limit,afterId:$afterId){${clientFields}}}`;
 export function Directory() {
+  const {t}=useWebLocale();
   const { role } = useWorkspace();
   const [term, setTerm] = useState(''),
     [search, setSearch] = useState(''),
@@ -64,16 +66,16 @@ export function Directory() {
   return (
     <>
       <header className="pagehead">
-        <h1>Client directory</h1>
-        <p className="subtitle">Manage customers, leads and their service properties.</p>
+        <h1>{t('Client directory')}</h1>
+        <p className="subtitle">{t('Manage customers, leads and their service properties.')}</p>
         <div className="actions">
           <Link className="primary" href="/clients/new">
             <Icon name="plus" />
-            Add client
+            {t('Add client')}
           </Link>
           {['owner', 'admin'].includes(role) && (
             <Link className="secondary" href="/clients/tools">
-              Data tools
+              {t('Data tools')}
             </Link>
           )}
         </div>
@@ -83,32 +85,32 @@ export function Directory() {
           <Icon name="search" />
           <input
             type="search"
-            aria-label="Search clients"
-            placeholder="Search clients"
+            aria-label={t('Search clients')}
+            placeholder={t('Search clients')}
             value={term}
             onChange={(e) => setTerm(e.target.value)}
           />
         </label>
-        <div className="seg" aria-label="Client visibility">
+        <div className="seg" aria-label={t('Client visibility')}>
           <button aria-pressed={!archived} onClick={() => change(false)}>
-            Current
+            {t('Current')}
           </button>
           <button aria-pressed={archived} onClick={() => change(true)}>
-            Archived
+            {t('Archived')}
           </button>
         </div>
       </div>
-      <Alert>{error}</Alert>
+      <Alert>{t(error)}</Alert>
       {error && (
         <button className="secondary" onClick={() => retry(attempt + 1)}>
-          Retry
+          {t('Retry')}
         </button>
       )}
       <div className="list" aria-busy={busy}>
         <div className="table-head directory-grid">
-          <span>Client</span>
-          <span>Kind</span>
-          <span>Lifecycle</span>
+          <span>{t('Client')}</span>
+          <span>{t('Kind')}</span>
+          <span>{t('Lifecycle')}</span>
           <span />
         </div>
         {rows.map((row) => (
@@ -117,36 +119,36 @@ export function Directory() {
               <Monogram name={row.displayName} />
               <strong>{row.displayName}</strong>
             </div>
-            <span className="kind">{titleCase(row.kind)}</span>
+            <span className="kind">{t(titleCase(row.kind))}</span>
             <span>
-              <span className={'status ' + row.lifecycle}>{titleCase(row.lifecycle)}</span>
+              <span className={'status ' + row.lifecycle}>{t(titleCase(row.lifecycle))}</span>
             </span>
             <span className="open">
-              Open <Icon name="arrow" />
+              {t('Open')} <Icon name="arrow" />
             </span>
           </Link>
         ))}
         {busy && (
           <div className="empty" role="status">
-            Loading clients…
+            {t('Loading clients…')}
           </div>
         )}
         {!busy && !error && !rows.length && (
           <div className="empty">
-            <h3>{search ? 'No matching clients' : archived ? 'No archived clients' : 'No clients yet'}</h3>
+            <h3>{t(search ? 'No matching clients' : archived ? 'No archived clients' : 'No clients yet')}</h3>
             <p>
-              {search
+              {t(search
                 ? 'Try another name or contact detail.'
                 : archived
                   ? 'Archived records will appear here.'
-                  : 'Add a client to start a record.'}
+                  : 'Add a client to start a record.')}
             </p>
           </div>
         )}
       </div>
       {!busy && !error && more && (
         <button className="secondary more" onClick={() => setCursor(rows[rows.length - 1].id)}>
-          Load more clients
+          {t('Load more clients')}
         </button>
       )}
     </>

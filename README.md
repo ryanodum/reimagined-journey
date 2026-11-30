@@ -2,6 +2,8 @@
 
 This repository contains the architecture and executable PostgreSQL schema for the 448-feature FSM benchmark. The root manifest reconciles both supplied references and preserves the behavior, tiers, prerequisites, limits and evidence for each feature. Product decisions for all 53 source discrepancies are recorded separately.
 
+The [verification handoff](HANDOFF.md) lists the checks that passed and the work remaining in each area.
+
 ## Blueprint
 
 | Artifact | Use |
@@ -51,6 +53,8 @@ The same gate exercises passwordless Client Hub access, staff quote authoring an
 Run `pnpm dev:field` for a disposable workspace with visits, a field checklist and a labor rate. The staff workspace exposes Schedule, Jobs, Field records, Workforce and Field terminals. Select a visit in the Expo Field day screen to cache the assigned day and inspect queued changes. Run `pnpm test:field-mobile` for a Chromium field day with the network disabled during data entry and reload. The mobile package also exports Hermes bundles for iOS and Android.
 
 The [staff browser test](apps/web/tests/staff-browser.py) exercises authenticated customer editing and request conversion. It reads the disposable test identity and origin from the environment variables listed at the top of the script.
+
+The [private provider verification register](architecture/private-provider-contracts.json) lists the merchant specifications and sandbox evidence still needed for Wisetack, Deep Lawn, Home Depot and Ply.
 
 ## Domain design
 

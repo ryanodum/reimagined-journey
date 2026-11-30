@@ -438,6 +438,9 @@ async function livePolicy(
   return live;
 }
 type Feature =
+  | 'FIN-075'
+  | 'FIN-076'
+  | 'FIN-056'
   | 'FIN-051'
   | 'FIN-060'
   | 'FIN-016'
@@ -472,12 +475,14 @@ async function checkPolicy(
     grants: live.grants,
     transport: 'authenticated_service',
     evidence: {
+      providerApprovals: ['FIN-075','FIN-076'].includes(feature) && (await db.query("SELECT FROM financial_service_agreements WHERE tenant_id=$1 AND product='wisetack' AND effective_at<=now() AND (expires_at IS NULL OR expires_at>now())",[c.tenantId])).rowCount ? ['wisetack'] : [],
       processor:
         ['CC-006','FIN-051','FIN-060'].includes(feature)
-          ? { active: !!(await eligibleWalletMerchant(db, c.tenantId)), capabilities: ['online'] }
-          : undefined,
+          ? { active: feature==='CC-006' ? !!(await eligibleWalletMerchant(db,c.tenantId)) : !!(await db.query("SELECT FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.country=t.country AND enabled AND provider IN('stripe_connect','stripe','square','authorize_net','paypal_express')",[c.tenantId])).rowCount, capabilities:['online'] }
+          : feature==='FIN-056' ? {active: !!(await db.query(
+              "SELECT FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.enabled AND g.country='US' AND t.country='US' AND g.ach_transaction_limit_minor IS NOT NULL",[c.tenantId])).rowCount, capabilities:['ach']} : undefined,
       invoice,
-      payment: transition && ['FIN-051','FIN-060'].includes(feature) ? {transitionAllowed:transition.permitted,postedImmutable:true}:undefined,
+      payment: transition && ['FIN-051','FIN-056','FIN-060','FIN-075','FIN-076'].includes(feature) ? {transitionAllowed:transition.permitted,postedImmutable:true}:undefined,
       transition,
       sharedForm: feature === 'CC-019' ? true : undefined
     },
@@ -500,7 +505,8 @@ async function checkPolicy(
             'OPS024',
             'OPS028',
             'OPS030',
-            'FIN-051',
+            'FIN-075','FIN-076',
+            'FIN-051','FIN-056',
             'FIN-060',
             'FIN-009',
             'FIN-010',
@@ -526,7 +532,7 @@ async function checkPolicy(
   const decision =
     feature === 'CC-006' && !write
       ? authorizeNamed(context, 'listHubWallet', request)
-      : authorize(context, request);
+      : feature === 'FIN-075' && !write ? authorizeNamed(context,'readHubConsumerFinancing',request) : authorize(context,request);
   if (!decision.allowed) throw new HubError('FORBIDDEN', 'Client Hub action is unavailable');
 }
 async function withHub<T>(
@@ -626,7 +632,7 @@ function dateColumn(column: string) {
 }
 function appointmentsSql(filter: string) {
   return `WITH owned AS (
- SELECT i.id,i.version::int AS revision,i.kind,i.local_day,i.starts_at,i.ends_at,i.tzid,i.property_id,j.arrival_window_minutes, i.state
+ SELECT i.id,i.version::int AS revision,i.kind,i.local_day,i.starts_at,i.ends_at,i.tzid,i.property_id,fsm.visit_arrival_window(j.tenant_id,j.id) AS arrival_window_minutes, i.state
  FROM schedule_items i JOIN visits v ON(v.tenant_id,v.schedule_item_id)=(i.tenant_id,i.id)
  JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) WHERE i.tenant_id=$1 AND j.client_id=$2
  UNION ALL
@@ -697,14 +703,30 @@ async function documents(
     }>(select, docId ? [...params, uuid(docId)] : params)
   ).rows;
 }
+export function withHubConsumerLoan<T>(pool:Pool,token:string,key:string,operation:'read'|'apply'|'confirm',fn:(db:PoolClient,actor:Principal,loan:{id:string;provider_ref:string;state:string;offer_minor:string;job_id:string;application_href:string|null;completion_due_on:Date|null})=>Promise<T>){
+ return withHub(pool,token,'CC-003',false,async(db,c)=>{
+  if(c.preview||c.quoteScope)throw new HubError('FORBIDDEN','A verified customer session is required for financing.');
+  const row=(await db.query(`SELECT f.id,f.provider_ref,f.state,f.offer_minor::text,f.job_id,f.application_href,f.completion_due_on FROM consumer_financing f JOIN jobs j ON(j.tenant_id,j.id)=(f.tenant_id,f.job_id) WHERE f.tenant_id=$1 AND f.client_id=$2 AND f.id=$4 AND ${propertyScope('j.property_id')}`,[c.tenantId,c.clientId,c.contactId,uuid(key)])).rows[0];
+  if(!row)throw new HubError('NOT_FOUND','Customer financing application unavailable.');
+  await checkPolicy(db,c,operation==='confirm'?'FIN-076':'FIN-075',operation!=='read',{expected:row.state,current:row.state,permitted:operation==='read'||(operation==='apply'?['offered','applied']:['approved','confirmed','funded']).includes(row.state)},row.id);
+  return fn(db,c,row);
+ },operation!=='read');
+}
+export function withHubVisibleInvoice<T>(pool:Pool,token:string,key:string,work:(db:PoolClient,tenantId:string)=>Promise<T>){
+ return withHub(pool,token,'CC-003',false,async(db,actor)=>{
+  if(!(await documents(db,actor,'invoice',uuid(key)))[0])throw new HubError('NOT_FOUND','Invoice unavailable.');
+  return work(db,actor.tenantId);
+ });
+}
 export function withHubInvoice<T>(pool:Pool,token:string,invoiceId:string,write:boolean,
- work:(db:PoolClient,actor:Principal,checkCollection:(partial:boolean,evidence:{progress:boolean;partialEnabled:boolean})=>Promise<void>)=>Promise<T>){
+ work:(db:PoolClient,actor:Principal,checkCollection:(partial:boolean,evidence:{progress:boolean;partialEnabled:boolean},channel?:'card'|'ach')=>Promise<void>)=>Promise<T>){
  return withHub(pool,token,'CC-003',false,async(db,actor)=>{
   if(actor.preview||actor.quoteScope)throw new HubError('FORBIDDEN','A verified customer session is required for payment.');
   const id=uuid(invoiceId);
   const row=(await documents(db,actor,'invoice',id))[0];
   if(!row)throw new HubError('NOT_FOUND','Invoice unavailable.');
-  return work(db,actor,async (partial,evidence)=>{
+  return work(db,actor,async (partial,evidence,channel)=>{
+   if(channel==='ach')await checkPolicy(db,actor,'FIN-056',true,{expected:id,current:id,permitted:row.status==='issued'},id,evidence);
    await checkPolicy(db,actor,partial?'FIN-060':'FIN-051',true,{expected:id,current:id,permitted:row.status==='issued'},id,evidence);
   });
  },write);
@@ -959,6 +981,10 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
       client: { id: c.clientId, name: c.clientName },
       contact: { id: c.contactId, name: c.contactName },
       preview: c.preview,
+      consumerFinancing: c.preview ? [] : (await db.query(`SELECT f.id,j.title,f.state,f.offer_minor::text AS "amountMinor"
+        FROM consumer_financing f JOIN jobs j ON(j.tenant_id,j.id)=(f.tenant_id,f.job_id)
+        JOIN financial_service_agreements a ON a.tenant_id=f.tenant_id AND a.product='wisetack' AND a.effective_at<=now() AND (a.expires_at IS NULL OR a.expires_at>now())
+        WHERE f.tenant_id=$1 AND f.client_id=$2 AND ${propertyScope('j.property_id')} ORDER BY f.offered_on DESC`,identity(c))).rows,
       walletAvailable: !c.preview && !!(await eligibleWalletMerchant(db, c.tenantId)),
       expiresAt: c.expiresAt,
       properties: (await properties(db, c)).map(({ id, label, address }) => ({ id, label, address })),

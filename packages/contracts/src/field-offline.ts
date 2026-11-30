@@ -5,6 +5,9 @@ export interface DayVisit {
   title: string;
   clientName: string;
   address: string;
+  clientId?:string;
+  latitude?:number|null;
+  longitude?:number|null;
   instructions: string;
   version: number;
   startsAt: string | null;

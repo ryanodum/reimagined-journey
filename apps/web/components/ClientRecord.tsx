@@ -145,6 +145,7 @@ export function ClientRecord({ id }: { id: string }) {
           </div>
         </div>
         <div className="actions">
+          <Link className="secondary" href={"/clients/"+id+"/contacts"}>Notification preferences</Link>
           {mediaAvailable&&<Link className="secondary" href={"/clients/"+id+"/media"}>Files &amp; media</Link>}
           {actions.includes('editClient') && (
             <button className="primary" onClick={() => begin({ kind: 'client' })}>

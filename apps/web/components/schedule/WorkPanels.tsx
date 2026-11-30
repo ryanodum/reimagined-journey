@@ -178,6 +178,7 @@ export function ScheduleEditor({
             {kindNames[first.kind]} · {first.state}
           </strong>
           {first.address && <p>{first.address}</p>}
+          {['visit','assessment'].includes(first.kind) && first.day && <Link href={'/schedule/'+first.id+'/notices'}>Appointment messages</Link>}
           {first.jobId && <Link href={'/jobs/' + first.jobId}>View job</Link>}
           {first.arrivalWindowMinutes != null && <p>Arrival window · {first.arrivalWindowMinutes} minutes</p>}
         </div>

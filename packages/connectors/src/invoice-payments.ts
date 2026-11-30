@@ -1,3 +1,4 @@
+import {AlternativeHostedPayments} from './alternative-payments.ts';
 import type { PoolClient } from 'pg';
 import type { Merchant } from './wallet.ts';
 import { connectedStripe, type StripeTransport } from './stripe-connect.ts';
@@ -5,6 +6,7 @@ import { connectedStripe, type StripeTransport } from './stripe-connect.ts';
 export interface InvoiceOrder {
   merchant: Merchant;
   attemptId: string;
+  channel?: string;
   invoiceId: string;
   clientId: string;
   principalMinor: string;
@@ -12,6 +14,7 @@ export interface InvoiceOrder {
   currency: string;
 }
 export interface ChargeResult {
+  walletBrand?: 'apple_pay' | 'google_pay';
   intentRef: string;
   principalMinor: string;
   tipMinor: string;
@@ -57,6 +60,7 @@ type Intent = {
   currency: string;
   metadata: Record<string, string>;
   last_payment_error?: unknown;
+  latest_charge?: { payment_method_details?: { type?: string; card?: { wallet?: { type?: string } } } } | string | null;
 };
 function checked(intent: Intent, o: InvoiceOrder): ChargeResult {
   const total = BigInt(o.principalMinor) + BigInt(o.tipMinor);
@@ -79,7 +83,12 @@ function checked(intent: Intent, o: InvoiceOrder): ChargeResult {
         : intent.status === 'requires_action'
           ? 'requires_action'
           : 'processing';
+  const details = typeof intent.latest_charge === 'object' ? intent.latest_charge?.payment_method_details : undefined;
+  if (o.channel === 'ach' && status === 'succeeded' && details?.type !== 'us_bank_account')
+    throw new InvoiceRailError('The completed debit does not match its approved bank payment method.');
+  const wallet = details?.type === 'card' ? details.card?.wallet?.type : null;
   return {
+    ...(wallet === 'apple_pay' || wallet === 'google_pay' ? { walletBrand: wallet } : {}),
     intentRef: intent.id,
     status,
     principalMinor: o.principalMinor,
@@ -146,11 +155,15 @@ export class StripeInvoicePayments implements InvoicePaymentRail {
     back.searchParams.set('payment', o.attemptId);
     const body = new URLSearchParams({
       mode: 'payment',
-      'payment_method_types[]': 'card',
+      'payment_method_types[]': o.channel === 'ach' ? 'us_bank_account' : 'card',
       client_reference_id: o.attemptId,
       success_url: back.href,
       cancel_url: back.href
     });
+    if (o.channel === 'ach') {
+      body.set('payment_method_options[us_bank_account][verification_method]', 'automatic');
+      body.set('payment_method_options[us_bank_account][financial_connections][permissions][]', 'payment_method');
+    }
     const line = (i: number, label: string, minor: string) => {
       const k = 'line_items[' + i + ']';
       body.set(k + '[quantity]', '1');
@@ -174,7 +187,7 @@ export class StripeInvoicePayments implements InvoicePaymentRail {
   }
   async readCheckout(_db: PoolClient, o: InvoiceOrder, ref: string): Promise<CheckoutResult> {
     if (!/^cs_[A-Za-z0-9_]+$/.test(ref)) throw new InvoiceRailError('Invalid checkout reference.');
-    const s = await this.send<Session>(o, 'GET', 'checkout/sessions/' + ref + '?expand[]=payment_intent');
+    const s = await this.send<Session>(o, 'GET', 'checkout/sessions/' + ref + '?expand[]=payment_intent.latest_charge');
     this.session(s, o);
     if (s.id !== ref) throw new InvoiceRailError('Checkout reference mismatch.');
     return { status: s.status, charge: s.payment_intent ? checked(s.payment_intent, o) : null };
@@ -205,7 +218,7 @@ export class StripeInvoicePayments implements InvoicePaymentRail {
   }
   async retrieveIntent(_db: PoolClient, o: InvoiceOrder, ref: string) {
     if (!/^pi_[A-Za-z0-9_]+$/.test(ref)) throw new InvoiceRailError('Invalid processor intent.');
-    const intent = await this.send<Intent>(o, 'GET', 'payment_intents/' + ref);
+    const intent = await this.send<Intent>(o, 'GET', 'payment_intents/' + ref + '?expand[]=latest_charge');
     if (intent.id !== ref) throw new InvoiceRailError('Incorrect processor intent.');
     return checked(intent, o);
   }
@@ -268,11 +281,17 @@ export class LocalInvoicePayments implements InvoicePaymentRail {
     if (r.outcome === 'awaiting') return { status: 'open', charge: null };
     return { status: 'complete', charge: await this.retrieveIntent(db, o, r.intent_ref) };
   }
-  async present(db: PoolClient, o: InvoiceOrder, choice: 'approve' | 'decline' | 'delay' | 'cancel') {
+  async present(db: PoolClient, o: InvoiceOrder, choice: 'approve' | 'decline' | 'delay' | 'cancel' | 'apple_pay' | 'google_pay') {
+    const wallet = choice === 'apple_pay' || choice === 'google_pay' ? choice : null;
+    if (wallet && o.channel !== 'card') throw new InvoiceRailError('Digital wallets require card checkout.');
+    const outcome = choice === 'cancel' ? 'expired' : wallet ? 'approve' :
+      o.channel === 'ach' && choice === 'approve' ? 'delay' : choice;
     await db.query(
-      `UPDATE invoice_sim_intents SET outcome=$3,settles_at=now()+CASE WHEN $3='delay' THEN interval '5 seconds' ELSE interval '0' END
+      `UPDATE invoice_sim_intents SET outcome=$3,wallet_brand=$4,settles_at=now()+CASE
+       WHEN $3='delay' AND $5='ach' THEN interval '2 days'
+       WHEN $3='delay' THEN interval '5 seconds' ELSE interval '0' END
    WHERE tenant_id=$1 AND attempt_id=$2 AND session_ref IS NOT NULL AND expires_at>now() AND outcome='awaiting'`,
-      [o.merchant.tenantId, o.attemptId, choice === 'cancel' ? 'expired' : choice]
+      [o.merchant.tenantId, o.attemptId, outcome, wallet, o.channel ?? 'card']
     );
     const r = await this.row(db, o);
     return this.readCheckout(db, o, r.session_ref);
@@ -297,6 +316,7 @@ export class LocalInvoicePayments implements InvoicePaymentRail {
             ? 'processing'
             : 'succeeded';
     return {
+      ...(row.wallet_brand ? {walletBrand: row.wallet_brand} : {}),
       intentRef: ref,
       status,
       principalMinor: o.principalMinor,
@@ -306,9 +326,7 @@ export class LocalInvoicePayments implements InvoicePaymentRail {
   }
 }
 export function invoicePaymentRail(merchant: Merchant): InvoicePaymentRail {
-  if (merchant.provider !== 'stripe_connect')
-    throw new InvoiceRailError('This invoice requires a connected Stripe processor.');
-  return merchant.credentialRef.startsWith('simulator:') && process.env.NODE_ENV !== 'production'
-    ? new LocalInvoicePayments()
-    : new StripeInvoicePayments();
+  if (!['stripe_connect','stripe','square','paypal_express','authorize_net'].includes(merchant.provider)) throw new InvoiceRailError('Unsupported invoice processor.');
+  if(merchant.credentialRef.startsWith('simulator:') && process.env.NODE_ENV!=='production')return new LocalInvoicePayments();
+  return ['stripe_connect','stripe'].includes(merchant.provider)?new StripeInvoicePayments():new AlternativeHostedPayments();
 }

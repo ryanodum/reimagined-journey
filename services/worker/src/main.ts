@@ -1,5 +1,10 @@
+import {drainServiceNotices} from './service-notices.ts';
+import {drainMoneyServiceQueue} from './money-services.ts';
+import {runPartnerWork} from '../../../packages/domains/src/partner-work.ts';
+import {drainSecurityRecovery} from '../../../packages/domains/src/account-security.ts';
 import { drainSitePublications } from './websites.ts';
 import { drainManagedBooks } from './bookkeeping.ts';
+import {drainRequestAi} from './request-ai.ts';
 import { drainMarketing } from './marketing.ts';
 import { drainReportExport } from '../../../packages/domains/src/report-exports.ts';
 import { drainRetention } from './retention.ts';
@@ -59,6 +64,7 @@ const processing = assignments.map(({ worker }) =>
     stop.abort();
   })
 );
+const subsystemRetries=new Map<string,{after:number,attempt:number}>();
 try {
   while (!stop.signal.aborted) {
     await Promise.all(
@@ -124,6 +130,11 @@ try {
           console.error('Report export delivery failed', tenantId);
         }
         try {
+          await drainRequestAi(pool,tenantId);
+        } catch {
+          console.error('Request quote drafting or cleanup failed',tenantId);
+        }
+        try {
           await drainMarketing(pool, tenantId);
         } catch {
           console.error('Marketing schedule processing failed', tenantId);
@@ -133,10 +144,21 @@ try {
         } catch {
           console.error('Bookkeeping feed and notice processing failed', tenantId);
         }
-        try {
-          await drainSitePublications(pool, tenantId);
-        } catch {
-          console.error('Site publication failed', tenantId);
+        for (const [name, processTenant] of [
+          ['Site publication', drainSitePublications],
+          ['Account recovery delivery', drainSecurityRecovery],
+          ['Partner synchronization', runPartnerWork],
+          ['Money services', drainMoneyServiceQueue],
+          ['Appointment notifications', drainServiceNotices],
+        ] as const) {
+          const key=tenantId+'/'+name,previous=subsystemRetries.get(key);
+          if(previous&&previous.after>Date.now())continue;
+          try { await processTenant(pool, tenantId); subsystemRetries.delete(key); }
+          catch (error) {
+            const attempt=(previous?.attempt??0)+1;subsystemRetries.set(key,{attempt,after:Date.now()+Math.min(300000,2500*2**Math.min(attempt,7))});
+            const sqlState = error && typeof error === 'object' && 'code' in error && /^[A-Z0-9]{5}$/.test(String(error.code)) ? error.code : '';
+            console.error(name + ' failed', tenantId, sqlState);
+          }
         }
         try {
           await drainMediaIndex(pool, tenantId);

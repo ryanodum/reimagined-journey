@@ -241,6 +241,9 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
       ).rowCount,
       1
     );
+    const exception = await mut('saveRetentionCampaign','RetentionCampaignInput',{expectedRevision:0,name:'Exceptions',subject:'Audience preview',body:'Preview',filters:[{field:'city',op:'is',value:'Boston'}],includeIds:[wrongCity.client,declined.client],excludeIds:[recipient.client]});
+    const isolated=await gql<{retentionAudience:{id:string}[]}>('query($id:ID!){retentionAudience(campaignId:$id){id}}',{id:exception.id});
+    assert.deepEqual(isolated.retentionAudience.map(x=>x.id),[wrongCity.client]);
     async function campaign(n: number) {
       const draft = await mut('saveRetentionCampaign', 'RetentionCampaignInput', {
         expectedRevision: 0,
@@ -282,15 +285,41 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
     );
     assert.equal(mailed.rowCount, 2);
     assert.ok(mailed.rows.every((r) => r.recipient === recipient.email));
-    const tracked=(await fixture.query("SELECT d.id FROM retention_deliveries d JOIN campaign_recipients r ON(r.tenant_id,r.id)=(d.tenant_id,d.campaign_recipient_id) JOIN campaign_runs run ON(run.tenant_id,run.id)=(r.tenant_id,r.run_id) WHERE d.tenant_id=$1 AND run.campaign_id=$2",[t,last])).rows[0].id;
-    const simSecret=(await fixture.query('SELECT secret FROM fsm_hub_mail.quote_link_key WHERE singleton')).rows[0].secret;
-    for(const event of ['opened','opened','clicked']){
-      const path='/webhooks/retention/simulator/'+t+'/'+tracked+'/'+event,signed=createHmac('sha256',simSecret).update('retention-callback/'+t+'/'+tracked+'/'+event).digest('hex');
-      assert.equal((await server.inject({method:'POST',url:path,headers:{'x-fsm-simulator-signature':'untrusted'}})).statusCode,403);
-      assert.equal((await server.inject({method:'POST',url:path,headers:{'x-fsm-simulator-signature':signed}})).statusCode,204);
+    const tracked = (
+      await fixture.query(
+        'SELECT d.id FROM retention_deliveries d JOIN campaign_recipients r ON(r.tenant_id,r.id)=(d.tenant_id,d.campaign_recipient_id) JOIN campaign_runs run ON(run.tenant_id,run.id)=(r.tenant_id,r.run_id) WHERE d.tenant_id=$1 AND run.campaign_id=$2',
+        [t, last]
+      )
+    ).rows[0].id;
+    const simSecret = (await fixture.query('SELECT secret FROM fsm_hub_mail.quote_link_key WHERE singleton'))
+      .rows[0].secret;
+    for (const event of ['opened', 'opened', 'clicked']) {
+      const path = '/webhooks/retention/simulator/' + t + '/' + tracked + '/' + event,
+        signed = createHmac('sha256', simSecret)
+          .update('retention-callback/' + t + '/' + tracked + '/' + event)
+          .digest('hex');
+      assert.equal(
+        (
+          await server.inject({
+            method: 'POST',
+            url: path,
+            headers: { 'x-fsm-simulator-signature': 'untrusted' }
+          })
+        ).statusCode,
+        403
+      );
+      assert.equal(
+        (await server.inject({ method: 'POST', url: path, headers: { 'x-fsm-simulator-signature': signed } }))
+          .statusCode,
+        204
+      );
     }
-    const metrics=await gql<{retentionDashboard:{campaigns:{id:string,opens:number,clicks:number}[]}}>('query{retentionDashboard{campaigns{id opens clicks}}}',{});
-    const counted=metrics.retentionDashboard.campaigns.find(row=>row.id===last);assert.equal(counted?.opens,1);assert.equal(counted?.clicks,1);
+    const metrics = await gql<{
+      retentionDashboard: { campaigns: { id: string; opens: number; clicks: number }[] };
+    }>('query{retentionDashboard{campaigns{id opens clicks}}}', {});
+    const counted = metrics.retentionDashboard.campaigns.find((row) => row.id === last);
+    assert.equal(counted?.opens, 1);
+    assert.equal(counted?.clicks, 1);
     await advance(2);
     await drain();
     await advance(5);
@@ -444,25 +473,65 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
       autoApply: true,
       enabled: true
     });
-    const next = await tx(async (db,c)=>staffIssueInvoice(db,await financialViewer(db,c),{commandId:id(),clientId:referrer.client,propertyId:referrer.property,issuedOn:day(92),dueOn:day(122),currency:'USD',lines:[{description:'Referrer service',unitPriceMinor:'2000',quantity:'1',taxable:false}]}));
+    const next = await tx(async (db, c) =>
+      staffIssueInvoice(db, await financialViewer(db, c), {
+        commandId: id(),
+        clientId: referrer.client,
+        propertyId: referrer.property,
+        issuedOn: day(92),
+        dueOn: day(122),
+        currency: 'USD',
+        lines: [{ description: 'Referrer service', unitPriceMinor: '2000', quantity: '1', taxable: false }]
+      })
+    );
     assert.equal(next.state, 'paid');
     assert.equal(next.outstandingMinor, '0');
+    const future=await campaign(93);
+    const mailbox=(await fixture.query('SELECT body FROM retention_mailbox WHERE tenant_id=$1 AND id=$2',[t,tracked])).rows[0].body;
+    const link=new URL(mailbox.match(/https?:\/\/\S+$/)[0]).pathname;
+    assert.equal((await server.inject({method:'GET',url:link})).statusCode,200);
+    const suppression=()=>fixture.query("SELECT FROM channel_suppressions WHERE tenant_id=$1 AND address=$2 AND scope='marketing'",[t,recipient.email]);
+    assert.equal((await suppression()).rowCount,0);
+    assert.equal((await server.inject({method:'POST',url:link})).statusCode,200);
+    assert.equal((await suppression()).rowCount,1);
+    await advance(93);await drain();
+    assert.equal((await fixture.query('SELECT state FROM campaign_drafts WHERE tenant_id=$1 AND id=$2',[t,future])).rows[0].state,'complete');
+    assert.equal((await fixture.query("SELECT FROM retention_mailbox WHERE tenant_id=$1 AND subject='Spring service 93'",[t])).rowCount,0);
+
   } finally {
     await server.close();
     await Promise.all([fixture.end(), app.end(), auth.end(), worker.end()]);
   }
 });
 
-
-it('Google Business production directory refreshes tenant OAuth credentials and verifies merchant authority',async test=>{
- const {GoogleReviewDirectory}=await import('../../packages/connectors/src/review-directory.ts');
- const previous=process.env.FSM_GOOGLE_BUSINESS_ACCOUNTS;
- process.env.FSM_GOOGLE_BUSINESS_ACCOUNTS=JSON.stringify({tenant:{clientId:'local-client',clientSecret:'local-secret',refreshToken:'local-refresh'}});
- const requests:string[]=[];test.mock.method(globalThis,'fetch',async(url:string,i:RequestInit)=>{
- requests.push(url);if(url==='https://oauth2.googleapis.com/token'){assert.equal(new URLSearchParams(String(i.body)).get('grant_type'),'refresh_token');return Response.json({access_token:'local-access'});}
- assert.equal(new Headers(i.headers).get('authorization'),'Bearer local-access');
- return url.includes('VoiceOfMerchantState')?Response.json({hasVoiceOfMerchant:true}):Response.json({title:'Sample property services',metadata:{newReviewUri:'https://search.google.com/local/writereview?placeid=example'}});
- });
- try{const r=await new GoogleReviewDirectory().lookup({} as PoolClient,'tenant','1234');assert.ok(r.verified);assert.equal(r.title,'Sample property services');assert.equal(requests.length,3);}
- finally{if(previous==null)delete process.env.FSM_GOOGLE_BUSINESS_ACCOUNTS;else process.env.FSM_GOOGLE_BUSINESS_ACCOUNTS=previous;}
+it('Google Business production directory refreshes tenant OAuth credentials and verifies merchant authority', async (test) => {
+  const { GoogleReviewDirectory } = await import('../../packages/connectors/src/review-directory.ts');
+  const previous = process.env.FSM_GOOGLE_BUSINESS_ACCOUNTS;
+  process.env.FSM_GOOGLE_BUSINESS_ACCOUNTS = JSON.stringify({
+    tenant: { clientId: 'local-client', clientSecret: 'local-secret', refreshToken: 'local-refresh' }
+  });
+  const requests: string[] = [];
+  test.mock.method(globalThis, 'fetch', async (url: string, i: RequestInit) => {
+    requests.push(url);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      assert.equal(new URLSearchParams(String(i.body)).get('grant_type'), 'refresh_token');
+      return Response.json({ access_token: 'local-access' });
+    }
+    assert.equal(new Headers(i.headers).get('authorization'), 'Bearer local-access');
+    return url.includes('VoiceOfMerchantState')
+      ? Response.json({ hasVoiceOfMerchant: true })
+      : Response.json({
+          title: 'Sample property services',
+          metadata: { newReviewUri: 'https://search.google.com/local/writereview?placeid=example' }
+        });
+  });
+  try {
+    const r = await new GoogleReviewDirectory().lookup({} as PoolClient, 'tenant', '1234');
+    assert.ok(r.verified);
+    assert.equal(r.title, 'Sample property services');
+    assert.equal(requests.length, 3);
+  } finally {
+    if (previous == null) delete process.env.FSM_GOOGLE_BUSINESS_ACCOUNTS;
+    else process.env.FSM_GOOGLE_BUSINESS_ACCOUNTS = previous;
+  }
 });

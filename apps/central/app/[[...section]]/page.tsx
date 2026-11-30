@@ -5,7 +5,7 @@ const sections = [
   'join',
   'locations/invitations',
   'members',
-  'financials',
+  'financials','performance','funnel','lead-sources','lead-sources/trends','quotes','invoices','reviews','campaigns',
   'royalties/rules',
   'royalties/statements',
   'exports',

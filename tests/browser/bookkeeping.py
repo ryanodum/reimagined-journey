@@ -33,8 +33,8 @@ with sync_playwright() as p:
     subscriber.reload()
     subscriber.get_by_role('button',name='Messages').click()
     expect(subscriber.get_by_text('Your books are set up.',exact=False)).to_be_visible()
-    subscriber.get_by_role('button',name='Reports',exact=True).click()
-    subscriber.get_by_label('Statement',exact=True).select_option('trial_balance')
+    subscriber.locator('button').filter(has_text='Reports').last.click()
+    subscriber.locator('.book-card select[name=kind]').select_option('trial_balance')
     subscriber.get_by_role('button',name='View statement').click()
     expect(subscriber.get_by_role('columnheader',name='Debit',exact=True)).to_be_visible()
     with subscriber.expect_download() as packet:

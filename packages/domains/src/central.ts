@@ -53,7 +53,7 @@ export async function linkedAccounts(db: PoolClient, c: CentralContext) {
       }).allowed,
   );
 }
-async function head(db: PoolClient, c: CentralContext, bootstrap = false) {
+export async function head(db: PoolClient, c: CentralContext, bootstrap = false) {
   const t = c.actor.tenantId,
     products = await contracts(db, t);
   if (!products.includes('central')) deny();
@@ -117,11 +117,12 @@ async function head(db: PoolClient, c: CentralContext, bootstrap = false) {
   function permit(featureId: string, locationId: string, write = false, extra: Evidence = {}) {
     const target = { id: locationId, locationId, tenantId: t };
     let evidence = { ...p.evidence, ...extra };
-    if (featureId === 'FR-03') {
-      const nested = authorize(p, { featureId: 'JC-04', operation: 'read', surface: 'api', target });
+    if (featureId === 'FR-03' || featureId==='JC-08') {
+      const prerequisite=featureId==='FR-03'?'JC-04':'JC-07';
+      const nested = authorize(p, { featureId: prerequisite, operation: 'read', surface: 'api', target });
       evidence = {
         ...evidence,
-        requiredChecks: [{ kind: 'export', featureId: 'JC-04', targetId: locationId }],
+        requiredChecks: [{ kind: 'export', featureId: prerequisite, targetId: locationId }],
         nestedChecks: [{ kind: 'export', decision: nested }],
       };
     }
@@ -162,7 +163,7 @@ export async function inviteUnit(
     const u = (
       await db.query(
         `INSERT INTO central_units(tenant_id,location_id,inviter_id,invitation_digest,invite_expires_at,name)
-    VALUES($1,$2,$3,$4,now()+interval '7 days',$5) ON CONFLICT(tenant_id,location_id) DO UPDATE SET invitation_digest=excluded.invitation_digest,invite_expires_at=excluded.invite_expires_at,revoked_at=NULL WHERE central_units.accepted_at IS NULL RETURNING id`,
+    VALUES($1,$2,$3,$4,now()+interval '7 days',$5) ON CONFLICT(tenant_id,location_id) DO UPDATE SET invitation_digest=excluded.invitation_digest,invite_expires_at=excluded.invite_expires_at,revoked_at=NULL,accepted_at=NULL,consented_by=NULL WHERE central_units.accepted_at IS NULL OR central_units.revoked_at IS NOT NULL RETURNING id`,
         [h.t, loc, c.actor.memberId, hash(token), name],
       )
     ).rows[0];
@@ -347,12 +348,11 @@ export async function assignRoyalty(
     const name = title(i.name);
     const prior = (
       await db.query(
-        'SELECT revision,effective_from::text,effective_until::text FROM royalty_rules WHERE tenant_id=$1 AND name=$2 ORDER BY revision DESC LIMIT 1',
+        'SELECT id,revision,effective_from::text,effective_until::text FROM royalty_rules WHERE tenant_id=$1 AND name=$2 ORDER BY revision DESC LIMIT 1',
         [h.t, name],
       )
     ).rows[0];
-    if (prior && (prior.effective_until === null || prior.effective_until > from))
-      bad('A rule with this name already covers the effective date.');
+    if(prior && from<=prior.effective_from) bad('New revisions must start after the previous revision.');
     const row = (
       await db.query(
         'INSERT INTO royalty_rules(tenant_id,name,revision,basis,rate,effective_from,effective_until,changed_by) VALUES($1,$2,$3,$4,$5::numeric/10000,$6,$7,$8) RETURNING id',
@@ -380,37 +380,38 @@ export async function royaltyStatement(
     royalty: { preTax: true, basis: 'payments', locationId: loc.locationId },
   });
   return financialCommand(db, c, 'central.royalty.statement', i, async () => {
-    const facts = (
-      await db.query(
-        `SELECT source_id,source_key,basis,to_char(business_date,'YYYY-MM-DD') AS day,occurred_at,currency,pretax_minor,tax_minor,state FROM fsm.central_financial_basis($1,$2) WHERE business_date>=$3 AND business_date<$4 AND currency=$5`,
-        [c.actor.sessionId, loc.id, dates.from, dates.until, currency],
+    // Re-evaluate each business date and append signed differences, leaving issued statements intact.
+    const facts=(await db.query(`
+      WITH live AS (
+        SELECT * FROM fsm.central_financial_basis($1,$2) WHERE business_date >= $3 AND business_date < $4 AND currency=$5
+      ), recorded AS (
+        SELECT coalesce(e.logical_key,e.recognition_key) source_key,e.basis,e.recognized_on business_date,
+           (array_agg(f.source_record ORDER BY f.source_version DESC))[1] source_id,
+           sum(e.pretax_minor) net,sum(f.tax_minor) tax,count(*) n,
+           max(f.occurred_at) occurred_at
+        FROM royalty_basis_events e JOIN central_facts f ON(f.tenant_id,f.id)=(e.tenant_id,e.fact_id)
+        WHERE e.tenant_id=$6 AND e.unit_id=$2 AND e.recognized_on>=$3 AND e.recognized_on<$4 AND e.currency=$5
+        GROUP BY coalesce(e.logical_key,e.recognition_key),e.basis,e.recognized_on
       )
-    ).rows;
-    for (const f of facts) {
-      const fact = (
-        await db.query(
-          `INSERT INTO central_facts(tenant_id,unit_id,source_event,fact_kind,source_record,source_version,occurred_at,business_date,currency,pretax_minor,tax_minor,status,dimensions) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'{}') ON CONFLICT DO NOTHING RETURNING id`,
-          [
-            h.t,
-            loc.id,
-            randomUUID(),
-            f.basis === 'payments' ? 'payment' : 'invoice',
-            f.source_id,
-            f.basis === 'paid_invoices' ? 2 : 1,
-            f.occurred_at,
-            f.day,
-            currency,
-            f.pretax_minor,
-            f.tax_minor,
-            f.state,
-          ],
-        )
-      ).rows[0];
-      if (fact)
-        await db.query(
-          'INSERT INTO royalty_basis_events(tenant_id,fact_id,unit_id,basis,recognition_key,recognized_on,currency,pretax_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-          [h.t, fact.id, loc.id, f.basis, f.source_key, f.day, currency, f.pretax_minor],
-        );
+      SELECT coalesce(l.source_id,r.source_id) source_id,source_key,basis,business_date::text AS day,
+        coalesce(l.occurred_at,r.occurred_at) occurred_at,l.state,coalesce(r.n,0)::int previous,
+        (coalesce(l.pretax_minor,0)-coalesce(r.net,0))::text pretax_minor,
+        (coalesce(l.tax_minor,0)-coalesce(r.tax,0))::text tax_minor
+      FROM live l FULL JOIN recorded r USING(source_key,basis,business_date)
+      WHERE r.n IS NULL OR coalesce(l.pretax_minor,0)<>r.net OR coalesce(l.tax_minor,0)<>r.tax
+      ORDER BY business_date,source_key`,[c.actor.sessionId,loc.id,dates.from,dates.until,currency,h.t])).rows;
+    for(const f of facts){
+      const negative= BigInt(f.pretax_minor)<0n || (BigInt(f.pretax_minor)===0n && BigInt(f.tax_minor)<0n);
+      const kind=f.basis==='payments'?(negative?'refund':'payment'):'invoice';
+      const status=f.basis==='paid_invoices'?(negative?'reopened':'paid'):f.state??'reversed';
+      const fact=(await db.query(`INSERT INTO central_facts(tenant_id,unit_id,source_event,fact_kind,source_record,source_version,occurred_at,business_date,currency,pretax_minor,tax_minor,status,dimensions)
+        SELECT $1,$2,$3,$4,$5,coalesce(max(source_version),0)+1,$6,$7,$8,$9,$10,$11,'{}' FROM central_facts
+        WHERE tenant_id=$1 AND unit_id=$2 AND fact_kind=$4 AND source_record=$5 RETURNING id`,
+        [h.t,loc.id,randomUUID(),kind,f.source_id,f.occurred_at,f.day,currency,f.pretax_minor,f.tax_minor,status])).rows[0];
+      const key = f.previous===0 && !(await db.query('SELECT FROM royalty_basis_events WHERE tenant_id=$1 AND unit_id=$2 AND basis=$3 AND recognition_key=$4',[h.t,loc.id,f.basis,f.source_key])).rowCount
+        ? f.source_key : f.source_key+'/adjustment/'+fact.id;
+      await db.query('INSERT INTO royalty_basis_events(tenant_id,fact_id,unit_id,basis,recognition_key,logical_key,recognized_on,currency,pretax_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+        [h.t,fact.id,loc.id,f.basis,key,f.source_key,f.day,currency,f.pretax_minor]);
     }
     const s = (
       await db.query(
@@ -419,7 +420,7 @@ export async function royaltyStatement(
       )
     ).rows[0];
     await db.query(
-      `INSERT INTO royalty_lines(tenant_id,statement_id,assignment_id,fact_id,basis_event_id,basis_minor,royalty_minor) SELECT $1,$2,a.id,e.fact_id,e.id,e.pretax_minor,0 FROM royalty_basis_events e JOIN royalty_assignments a ON(a.tenant_id,a.unit_id)=(e.tenant_id,e.unit_id) JOIN royalty_rules r ON(r.tenant_id,r.id)=(a.tenant_id,a.rule_id) AND r.basis=e.basis WHERE e.tenant_id=$1 AND e.unit_id=$3 AND e.recognized_on>=$4 AND e.recognized_on<$5 AND e.currency=$6 AND e.recognized_on>=r.effective_from AND (r.effective_until IS NULL OR e.recognized_on<r.effective_until)`,
+      `INSERT INTO royalty_lines(tenant_id,statement_id,assignment_id,fact_id,basis_event_id,basis_minor,royalty_minor) SELECT $1,$2,a.id,e.fact_id,e.id,e.pretax_minor,0 FROM royalty_basis_events e JOIN royalty_assignments a ON(a.tenant_id,a.unit_id)=(e.tenant_id,e.unit_id) JOIN royalty_rules r ON(r.tenant_id,r.id)=(a.tenant_id,a.rule_id) AND r.basis=e.basis WHERE e.tenant_id=$1 AND e.unit_id=$3 AND e.recognized_on>=$4 AND e.recognized_on<$5 AND e.currency=$6 AND e.recognized_on>=r.effective_from AND (r.effective_until IS NULL OR e.recognized_on<r.effective_until) AND NOT EXISTS(SELECT FROM royalty_rules later WHERE later.tenant_id=r.tenant_id AND later.name=r.name AND later.revision>r.revision AND later.effective_from<=e.recognized_on)`,
       [h.t, s.id, loc.id, dates.from, dates.until, currency],
     );
     const lines = (
@@ -436,4 +437,14 @@ export async function royaltyStatement(
       royaltyMinor: lines.reduce((n, l) => n + BigInt(l.royaltyMinor), 0n).toString(),
     };
   });
+}
+
+export async function disconnectUnit(db:PoolClient,c:CentralContext,i:{commandId:string;unitId:string}){
+ const h=await head(db,c),loc=h.locations.find(u=>u.id===id(i.unitId));
+ if(!h.m.manage||!loc)deny();
+ h.permit('JC-02',h.t,true);
+ return financialCommand(db,c,'central.unit.disconnect',i,async()=>{
+   const row=(await db.query('UPDATE central_units SET revoked_at=coalesce(revoked_at,now()),invitation_digest=NULL WHERE tenant_id=$1 AND id=$2 RETURNING id',[h.t,i.unitId])).rows[0];
+   return {id:row.id,state:'revoked'};
+ });
 }

@@ -60,10 +60,17 @@ const controls = {
   settlement_bank: ['SETTLEBANK', 'Settlement bank', 'asset'],
   disputed_funds: ['DISPUTED', 'Disputed funds', 'asset'],
   referral_incentives: ['REFINC', 'Referral incentives', 'expense'],
+  opening_balance_equity: ['OPNEQ','Opening balance equity','equity'],
+  capital_debt: ['CAPDEBT','Capital principal and fee payable','liability'],
+  financing_expense: ['FINEXP','Financing expense','expense'],
+  financing_deferred_fee: ['FINDEF','Deferred financing fee','asset'],
+  treasury_cash: ['TREASURY','Treasury cash','asset'],
+  card_spending: ['CARDSPEND','Spend card purchases','expense'],
   bad_debt_expense: ['BADDEBT', 'Uncollectible receivables', 'expense'],
 } as const;
 export interface Posting {
   account: keyof typeof controls;
+  treasuryLedgerId?: string;
   amount: bigint;
   clientId?: string | null;
   jobId?: string | null;
@@ -104,11 +111,12 @@ export async function postJournal(
   );
   for (const [n, l] of lines.entries()) {
     const [code, name, kind] = controls[l.account];
-    await db.query(
+    if (l.treasuryLedgerId && l.account!=='treasury_cash') return bad('A treasury account can only replace a treasury cash posting.');
+    if (!l.treasuryLedgerId) await db.query(
       'INSERT INTO chart_accounts(tenant_id,code,name,kind,control_role) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,control_role) DO NOTHING',
       [i.tenantId, code, name, kind, l.account]
     );
-    const account = (
+    const account = l.treasuryLedgerId ? (await db.query("SELECT a.id FROM chart_accounts a JOIN treasury_accounts t ON(t.tenant_id,t.ledger_account_id)=(a.tenant_id,a.id) WHERE a.tenant_id=$1 AND a.id=$2 AND a.kind='asset' AND a.active",[i.tenantId,l.treasuryLedgerId])).rows[0] : (
       await db.query('SELECT id FROM chart_accounts WHERE tenant_id=$1 AND control_role=$2 AND active', [
         i.tenantId,
         l.account,

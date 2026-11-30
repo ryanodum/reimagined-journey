@@ -17,8 +17,14 @@ async function proxy(req: NextRequest, { params }: { params: Promise<{ path: str
   const { path } = await params,
     action = path.join('/'),
     write = req.method === 'POST',
-    source = !write && path.length === 5 && path[2] === 'expense-documents' && identifier.test(path[3] ?? '') && path[4] === 'source';
-  if (write && req.headers.get('origin') !== req.nextUrl.origin)
+    source =
+      !write &&
+      path.length === 5 &&
+      path[2] === 'expense-documents' &&
+      identifier.test(path[3] ?? '') &&
+      path[4] === 'source';
+  const publicOrigin = process.env.FSM_BACKOFFICE_ORIGIN ?? req.nextUrl.origin;
+  if (write && (req.headers.get('origin') !== publicOrigin || req.headers.get('sec-fetch-site') === 'cross-site'))
     return NextResponse.json({ error: { message: 'Origin rejected.' } }, { status: 403 });
   if (
     !(
@@ -50,16 +56,22 @@ async function proxy(req: NextRequest, { params }: { params: Promise<{ path: str
     reply.cookies.set(name, b.accessToken, {
       httpOnly: true,
       sameSite: 'strict',
-      secure: req.nextUrl.protocol === 'https:',
+      secure: new URL(publicOrigin).protocol === 'https:',
       path: '/api/books',
       expires: new Date(b.expiresAt),
     });
     return reply;
   }
-  if (source && r.ok) return new NextResponse(r.body,{status:r.status,headers:{
-    'content-type':'application/octet-stream','content-disposition':r.headers.get('content-disposition') ?? 'attachment',
-    'cache-control':'private, no-store','x-content-type-options':'nosniff'
-  }});
+  if (source && r.ok)
+    return new NextResponse(r.body, {
+      status: r.status,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'content-disposition': r.headers.get('content-disposition') ?? 'attachment',
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
   const out = new NextResponse(await r.text(), {
     status: r.status,
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },

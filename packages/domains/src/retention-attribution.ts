@@ -1,3 +1,4 @@
+import { grantedScope } from '../../policy/src/facts.ts';
 import type { PoolClient } from 'pg';
 import { fieldParent, fail, type FieldScopeContext } from './field-records-access.ts';
 import { retentionGuard, workerPermission, serviceMember, retentionClock } from './retention-core.ts';
@@ -83,16 +84,52 @@ export async function refreshRevenue(db: PoolClient, t: string, invoice: string)
     );
   }
 }
+async function visibleRevenue(db: PoolClient, c: FieldScopeContext, job: string) {
+  const t = c.actor.tenantId;
+  if (!grantedScope(c.policy.grants, 'pricing', 'read')) return { complete: false, amount: 0n };
+  const inv = (
+    await db.query(
+      "SELECT i.id,sum(l.net_minor)::text amount FROM invoice_lines l JOIN invoices i ON(i.tenant_id,i.id)=(l.tenant_id,l.invoice_id) WHERE l.tenant_id=$1 AND l.job_id=$2 AND i.state IN('issued','paid','written_off') GROUP BY i.id",
+      [t, job]
+    )
+  ).rows;
+  let complete = true,
+    amount = 0n;
+  for (const r of inv) {
+    try {
+      await fieldParent(db, c, { kind: 'invoice', id: r.id });
+      amount += BigInt(r.amount);
+    } catch (e) {
+      if (!['FORBIDDEN', 'NOT_FOUND'].includes((e as { code: string }).code)) throw e;
+      complete = false;
+    }
+  }
+  return { complete, amount };
+}
 export async function retentionDashboard(db: PoolClient, c: FieldScopeContext) {
   const t = c.actor.tenantId;
   retentionGuard(c, 'AP-031', 'read');
   retentionGuard(c, 'AP-019', 'read');
+  const visibleClients: string[] = [];
+  const allClients = grantedScope(c.policy.grants, 'clients', 'read') === 'all';
+  if (!allClients) {
+    for (const r of (
+      await db.query('SELECT DISTINCT client_id FROM campaign_recipients WHERE tenant_id=$1', [t])
+    ).rows) {
+      try {
+        await fieldParent(db, c, { kind: 'client', id: r.client_id });
+        visibleClients.push(r.client_id);
+      } catch (e) {
+        if (!['FORBIDDEN', 'NOT_FOUND'].includes((e as { code: string }).code)) throw e;
+      }
+    }
+  }
   const campaigns = (
     await db.query(
       `SELECT d.id,d.name,d.state,d.revision,coalesce(count(DISTINCT r.id),0)::int recipients,
  count(DISTINCT r.id) FILTER(WHERE r.received_at IS NOT NULL)::int delivered,count(DISTINCT r.id) FILTER(WHERE cr.event_type='opened')::int opens,count(DISTINCT r.id) FILTER(WHERE cr.event_type='clicked')::int clicks,count(DISTINCT r.id) FILTER(WHERE cr.event_type='failed')::int failures,count(DISTINCT r.id) FILTER(WHERE cr.event_type='unsubscribed')::int unsubscribes
- FROM campaign_drafts d LEFT JOIN campaign_runs run ON(run.tenant_id,run.campaign_id)=(d.tenant_id,d.id) LEFT JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) LEFT JOIN campaign_receipts cr ON(cr.tenant_id,cr.recipient_id)=(r.tenant_id,r.id) WHERE d.tenant_id=$1 GROUP BY d.id,d.name,d.state,d.revision ORDER BY d.name,d.id`,
-      [t]
+ FROM campaign_drafts d LEFT JOIN campaign_runs run ON(run.tenant_id,run.campaign_id)=(d.tenant_id,d.id) LEFT JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) AND ($2::boolean OR r.client_id=ANY($3::uuid[])) LEFT JOIN campaign_receipts cr ON(cr.tenant_id,cr.recipient_id)=(r.tenant_id,r.id) WHERE d.tenant_id=$1 GROUP BY d.id,d.name,d.state,d.revision ORDER BY d.name,d.id`,
+      [t, allClients, visibleClients]
     )
   ).rows;
   const credits = (
@@ -106,7 +143,9 @@ export async function retentionDashboard(db: PoolClient, c: FieldScopeContext) {
     try {
       await fieldParent(db, c, { kind: 'client', id: r.referrerId });
       await fieldParent(db, c, { kind: 'job', id: r.jobId });
-      allowed.push(r);
+      await fieldParent(db, c, { kind: 'client', id: r.referredId });
+      if (r.invoiceId) await fieldParent(db, c, { kind: 'invoice', id: r.invoiceId });
+      if (grantedScope(c.policy.grants, 'pricing', 'read')) allowed.push(r);
     } catch (e) {
       if ((e as { code: string }).code !== 'FORBIDDEN') throw e;
     }
@@ -133,7 +172,7 @@ export async function retentionDashboard(db: PoolClient, c: FieldScopeContext) {
       if (r.jobId) {
         await fieldParent(db, c, { kind: 'job', id: r.jobId });
         jobs.add(r.jobId);
-        total += BigInt(await jobRevenue(db, t, r.jobId));
+        total += (await visibleRevenue(db, c, r.jobId)).amount;
       }
     } catch (e) {
       if ((e as { code: string }).code !== 'FORBIDDEN') throw e;
@@ -153,7 +192,7 @@ export async function retentionDashboard(db: PoolClient, c: FieldScopeContext) {
         requiredChecks: [{ kind: 'source', featureId: b.proof.featureId, targetId: b.proof.targetId }],
         nestedChecks: [{ kind: 'source', decision: b.proof }]
       });
-      attributions.push(a);
+      if ((await visibleRevenue(db, c, a.jobId)).complete) attributions.push(a);
     } catch (e) {
       if ((e as { code: string }).code !== 'FORBIDDEN') throw e;
     }

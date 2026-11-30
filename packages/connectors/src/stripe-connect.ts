@@ -17,7 +17,7 @@ export function connectedStripe(transport: typeof fetch = fetch): StripeTranspor
       throw new Error('Connected payment credentials are unavailable.');
     const headers = new Headers({
       authorization: 'Bearer ' + secret,
-      'Stripe-Account': merchant.merchantRef,
+      ...(merchant.provider==='stripe'?{}:{'Stripe-Account':merchant.merchantRef}),
       'Stripe-Version': '2024-06-20'
     });
     if (key)

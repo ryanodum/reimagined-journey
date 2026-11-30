@@ -1,3 +1,4 @@
+import {Directions,WorkspaceSearch} from './WorkspaceSearch';
 import { t, stateLabel } from '../locale';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, Text, View } from 'react-native';
@@ -18,6 +19,7 @@ import { JobReceipt } from '../Expenses';
 import { VisitRecords } from './VisitRecords';
 import { CrewClock } from './CrewClock';
 import { VehicleControls } from '../vehicle/VehicleControls';
+import { NoticeControls } from './NoticeControls';
 import { LocationControls } from './LocationControls';
 import { actionWaypoint } from './location-driver';
 import { TapPresentation } from '../terminal/TapPresentation';
@@ -219,6 +221,7 @@ export function FieldDay({ viewer, drawing }: { viewer: Viewer; drawing: (v: boo
         </>
       ) : (
         <>
+          <WorkspaceSearch online={online} today={snap?.localDay??new Date().toISOString().slice(0,10)} cached={visits} openVisit={setSelected}/>
           <Heading small>{t('Assigned visits')}</Heading>
           {snap && !visits.length && (
             <Text style={s.small}>{t('No visits cached for today.')}</Text>
@@ -242,6 +245,7 @@ export function FieldDay({ viewer, drawing }: { viewer: Viewer; drawing: (v: boo
           <VehicleControls snapshot={snap} online={online} />
         </>
       )}
+      {visit && online && <NoticeControls visitId={visit.id} online={online} />}
       <View style={s.between}>
         <Heading small>{t('Sync queue')}</Heading>
         <Button disabled={busy || !online} onPress={() => synchronize(true)}>
@@ -360,6 +364,7 @@ function Visit({
       <Heading small>{v.title}</Heading>
       <Text style={s.p}>{v.clientName}</Text>
       <Text style={s.small}>{v.address}</Text>
+      <Directions stop={v}/>
       {!!v.instructions && <Text style={s.p}>{v.instructions}</Text>}
       <Notice text={error} error />
       {online && <VisitRecords visitId={v.id} online={online} />}

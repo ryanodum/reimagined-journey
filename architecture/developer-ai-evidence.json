@@ -369,5 +369,161 @@
       }
     ],
     "surfaces": []
+  },
+  "AP-082": {
+    "verified": "Admin coaching returns proposal-follow-up advice with no operational tools. A field worker cannot call coaching.",
+    "entryPoints": [
+      "Mutation.requestBusinessCoaching"
+    ],
+    "code": [
+      "packages/domains/src/staff-assistant.ts",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/connectors/src/assistant-llm.ts",
+      "services/api/src/ai.ts",
+      "db/155-developer-ai.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/runtime/assistant-connectors.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "Admin coaching returns proposal-follow-up advice with no operational tools. A field worker cannot call coaching."
+      },
+      {
+        "test": "tests/runtime/assistant-connectors.test.ts",
+        "case": "Assistant providers receive only the authorized evidence and return text without executable tools",
+        "proves": "The stateful local chat path and the request shapes for OpenAI, Anthropic and Gemini accept text/evidence only. External responses are simulated in this contract test."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-084": {
+    "verified": "Contextual list insights return precisely the selected tenant customer and refuse a field user the business-data surface.",
+    "entryPoints": [
+      "Query.contextualBusinessInsights"
+    ],
+    "code": [
+      "packages/domains/src/staff-assistant.ts",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/connectors/src/assistant-llm.ts",
+      "services/api/src/ai.ts",
+      "db/155-developer-ai.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "Contextual list insights return precisely the selected tenant customer and refuse a field user the business-data surface."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-086": {
+    "verified": "A Grow field worker cannot start support voice. A Plus field worker on their enrolled device receives schedule guidance with zero customer refs or operational tools.",
+    "entryPoints": [
+      "Mutation.openSupportVoice"
+    ],
+    "code": [
+      "packages/domains/src/staff-assistant.ts",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/connectors/src/assistant-llm.ts",
+      "services/api/src/ai.ts",
+      "db/155-developer-ai.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "A Grow field worker cannot start support voice. A Plus field worker on their enrolled device receives schedule guidance with zero customer refs or operational tools."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-139": {
+    "verified": "A developer opens an isolated sandbox. Its credential reads a synthetic customer, writes only inside the sandbox, and loses access when the authorizer is deactivated. The dated schema endpoint supplies the typed partner API.",
+    "entryPoints": [
+      "Mutation.createDeveloperSandbox",
+      "Mutation.openDeveloperSandbox",
+      "GET /api/developer/schema/2026-11-01",
+      "POST /api/developer/graphql/2026-11-01"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "db/155-zz-developer-sandbox.sql",
+      "apps/web/components/SandboxConsole.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "A developer opens an isolated sandbox. Its credential reads a synthetic customer, writes only inside the sandbox, and loses access when the authorizer is deactivated. The dated schema endpoint supplies the typed partner API."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-140": {
+    "verified": "A private app invites a sixth paid account but refuses installation until an independent, rostered reviewer publishes the submitted application. Current installations and their work remain intact.",
+    "entryPoints": [
+      "Mutation.registerDeveloperApp",
+      "Mutation.invitePrivateApp",
+      "Mutation.submitMarketplaceListing",
+      "Mutation.reviewMarketplaceApp",
+      "Query.pendingMarketplaceReviews"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "db/155-zzz-developer-catalog.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "A private app invites a sixth paid account but refuses installation until an independent, rostered reviewer publishes the submitted application. Current installations and their work remain intact."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-141": {
+    "verified": "The last available request succeeds and request 2,501 returns HTTP 429 with retry information. Costs and remaining budgets are reported and a separate sandbox app retains its allowance. Requests become admissible when events leave the five-minute window.",
+    "entryPoints": [
+      "Query.apiUsage",
+      "POST /api/developer/graphql/2026-11-01",
+      "POST /mcp"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "The last available request succeeds and request 2,501 returns HTTP 429 with retry information. Costs and remaining budgets are reported and a separate sandbox app retains its allowance. Requests become admissible when events leave the five-minute window."
+      }
+    ],
+    "surfaces": []
   }
 }

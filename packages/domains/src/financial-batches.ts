@@ -1,3 +1,5 @@
+import {customerInvoiceLinks,drawInvoiceLinks,drawInvoiceSignature,type InvoiceSignatureBlock} from './invoice-pdf-content.ts';
+import {documentReplyRoute} from './service-notices.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { financialPermission, financialInvoiceTarget } from './financial-staff.ts';
@@ -232,6 +234,7 @@ async function printable(db: PoolClient, t: string, invoice: string) {
   return {
     ...r,
     lines,
+    links: await customerInvoiceLinks(db,t,invoice),
     addressLines: [r.customer, street, addr.line2, city, addr.country ?? r.country_code].filter(Boolean),
   };
 }
@@ -275,6 +278,7 @@ function drawInvoice(doc: PDFKit.PDFDocument, c: PrintCopy) {
     .font('Helvetica-Bold')
     .fontSize(15)
     .text('Total   ' + formatMinor(c.total, c.currency));
+  drawInvoiceLinks(doc,c.links);
 }
 export async function printInvoiceBatch(
   db: PoolClient,
@@ -402,6 +406,7 @@ export async function emailInvoiceBatch(
           contact.id,
           {
             recipient: contact.email,
+            replyTo: await documentReplyRoute(db,t,c.actor.memberId,old.clientId,await financialInvoiceTarget(db,c,inv),'invoice',did,'Invoice '+copy.number),
             subject: copy.business + ' · Invoice ' + copy.number,
             body:
               (custom || 'Your invoice is ready.') +
@@ -524,7 +529,7 @@ export async function allocateInvoicePayment(
   });
 }
 /** Call only after verifying the financial document or authorized tenant-wide portability scope. */
-export async function renderFinancialInvoicePdf(db:PoolClient,tenantId:string,invoiceId:string):Promise<Buffer>{
+export async function renderFinancialInvoicePdf(db:PoolClient,tenantId:string,invoiceId:string,signature?:InvoiceSignatureBlock):Promise<Buffer>{
  const copy=await printable(db,tenantId,id(invoiceId));
- return financePdf('Invoice '+copy.number,doc=>drawInvoice(doc,copy));
+ return financePdf('Invoice '+copy.number,doc=>{drawInvoice(doc,copy);if(signature)drawInvoiceSignature(doc,signature)});
 }

@@ -77,7 +77,7 @@ export type Raw = Omit<DispatchItem, 'canEdit' | 'canAssign' | 'startsAt' | 'end
 export const dispatchColumns = `SELECT s.id,s.version::int,s.kind,s.title,s.state,s.local_day AS native_day,to_char(s.local_day,'YYYY-MM-DD') AS day,
   s.starts_at AS "startsAt",s.ends_at AS "endsAt",s.duration_minutes AS "durationMinutes",s.tzid AS timezone,s.property_id AS "propertyId",
   CASE WHEN p.id IS NOT NULL THEN concat_ws(', ',p.address_line,p.city,p.region,p.postal_code) END AS address,
-  ST_Y(p.location::geometry) AS latitude,ST_X(p.location::geometry) AS longitude,v.id AS "visitId",v.job_id AS "jobId",j.arrival_window_minutes AS "arrivalWindowMinutes",
+  ST_Y(p.location::geometry) AS latitude,ST_X(p.location::geometry) AS longitude,v.id AS "visitId",v.job_id AS "jobId",fsm.visit_arrival_window(j.tenant_id,j.id) AS "arrivalWindowMinutes",
   ARRAY(SELECT DISTINCT a.member_id FROM schedule_assignments a WHERE (a.tenant_id,a.schedule_item_id)=(s.tenant_id,s.id) ORDER BY a.member_id) AS "memberIds",
   ARRAY(SELECT a.member_id FROM schedule_assignments a WHERE (a.tenant_id,a.schedule_item_id)=(s.tenant_id,s.id) AND a.source_crew_id IS NULL ORDER BY a.member_id) AS "directMemberIds",
   ARRAY(SELECT c.crew_id FROM schedule_crews c WHERE (c.tenant_id,c.schedule_item_id)=(s.tenant_id,s.id) ORDER BY c.crew_id) AS "crewIds",

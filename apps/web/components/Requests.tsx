@@ -44,6 +44,7 @@ export function Requests() {
     <>
       <header className="pagehead">
         <h1>Request inbox</h1>
+        <Link className="secondary" href="/requests/ai">Request automation and alerts</Link>
         <p className="subtitle">Review incoming work and turn approved requests into quotes or jobs.</p>
         {['owner', 'admin'].includes(role) && (
           <Link className="secondary" href="/forms">

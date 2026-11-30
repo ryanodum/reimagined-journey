@@ -11,6 +11,7 @@ import {
   type FieldScopeContext
 } from './field-records-access.ts';
 import { retentionGuard, retentionNow, retentionClock } from './retention-core.ts';
+import { materializeCampaign } from './marketing-campaign-content.ts';
 import { grantedScope } from '../../policy/src/index.ts';
 export type Filter = {
   field: 'tag' | 'city' | 'client_status' | 'service' | 'work_history' | 'job_type' | 'upcoming_visit';
@@ -139,7 +140,12 @@ export interface Recipient {
   name: string;
   email: string;
 }
-export async function campaignAudience(db: PoolClient, c: FieldScopeContext, campaignId: string) {
+export async function campaignAudience(
+  db: PoolClient,
+  c: FieldScopeContext,
+  campaignId: string,
+  onlyClient?: string
+) {
   const t = c.actor.tenantId;
   retentionGuard(c, 'AP-015', 'read');
   if (
@@ -186,15 +192,16 @@ export async function campaignAudience(db: PoolClient, c: FieldScopeContext, cam
   let after: string | null = null;
   do {
     const before = args.length + 1;
+    const only = before + 1;
     const rows: Recipient[] = (
       await db.query<Recipient>(
         `SELECT cl.id,ct.contact_id "contactId",cl.display_name name,ct.address email FROM clients cl JOIN tenants ten ON ten.id=cl.tenant_id
    JOIN fsm.retention_contacts ct ON(ct.tenant_id,ct.client_id)=(cl.tenant_id,cl.id) AND ct.kind='email'
    LEFT JOIN campaign_exceptions e ON(e.tenant_id,e.client_id,e.campaign_id)=(cl.tenant_id,cl.id,$2)
-   WHERE cl.tenant_id=$1 AND ($${before}::uuid IS NULL OR cl.id>$${before}) AND coalesce((ct.communication_preferences->>'emailAllowed')::boolean,true) AND coalesce((ct.communication_preferences->>'marketingAllowed')::boolean,false)
+   WHERE cl.tenant_id=$1 AND ($${only}::uuid IS NULL OR cl.id=$${only}) AND ($${before}::uuid IS NULL OR cl.id>$${before}) AND coalesce((ct.communication_preferences->>'emailAllowed')::boolean,true) AND coalesce((ct.communication_preferences->>'marketingAllowed')::boolean,false)
    AND NOT EXISTS(SELECT FROM channel_suppressions s WHERE s.tenant_id=cl.tenant_id AND s.channel='email' AND lower(s.address)=lower(ct.address) AND s.resumed_at IS NULL)
    AND (e.include_client IS TRUE OR(e.include_client IS NULL AND ${clauses.join(' AND ') || 'true'})) ORDER BY cl.id LIMIT 256`,
-        [...args, after]
+        [...args, after, onlyClient ? uuid(onlyClient) : null]
       )
     ).rows;
     if (!rows.length) break;
@@ -267,17 +274,9 @@ export async function decideCampaign(
       'INSERT INTO campaign_runs(tenant_id,id,campaign_id,command_key,snapshot_at,approved_recipient_count,content_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7)',
       [t, run, key, i.commandId, asof, audience.length, JSON.stringify({ subject, body })]
     );
-    const addresses = audience.map((a, index) => ({ ...a, position: index + 1, recipient: randomUUID() })),
-      encoded = JSON.stringify(addresses);
-    await db.query(
-      'INSERT INTO campaign_recipients(tenant_id,id,run_id,client_id,email,position) SELECT $1,recipient,$2,id,email,position FROM jsonb_to_recordset($3) a(id uuid,recipient uuid,email text,position int)',
-      [t, run, encoded]
-    );
-    await db.query(
-      `INSERT INTO retention_deliveries(tenant_id,requested_by,client_id,contact_id,campaign_recipient_id,channel,address,subject,body,due_at)
- SELECT $1,$2,id,"contactId",recipient,'email',email,$4,$5,$6::timestamptz FROM jsonb_to_recordset($3) a(id uuid,"contactId" uuid,recipient uuid,email text)`,
-      [t, c.actor.memberId, encoded, subject, body, i.scheduledAt]
-    );
+    if (campaign.kind === 'template')
+      fail('CONFLICT', 'Duplicate this template into a campaign before sending.');
+    await materializeCampaign(db, c, key, run, audience, new Date(i.scheduledAt));
     await db.query(
       "UPDATE campaign_drafts SET state='scheduled',scheduled_at=$3,approved_at=$4,approved_by=$5,revision=revision+1 WHERE tenant_id=$1 AND id=$2",
       [t, key, i.scheduledAt, asof, c.actor.memberId]

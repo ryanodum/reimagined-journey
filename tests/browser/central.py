@@ -79,6 +79,13 @@ def run():
         with head.expect_download() as download:
             head.get_by_role('button',name='Export CSV').click()
         assert download.value.suggested_filename=='location-financials.csv'
+        head.get_by_role('link',name='Review comparison').click()
+        head.get_by_label('Locations',exact=True).select_option(label='Hudson Valley')
+        head.get_by_role('button',name='Run report').click()
+        expect(head.get_by_role('heading',name='Hudson Valley')).to_be_visible()
+        expect(head.get_by_role('columnheader',name='Average rating')).to_be_visible()
+        head.get_by_role('button',name='Email CSV to me').click()
+        expect(head.get_by_text('Report queued for your account email.')).to_be_visible()
         browser.close()
 
 if __name__=='__main__':run()

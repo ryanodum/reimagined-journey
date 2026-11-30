@@ -1,10 +1,12 @@
 'use client';
+import {InvoiceFiles} from './InvoiceFiles';
 import {InvoicePayment} from './InvoicePayment';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Appointment, DocumentSummary, HubRequest, Overview } from './model';
 import { displayState, errorText, hubApi, stamp } from './model';
 import RequestForm from './RequestForm';
 import Wallet from './Wallet';
+import ConsumerFunding from './ConsumerFunding';
 import HubQuote from './HubQuote';
 
 type Tab = 'Overview' | 'Appointments' | 'Requests' | 'Documents' | 'Wallet';
@@ -591,6 +593,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
                       }).format(Number(doc.item.totalMinor) / 100)}
                     </strong>
                   )}
+                  {doc.kind==='invoice'&&<InvoiceFiles id={doc.item.id}/>}
                   {doc.kind==='invoice'&&!hub.preview&&<InvoicePayment key={doc.item.id} invoice={doc.item.id} paid={async()=>{await fetchHub();setDoc({kind:'invoice',item:await hubApi<DocumentSummary>('document?kind=invoice&id='+doc.item.id)});}}/>}
                   <p>
                     <a
@@ -631,6 +634,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
                 rows={hub.quotes}
               />
               <Docs label="Invoices" kind="invoice" open={openDoc} rows={hub.invoices} />
+              {!!hub.consumerFinancing?.length && !hub.preview && <ConsumerFunding loans={hub.consumerFinancing}/>}
               <Docs label="Payment receipts" kind="receipt" open={openDoc} rows={hub.receipts} />
             </div>
           ))}

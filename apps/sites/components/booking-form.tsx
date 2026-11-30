@@ -180,6 +180,11 @@ export function BookingForm({
       const submission={...data,submissionKey:attempt.current.key};
       const saved=submitRequest?await submitRequest(submission):await publicCommand<Receipt>(token,'requests',submission);
       setReceipt(saved);
+      if(saved.receiptToken){
+        const detail={type:'fieldwork-booking-receipt',formToken:token,requestId:saved.requestId,receiptToken:saved.receiptToken};
+        if(window.parent!==window)window.parent.postMessage(detail,window.location.origin);
+        else window.dispatchEvent(new CustomEvent('fieldwork-booking-receipt',{detail}));
+      }
       requestAnimationFrame(() => heading.current?.focus());
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not send this request. Please try again.');

@@ -47,6 +47,7 @@
     "test:field": "python3 tools/test-workspace.py --field",
     "test:invitation": "python3 tools/test-workspace.py --invitation",
     "test:receipts": "python3 tools/test-workspace.py --expenses",
+    "test:locations": "python3 tools/test-workspace.py --location",
     "test:assistant": "python3 tools/test-workspace.py --assistant"
   }
 }

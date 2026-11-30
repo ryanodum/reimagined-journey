@@ -1,0 +1,13 @@
+'use client';
+import {useEffect,useState} from 'react';
+import Link from 'next/link';
+import {graph,message} from '../lib/staff';
+type Listing={id:string;name:string;providerKey?:string;connectRoute?:string;regions:string[]};
+const purpose:Record<string,string>={home_depot:'Find local material pricing and add products to quotes.',ply:'Reserve inventory for jobs and track warehouse and truck stock.',docusign:'Draft agreements from quotes and jobs, send them for signature and archive the signed PDF.',gusto:'Map employees and export approved time, tips and reimbursements to payroll.',thumbtack:'Turn purchased direct leads into service requests.',callrail:'Track completed calls, recording links and campaign attribution.',angi:'Receive and match Angi service leads.',yelp:'Receive Request a Quote inquiries from your claimed Yelp business.',azuga:'View live fleet locations and technician assignments on the schedule map.',force:'Track vehicles and send customers a time-limited arrival link.',fleetsharp:'Match vehicles with your field team and view their latest status.',deep_lawn:'Measure lawns, buildings, driveways and walkways for service estimates.',google_local_services:'Publish booking links for Google-approved advertisers.'};
+export function Marketplace(){const [items,setItems]=useState<Listing[]|null>(null),[error,setError]=useState(''),[search,setSearch]=useState('');
+ useEffect(()=>{let active=true;graph<{marketplaceListings:Listing[]}>('{marketplaceListings}').then(r=>{if(active)setItems(r.marketplaceListings)}).catch(e=>{if(active)setError(message(e))});return()=>{active=false}},[]);
+ const filtered=(items??[]).filter(a=>a.providerKey&&a.connectRoute&&(a.name+' '+(purpose[a.providerKey]??'')).toLowerCase().includes(search.trim().toLowerCase()));
+ return <main className="page"><header className="page-head"><div><h1>App Marketplace</h1><p>Connect the services your team uses for sales, payroll, customer intake and dispatch.</p></div><Link className="button" href="/developers">Developer applications</Link></header><label>Find an integration<input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>{error&&<p role="alert">{error}</p>}{!items&&!error&&<p role="status">Loading integrations…</p>}{items&&filtered.length===0&&<p>No integrations match this search.</p>}
+ <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(260px,100%),1fr))',gap:16,marginTop:18}}>{filtered.map(a=><article className="panel" key={a.id}><h2>{a.name}</h2><p>{purpose[a.providerKey!]}</p>{a.regions?.length>0&&<p>Available regions · {a.regions.join(', ')}</p>}<Link className="button" href={a.connectRoute!}>Configure {a.name}</Link></article>)}</div></main>;
+}
+

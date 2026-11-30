@@ -2,6 +2,7 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { apiOrigin, staffCookie } from '../../lib/origin';
+import {WebLocaleProvider} from '../../components/WebLocale';
 import { Shell } from '../../components/Shell';
 export const dynamic = 'force-dynamic';
 export default async function Workspace({ children }: { children: ReactNode }) {
@@ -14,11 +15,11 @@ export default async function Workspace({ children }: { children: ReactNode }) {
   });
   if (response.status === 401 || response.status === 403) redirect('/login');
   if (!response.ok) throw new Error('Could not load your workspace.');
-  const viewer = (await response.json()) as { roleKey: string };
+  const viewer = (await response.json()) as { roleKey: string; preferredLocale:string };
   const portalOrigin = new URL(process.env.FSM_PORTAL_ORIGIN ?? 'http://127.0.0.1:3102').origin;
   return (
-    <Shell role={viewer.roleKey} portalOrigin={portalOrigin}>
+    <WebLocaleProvider initial={viewer.preferredLocale==='es'?'es':'en'}><Shell role={viewer.roleKey} portalOrigin={portalOrigin}>
       {children}
-    </Shell>
+    </Shell></WebLocaleProvider>
   );
 }

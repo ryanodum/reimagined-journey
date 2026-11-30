@@ -1,9 +1,10 @@
-import {registerVoiceRecordings,recordingWriter} from './voice-recordings.ts';
-import {proveCallerPhone} from '../../../packages/domains/src/receptionist-changes.ts';
-import {storeTextImage,bindTextImages} from '../../../packages/domains/src/message-images.ts';
-import {receivePhoneMedia} from '../../../packages/connectors/src/phone-media.ts';
-import {randomUUID} from 'node:crypto';
-import {registerTextImages} from './text-images.ts';
+import {yesReply} from '../../../packages/domains/src/service-notices.ts';
+import { registerVoiceRecordings, recordingWriter } from './voice-recordings.ts';
+import { proveCallerPhone } from '../../../packages/domains/src/receptionist-changes.ts';
+import { storeTextImage, bindTextImages } from '../../../packages/domains/src/message-images.ts';
+import { receivePhoneMedia } from '../../../packages/connectors/src/phone-media.ts';
+import { randomUUID } from 'node:crypto';
+import { registerTextImages } from './text-images.ts';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import websocket from '@fastify/websocket';
 import type { Pool, PoolClient } from 'pg';
@@ -105,8 +106,15 @@ async function runTool(
   }
   return r;
 }
-export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSession?:(req:FastifyRequest)=>Promise<import('./staff-context.ts').ApiContext>) {
-  if(staffSession){registerTextImages(app,pool,staffSession);registerVoiceRecordings(app,staffSession);}
+export function registerReceptionist(
+  app: FastifyInstance,
+  pool: Pool,
+  staffSession?: (req: FastifyRequest) => Promise<import('./staff-context.ts').ApiContext>
+) {
+  if (staffSession) {
+    registerTextImages(app, pool, staffSession);
+    registerVoiceRecordings(app, staffSession);
+  }
   app.register(async (api) => {
     await api.register(websocket, { options: { maxPayload: 32 * 1024 } });
     api.addContentTypeParser(
@@ -202,7 +210,11 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
           from = param('From'),
           sid = param('MessageSid'),
           body = param('Body');
-        if (!/^SM[0-9a-f]{32}$/i.test(sid) || (!body&&!Number(param('NumMedia'))) || [...body].length > 1600)
+        if (
+          !/^SM[0-9a-f]{32}$/i.test(sid) ||
+          (!body && !Number(param('NumMedia'))) ||
+          [...body].length > 1600
+        )
           fail('INVALID_INPUT', 'Invalid inbound message.');
         await txn(pool, t, async (db) => {
           const prior = await db.query(
@@ -210,8 +222,9 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
             [t, sid]
           );
           if (prior.rowCount) return;
-          if(await proveCallerPhone(db,t,to,from,body))return;
-          if (body && await inboundStop(db, t, to, from, sid, body)) return;
+          if (await proveCallerPhone(db, t, to, from, body)) return;
+          if (body && (await inboundStop(db, t, to, from, sid, body))) return;
+          if (body && (await yesReply(db,t,from,sid,body,to))) return;
           const n = (
             await db.query(
               "SELECT id,inbound_target,provisioned_for FROM phone_numbers WHERE tenant_id=$1 AND e164=$2 AND registration_state='verified'",
@@ -241,19 +254,38 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
               );
             return;
           }
-          const agent=!!(await db.query('SELECT FROM receptionist_settings WHERE tenant_id=$1 AND number_id=$2 AND sms_enabled',[t,n.id])).rowCount;
-          const received=await message(db, t, {
+          const agent = !!(
+            await db.query(
+              'SELECT FROM receptionist_settings WHERE tenant_id=$1 AND number_id=$2 AND sms_enabled',
+              [t, n.id]
+            )
+          ).rowCount;
+          const received = await message(db, t, {
             number: n.id,
             remote: from,
             client,
             source: agent ? 'receptionist' : 'manual',
             direction: 'inbound',
-            body,mediaOnly:!!Number(param('NumMedia')),
+            body,
+            mediaOnly: !!Number(param('NumMedia')),
             key: 'inbound:' + sid,
             providerId: sid
           });
-          const mediaCount=Number(param('NumMedia')||'0');if(!Number.isInteger(mediaCount)||mediaCount<0||mediaCount>10)fail('INVALID_INPUT','Invalid MMS image count.');if(mediaCount){const country=(await db.query('SELECT country FROM tenants WHERE id=$1',[t])).rows[0]?.country;if(country==='GB')fail('INVALID_INPUT','Incoming MMS is unavailable in the UK.');const imageIds:string[]=[];for(let i=0;i<mediaCount;i++){const mime=param('MediaContentType'+i);const bytes=await receivePhoneMedia(db,t,sid,param('MediaUrl'+i),mime);imageIds.push(await storeTextImage(db,t,received.threadId,null,randomUUID(),bytes,mime));}await bindTextImages(db,t,received.threadId,received.id,null,imageIds);}
-          if (!agent||!body) return;
+          const mediaCount = Number(param('NumMedia') || '0');
+          if (!Number.isInteger(mediaCount) || mediaCount < 0 || mediaCount > 10)
+            fail('INVALID_INPUT', 'Invalid MMS image count.');
+          if (mediaCount) {
+            const country = (await db.query('SELECT country FROM tenants WHERE id=$1', [t])).rows[0]?.country;
+            if (country === 'GB') fail('INVALID_INPUT', 'Incoming MMS is unavailable in the UK.');
+            const imageIds: string[] = [];
+            for (let i = 0; i < mediaCount; i++) {
+              const mime = param('MediaContentType' + i);
+              const bytes = await receivePhoneMedia(db, t, sid, param('MediaUrl' + i), mime);
+              imageIds.push(await storeTextImage(db, t, received.threadId, null, randomUUID(), bytes, mime));
+            }
+            await bindTextImages(db, t, received.threadId, received.id, null, imageIds);
+          }
+          if (!agent || !body) return;
           const previous = (
             await db.query<{ provider_session_id: string }>(
               "SELECT provider_session_id FROM receptionist_conversations WHERE tenant_id=$1 AND channel='sms' AND remote_address=$2 AND number_id=$3 AND state='engaged' AND stream_expires>now() ORDER BY started_at DESC LIMIT 1",
@@ -301,7 +333,7 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
                 ).text.slice(0, 1550)
               : 'Tell us how we can help, or reply human for a callback.';
           }
-          const cons = await smsConsent(db, t, from,n.id);
+          const cons = await smsConsent(db, t, from, n.id);
           if (cons.purposeAllowed && !cons.optedOut)
             await message(db, t, {
               number: n.id,
@@ -343,7 +375,7 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
       },
       (socket, req) => {
         const { tenant: t, id } = req.params;
-        const recording=recordingWriter(pool,t,id);
+        const recording = recordingWriter(pool, t, id);
         let agent: RealtimeVoice | undefined,
           stream = '',
           call = '',
@@ -362,7 +394,8 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
         }, 6000);
         const expiry = setTimeout(stop, 60 * 60_000);
         socket.on('close', () => {
-          recording.finish().catch(()=>{});clearTimeout(guard);
+          recording.finish().catch(() => {});
+          clearTimeout(guard);
           clearTimeout(expiry);
           ended = true;
           agent?.close();
@@ -407,7 +440,8 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
                     )
                   ).rows[0]?.definition;
                   return {
-                    recording:settings.record_calls,voice: c.voice_settings.voice,
+                    recording: settings.record_calls,
+                    voice: c.voice_settings.voice,
                     instructions: `You are the business receptionist. Obtain the caller’s own contact details, street address and postal code. Only use the available tools. Do not disclose historical customer details. Never claim a booking before the tool succeeds. Offer callback if input is missing. Approved intake questions: ${JSON.stringify(data?.pages ?? []).slice(0, 6000)}. Published services: ${JSON.stringify((data?.services ?? []).map((x: { name: string }) => x.name)).slice(0, 3000)}.`
                   };
                 });
@@ -416,7 +450,7 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
                 agent = await voiceAgent(
                   {
                     audio: (payload) => {
-                      recording.push('outbound',Buffer.from(payload,'base64'));
+                      recording.push('outbound', Buffer.from(payload, 'base64'));
                       if (!ended && socket.readyState === 1 && socket.bufferedAmount < 1024 * 1024)
                         socket.send(
                           JSON.stringify({ event: 'media', streamSid: stream, media: { payload } })
@@ -446,14 +480,29 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
                 const bytes = Buffer.from(event.media.payload, 'base64');
                 if (!bytes.length || bytes.toString('base64') !== event.media.payload)
                   fail('INVALID_INPUT', 'Invalid audio encoding.');
-                recording.push('inbound',bytes);await agent.append(bytes);
+                recording.push('inbound', bytes);
+                await agent.append(bytes);
               } else if (event.event === 'dtmf') {
                 const digit = event.dtmf?.digit;
                 if (!/^[0-9*#]$/.test(digit)) fail('INVALID_INPUT', 'Invalid keypad digit.');
                 const option = await txn(pool, t, async (db) => {
                   const c = await conv(db, t, id);
                   await engage(db, t, c);
-                  if(digit==='*'&&(await configuration(db,t)).record_calls){await db.query('UPDATE receptionist_conversations SET consent_recorded_at=coalesce(consent_recorded_at,now()) WHERE tenant_id=$1 AND id=$2',[t,id]);await appendTurn(db,t,id,'recording-consent','tool','Caller opted in to recording on the keypad.');return 'recording';}
+                  if (digit === '*' && (await configuration(db, t)).record_calls) {
+                    await db.query(
+                      'UPDATE receptionist_conversations SET consent_recorded_at=coalesce(consent_recorded_at,now()) WHERE tenant_id=$1 AND id=$2',
+                      [t, id]
+                    );
+                    await appendTurn(
+                      db,
+                      t,
+                      id,
+                      'recording-consent',
+                      'tool',
+                      'Caller opted in to recording on the keypad.'
+                    );
+                    return 'recording';
+                  }
                   const o = (
                     await db.query(
                       'SELECT action FROM receptionist_ivr_options WHERE tenant_id=$1 AND greeting_id=$2 AND digit=$3',
@@ -470,7 +519,7 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
                   );
                   return o?.action;
                 });
-                if(option==='recording')await recording.start();
+                if (option === 'recording') await recording.start();
                 if (option === 'callback')
                   await runTool(pool, t, id, 'ivr-callback:' + seq, 'callback', {
                     reason: 'Caller selected a callback.'
@@ -479,7 +528,8 @@ export function registerReceptionist(app: FastifyInstance, pool: Pool, staffSess
                   await runTool(pool, t, id, 'ivr-transfer:' + seq, 'escalate', { reason: 'human transfer' });
                 await agent.digit(digit);
               } else if (event.event === 'stop') {
-                await recording.finish();await txn(pool, t, (db) => finishCall(db, t, call));
+                await recording.finish();
+                await txn(pool, t, (db) => finishCall(db, t, call));
                 stop();
               }
             })

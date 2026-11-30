@@ -13,8 +13,13 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Approval } from './Approval';
+import { LocationSwitcher } from './LocationSwitcher';
+import {SignInvoice} from './SignInvoice';
+import { MoneyScreen } from './Money';
 import { Expenses } from './Expenses';
 import { Directory } from './Directory';
+import {TeamHistory} from './TeamHistory';
+import {MobileSupport} from './Support';
 import {MobileAssistant} from './Assistant';
 import { FieldDay } from './field/FieldDay';
 import { Draft, type Page } from './Draft';
@@ -26,7 +31,7 @@ import {
   type Place,
   type StaffQuote,
 } from './quotes';
-import { request, describe, login, logout, restore, type Viewer } from './transport';
+import { request, graph, describe, login, logout, restore, SmsSignIn, confirmSmsLogin, type Viewer } from './transport';
 import { Button, Heading, Input, Loading, Notice, colors, s, serif } from './ui';
 
 export default function App() {
@@ -43,7 +48,7 @@ function Frame() {
       void navigator.serviceWorker.register('/field-sw.js').catch(() => {});
     }
   }, []);
-  const [workspace, setWorkspace] = useState<'quotes' | 'field' | 'expenses' | 'assistant'>(
+  const [workspace, setWorkspace] = useState<'quotes' | 'field' | 'expenses' | 'assistant' | 'money' | 'invoices' | 'support' | 'activity'>(
     Platform.OS === 'web' && !navigator.onLine ? 'field' : 'quotes'
   );
   const [viewer, setViewer] = useState<Viewer | null>(null),
@@ -100,6 +105,8 @@ function Frame() {
     });
     return () => listener.remove();
   }, [viewer]);
+  const [showMoney,setShowMoney]=useState(false);
+  useEffect(()=>{let current=true;setShowMoney(false);if(viewer?.roleKey==='owner')graph<{moneyServicesWorkspace:{treasury:{id:string}[]}}>('{moneyServicesWorkspace}').then(r=>{if(current)setShowMoney(!!r.moneyServicesWorkspace.treasury.length)}).catch(()=>{});return()=>{current=false};},[viewer?.tenantId,viewer?.memberId]);
   const [showExpenses,setShowExpenses]=useState(false);
   useEffect(()=>{let live=true;setShowExpenses(false);if(viewer)request<{available:boolean}>('/v1/expenses/access','GET').then(v=>{if(live)setShowExpenses(v.available)}).catch(()=>{});return ()=>{live=false};},[viewer?.memberId,viewer?.tenantId]);
   const clientId = quote?.clientId,
@@ -232,6 +239,7 @@ function Frame() {
           }}
         >
           <LanguageMenu />
+          {viewer && !quote && <LocationSwitcher key={viewer.tenantId} viewer={viewer} changed={v=>{leave();setWorkspace('field');setProperties([]);setClient('');setViewer(v);setEpoch(x=>x+1);}}/>}
           <Notice text={error} error />
           <Notice text={notice} />
           {starting || opening ? (
@@ -254,12 +262,16 @@ function Frame() {
                   {t('Field day')}
                 </Button>
                 <Button onPress={()=>setWorkspace('assistant')} variant={workspace==='assistant'?'primary':'text'}>{t('Assistant')}</Button>
+                <Button onPress={()=>setWorkspace('activity')} variant={workspace==='activity'?'primary':'text'}>{t('Activity')}</Button>
+                <Button onPress={()=>setWorkspace('support')} variant={workspace==='support'?'primary':'text'}>{t('Support')}</Button>
+                {viewer&&<Button onPress={()=>setWorkspace('invoices')} variant={workspace==='invoices'?'primary':'text'}>{t('Invoices')}</Button>}
+                {showMoney&&<Button onPress={()=>setWorkspace('money')} variant={workspace==='money'?'primary':'text'}>{t('Money')}</Button>}
                 {showExpenses&&<Button onPress={()=>setWorkspace('expenses')} variant={workspace==='expenses'?'primary':'text'}>{t('Expenses')}</Button>}
               </View>
               {workspace === 'quotes' ? (
                 <Directory open={open} />
-              ) : workspace==='assistant'?<MobileAssistant viewer={viewer}/>:workspace==='expenses'?<Expenses/>: (
-                <FieldDay viewer={viewer} drawing={setInk} />
+              ) : workspace==='invoices'?<SignInvoice/>:workspace==='activity'?<TeamHistory/>:workspace==='support'?<MobileSupport/>:workspace==='money'?<MoneyScreen/>:workspace==='assistant'?<MobileAssistant viewer={viewer}/>:workspace==='expenses'?<Expenses/>: (
+                <FieldDay key={viewer.tenantId+viewer.memberId} viewer={viewer} drawing={setInk} />
               )}
             </>
           ) : (
@@ -413,21 +425,26 @@ function Login({ signed }: { signed: (v: Viewer) => void }) {
     [password, setPassword] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  const [step,challenge]=useState<SmsSignIn|null>(null),[digits,setDigits]=useState(''),[remember,setRemember]=useState(false),[recovery,recover]=useState(false),[requested,setRequested]=useState(false);
   async function submit() {
     setBusy(true);
     setError('');
     try {
-      signed(await login(workspace.trim(), email.trim(), password));
+      if(recovery){await request('/v1/credential/recover','POST',{tenantId:workspace.trim(),email:email.trim()});setRequested(true);return;}
+      signed(step?await confirmSmsLogin(step.handle,digits,remember):await login(workspace.trim(), email.trim(), password));
       setPassword('');
     } catch (e) {
-      setError(describe(e));
+      if(e instanceof SmsSignIn){challenge(e);setPassword('');}else setError(describe(e));
     } finally {
       setBusy(false);
     }
   }
   return (
     <View style={s.section}>
-      <Heading>{t('Sign in')}</Heading>
+      <Heading>{t(recovery?'Recover account':step?'Verify your sign-in':'Sign in')}</Heading>
+      {step&&<><Input label={t('Verification code')+' '+step.masked} value={digits} onChangeText={setDigits} keyboardType="number-pad" autoComplete="one-time-code"/><Button onPress={()=>setRemember(!remember)}>{t(remember?'Remembered for 30 days':'Remember this device')}</Button></>}
+      {requested&&<Text>{t('If the account exists, you will receive a recovery email.')}</Text>}
+      {!step&&<>
       <Text style={s.p}>{t('Open your field workspace.')}</Text>
       <Notice text={error} error />
       <Input
@@ -445,21 +462,22 @@ function Login({ signed }: { signed: (v: Viewer) => void }) {
         autoComplete="email"
         autoCapitalize="none"
       />
-      <Input
+      {!recovery&&<Input
         label={t('Password')}
         value={password}
         onChangeText={setPassword}
         secureTextEntry
         autoComplete="current-password"
         onSubmitEditing={submit}
-      />
+      />}</>}
       <Button
         variant="primary"
-        disabled={busy || !workspace || !email || !password}
+        disabled={busy || (!step&&(!workspace||!email||(!recovery&&!password))) || (step!==null&&digits.length!==6)}
         onPress={submit}
       >
-        {busy ? t('Signing in…') : t('Sign in')}
+        {busy?t('Signing in…'):t(recovery?'Request recovery link':step?'Verify code':'Sign in')}
       </Button>
+      {!step&&<Button onPress={()=>{recover(!recovery);setRequested(false);setError('');}}>{t(recovery?'Back to sign in':'Forgot password?')}</Button>}
     </View>
   );
 }

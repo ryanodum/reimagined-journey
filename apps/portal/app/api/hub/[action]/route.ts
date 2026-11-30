@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 const cookieName = 'fsm_client_hub';
 const upstream: Record<string, string> = {
+  invoiceFiles:'/hub/invoices',invoiceFile:'/hub/invoices',
   quoteLogo: '/hub/quotes',
   portrait: '/hub/appointments',
   logo: '/hub/logo',
@@ -22,6 +23,8 @@ const upstream: Record<string, string> = {
   quoteApprove: '/hub/quotes',
   quoteChanges: '/hub/quotes',
   quoteMedia: '/hub/quotes',
+  authorizePayment:'/hub/invoices',
+  financing:'/hub/financing',financingApply:'/hub/financing',financingConfirm:'/hub/financing',
   invoiceOptions:'/hub/invoices',invoiceCheckout:'/hub/invoices',invoiceRefresh:'/hub/invoices',invoiceSimulate:'/hub/invoices',
   recurring: '/hub/recurring-payments',
   recurringConsent: '/hub/recurring-payments/consent',
@@ -40,6 +43,9 @@ async function serve(req: NextRequest, route: Route) {
   if (!Object.hasOwn(upstream, action)) return fail(404, 'This action is unavailable.');
   if (
     [
+      'invoiceFile','invoiceFiles',
+      'authorizePayment',
+      'financing',
       'invoiceOptions',
       'overview',
       'document',
@@ -64,6 +70,21 @@ async function serve(req: NextRequest, route: Route) {
     return fail(403, 'This request must come from your Client Hub.');
   }
   const target = new URL(upstream[action], process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000');
+  if (action === 'authorizePayment') {
+    const id=req.nextUrl.searchParams.get('id')??'',attempt=req.nextUrl.searchParams.get('attempt')??'';
+    if(![id,attempt].every(s=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(s)))return fail(404,'Checkout unavailable.');
+    target.pathname+='/'+id+'/hosted/'+attempt;
+  }
+  if(action==='invoiceFiles'||action==='invoiceFile'){
+    const inv=req.nextUrl.searchParams.get('id')??'',file=req.nextUrl.searchParams.get('file')??'',valid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+    if(!valid.test(inv)||(action==='invoiceFile'&&!valid.test(file)))return fail(404,'Attachment unavailable.');
+    target.pathname += '/'+inv+'/files'+(action==='invoiceFile'?'/'+file:'');
+  }
+  if (action === 'financing' || action === 'financingApply' || action === 'financingConfirm') {
+    const id=req.nextUrl.searchParams.get('id') ?? '';
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return fail(404,'Financing application unavailable.');
+    target.pathname += '/'+id+(action==='financingConfirm'?'/confirm':action==='financingApply'?'/application':'');
+  }
   const invoiceActions:Record<string,string>={invoiceOptions:'payment-options',invoiceCheckout:'checkout',invoiceRefresh:'refresh',invoiceSimulate:'simulate'};
   if(Object.hasOwn(invoiceActions,action)){
     const id=req.nextUrl.searchParams.get('id')??'';
@@ -156,6 +177,12 @@ async function serve(req: NextRequest, route: Route) {
   } catch {
     return fail(503, 'The Client Hub is temporarily unavailable.');
   }
+  if(result.ok&&action==='authorizePayment'){
+    const data=await result.json() as {token:string;formAction:string};
+    if(!['https://accept.authorize.net/payment/payment','https://test.authorize.net/payment/payment'].includes(data.formAction)||typeof data.token!=='string')return fail(502,'Hosted checkout unavailable.');
+    const escaped=data.token.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+    return new Response('<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Secure invoice payment</title><main><h1>Secure invoice payment</h1><form method="post" action="'+data.formAction+'"><input type="hidden" name="token" value="'+escaped+'"><button type="submit">Continue to Authorize.net</button></form></main></html>',{headers:{'content-type':'text/html;charset=utf-8','cache-control':'private, no-store','content-security-policy':"default-src 'none'; form-action "+new URL(data.formAction).origin+"; frame-ancestors 'none'; base-uri 'none'",'referrer-policy':'no-referrer','x-content-type-options':'nosniff'}});
+  }
   if (result.ok && action === 'quoteMedia') {
     const headers = new Headers({
       'cache-control': 'private, no-store',
@@ -178,6 +205,11 @@ async function serve(req: NextRequest, route: Route) {
     if (action === 'pdf')
       headers.set('content-disposition', result.headers.get('content-disposition') ?? 'inline');
     return new NextResponse(result.body, { headers });
+  }
+  if(action==='invoiceFile'&&result.ok){
+    const headers=new Headers({'cache-control':'private,no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; sandbox"});
+    for(const key of ['content-type','content-disposition','content-length']){const value=result.headers.get(key);if(value)headers.set(key,value);}
+    return new NextResponse(result.body,{headers});
   }
   const payload = result.status === 204 ? null : await result.json().catch(() => null);
   if (action === 'preview' && result.ok && !payload?.preview)

@@ -57,13 +57,16 @@ test('deactivation delivery survives a lost relay and Redis loss, scopes effects
     return result.rows[0]!.id;
   }
   const revoked=await connection(tenantId,member), replacement=await connection(tenantId,member);
-  const expected = new Map<string,string>();
-  for (const [status,outcome] of [['ready','dead'],['retry','dead'],['running','running'],['done','done']]) {
-    expected.set(await connectorJob(tenantId,revoked,status),outcome);
+  const expected = new Map<string, { status:string; last_error_class:string|null }>();
+  const cancelled = { status:'dead', last_error_class:'authorization_revoked' };
+  const ready = { status:'ready', last_error_class:null };
+  for (const status of ['ready','retry','running']) {
+    expected.set(await connectorJob(tenantId,revoked,status),cancelled);
   }
-  expected.set(await connectorJob(tenantId,replacement,'ready'),'ready');
-  expected.set(await connectorJob(tenantId,await connection(tenantId,owner),'ready'),'ready');
-  expected.set(await connectorJob(otherTenant,await connection(otherTenant,member),'retry'),'retry');
+  expected.set(await connectorJob(tenantId,revoked,'done'),{ status:'done',last_error_class:null });
+  expected.set(await connectorJob(tenantId,replacement,'ready'),cancelled);
+  expected.set(await connectorJob(tenantId,await connection(tenantId,owner),'ready'),ready);
+  expected.set(await connectorJob(otherTenant,await connection(otherTenant,member),'retry'),{ status:'retry',last_error_class:null });
 
   const runtime=new OutboxWorker(workers,readTenants(tenantId));
   const queue=connectRelay(required('FSM_REDIS_URL'),tenantId);
@@ -81,6 +84,10 @@ test('deactivation delivery survives a lost relay and Redis loss, scopes effects
   // A new administrator reconnects one of the accounts before asynchronous cleanup.
   await fixture.query(`UPDATE connector_connections SET member_id=$1,grant_id=$2,status='connected'
     WHERE tenant_id=$3 AND id=$4`,[owner,await grant(tenantId,owner),tenantId,replacement]);
+  // Work queued under the new grant survives the prior member's cleanup.
+  expected.set(await connectorJob(tenantId,replacement,'ready'),ready);
+  // Exercise the asynchronous fence against a delayed writer holding the old connection.
+  expected.set(await connectorJob(tenantId,revoked,'ready'),{ status:'dead', last_error_class:'grant_revoked' });
   await assert.rejects(runtime.claim(otherTenant),/outside worker assignment/);
 
   const first=await runtime.claim(tenantId);
@@ -113,8 +120,7 @@ test('deactivation delivery survives a lost relay and Redis loss, scopes effects
     'SELECT id,status,last_error_class FROM connector_jobs WHERE id=ANY($1::uuid[])',[[...expected.keys()]]);
   assert.equal(actual.rowCount,expected.size);
   for (const job of actual.rows) {
-    assert.equal(job.status,expected.get(job.id));
-    assert.equal(job.last_error_class,job.status==='dead'?'grant_revoked':null);
+    assert.deepEqual({status:job.status,last_error_class:job.last_error_class},expected.get(job.id));
   }
   assert.equal(await runtime.claim(tenantId),undefined);
 

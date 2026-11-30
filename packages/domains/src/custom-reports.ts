@@ -124,8 +124,14 @@ export async function getCustomReport(
   const checked = await compileCustomReport(db, c.policy, rev.plan, key, 'OPS121', false);
   const current = await epoch(db, c.actor.tenantId);
   const snap = (
-    await db.query<{ output: ReportOutput; scope_digest: string; policy_epoch: string; finished_at: Date }>(
-      `SELECT output,scope_digest,policy_epoch,finished_at FROM report_snapshots WHERE tenant_id=$1 AND revision_id=$2 AND status='ready' ORDER BY finished_at DESC,id LIMIT 1`,
+    await db.query<{
+      output: ReportOutput;
+      scope_digest: string;
+      policy_epoch: string;
+      finished_at: Date;
+      record_provenance: Record<string, string[]> | null;
+    }>(
+      `SELECT output,scope_digest,policy_epoch,finished_at,record_provenance FROM report_snapshots WHERE tenant_id=$1 AND revision_id=$2 AND status='ready' ORDER BY finished_at DESC,id LIMIT 1`,
       [c.actor.tenantId, rev.id],
     )
   ).rows[0];
@@ -133,7 +139,8 @@ export async function getCustomReport(
     snap &&
     snap.scope_digest === checked.scopeDigest &&
     String(snap.policy_epoch) === current &&
-    (!r.invalidatedAt || r.invalidatedAt < snap.finished_at);
+    (!r.invalidatedAt || r.invalidatedAt < snap.finished_at) &&
+    (await originalsVisible(db, checked.provenance, snap.record_provenance));
   const snapshot = permitted
     ? { ...snap.output, rows: snap.output.rows.slice((page - 1) * 50, page * 50), page }
     : null;
@@ -148,7 +155,28 @@ export async function getCustomReport(
     needsRefresh: !permitted,
   };
 }
+async function originalsVisible(
+  db: PoolClient,
+  sources: { dataset: string; sql: string; values: unknown[] }[],
+  captured: Record<string, string[]> | null,
+) {
+  for (const source of sources) {
+    const ids = captured?.[source.dataset];
+    if (!Array.isArray(ids)) return false;
+    // Check the entire contributor set, including records folded into other groups or omitted by pagination.
+    // Newly assigned records do not invalidate a previously safe cached snapshot.
+    const sql =
+      'SELECT NOT EXISTS(SELECT unnest($' +
+      (source.values.length + 1) +
+      '::uuid[]) EXCEPT SELECT id::uuid FROM (' +
+      source.sql +
+      ') authorized) allowed';
+    if (!(await db.query<{ allowed: boolean }>(sql, [...source.values, ids])).rows[0].allowed) return false;
+  }
+  return true;
+}
 export type Calculated = {
+  provenance: Record<string, string[]>;
   output: ReportOutput;
   scopeDigest: string;
   epoch: string;
@@ -163,7 +191,7 @@ async function saveSnapshot(
   calc: Calculated,
 ) {
   await db.query(
-    `INSERT INTO report_snapshots(tenant_id,id,revision_id,requested_by,as_of,finished_at,status,artifact_ref,row_count,output,scope_digest,policy_epoch,command_id) VALUES($1,$2,$3,$4,$5,clock_timestamp(),'ready',$6,$7,$8,$9,$10,$11)`,
+    `INSERT INTO report_snapshots(tenant_id,id,revision_id,requested_by,as_of,finished_at,status,artifact_ref,row_count,output,scope_digest,policy_epoch,command_id,record_provenance) VALUES($1,$2,$3,$4,$5,clock_timestamp(),'ready',$6,$7,$8,$9,$10,$11,$12)`,
     [
       c.actor.tenantId,
       randomUUID(),
@@ -176,6 +204,7 @@ async function saveSnapshot(
       calc.scopeDigest,
       calc.epoch,
       commandId,
+      calc.provenance,
     ],
   );
 }
@@ -190,7 +219,11 @@ export async function storeCustomDraft(
 ) {
   const checked = await compileCustomReport(db, c.policy, plan, key, 'OPS119', true),
     t = c.actor.tenantId;
-  if (checked.scopeDigest !== calc.scopeDigest || (await epoch(db, t)) !== calc.epoch)
+  if (
+    checked.scopeDigest !== calc.scopeDigest ||
+    (await epoch(db, t)) !== calc.epoch ||
+    !(await originalsVisible(db, checked.provenance, calc.provenance))
+  )
     return conflict('Report permissions changed during generation.');
   const title = note(i.title, 180);
   if (!title) return conflict('A report needs a title.');
@@ -266,7 +299,11 @@ export async function storeCustomRefresh(
   if (i.revision !== r.publishedRevision && (r.ownerId !== c.actor.memberId || i.revision !== r.revision))
     return lost('Revision unavailable.');
   const checked = await compileCustomReport(db, c.policy, rev.plan, i.id, 'OPS121', true);
-  if (checked.scopeDigest !== calc.scopeDigest || calc.epoch !== (await epoch(db, c.actor.tenantId)))
+  if (
+    checked.scopeDigest !== calc.scopeDigest ||
+    calc.epoch !== (await epoch(db, c.actor.tenantId)) ||
+    !(await originalsVisible(db, checked.provenance, calc.provenance))
+  )
     return conflict('Report authorization changed. Refresh again.');
   return command(db, c, 'custom-report.refresh', i, async () => {
     await saveSnapshot(db, c, rev.id, i.commandId, calc);
@@ -288,12 +325,22 @@ export async function calculateSnapshot(
   ).rows[0].now.toISOString();
   await setDeadline(db, until);
   await db.query('SET LOCAL ROLE fsm_report_reader');
+  const provenance: Record<string, string[]> = {};
+  for (const source of checked.provenance) {
+    const records = await db.query<{ id: string }>(
+      'SELECT DISTINCT id::text FROM (' + source.sql + ') records ORDER BY id',
+      source.values,
+    );
+    provenance[source.dataset] = records.rows.map((record) => record.id);
+    remaining(until);
+  }
   const data = await db.query<Record<string, string | null>>(checked.sql, checked.values);
   remaining(until);
   const totalRows = Number(data.rows[0]?.__count ?? 0),
     rows = data.rows.map(({ __count, ...record }) => record);
   return {
     epoch: current,
+    provenance,
     scopeDigest: checked.scopeDigest,
     sql: checked.sql,
     startedAt,

@@ -231,6 +231,45 @@ test('Plus report drafts, private/shared publication, cross-source aggregation, 
   const filtered = await ok<D>(await request(successor.token, narrow.id + '?view=draft'));
   assert.equal(filtered.snapshot?.totalRows, 1);
 
+  const scopedAdmin = await member('admin');
+  await db.query(
+    "INSERT INTO member_permissions(tenant_id,member_id,capability,action,scope,effect,changed_by) VALUES($1,$2,'schedule','read','assigned','allow',$3)",
+    [tenant, scopedAdmin.id, successor.id],
+  );
+  await db.query('INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES($1,$2,$3)', [
+    tenant,
+    seed.today.item,
+    scopedAdmin.id,
+  ]);
+  const assigned = await ok<{ id: string }>(
+    await request(scopedAdmin.token, 'generate', {
+      commandId: randomUUID(),
+      title: 'Assigned visits',
+      prompt: 'List visits.',
+    }),
+  );
+  const initial = await ok<D>(await request(scopedAdmin.token, assigned.id + '?view=draft'));
+  assert.equal(initial.snapshot?.totalRows, 1);
+  const beforeRemoval = (await db.query('SELECT policy_epoch FROM tenants WHERE id=$1', [tenant])).rows[0]
+    .policy_epoch;
+  await db.query(
+    'DELETE FROM schedule_assignments WHERE tenant_id=$1 AND schedule_item_id=$2 AND member_id=$3',
+    [tenant, seed.today.item, scopedAdmin.id],
+  );
+  assert.equal(
+    (await db.query('SELECT policy_epoch FROM tenants WHERE id=$1', [tenant])).rows[0].policy_epoch,
+    beforeRemoval,
+  );
+  const revokedSnapshot = await ok<D>(await request(scopedAdmin.token, assigned.id + '?view=draft'));
+  assert.equal(revokedSnapshot.snapshot, null);
+  assert.equal(revokedSnapshot.needsRefresh, true);
+  await ok(
+    await request(scopedAdmin.token, 'refresh', { commandId: randomUUID(), id: assigned.id, revision: 1 }),
+  );
+  assert.equal(
+    (await ok<D>(await request(scopedAdmin.token, assigned.id + '?view=draft'))).snapshot?.totalRows,
+    0,
+  );
   await db.query("UPDATE subscriptions SET plan='Grow' WHERE tenant_id=$1", [tenant]);
   assert.equal((await request(successor.token)).status, 403);
   assert.equal((await request(successor.token, created.id)).status, 403);

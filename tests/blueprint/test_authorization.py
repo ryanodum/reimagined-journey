@@ -10,10 +10,13 @@ SPEC = json.loads((ROOT / "architecture/authorization.json").read_text())
 BINDINGS = SPEC["bindings"]
 FEATURES = {row["id"]: row for row in json.loads((ROOT / "parity-manifest.json").read_text())["features"]}
 SEEDS = (ROOT / "db/01-authorization.sql").read_text()
+ROLE_SEEDS = "\n".join(match.group(1) for path in sorted((ROOT / "db").glob("*.sql"))
+                       for match in re.finditer(r"INSERT\s+INTO\s+role_capabilities\s*\([^)]*\)\s*VALUES(.*?);",
+                                                path.read_text(), re.I | re.S))
 ROLE_GRANTS = {
     (role, resource, action): scope
     for role, resource, action, scope in re.findall(
-        r"^    \('([a-z_]+)','([a-z_]+)','([a-z_]+)','([a-z_]+)'\)", SEEDS, re.M
+        r"\('([a-z_]+)','([a-z_]+)','([a-z_]+)','([a-z_]+)'\)", ROLE_SEEDS
     )
 }
 # Runtime increments may add service principals after the original authorization seed.

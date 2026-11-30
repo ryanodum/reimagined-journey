@@ -5,10 +5,12 @@ export interface Envelope {
   tenantId: string;
   id: string;
   channel: Channel;
-  callbackKind?: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books';
+  callbackKind?: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' | 'service-notices';
   recipient: string;
   subject: string;
   body: string;
+  html?: string;
+  cc?: string[]; bcc?: string[]; replyTo?: string;
   files: { name: string; mime: string; bytes: Buffer }[];
 }
 export type DeliveryResult =
@@ -59,6 +61,11 @@ export function quoteSenderAvailable(t: string, ch: Channel): boolean {
     ? !!(a?.emailFrom && a.resendKey)
     : !!(a?.smsFrom && a.twilioAccountSid && a.twilioAuthToken);
 }
+export function canUseCampaignSender(t:string,address:string){
+ if(!production())return true;
+ const from=config(t)?.emailFrom??'',actual=from.match(/<([^<>]+)>$/)?.[1]??from;
+ return actual.trim().toLowerCase()===address.toLowerCase()&&quoteSenderAvailable(t,'email');
+}
 export async function simulatedMessagingFailure(db:PoolClient,m:Pick<Envelope,'tenantId'|'channel'|'recipient'>):Promise<Exclude<DeliveryResult,{state:'sent'}>|null>{
     const rule = (
       await db.query<{ outcome: 'retryable' | 'rejected' | 'uncertain' }>(
@@ -73,8 +80,13 @@ export class SandboxQuoteMessenger implements QuoteMessenger {
   async send(db: PoolClient, m: Envelope): Promise<DeliveryResult> {
     const failure=await simulatedMessagingFailure(db,m);
     if(failure)return failure;
+    if (m.callbackKind === 'service-notices') {
+      const files=m.files.map(f=>({name:f.name,mime:f.mime,content:f.bytes.toString('base64')}));
+      await db.query('INSERT INTO service_notice_sim_mailbox(tenant_id,id,channel,recipient,subject,body,html,files,cc,bcc,reply_to) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING',[m.tenantId,m.id,m.channel,m.recipient,m.subject,m.body,m.html??null,JSON.stringify(files),m.cc??[],m.bcc??[],m.replyTo??null]);
+      return { state:'sent', providerRef:'sim-'+m.id };
+    }
     await db.query(
-      `INSERT INTO quote_delivery_sim_mailbox(tenant_id,id,channel,recipient,subject,body,files) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+      `INSERT INTO quote_delivery_sim_mailbox(tenant_id,id,channel,recipient,subject,body,reply_to,files) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
       [
         m.tenantId,
         m.id,
@@ -82,6 +94,7 @@ export class SandboxQuoteMessenger implements QuoteMessenger {
         m.recipient,
         m.subject,
         m.body,
+        m.replyTo??null,
         JSON.stringify(
           m.files.map((f) => ({
             name: f.name,
@@ -114,8 +127,10 @@ export class ProductionQuoteMessenger implements QuoteMessenger {
       ? JSON.stringify({
           from: a.emailFrom,
           to: [m.recipient],
+          ...(m.cc?.length?{cc:m.cc}:{}),...(m.bcc?.length?{bcc:m.bcc}:{}),...(m.replyTo?{reply_to:m.replyTo}:{}),
           subject: m.subject,
           text: m.body,
+          ...(m.html?{html:m.html}:{}),
           tags: [{ name: 'message_id', value: m.id }],
           attachments: m.files.map((f) => ({
             filename: f.name,
@@ -186,7 +201,7 @@ function equal(a: string, b: string) {
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
 }
-export function verifyTwilioDelivery(t: string, id: string, values: URLSearchParams, signature: string, kind: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' = 'quotes') {
+export function verifyTwilioDelivery(t: string, id: string, values: URLSearchParams, signature: string, kind: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' | 'service-notices' = 'quotes') {
   if (!production()) return false;
   const account = config(t);
   if (!account?.twilioAuthToken || account.twilioAccountSid !== values.get('AccountSid')) return false;
@@ -213,3 +228,6 @@ export function verifyResendDelivery(
     .digest('base64');
   return signatures.split(/\s+/).some((s) => s.startsWith('v1,') && equal(s.slice(3), sig));
 }
+
+export function noticeSmsSender(tenant:string,country:string){return production()?config(tenant)?.smsFrom??null:({US:'+16175550100',CA:'+14165550100',GB:'+447700900123'} as Record<string,string>)[country]??null;}
+export function verifyNoticeInbound(t:string,url:string,values:URLSearchParams,signature:string){if(!production())return false;const a=config(t);if(!a?.twilioAuthToken||values.get('AccountSid')!==a.twilioAccountSid||values.get('To')!==a.smsFrom)return false;let raw=url;for(const key of Array.from(new Set(values.keys())).sort())for(const v of Array.from(new Set(values.getAll(key))).sort())raw+=key+v;return equal(createHmac('sha1',a.twilioAuthToken).update(raw).digest('base64'),signature);}

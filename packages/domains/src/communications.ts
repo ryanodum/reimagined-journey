@@ -1,5 +1,5 @@
-import {clientPolicyTarget} from './crm.ts';
-import {bindTextImages} from './message-images.ts';
+import { clientPolicyTarget } from './crm.ts';
+import { bindTextImages } from './message-images.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { authorize, grantedScope, type TrustedPolicyContext, type Target } from '../../policy/src/index.ts';
@@ -15,11 +15,11 @@ import {
   type Binding
 } from './receptionist-core.ts';
 import { telephonyMode } from '../../connectors/src/telephony.ts';
-export async function smsConsent(db: PoolClient, t: string, n: string, replyNumber?:string) {
+export async function smsConsent(db: PoolClient, t: string, n: string, replyNumber?: string) {
   const r = (
     await db.query<{ allowed: boolean; stopped: boolean }>(
       `SELECT EXISTS(SELECT FROM contact_methods m JOIN contacts c ON(c.tenant_id,c.id)=(m.tenant_id,m.contact_id) WHERE m.tenant_id=$1 AND m.kind='phone' AND m.normalized_value=$2 AND c.communication_preferences->>'smsAllowed'='true') OR ($3::uuid IS NOT NULL AND EXISTS(SELECT FROM communication_threads th JOIN communication_messages im ON(im.tenant_id,im.thread_id)=(th.tenant_id,th.id) WHERE th.tenant_id=$1 AND th.remote_address=$2 AND th.local_number_id=$3 AND im.direction='inbound' AND im.source IN ('manual','receptionist') AND im.sent_at>now()-interval '24 hours') AND NOT EXISTS(SELECT FROM contact_methods cm JOIN contacts opt ON(opt.tenant_id,opt.id)=(cm.tenant_id,cm.contact_id) WHERE cm.tenant_id=$1 AND cm.kind='phone' AND cm.normalized_value=$2 AND opt.communication_preferences->>'smsAllowed'='false')) allowed,EXISTS(SELECT FROM channel_suppressions WHERE tenant_id=$1 AND address=$2 AND channel='sms' AND scope='all' AND resumed_at IS NULL) stopped`,
-      [t, n,replyNumber??null]
+      [t, n, replyNumber ?? null]
     )
   ).rows[0];
   return { purposeAllowed: r.allowed, optedOut: r.stopped, verifiedSender: true };
@@ -35,13 +35,13 @@ export async function message(
     source: 'manual' | 'receptionist' | 'transactional';
     direction: 'inbound' | 'outbound';
     body: string;
-    mediaOnly?:boolean;
+    mediaOnly?: boolean;
     key: string;
     providerId?: string;
     visitId?: string;
   }
 ) {
-  if ([...i.body].length > 1600 || (!i.body.trim()&&!i.mediaOnly))
+  if ([...i.body].length > 1600 || (!i.body.trim() && !i.mediaOnly))
     fail('INVALID_INPUT', 'SMS supports 1 to 1,600 characters.');
   const prior = (
     await db.query<{ id: string; thread_id: string }>(
@@ -238,11 +238,11 @@ export async function deliverStatus(db: PoolClient, t: string, id: string, sid: 
     [t, id, state === 'failed' ? 'failed' : 'sent']
   );
 }
-export async function humanNumber(db: PoolClient, t: string,id?:string) {
+export async function humanNumber(db: PoolClient, t: string, id?: string) {
   return (
     await db.query<{ id: string; e164: string }>(
       "SELECT id,e164 FROM phone_numbers WHERE tenant_id=$1 AND registration_state='verified' AND provisioned_for IN ('human','both') AND ($2::uuid IS NULL OR id=$2) ORDER BY id LIMIT 1",
-      [t,id??null]
+      [t, id ?? null]
     )
   ).rows[0];
 }
@@ -276,7 +276,8 @@ export async function threadTarget(db: PoolClient, p: TrustedPolicyContext, id: 
     )
   ).rows[0];
   if (!r) fail('NOT_FOUND', 'Conversation unavailable.');
-  const facts=r.client_id?await clientPolicyTarget(db,{tenantId:t},r.client_id):{};const target={tenantId:t,id,...facts};
+  const facts = r.client_id ? await clientPolicyTarget(db, { tenantId: t }, r.client_id) : {};
+  const target = { tenantId: t, id, ...facts };
   if (r.client_id) permission(p, 'OPS001', 'read', { ...target, id: r.client_id });
   return { r, target };
 }
@@ -320,7 +321,7 @@ export async function staffThreads(
 }
 export async function staffMessages(db: PoolClient, p: TrustedPolicyContext, id: string, human: boolean) {
   const { r, target } = await threadTarget(db, p, id),
-    hn = await humanNumber(db, p.account.id,r.local_number_id);
+    hn = await humanNumber(db, p.account.id, r.local_number_id);
   permission(p, human ? 'AP-103' : 'CC-017', 'read', target, {
     humanBoundNumber: !!hn && r.local_number_id === hn.id
   });
@@ -338,15 +339,17 @@ export async function staffMessages(db: PoolClient, p: TrustedPolicyContext, id:
       (m.quote_id && grantedScope(p.grants, 'quotes', 'read') !== 'all')
     )
       continue;
-    const body = (m.body_key_version===1?await reveal(db, p.account.id, m.id, m.body_ciphertext):'The message body is archived.').replace(
-      /https?:\/\/\S*(?:#verify=|[?&](?:token|receipt)=)\S+/gi,
-      '[private client link]'
-    );
+    const body = (
+      m.body_key_version === 1
+        ? await reveal(db, p.account.id, m.id, m.body_ciphertext)
+        : 'The message body is archived.'
+    ).replace(/https?:\/\/\S*(?:#verify=|[?&](?:token|receipt)=)\S+/gi, '[private client link]');
     result.push({
       id: m.id,
       staffId: m.staffId,
       author: m.author,
-      body,images:m.images,
+      body,
+      images: m.images,
       direction: m.direction,
       channel: m.channel,
       source: m.source
@@ -357,27 +360,63 @@ export async function staffMessages(db: PoolClient, p: TrustedPolicyContext, id:
 export async function sendStaff(
   db: PoolClient,
   p: TrustedPolicyContext,
-  i: { threadId: string; commandId: string; body: string; mediaIds?:string[] }
+  i: { threadId: string; commandId: string; body: string; mediaIds?: string[] }
 ) {
   const { r, target } = await threadTarget(db, p, i.threadId);
-  const n = await humanNumber(db, p.account.id,r.local_number_id),
-    consent = await smsConsent(db, p.account.id, r.remote_address,r.local_number_id);
+  const n = await humanNumber(db, p.account.id, r.local_number_id),
+    consent = await smsConsent(db, p.account.id, r.remote_address, r.local_number_id);
   permission(p, 'AP-099', 'write', target, {
     humanBoundNumber: n?.id === r.local_number_id,
     communication: consent
   });
-  if(i.mediaIds?.length)permission(p,'AP-102','write',target,{humanBoundNumber:n?.id===r.local_number_id,communication:consent});
-  const sent=await message(db, p.account.id, {
+  if (i.mediaIds?.length)
+    permission(p, 'AP-102', 'write', target, {
+      humanBoundNumber: n?.id === r.local_number_id,
+      communication: consent
+    });
+  const sent = await message(db, p.account.id, {
     number: n!.id,
     remote: r.remote_address,
     client: r.client_id,
     staff: p.principal.id,
     source: 'manual',
     direction: 'outbound',
-    body: i.body,mediaOnly:!!i.mediaIds?.length,
+    body: i.body,
+    mediaOnly: !!i.mediaIds?.length,
     key: 'staff:' + i.commandId
   });
-  await bindTextImages(db,p.account.id,i.threadId,sent.id,p.principal.id,i.mediaIds??[]);return sent;
+  await bindTextImages(db, p.account.id, i.threadId, sent.id, p.principal.id, i.mediaIds ?? []);
+  return sent;
 }
 
-export async function startCustomerThread(db:PoolClient,p:TrustedPolicyContext,clientId:string,contactId:string){const t=p.account.id,facts=await clientPolicyTarget(db,{tenantId:t},clientId),target={tenantId:t,id:clientId,...facts};permission(p,'OPS001','read',target);const line=await humanNumber(db,t);const method=(await db.query<{phone:string}>("SELECT m.normalized_value phone FROM contacts c JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(c.tenant_id,c.id) WHERE c.tenant_id=$1 AND c.client_id=$2 AND c.id=$3 AND m.kind='phone' ORDER BY m.is_primary DESC,m.id LIMIT 1",[t,clientId,contactId])).rows[0];if(!method)fail('NOT_FOUND','A telephone contact is required.');permission(p,'AP-099','write',target,{humanBoundNumber:!!line,communication:await smsConsent(db,t,method.phone,line?.id)});const r=(await db.query('INSERT INTO communication_threads(tenant_id,remote_address,local_number_id,client_id,unread) VALUES($1,$2,$3,$4,false) ON CONFLICT(tenant_id,local_number_id,remote_address) DO UPDATE SET client_id=coalesce(communication_threads.client_id,excluded.client_id) RETURNING id,client_id',[t,method.phone,line!.id,clientId])).rows[0];if(r.client_id!==clientId)fail('CONFLICT','The phone number already belongs to another conversation.');return r.id;}
+export async function startCustomerThread(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  clientId: string,
+  contactId: string
+) {
+  const t = p.account.id,
+    facts = await clientPolicyTarget(db, { tenantId: t }, clientId),
+    target = { tenantId: t, id: clientId, ...facts };
+  permission(p, 'OPS001', 'read', target);
+  const line = await humanNumber(db, t);
+  const method = (
+    await db.query<{ phone: string }>(
+      "SELECT m.normalized_value phone FROM contacts c JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(c.tenant_id,c.id) WHERE c.tenant_id=$1 AND c.client_id=$2 AND c.id=$3 AND m.kind='phone' ORDER BY m.is_primary DESC,m.id LIMIT 1",
+      [t, clientId, contactId]
+    )
+  ).rows[0];
+  if (!method) fail('NOT_FOUND', 'A telephone contact is required.');
+  permission(p, 'AP-099', 'write', target, {
+    humanBoundNumber: !!line,
+    communication: await smsConsent(db, t, method.phone, line?.id)
+  });
+  const r = (
+    await db.query(
+      'INSERT INTO communication_threads(tenant_id,remote_address,local_number_id,client_id,unread) VALUES($1,$2,$3,$4,false) ON CONFLICT(tenant_id,local_number_id,remote_address) DO UPDATE SET client_id=coalesce(communication_threads.client_id,excluded.client_id) RETURNING id,client_id',
+      [t, method.phone, line!.id, clientId]
+    )
+  ).rows[0];
+  if (r.client_id !== clientId) fail('CONFLICT', 'The phone number already belongs to another conversation.');
+  return r.id;
+}

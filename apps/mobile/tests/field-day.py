@@ -32,6 +32,24 @@ def main():
         try:expect(open_visit).to_be_visible()
         except AssertionError:
             raise RuntimeError('Field snapshot unavailable: '+page.locator('body').inner_text()+' '+str(errors))
+        b('Find clients and jobs').click()
+        page.get_by_label('Client, job or property').fill('Field day work')
+        b('Search workspace').click()
+        b('View job Field day work').click()
+        expect(page.get_by_text('Check the irrigation valves at the service entrance.',exact=True).first).to_be_visible()
+        b('Find clients and jobs').click()
+        b('Visit itinerary').click()
+        b('Show visits').click()
+        expect(b('Get directions').first).to_be_visible()
+        ctx.route('https://www.google.com/maps/**',lambda route: route.fulfill(status=200,body='Map handoff'))
+        with page.expect_popup() as handoff:
+            b('Get directions').first.click()
+        handoff.value.wait_for_load_state('domcontentloaded')
+        from urllib.parse import urlparse,parse_qs
+        assert parse_qs(urlparse(handoff.value.url).query)['destination']==['44.478,-73.211']
+        handoff.value.close()
+        expect(page.get_by_text('Tomorrow’s inspection',exact=True)).to_have_count(0)
+        b('Visit itinerary').click()
         expect(b('Open Tomorrow’s inspection')).to_have_count(0)
         expect(b('Open Other crew inspection')).to_have_count(0)
         page.wait_for_function("navigator.serviceWorker.controller !== null",timeout=30000)

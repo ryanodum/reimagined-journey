@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import {RequestDraftAction} from './RequestAi';
 import { useEffect, useRef, useState } from 'react';
 import type { RequestRow } from '../lib/models';
 import { graph, message, titleCase } from '../lib/staff';
@@ -109,6 +110,7 @@ export function Review({ id }: { id: string }) {
       </header>
       <Alert>{error}</Alert>
       <Feedback>{notice}</Feedback>
+      {row?.propertyId&&<RequestDraftAction id={id}/>}
       {!row &&
         (!error ? (
           <p role="status">Loading request…</p>

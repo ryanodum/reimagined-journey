@@ -37,13 +37,13 @@ export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool) {
   );
   app.post<{
     Params: { invoice: string };
-    Body: { commandId: string; amountMinor: string; tipMinor?: string };
+    Body: { commandId: string; amountMinor: string; tipMinor?: string; channel?: 'card'|'ach' };
   }>(
     '/hub/invoices/:invoice/checkout',
     {
       schema: {
         params: object({ invoice: id }),
-        body: object({ commandId: id, amountMinor: minor, tipMinor: minor }, ['commandId', 'amountMinor'])
+        body: object({ commandId: id, amountMinor: minor, tipMinor: minor, channel: {enum: ['card','ach']} }, ['commandId', 'amountMinor'])
       }
     },
     (req) => startHubCheckout(pool, bearer(req), req.params.invoice, req.body)
@@ -55,13 +55,13 @@ export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool) {
   );
   app.post<{
     Params: { invoice: string };
-    Body: { attemptId: string; choice: 'approve' | 'decline' | 'delay' | 'cancel' };
+    Body: { attemptId: string; choice: 'approve' | 'decline' | 'delay' | 'cancel' | 'apple_pay' | 'google_pay' };
   }>(
     '/hub/invoices/:invoice/simulate',
     {
       schema: {
         params: object({ invoice: id }),
-        body: object({ attemptId: id, choice: { enum: ['approve', 'decline', 'delay', 'cancel'] } })
+        body: object({ attemptId: id, choice: { enum: ['approve', 'decline', 'delay', 'cancel', 'apple_pay', 'google_pay'] } })
       }
     },
     (req) => refreshHubCheckout(pool, bearer(req), req.params.invoice, req.body.attemptId, req.body.choice)

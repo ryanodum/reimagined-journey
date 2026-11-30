@@ -16,6 +16,8 @@ export interface ReportInput {
   clientId?: string | null;
   status?: string | null;
   dateBasis?: string | null;
+  checklistId?: string | null;
+  questionIds?: string[] | null;
   columns?: string[] | null;
   limit?: number | null;
   offset?: number | null;
@@ -151,6 +153,20 @@ function rowscope(d: ReportDataset, p: TrustedPolicyContext, reportScope: string
   }
   return guards.length ? ' AND ' + guards.join(' AND ') : '';
 }
+const validId = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+export interface QuestionColumn {id: string; heading: string}
+export async function checklistReportChoices(db: PoolClient,p: TrustedPolicyContext, template?: string|null) {
+  auth(db,p,reportDatasets.find(d=>d.key==='checklist-responses')!);
+  if (template && !validId.test(template)) bad('Choose a valid checklist.');
+  const templates=(await db.query<{id:string; name:string}>('SELECT id,name FROM checklist_templates WHERE tenant_id=$1 ORDER BY name,id',[p.account.id])).rows;
+  if (!template) return {templates,questions:[] as QuestionColumn[]};
+  if (!templates.some(t=>t.id===template)) bad('This checklist is unavailable.');
+  const questions=(await db.query<QuestionColumn>(
+    `SELECT q.id,q.prompt||' (v'||v.revision||', Q'||(q.position+1)||')' AS heading
+     FROM checklist_versions v JOIN checklist_questions q ON(q.tenant_id,q.version_id)=(v.tenant_id,v.id)
+     WHERE v.tenant_id=$1 AND v.template_id=$2 ORDER BY v.revision,q.position,q.id`,[p.account.id,template])).rows;
+  return {templates,questions};
+}
 export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyContext, input: ReportInput) {
   const d = reportDatasets.find((x) => x.key === input.dataset);
   if (!d) bad('Unknown report.');
@@ -170,7 +186,18 @@ export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyCo
   if (from && to && from > to) bad('The start date must precede the end date.');
   if (input.clientId && !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.clientId))
     bad('Invalid client ID.');
-  const extra = d.extras.map((k) => 'raw.' + quote(k));
+  const selectedIds=input.questionIds ?? [];
+  if ((input.checklistId || selectedIds.length) && (d.key!=='checklist-responses' || !input.checklistId)) bad('Choose a checklist before selecting fields.');
+  let questionColumns: QuestionColumn[]=[];
+  if (input.checklistId){
+    const choices=await checklistReportChoices(db,p,input.checklistId);
+    const ids=new Set(selectedIds);
+    questionColumns=choices.questions.filter(q=>ids.has(q.id));
+    if(questionColumns.length!==selectedIds.length) bad('Select distinct questions from the chosen checklist.');
+  }
+  const extra = d.extras.map((k) => selectedIds.length && k==='answers'
+    ? `coalesce((SELECT jsonb_object_agg(key,value) FROM jsonb_each(raw.answers) WHERE key=ANY($9::text[])),'{}') answers`
+    : 'raw.' + quote(k));
   const values: unknown[] = [
     p.account.id,
     from,
@@ -180,15 +207,18 @@ export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyCo
     null,
     p.principal.memberId
   ];
+  if(input.checklistId) values.push(input.checklistId);
+  if(selectedIds.length) values.push(selectedIds);
   // Typed placeholders remain present even when the current member has account-wide grants.
+  const recordAccess = rowscope(d, p, reportScope);
   const filtered = `SELECT raw.id,raw.client_id AS "clientId",c.display_name AS "clientName",raw.label,raw.${date}::text date,raw.status,raw.currency,raw.amount_minor::text AS "amountMinor"${extra.length ? ', ' + extra.join(', ') : ''} FROM (${d.sql}) raw LEFT JOIN clients c ON c.tenant_id=$1 AND c.id=raw.client_id
- WHERE ($2::date IS NULL OR raw.${date}>=$2) AND ($3::date IS NULL OR raw.${date}<=$3) AND ($4::uuid IS NULL OR raw.client_id=$4) AND ($5::text IS NULL OR raw.status=$5) AND $6::text IS NULL AND $7::uuid IS NOT NULL ${rowscope(d, p, reportScope)}`;
+ WHERE ($2::date IS NULL OR raw.${date}>=$2) AND ($3::date IS NULL OR raw.${date}<=$3) AND ($4::uuid IS NULL OR raw.client_id=$4) AND ($5::text IS NULL OR raw.status=$5) AND $6::text IS NULL AND $7::uuid IS NOT NULL ${recordAccess} ${input.checklistId?'AND raw."templateId"=$8::uuid':''}`;
   let relation = filtered;
   if (d.aggregate) {
     const kind = d.aggregate;
     const detail =
       kind === 'source'
-        ? ''
+        ? ',sum("leadCount")::int AS "leadCount"'
         : kind === 'tax'
           ? ',sum("taxableMinor"::numeric)::text AS "taxableMinor"'
           : kind === 'products'
@@ -202,7 +232,8 @@ export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyCo
     relation = `SELECT min(id::text) id,${byClient ? '"clientId"' : 'NULL::uuid'} "clientId",${byClient ? '"clientName"' : 'NULL::text'} "clientName",${label} label,max(date) date,${byStatus ? 'status' : "'summary'::text"} status,currency,sum("amountMinor"::numeric)::text "amountMinor"${detail} FROM (${filtered}) f GROUP BY ${[label, 'currency', ...(byClient ? ['"clientId"'] : []), ...(byStatus && label !== 'status' ? ['status'] : [])].join(',')}`;
   }
   const sql = `SELECT ${columns.map(quote).join(', ')} FROM (${relation}) report`;
-  return { sql, values, columns, proofs, report };
+  return { sql, values, columns, proofs, report, questionColumns, recordScoped: Boolean(recordAccess),
+    provenanceSql: `SELECT DISTINCT id FROM (${filtered}) permitted` };
 }
 export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: ReportInput) {
   const d = reportDatasets.find((x) => x.key === input.dataset);
@@ -228,9 +259,15 @@ export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: 
       columns: availableCols
     });
     const money = availableCols.includes('amountMinor');
+    const quoteMetrics = input.dataset==='quote-conversion' ? `,
+       count(*) FILTER(WHERE "sentAt" IS NOT NULL)::int AS "sentCount",
+       count(*) FILTER(WHERE "sentAt" IS NOT NULL AND "convertedAt" IS NOT NULL)::int AS "sentAndConvertedCount",
+       count(*) FILTER(WHERE "sentAt" IS NULL AND "convertedAt" IS NOT NULL)::int AS "unsentConvertedCount",
+       coalesce(sum("amountMinor"::numeric) FILTER (WHERE "sentAt" IS NOT NULL),0)::text AS "sentMinor",
+       coalesce(sum("amountMinor"::numeric) FILTER (WHERE "convertedAt" IS NOT NULL),0)::text AS "convertedMinor"` : '';
     const result = await db.query(
-      `WITH population AS MATERIALIZED(${source.sql}),metrics AS(SELECT currency,count(*)::int count,${money ? 'sum("amountMinor"::numeric)::text' : 'NULL::text'} AS "amountMinor" FROM population GROUP BY currency),
- page AS(SELECT ${columns.map(quote).join(',')} FROM population ORDER BY date DESC NULLS LAST,id,label LIMIT $8 OFFSET $9)
+      `WITH population AS MATERIALIZED(${source.sql}),metrics AS(SELECT currency,count(*)::int count,${money ? 'sum("amountMinor"::numeric)::text' : 'NULL::text'} AS "amountMinor"${quoteMetrics} FROM population GROUP BY currency),
+ page AS(SELECT ${columns.map(quote).join(',')} FROM population ORDER BY date DESC NULLS LAST,id,label LIMIT $${source.values.length+1} OFFSET $${source.values.length+2})
  SELECT coalesce((SELECT jsonb_agg(to_jsonb(m) ORDER BY currency NULLS LAST) FROM metrics m),'[]') summary,(SELECT count(*)::int FROM population) AS "totalRows",
  coalesce((SELECT jsonb_agg(to_jsonb(p)) FROM page p),'[]') rows`,
       [...source.values, benchmark ? 0 : limit, offset]

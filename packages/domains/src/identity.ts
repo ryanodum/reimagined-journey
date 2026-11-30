@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import {authorize,type AccountState,type Grant} from '../../policy/src/index.ts';
 
 export type RoleKey = 'owner' | 'admin' | 'manager' | 'crew_lead' | 'senior_field_crew' | 'field_crew';
 
@@ -136,12 +137,12 @@ export async function login(
   });
 }
 
-export async function authenticate(identityPool: Pool, accessToken: string): Promise<IdentityPrincipal> {
+export async function authenticate(identityPool: Pool, accessToken: string): Promise<IdentityPrincipal & {preferredLocale:string}> {
   const account = bearerTenant(accessToken);
   return transaction(identityPool, account, async client => {
-    const result = await client.query<IdentityPrincipal>(
+    const result = await client.query<IdentityPrincipal & {preferredLocale:string}>(
       `SELECT s.id AS "sessionId", s.tenant_id AS "tenantId", m.id AS "memberId",
-              m.identity_id AS "identityId", m.role_key AS "roleKey"
+              m.identity_id AS "identityId", m.role_key AS "roleKey", m.preferred_locale AS "preferredLocale"
        FROM access_sessions s
        JOIN tenants t ON t.id=s.tenant_id
        JOIN members m ON m.tenant_id=s.tenant_id AND m.id=s.member_id
@@ -210,8 +211,8 @@ export async function resetPassword(identityPool: Pool, resetToken: string, newP
   if (typeof resetToken !== 'string' || resetToken.length !== 47 || !resetToken.startsWith('fr1.') ||
       !tokenSecret.test(resetToken.slice(4))) throw new IdentityError();
   const digest = tokenDigest(resetToken);
-  const initial = await identityPool.query<{ identity_id: string }>(
-    `SELECT identity_id FROM credential_recovery
+  const initial = await identityPool.query<{ identity_id:string; issuing_tenant_id:string|null }>(
+    `SELECT identity_id,issuing_tenant_id FROM credential_recovery
      WHERE token_digest=$1 AND used_at IS NULL AND expires_at > statement_timestamp()`, [digest],
   );
   const identityId = initial.rows[0]?.identity_id;
@@ -221,6 +222,17 @@ export async function resetPassword(identityPool: Pool, resetToken: string, newP
     // Issuance and redemption lock the identity first to serialize all reset
     // tokens for a subject. Check expiry again after waiting for that lock.
     await client.query('SELECT id FROM identities WHERE id=$1 FOR UPDATE', [identityId]);
+    if(initial.rows[0]!.issuing_tenant_id) {
+      const live=(await client.query<{identity_id:string;account_id:string;access:AccountState['access'];country:string;channel:AccountState['channel'];expires_at:Date;at:Date;grants:Grant[]}>('SELECT * FROM fsm.recovery_policy($1)',[digest])).rows[0];
+      if(!live||live.identity_id!==identityId)throw new IdentityError();
+      const featureId='AP-147',targetId=digest.toString('hex'),expiresAt=live.expires_at.toISOString();
+      const decision=authorize({asOf:live.at.toISOString(),transport:'authenticated_service',transaction:client,
+        account:{id:live.account_id,access:live.access,country:live.country,channel:live.channel,addons:[],subscription:null},
+        principal:{kind:'password_recovery',id:identityId,tenantId:live.account_id,active:true,expiresAt,featureScopes:[featureId],targetIds:[targetId]},grants:live.grants,
+        evidence:{challenge:{principalId:identityId,targetId,expiresAt,consumed:false,attemptsRemaining:1,purpose:'reset'},transition:{expected:'pending',current:'pending',permitted:true}}
+      },{featureId,operation:'write',surface:'api',target:{id:targetId,tenantId:live.account_id,ownerId:identityId}});
+      if(!decision.allowed)throw new IdentityError();
+    }
     const consumed = await client.query(
       `UPDATE credential_recovery SET used_at=clock_timestamp()
        WHERE identity_id=$1 AND token_digest=$2 AND used_at IS NULL AND expires_at > clock_timestamp()`,

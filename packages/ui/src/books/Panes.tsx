@@ -298,7 +298,9 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
             <p key={f.id}>
               {f.supplier ?? 'Awaiting supplier'} · {f.reference ?? 'No invoice reference'} ·{' '}
               {f.totalMinor ? money(f.totalMinor) : 'Amount pending'} · {f.state}{' '}
-              <a href={`/api/books/cases/${w.engagement.id}/expense-documents/${f.id}/source`}>Download source</a>
+              <a href={`/api/books/cases/${w.engagement.id}/expense-documents/${f.id}/source`}>
+                Download source
+              </a>
             </p>
           ))}
         </section>

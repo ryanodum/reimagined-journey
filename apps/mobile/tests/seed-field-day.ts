@@ -28,6 +28,7 @@ export async function seedFieldDay(db: Pool | PoolClient | Client, tenant: strin
       [tenant, property, client]
     );
   }
+  await db.query('UPDATE properties SET location=ST_SetSRID(ST_MakePoint(-73.211,44.478),4326)::geography,pin_adjusted=true WHERE tenant_id=$1 AND id=$2',[tenant,property]);
   const job = randomUUID();
   await db.query(
     `INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,instructions,status,currency)

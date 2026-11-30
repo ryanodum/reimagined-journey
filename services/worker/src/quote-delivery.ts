@@ -1,3 +1,4 @@
+import {documentReplyRoute,liveNoticePolicy} from '../../../packages/domains/src/service-notices.ts';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -145,6 +146,7 @@ async function authority(db: PoolClient, t: string, m: Work) {
   });
   if (!approval.allowed) return false;
   if (m.kind !== 'client') return true;
+  if((await db.query("SELECT FROM contact_notice_preferences WHERE tenant_id=$1 AND contact_id=$2 AND purpose='quote_followup' AND NOT allowed",[t,m.contactId])).rowCount)return false;
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
     t + '/quote-follow-up/' + m.quoteId + '/' + m.contactId
   ]);
@@ -350,7 +352,13 @@ export async function drainQuoteDelivery(
         [t, m.id]
       )
     ).rows;
+    let replyTo: string|undefined;
+    if(m.channel==='email' && !m.reverify) {
+      const current=await liveNoticePolicy(db,t,m.memberId);
+      if(current){const scoped=await staffQuoteContext(db,{actor:{tenantId:t,memberId:m.memberId},policy:current},m.quoteId);replyTo=await documentReplyRoute(db,t,m.memberId,m.clientId,scoped.target,'quote',m.id,m.term+' '+m.number);}
+    }
     const message = {
+      replyTo,
       tenantId: t,
       id: m.id,
       channel: m.channel,

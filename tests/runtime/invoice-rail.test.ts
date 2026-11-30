@@ -38,6 +38,7 @@ test('Hosted invoice checkout and off-session payments verify connected merchant
   let amount = 4150,
     ref = 'reservation',
     decline = false;
+  let receiptMethod: 'apple_pay'|'google_pay'|'us_bank_account'='apple_pay';
   const captured: { key: string | null; body: URLSearchParams; path: string }[] = [];
   const rail = new StripeInvoicePayments(async (url, opts) => {
     const req = new Request(url, opts),
@@ -52,6 +53,7 @@ test('Hosted invoice checkout and off-session payments verify connected merchant
       amount,
       amount_received: decline ? 0 : amount,
       status: decline ? 'requires_payment_method' : 'succeeded',
+      latest_charge:{payment_method_details:receiptMethod==='us_bank_account'?{type:receiptMethod}:{type:'card',card:{wallet:{type:receiptMethod}}}},
       metadata: { ...metadata, fsm_attempt: ref },
       last_payment_error: decline ? {} : null
     };
@@ -92,6 +94,18 @@ test('Hosted invoice checkout and off-session payments verify connected merchant
   );
   assert.equal(captured.at(-1)?.body.get('payment_method_types[]'), 'us_bank_account');
   decline = false;
+  await rail.startCheckout(db,{...o,channel:'ach'},'https://portal.example.test');
+  const bankBody=captured.at(-1)!.body;
+  assert.equal(bankBody.get('payment_method_types[]'),'us_bank_account');
+  assert.equal(bankBody.get('payment_method_options[us_bank_account][verification_method]'),'automatic');
+  assert.equal(bankBody.has('bank_account[account_number]'),false);
+  for (const wallet of ['apple_pay','google_pay'] as const) {
+    receiptMethod=wallet;
+    assert.equal((await rail.retrieveIntent(db,o,'pi_test')).walletBrand,wallet);
+  }
+  await assert.rejects(rail.retrieveIntent(db,{...o,channel:'ach'},'pi_test'), /approved bank payment method/);
+  receiptMethod='us_bank_account';
+  assert.equal((await rail.retrieveIntent(db,{...o,channel:'ach'},'pi_test')).status,'succeeded');
   amount = 4000;
   await assert.rejects(rail.retrieveIntent(db, o, 'pi_test'), /could not be verified/);
   amount = 4150;

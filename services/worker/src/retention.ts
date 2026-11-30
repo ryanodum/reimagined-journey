@@ -4,6 +4,7 @@ import {
   ProductionQuoteMessenger,
   simulatedMessagingFailure,
   quoteSenderAvailable,
+  canUseCampaignSender,
   type Envelope,
   type QuoteMessenger
 } from '../../../packages/connectors/src/quote-messenger.ts';
@@ -39,7 +40,14 @@ async function transaction<T>(pool: Pool, t: string, fn: (db: PoolClient) => Pro
   }
 }
 async function processEvent(db: PoolClient, t: string) {
-  if (!(await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) acquired',[t+'/retention-events'])).rows[0].acquired)return false;
+  if (
+    !(
+      await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) acquired', [
+        t + '/retention-events'
+      ])
+    ).rows[0].acquired
+  )
+    return false;
   const event = (
     await db.query(
       `SELECT e.* FROM fsm.retention_outbox e WHERE e.tenant_id=$1 AND e.topic IN('job.closed','visit.completed','invoice.paid','invoice.issued','payment.settled')
@@ -108,8 +116,8 @@ export class SimulatedRetentionMessenger implements QuoteMessenger {
     const failure = await simulatedMessagingFailure(db, m);
     if (failure) return failure;
     await db.query(
-      `INSERT INTO retention_mailbox(tenant_id,id,recipient,channel,subject,body,accepted_at) VALUES($1,$2,$3,$4,$5,$6,${retentionClock}) ON CONFLICT DO NOTHING`,
-      [m.tenantId, m.id, m.recipient, m.channel, m.subject, m.body]
+      `INSERT INTO retention_mailbox(tenant_id,id,recipient,channel,subject,body,body_html,accepted_at) VALUES($1,$2,$3,$4,$5,$6,$7,${retentionClock}) ON CONFLICT DO NOTHING`,
+      [m.tenantId, m.id, m.recipient, m.channel, m.subject, m.body, m.html ?? null]
     );
     await db.query(
       `INSERT INTO retention_callbacks(tenant_id,id,event_type,due_at) VALUES($1,$2,'delivered',${retentionClock}) ON CONFLICT DO NOTHING`,
@@ -118,13 +126,19 @@ export class SimulatedRetentionMessenger implements QuoteMessenger {
     return { state: 'sent' as const, providerRef: 'retention-' + m.id };
   }
 }
-async function updateCampaignRun(db:PoolClient,t:string,recipientId:string){
-  await db.query("SELECT d.id FROM campaign_drafts d JOIN campaign_runs run ON(run.tenant_id,run.campaign_id)=(d.tenant_id,d.id) JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) WHERE r.tenant_id=$1 AND r.id=$2 FOR UPDATE OF d",[t,recipientId]);
-    await db.query(
-      `UPDATE campaign_drafts d SET state=CASE WHEN EXISTS(SELECT FROM campaign_recipients recipient JOIN retention_deliveries m ON(m.tenant_id,m.campaign_recipient_id)=(recipient.tenant_id,recipient.id) WHERE recipient.tenant_id=run.tenant_id AND recipient.run_id=run.id AND m.state='queued') THEN 'running' ELSE 'complete' END FROM campaign_runs run JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) WHERE(d.tenant_id,d.id)=(run.tenant_id,run.campaign_id) AND r.tenant_id=$1 AND r.id=$2`,
-      [t, recipientId]
-    );
-  await db.query("UPDATE marketing_activities a SET status=CASE WHEN EXISTS(SELECT FROM campaign_recipients cr JOIN retention_deliveries m ON(m.tenant_id,m.campaign_recipient_id)=(cr.tenant_id,cr.id) WHERE cr.tenant_id=$1 AND cr.run_id=run.id AND m.state IN('accepted','delivered')) THEN 'published' ELSE 'missed' END FROM campaign_runs run JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) JOIN campaign_drafts d ON(d.tenant_id,d.id)=(run.tenant_id,run.campaign_id) WHERE(a.tenant_id,a.campaign_id)=(d.tenant_id,d.id) AND d.state='complete' AND a.status='scheduled' AND r.tenant_id=$1 AND r.id=$2",[t,recipientId]);
+async function updateCampaignRun(db: PoolClient, t: string, recipientId: string) {
+  await db.query(
+    'SELECT d.id FROM campaign_drafts d JOIN campaign_runs run ON(run.tenant_id,run.campaign_id)=(d.tenant_id,d.id) JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) WHERE r.tenant_id=$1 AND r.id=$2 FOR UPDATE OF d',
+    [t, recipientId]
+  );
+  await db.query(
+    `UPDATE campaign_drafts d SET state=CASE WHEN EXISTS(SELECT FROM campaign_recipients recipient JOIN retention_deliveries m ON(m.tenant_id,m.campaign_recipient_id)=(recipient.tenant_id,recipient.id) WHERE recipient.tenant_id=run.tenant_id AND recipient.run_id=run.id AND m.state='queued') THEN 'running' ELSE 'complete' END FROM campaign_runs run JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) WHERE(d.tenant_id,d.id)=(run.tenant_id,run.campaign_id) AND NOT run.automated AND r.tenant_id=$1 AND r.id=$2`,
+    [t, recipientId]
+  );
+  await db.query(
+    "UPDATE marketing_activities a SET status=CASE WHEN EXISTS(SELECT FROM campaign_recipients cr JOIN retention_deliveries m ON(m.tenant_id,m.campaign_recipient_id)=(cr.tenant_id,cr.id) WHERE cr.tenant_id=$1 AND cr.run_id=run.id AND m.state IN('accepted','delivered')) THEN 'published' ELSE 'missed' END FROM campaign_runs run JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) JOIN campaign_drafts d ON(d.tenant_id,d.id)=(run.tenant_id,run.campaign_id) WHERE(a.tenant_id,a.campaign_id)=(d.tenant_id,d.id) AND d.state='complete' AND a.status='scheduled' AND r.tenant_id=$1 AND r.id=$2",
+    [t, recipientId]
+  );
 }
 async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenger) {
   const d = (
@@ -143,6 +157,15 @@ async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenge
     contact?.id === d.contact_id &&
     contact?.address === d.address &&
     quoteSenderAvailable(t, d.channel);
+  if (active && d.campaign_sender_id) {
+    const sender = (
+      await db.query(
+        'SELECT email FROM sender_identities WHERE tenant_id=$1 AND id=$2 AND verified_at IS NOT NULL',
+        [t, d.campaign_sender_id]
+      )
+    ).rows[0];
+    active = !!sender && canUseCampaignSender(t, sender.email);
+  }
   if (active && d.review_ask_id) {
     const verified = (
       await db.query(
@@ -158,6 +181,8 @@ async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenge
   if (active && c)
     try {
       const b = await fieldParent(db, c, { kind: 'client', id: d.client_id });
+      if (d.includes_referral)
+        await workerPermission(db, c, 'AP-028', 'write', b.target, d.id, addressPermission(true, true));
       await workerPermission(
         db,
         c,
@@ -176,7 +201,7 @@ async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenge
       "UPDATE retention_deliveries SET state='cancelled',last_error='permission_or_consent' WHERE tenant_id=$1 AND id=$2",
       [t, d.id]
     );
-    if(d.campaign_recipient_id)await updateCampaignRun(db,t,d.campaign_recipient_id);
+    if (d.campaign_recipient_id) await updateCampaignRun(db, t, d.campaign_recipient_id);
     return true;
   }
   const now = await retentionNow(db),
@@ -197,6 +222,7 @@ async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenge
         recipient: d.address,
         subject: d.subject,
         body: d.body + '\n\n' + (d.review_ask_id ? 'Already left a review? ' : 'Unsubscribe: ') + link,
+        ...(d.body_html ? { html: d.body_html + '<p><a href="' + link + '">Unsubscribe</a></p>' } : {}),
         files: []
       });
   const state =
@@ -230,7 +256,7 @@ async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenge
         "INSERT INTO campaign_receipts(tenant_id,recipient_id,event_type,provider_event_id,occurred_at) VALUES($1,$2,'failed',$3,$4) ON CONFLICT DO NOTHING",
         [t, d.campaign_recipient_id, 'failure/' + d.id, now]
       );
-    await updateCampaignRun(db,t,d.campaign_recipient_id);
+    await updateCampaignRun(db, t, d.campaign_recipient_id);
   }
   return true;
 }

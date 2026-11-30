@@ -1,22 +1,41 @@
-import {outboundImages} from '../../../packages/domains/src/message-images.ts';
-import type { Pool,PoolClient } from 'pg';
-import { memberPolicyColumns,policyFromMemberRow,type LiveRow } from '../../../packages/domains/src/member-policy.ts';
+import { outboundImages } from '../../../packages/domains/src/message-images.ts';
+import type { Pool, PoolClient } from 'pg';
+import {
+  memberPolicyColumns,
+  policyFromMemberRow,
+  type LiveRow
+} from '../../../packages/domains/src/member-policy.ts';
 import { telephony } from '../../../packages/connectors/src/telephony.ts';
 import { vehicleTransaction as tx } from '../../api/src/vehicle.ts';
-import { reveal,VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
-import { smsConsent,permission,threadTarget } from '../../../packages/domains/src/communications.ts';
-async function senderStillAllowed(db:PoolClient,tenant:string,row:{staff:string|null;thread:string;withMedia:boolean},humanBoundNumber:boolean,communication:Awaited<ReturnType<typeof smsConsent>>){
+import { reveal, VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
+import { smsConsent, permission, threadTarget } from '../../../packages/domains/src/communications.ts';
+async function senderStillAllowed(
+  db: PoolClient,
+  tenant: string,
+  row: { staff: string | null; thread: string; withMedia: boolean },
+  humanBoundNumber: boolean,
+  communication: Awaited<ReturnType<typeof smsConsent>>
+) {
   if (!row.staff) return false;
-  const live=(await db.query<LiveRow>(`SELECT now() AS "asOf",now()+interval '1 minute' AS "expiresAt",${memberPolicyColumns}
-    FROM members m JOIN tenants t ON t.id=m.tenant_id WHERE t.id=$1 AND m.id=$2 AND m.state='active'`,[tenant,row.staff])).rows[0];
-  if(!live)return false;
-  const p=policyFromMemberRow(live,tenant,row.staff,'authenticated_service',true);
-  try {const {target}=await threadTarget(db,p,row.thread);
-    const evidence={humanBoundNumber,communication};
-    permission(p,'AP-099','write',target,evidence);
-    if(row.withMedia)permission(p,'AP-102','write',target,evidence);
+  const live = (
+    await db.query<LiveRow>(
+      `SELECT now() AS "asOf",now()+interval '1 minute' AS "expiresAt",${memberPolicyColumns}
+    FROM members m JOIN tenants t ON t.id=m.tenant_id WHERE t.id=$1 AND m.id=$2 AND m.state='active'`,
+      [tenant, row.staff]
+    )
+  ).rows[0];
+  if (!live) return false;
+  const p = policyFromMemberRow(live, tenant, row.staff, 'authenticated_service', true);
+  try {
+    const { target } = await threadTarget(db, p, row.thread);
+    const evidence = { humanBoundNumber, communication };
+    permission(p, 'AP-099', 'write', target, evidence);
+    if (row.withMedia) permission(p, 'AP-102', 'write', target, evidence);
     return true;
-  } catch(err){if(err instanceof VoiceError&&(err.code==='FORBIDDEN'||err.code==='NOT_FOUND'))return false;throw err;}
+  } catch (err) {
+    if (err instanceof VoiceError && (err.code === 'FORBIDDEN' || err.code === 'NOT_FOUND')) return false;
+    throw err;
+  }
 }
 export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30) {
   let sent = 0;
@@ -29,7 +48,11 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
       const r = (
         await db.query<{
           id: string;
-          line:string;recovery:boolean;staff:string|null;thread:string;withMedia:boolean;
+          line: string;
+          recovery: boolean;
+          staff: string | null;
+          thread: string;
+          withMedia: boolean;
           remote: string;
           sender: string;
           body: Buffer;
@@ -45,12 +68,12 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
         )
       ).rows[0];
       if (!r) return null;
-      const consent = await smsConsent(db, t, r.remote,r.recovery?undefined:r.line);
+      const consent = await smsConsent(db, t, r.remote, r.recovery ? undefined : r.line);
       const qualified =
         r.verified &&
         r.active &&
         (r.source !== 'manual' ||
-          (await senderStillAllowed(db,t,r,['human','both'].includes(r.purpose),consent))) &&
+          (await senderStillAllowed(db, t, r, ['human', 'both'].includes(r.purpose), consent))) &&
         (r.source !== 'receptionist' || r.plan === 'Plus' || r.addon);
       if (!qualified || !consent.purposeAllowed || consent.optedOut) {
         await db.query("UPDATE comms_sms_queue SET state='suppressed' WHERE tenant_id=$1 AND message_id=$2", [
@@ -77,7 +100,9 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
     });
     if (!item) break;
     if (item.skipped) continue;
-    const result = await tx(pool, t, async(db) => telephony().send(db, { tenant: t, ...item,mediaUrls:await outboundImages(db,t,item.id) }));
+    const result = await tx(pool, t, async (db) =>
+      telephony().send(db, { tenant: t, ...item, mediaUrls: await outboundImages(db, t, item.id) })
+    );
     await tx(pool, t, async (db) => {
       await db.query(
         `UPDATE comms_sms_queue SET state=CASE WHEN state IN('delivered','failed') THEN state WHEN $3='retryable' AND attempts<8 THEN 'queued' WHEN $3='retryable' THEN 'failed' ELSE $3 END,provider_sid=coalesce(provider_sid,$4),next_at=now()+least(3600,2^least(attempts,10))::int*interval '1 second' WHERE tenant_id=$1 AND message_id=$2`,

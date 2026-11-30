@@ -1,3 +1,13 @@
+import {webLanguageSchema,webLanguageResolvers} from './web-language.ts';
+import {invoiceContentSchema,invoiceContentResolvers,registerInvoiceContentRoutes} from './invoice-content.ts';
+import {teamActivitySchema,teamActivityResolvers} from './team-activity.ts';
+import {requestAiSchema,requestAiResolvers} from './request-ai.ts';
+import {serviceNoticeSchema,serviceNoticeResolvers,registerServiceNoticeRoutes} from './service-notices.ts';
+import {partnerSchema,partnerResolvers,registerPartnerMarketplace} from './partner-marketplace.ts';
+import {moneyServicesSchema,moneyServicesResolvers,registerMoneyServicesRoutes} from './money-services.ts';
+import {securitySchema,securityResolvers,registerAccountSecurity} from './account-security.ts';
+import {protectOwnerLogin} from '../../../packages/domains/src/account-security.ts';
+import {supportSchema,supportResolvers,registerSupport} from './support.ts';
 import {websiteSchema,websiteResolvers,registerWebsites} from './websites.ts';
 import {marketingSchema,marketingResolvers,registerMarketingRoutes} from './marketing.ts';
 import {bookSchema,bookResolvers,registerBookkeeperRoutes} from './bookkeeping.ts';
@@ -111,7 +121,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const app = Fastify({bodyLimit:65536,requestTimeout:15000,connectionTimeout:15000,
     ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger:false});
   const yoga = createYoga<ApiContext>({
-    schema:createSchema({typeDefs:[typeDefs,websiteSchema,customReportSchema,marketingSchema,bookSchema,centralSchema,reportingSchema,retentionSchema,aiSchema,developerSchema,automationSchema,receptionistSchema,mediaLibrarySchema,invoiceImportSchema,accountingSchema,recurringBillingSchema,financialSchema,terminalEnrollmentSchema,fieldRecordsSchema,workforceSchema,dispatchExportsSchema,dispatchSchema,jobsSchema,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,websiteResolvers,customReportResolvers,marketingResolvers,bookResolvers,centralResolvers(identityPool),reportingResolvers,retentionResolvers,aiResolvers,developerResolvers,automationResolvers,receptionistResolvers,mediaLibraryResolvers,invoiceImportResolvers,accountingResolvers,recurringBillingResolvers,financialResolvers,terminalEnrollmentResolvers,fieldRecordsResolvers,workforceResolvers,dispatchExportsResolvers,dispatchResolvers,jobsResolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
+    schema:createSchema({typeDefs:[typeDefs,webLanguageSchema,invoiceContentSchema,teamActivitySchema,serviceNoticeSchema,partnerSchema,moneyServicesSchema,securitySchema,supportSchema,websiteSchema,customReportSchema,marketingSchema,requestAiSchema,bookSchema,centralSchema,reportingSchema,retentionSchema,aiSchema,developerSchema,automationSchema,receptionistSchema,mediaLibrarySchema,invoiceImportSchema,accountingSchema,recurringBillingSchema,financialSchema,terminalEnrollmentSchema,fieldRecordsSchema,workforceSchema,dispatchExportsSchema,dispatchSchema,jobsSchema,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,webLanguageResolvers,invoiceContentResolvers,teamActivityResolvers,serviceNoticeResolvers,partnerResolvers,moneyServicesResolvers(identityPool),securityResolvers,supportResolvers,websiteResolvers,customReportResolvers,marketingResolvers,requestAiResolvers,bookResolvers,centralResolvers(identityPool),reportingResolvers,retentionResolvers,aiResolvers,developerResolvers,automationResolvers,receptionistResolvers,mediaLibraryResolvers,invoiceImportResolvers,accountingResolvers,recurringBillingResolvers,financialResolvers,terminalEnrollmentResolvers,fieldRecordsResolvers,workforceResolvers,dispatchExportsResolvers,dispatchResolvers,jobsResolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
     logging:false,cors:false,maskedErrors:true,landingPage:false,batching:false
   });
   const secureProxy = (request: FastifyRequest) => options.trustLoopbackTlsProxy === true &&
@@ -164,12 +174,18 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   registerAutomationCallbacks(app,appPool);
   registerDeveloper(app,appPool,identityPool);
   registerRetentionRoutes(app,appPool);
-  registerCentralRoutes(app,staffSession);
+  registerCentralRoutes(app,staffSession,identityPool);
   registerCustomReports(app,staffSession);
   registerReportDownloads(app,staffSession);
+  registerInvoiceContentRoutes(app,appPool,staffSession);
   registerBookkeeperRoutes(app,appPool,identityPool);
   registerMarketingRoutes(app,appPool);
   registerWebsites(app,appPool,staffSession);
+  registerSupport(app,appPool,identityPool);
+  registerPartnerMarketplace(app,appPool,staffSession);
+  registerServiceNoticeRoutes(app,appPool);
+  registerMoneyServicesRoutes(app,appPool,identityPool);
+  registerAccountSecurity(app,appPool,identityPool);
   registerAccounting(app,appPool);
   registerExpenseIntake(app,appPool,staffSession);
   registerVehicle(app,appPool,staffSession);
@@ -195,7 +211,9 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
       reply.header('retry-after',account.wait_seconds);
       return failure(reply,429,'rate_limited','Too many login attempts.');
     }
-    return login(identityPool,request.body);
+    const session = await protectOwnerLogin(appPool, identityPool, await login(identityPool, request.body), String(request.headers['x-fieldwork-device-trust'] ?? ''));
+    if ('verificationRequired' in session) reply.code(202);
+    return session;
   });
   app.get('/v1/me',async request => authenticate(identityPool,bearer(request)));
   app.post('/v1/session/logout',async (request,reply) => {

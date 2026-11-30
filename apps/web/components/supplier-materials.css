@@ -1,0 +1,75 @@
+.supply-workspace {
+  display: grid;
+  gap: 1rem;
+  max-width: 68rem;
+  margin: 1rem 0;
+  color: var(--ink, #163c36);
+}
+.supply-workspace .panel {
+  padding: clamp(1rem, 2vw, 1.65rem);
+}
+.supply-workspace h2,
+.supply-workspace h3 {
+  margin: 0.2rem 0 0.4rem;
+}
+.supply-workspace .form {
+  margin: 0.75rem 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  align-items: flex-end;
+}
+.supply-workspace label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+}
+.supply-workspace input,
+.supply-workspace select {
+  border: 1px solid #c4d1c8;
+  border-radius: 0.4rem;
+  min-height: 2.6rem;
+  background: #fff;
+  padding: 0.3rem 0.6rem;
+}
+.supply-workspace input[type='number'] {
+  width: 8rem;
+}
+.supply-workspace summary,
+.supply-workspace button {
+  cursor: pointer;
+}
+.supply-offer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(10rem, 13rem);
+  gap: 1rem;
+  border-top: 1px solid #d8e1da;
+  padding: 1rem 0;
+}
+.supply-offer > div:last-child {
+  display: grid;
+  align-content: start;
+  gap: 0.4rem;
+}
+.supply-offer p {
+  margin: 0.25rem 0;
+}
+.supply-offer small {
+  color: #596a62;
+}
+.supply-workspace .panel article + article {
+  border-top: 1px solid #d8e1da;
+  margin-top: 0.8rem;
+  padding-top: 0.8rem;
+}
+@media (max-width: 580px) {
+  .supply-offer {
+    grid-template-columns: 1fr;
+  }
+  .supply-offer > div:last-child {
+    justify-items: start;
+  }
+  .supply-workspace .form {
+    display: grid;
+  }
+}

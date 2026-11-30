@@ -78,3 +78,11 @@ A verified customer opens a delivered invoice in Client Hub. The payment form us
 Use `simulator:invoice` or the local wallet simulator as the Stripe gateway’s credential reference for a disposable workspace. Customer checkout offers approve, decline, cancellation and delayed settlement. Off-session fixtures select outcomes in `invoice_sim_outcomes` per client and gateway. Each local callback carries a tenant-specific signature, and concurrent delivery workers lease the pending intent. Reopening the customer’s invoice resolves outstanding checkouts with the provider.
 
 A live Stripe gateway uses its connected merchant ID and environment secret reference. Set `FSM_PORTAL_ORIGIN` to the HTTPS Client Hub origin. Configure `FSM_STRIPE_INVOICE_WEBHOOK_SECRETS` as a tenant-keyed JSON object of endpoint signing secrets, and register `/v1/payments/callback/{tenantId}` for completed or expired Checkout Sessions and PaymentIntent success, failure, processing, cancellation and required action. Each callback verifies its raw bytes, age, connected merchant, reservation identity, currency and gross amount.
+
+### US bank collection and customer wallets
+
+An invoice can enable cards, bank payments or both. Bank checkout requires an enabled US Stripe merchant, a USD invoice and the limits approved for that merchant. Payment operations can record the approved amounts in cents using `tools/set-bank-debit-limits.ts` and `FSM_PROVIDER_ADMIN_DATABASE_URL`. The local workspace seeds its own simulator limits.
+
+The Client Hub reserves principal and tip before opening Stripe Checkout. Stripe hosts bank authentication or verification and presents supported digital wallets on eligible devices. A successful bank debit must identify its actual charge as a US bank account. Pending debits count toward per-transaction, local-day and rolling 30-day limits. The ledger records settlement once. An expanded Stripe charge distinguishes Apple Pay and Google Pay receipts from other card receipts.
+
+The local processor can return an approved bank debit in processing, advance the settlement clock, decline a debit or present either wallet brand. The regression suite checks the ledger, document controls, limits and duplicate settlement using a verified customer session.

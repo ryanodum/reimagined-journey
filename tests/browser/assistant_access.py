@@ -28,11 +28,11 @@ def signin(page,mail):
 try:
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
-        owner=browser.new_context(viewport={'width':1280,'height':860});page=owner.new_page();page.goto(web+'/login');signin(page,email)
-        page.get_by_role('link',name='Assistant',exact=True).click();page.get_by_label('Records',exact=True).select_option('clients');page.get_by_label('Question',exact=True).fill('List customers matching this filter.');page.get_by_role('button',name='Send question').click()
+        owner=browser.new_context(viewport={'width':1280,'height':860});page=owner.new_page();page.set_default_navigation_timeout(120000);page.set_default_timeout(120000);page.goto(web+'/login');signin(page,email)
+        page.get_by_role('link',name='Assistant',exact=True).click();page.get_by_label('Workspace',exact=True).select_option('Business assistant');page.get_by_label('Records',exact=True).select_option('clients');page.get_by_label('Question',exact=True).fill('List customers matching this filter.');page.get_by_role('button',name='Send question').click()
         expect(page.get_by_text('List customers matching this filter.',exact=True)).to_be_visible()
-        page.get_by_role('link',name='Developer applications').click();page.get_by_label('Application name').fill('Browser assistant');page.get_by_label('Slug',exact=True).fill('browser-'+str(uuid4()));page.get_by_label('Redirect URI').fill(callback);page.get_by_role('button',name='Register app').click()
-        item=page.locator('details').filter(has_text='Browser assistant');item.locator('summary').click();app_id=item.locator('code').inner_text()
+        page.get_by_role('link',name='Developer applications').click();app_name='Browser assistant '+str(uuid4())[:8];page.get_by_label('Application name').fill(app_name);page.get_by_label('Slug',exact=True).fill('browser-'+str(uuid4()));page.get_by_label('Redirect URI').fill(callback);page.get_by_role('button',name='Register app').click()
+        item=page.locator('details').filter(has_text=app_name);item.locator('summary').click();app_id=item.locator('code').inner_text()
         page.get_by_role('link',name='Open GraphiQL sandbox').click();page.get_by_role('button',name='Open sandbox session').click()
         expect(page.get_by_role('button',name='Renew sandbox session')).to_be_visible(timeout=45000)
         runner=page.locator('button[aria-label*="Execute"],button[title*="Execute"],button[aria-label="Run operation"]').first

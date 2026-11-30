@@ -70,7 +70,7 @@ export function checkMember(
   extra: Partial<TrustedPolicyContext['evidence']> = {},
 ) {
   const target = {
-      id: ['AP-085', 'AP-086'].includes(id) ? p.principal.memberId! : p.account.id,
+      id: ['AP-085', 'AP-086', 'AP-144', 'AP-151'].includes(id) ? p.principal.memberId! : p.account.id,
       tenantId: p.account.id,
     },
     decision = authorize(
@@ -119,7 +119,7 @@ export async function marketplace(db: PoolClient, p: TrustedPolicyContext) {
   checkMember(p, 'AP-110');
   return (
     await db.query(
-      "SELECT id,slug,display_name AS name,visibility,allowed_scopes AS scopes,redirect_uris AS redirects,NULL::text AS \"providerKey\",NULL::text AS \"connectRoute\",NULL::text AS \"featureId\",ARRAY[]::text[] AS regions FROM oauth_apps WHERE visibility='published' OR registered_tenant=$1 OR $1=ANY(invited_tenants) UNION ALL SELECT id,provider_key,display_name,'published',ARRAY[]::text[],ARRAY[]::text[],provider_key,connect_route,feature_id,allowed_regions FROM marketplace_provider_listings WHERE published_at<=clock_timestamp() ORDER BY name LIMIT 200",
+      "SELECT id,slug,display_name AS name,visibility,allowed_scopes AS scopes,redirect_uris AS redirects,NULL::text AS \"providerKey\",NULL::text AS \"connectRoute\",NULL::text AS \"featureId\",ARRAY[]::text[] AS regions FROM oauth_apps WHERE cardinality(redirect_uris)>0 AND (visibility='published' OR registered_tenant=$1 OR $1=ANY(invited_tenants)) UNION ALL SELECT id,provider_key,display_name,'published',ARRAY[]::text[],ARRAY[]::text[],provider_key,connect_route,feature_id,allowed_regions FROM marketplace_provider_listings WHERE published_at<=clock_timestamp() ORDER BY name LIMIT 200",
       [p.account.id],
     )
   ).rows;

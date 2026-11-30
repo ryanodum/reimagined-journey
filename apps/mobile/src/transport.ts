@@ -22,6 +22,7 @@ export async function request<T>(path: string, method: string, body?: unknown): 
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (!web && bearer) headers.authorization = 'Bearer ' + bearer;
+  if(!web&&['/v1/session/login','/v1/session/switch-location'].includes(path)){const trust=await SecureStore.getItemAsync(key+'.device');if(trust)headers['x-fieldwork-device-trust']=trust;}
   const response = await fetch(url(path), {
     method,
     headers,
@@ -65,24 +66,17 @@ export async function restore(){
  }catch(e){if(e instanceof SignInRequired)return null;if(e instanceof TypeError){const saved=await remembered();if(saved)return saved;}throw e;}
 }
 export function fieldUploadHeaders(){return !web&&bearer?{authorization:'Bearer '+bearer}:{} as Record<string,string>;}
+export class SmsSignIn extends Error {handle:string;masked:string;constructor(handle:string,masked:string){super('Verify your sign-in by SMS.');this.handle=handle;this.masked=masked;}}
+export async function confirmSmsLogin(handle:string,code:string,remember:boolean){const data=await request<{accessToken?:string;expiresAt:string;deviceProof?:string}>('/v1/security/confirm-login','POST',{handle,code,remember});if(!web&&data.deviceProof)await SecureStore.setItemAsync(key+'.device',data.deviceProof,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});return installSession(data);}
 export async function login(tenantId: string, email: string, password: string) {
-  const data = await request<{ accessToken?: string;expiresAt:string }>('/v1/session/login', 'POST', {
+  const data = await request<{ accessToken?: string;expiresAt:string;verificationRequired?:boolean;handle?:string;maskedPhone?:string }>('/v1/session/login', 'POST', {
     tenantId,
     email,
     password,
     deviceRef: 'fieldwork-' + Platform.OS,
   });
-  if (!web) {
-    if (!data.accessToken) throw new Error(t("Missing session credential."));
-    await SecureStore.setItemAsync(key, data.accessToken, {
-      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-    });
-    bearer = data.accessToken;
-  }
-  const record=await loadViewer();
-  const saved=JSON.stringify({viewer:record,expiresAt:data.expiresAt});
-  if(web)sessionStorage.setItem(key+'.viewer',saved);else await SecureStore.setItemAsync(key+'.viewer',saved,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
-  return record;
+  if(data.verificationRequired&&data.handle)throw new SmsSignIn(data.handle,data.maskedPhone??'');
+  return installSession(data);
 }
 export async function logout() {
   try {
@@ -116,4 +110,26 @@ export function upload(quoteId: string, kind: MediaKind) {
 }
 export function describe(e: unknown) {
   return e instanceof Error ? e.message : 'Unable to complete the request.';
+}
+
+async function installSession(data:{accessToken?:string;expiresAt:string;viewer?:Viewer}){
+  if (!web) {
+    if (!data.accessToken) throw new Error(t("Missing session credential."));
+    await SecureStore.setItemAsync(key, data.accessToken, {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+    });
+    bearer = data.accessToken;
+  }
+  const record=data.viewer??await loadViewer();
+  const saved=JSON.stringify({viewer:record,expiresAt:data.expiresAt});
+  if(web)sessionStorage.setItem(key+'.viewer',saved);else await SecureStore.setItemAsync(key+'.viewer',saved,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+  return record;
+}
+export async function switchLocation(tenantId:string){
+  const data=await request<{accessToken?:string;expiresAt:string;viewer:Viewer;verificationRequired?:boolean;handle?:string;maskedPhone?:string}>('/v1/session/switch-location','POST',{tenantId});
+  if(data.verificationRequired&&data.handle)throw new SmsSignIn(data.handle,data.maskedPhone??'');
+  const {forgetLocation}=await import('./field/location-driver');
+  const {clearVehicle}=await import('./vehicle/driver');
+  await Promise.all([forgetLocation(),clearVehicle()].map(operation=>operation.catch(()=>{})));
+  return installSession(data);
 }

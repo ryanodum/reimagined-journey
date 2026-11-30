@@ -7,7 +7,7 @@ export type * from './types.ts';
 export {commercialFacts, grantedScope} from './facts.ts';
 
 type Path = {principal:string; surfaces:string[]; guards:string[]; projection:string; roleCeiling?:string[]};
-type Binding = {rule:string; resource:string; action:string; scopeClass:string; guards:string[]; paths:Path[];
+type Binding = {rule:string; resource:string; action:string; scopeClass:string; guards:string[]; paths:Path[]; namedPaths?:Readonly<Record<string,Path>>;
   additionalGrants:{resource:string; action:string; scope:string; for:string[]}[]};
 const bindings: Readonly<Record<string,Binding>> = authorization.bindings;
 const offers: Readonly<Record<string,{anyTenancyOffer:string[][]; requiresAll:string[]}>> = entitlements.features;
@@ -188,6 +188,7 @@ function checkGuard(name:string, ctx:TrustedPolicyContext, req:PolicyRequest, bi
  * and apply the returned filter and field paths before loading/serializing results. */
 interface NamedOperation {principal?:'member'|'portal_customer'|'worker';feature:string; operation:'read'|'write'; resource:string; action:string; scopeClass:string}
 const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
+  manageOriginalSharedMember:{principal:'member',feature:'FR-02',operation:'write',resource:'team',action:'configure',scopeClass:'tenant'},
   ...Object.fromEntries(Object.entries({client:'clients',request:'requests',quote:'quotes',job:'jobs',visit:'schedule',assessment:'schedule',invoice:'invoices'}).map(([kind,resource])=>['fieldParent.'+kind,{feature:'OPS001',operation:'read',resource,action:'read',scopeClass:kind}])),
   ...Object.fromEntries(['clients','jobs','schedule','invoices','requests','quotes','ledger','pricing','comms','timesheets','expenses','audit_deletions'].map(resource=>['reportSource.'+resource,{feature:'OPS001',operation:'read',resource,action:'read',scopeClass:'report'}])),
   'reportSource.checklists':{feature:'OPS001',operation:'read',resource:'checklists',action:'complete',scopeClass:'report'},
@@ -218,6 +219,7 @@ const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
     return (['read','write'] as const).map(operation => [`customFields.${kind}.${operation}`,
       {feature:'OPS019',operation,resource,action:kind==='member'?'configure':operation==='read'?'read':'edit',scopeClass:kind==='member'?'tenant':kind}]);
   })),
+  readOwnWebLanguage:{feature:'EXT-009',operation:'read',resource:'profile',action:'edit',scopeClass:'self'},
   assistantSearchProperties:{feature:'OPS001',operation:'read',resource:'properties',action:'read',scopeClass:'client'},
   assistantSearchRequests:{feature:'OPS001',operation:'read',resource:'requests',action:'read',scopeClass:'client'},
   assistantSearchQuotes:{feature:'OPS001',operation:'read',resource:'quotes',action:'read',scopeClass:'quote'},
@@ -247,10 +249,13 @@ const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
   convertQuoteToJob:{principal:'member',feature:'FIN-001',operation:'write',resource:'jobs',action:'create',scopeClass:'job'},
   quoteCatalogChoices:{principal:'member',feature:'FIN-001',operation:'read',resource:'quotes',action:'create',scopeClass:'client'},
   invoiceImportHistory:{principal:'member',feature:'FIN-050',operation:'read',resource:'invoices',action:'import',scopeClass:'tenant'},
+  readConsumerFinancing:{principal:'member',feature:'FIN-075',operation:'read',resource:'financing',action:'apply',scopeClass:'invoice'},
+  readHubConsumerFinancing:{principal:'portal_customer',feature:'FIN-075',operation:'read',resource:'financing',action:'apply',scopeClass:'invoice'},
   listHubWallet:{principal:'portal_customer',feature:'CC-006',operation:'read',resource:'wallet',action:'manage',scopeClass:'client'},
   createClient:{feature:'OPS001',operation:'write',resource:'clients',action:'create',scopeClass:'client'},
   editClient:{feature:'OPS001',operation:'write',resource:'clients',action:'edit',scopeClass:'client'},
   leadSources:{feature:'OPS001',operation:'read',resource:'clients',action:'read',scopeClass:'client'},
+  archiveStaleRequest:{principal:'member',feature:'OPS022',operation:'write',resource:'requests',action:'edit',scopeClass:'request'},
   intakeRequests:{feature:'OPS022',operation:'read',resource:'requests',action:'read',scopeClass:'request'},
   intakeRequest:{feature:'OPS022',operation:'read',resource:'requests',action:'read',scopeClass:'request'},
   bookableServices:{feature:'OPS029',operation:'read',resource:'settings',action:'configure',scopeClass:'tenant'}
@@ -263,14 +268,14 @@ export function authorizeNamed(ctx:TrustedPolicyContext, operationName:string, r
   const variant=namedOperations[operationName];
   if (!variant || request.featureId!==variant.feature || request.operation!==variant.operation ||
       ctx.principal.kind!==(variant.principal??'member') || (variant.principal==='worker'?request.surface!=='worker':request.surface!=='api' && request.surface!=='ui')) return denial('operation_mismatch');
-  return evaluate(ctx,request,variant);
+  return evaluate(ctx,request,variant,operationName);
 }
 
 export function authorize(ctx:TrustedPolicyContext, request:PolicyRequest):PolicyDecision {
   return evaluate(ctx,request);
 }
 
-function evaluate(ctx:TrustedPolicyContext, request:PolicyRequest, variant?:NamedOperation):PolicyDecision {
+function evaluate(ctx:TrustedPolicyContext, request:PolicyRequest, variant?:NamedOperation, operationName?:string):PolicyDecision {
   if (!Object.hasOwn(bindings,request.featureId) || !Object.hasOwn(offers,request.featureId)) return denial('unknown_feature');
   if (!request.target.id || !ctx.principal.id || !ctx.account.id || ctx.account.id!==request.target.tenantId ||
       ctx.principal.tenantId!==ctx.account.id) return denial('tenant_mismatch');
@@ -278,7 +283,9 @@ function evaluate(ctx:TrustedPolicyContext, request:PolicyRequest, variant?:Name
   const base=bindings[request.featureId]!,p=ctx.principal;
   const b=variant ? {...base,resource:variant.resource,action:variant.action,scopeClass:variant.scopeClass,
     guards:request.operation==='write' && !base.guards.includes('record.transition') ? [...base.guards,'record.transition'] : base.guards} : base;
-  const path=b.paths.find(v=>v.principal===p.kind && v.surfaces.includes(request.surface));
+  const namedPath=operationName && b.namedPaths?.[operationName];
+  const paths=namedPath?[namedPath]:b.paths;
+  const path=paths.find(v=>v.principal===p.kind && v.surfaces.includes(request.surface));
   if (!path || (path.roleCeiling && (!p.role || !path.roleCeiling.includes(p.role)))) return denial('principal_or_surface');
   if (!p.active || !future(p.expiresAt,ctx.asOf)) return denial('inactive_principal');
   const f=commercialFacts(ctx,request), offer=offers[request.featureId]!;

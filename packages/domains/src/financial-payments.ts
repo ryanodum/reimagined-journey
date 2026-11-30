@@ -27,7 +27,7 @@ export interface ReservationInput {
   commandId: string;
   amountMinor: string;
   tipMinor?: string;
-  channel: 'card' | 'autopay';
+  channel: 'card' | 'ach' | 'autopay';
   initiator: 'customer' | 'autopay';
 }
 export interface ChargeReservation {
@@ -64,7 +64,7 @@ export async function reserveInvoiceCharge(db: PoolClient, i: ReservationInput):
     tip = money(i.tipMinor ?? '0'),
     key = id(i.commandId);
   await financeTenant(db, t);
-  if ((i.initiator === 'autopay') !== (i.channel === 'autopay') || !['autopay', 'card'].includes(i.channel))
+  if ((i.initiator === 'autopay') !== (i.channel === 'autopay') || !['autopay', 'card', 'ach'].includes(i.channel))
     return bad('Invalid charge channel.');
   const old = (
     await db.query<ChargeRow>(
@@ -90,7 +90,7 @@ export async function reserveInvoiceCharge(db: PoolClient, i: ReservationInput):
     return conflict('This invoice requires its full outstanding balance.');
   const gateway = (
     await db.query(
-      'SELECT g.id,g.country FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.id=$2 AND g.enabled AND g.country=t.country',
+      'SELECT g.id,g.country,t.timezone,g.ach_transaction_limit_minor,g.ach_day_limit_minor,g.ach_30_day_limit_minor FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.id=$2 AND g.enabled AND g.country=t.country',
       [t, id(i.gatewayId)]
     )
   ).rows[0];
@@ -104,15 +104,34 @@ export async function reserveInvoiceCharge(db: PoolClient, i: ReservationInput):
       ).rows[0]
     : null;
   if (i.methodId && !method) return lost('Authorized payment method unavailable.');
-  if (method?.type === 'us_bank_account') {
+  if (i.channel === 'ach' || method?.type === 'us_bank_account') {
     if (
       !inv.allowAch ||
-      i.initiator !== 'autopay' ||
+      (i.channel !== 'ach' && i.initiator !== 'autopay') ||
       gateway.country !== 'US' ||
       inv.currency !== 'USD' ||
-      !method.mandate_ref
+      (i.channel !== 'ach' && !method?.mandate_ref)
     )
       return conflict('ACH is unavailable for this invoice and payment channel.');
+    if (i.channel === 'ach' && !gateway.ach_transaction_limit_minor)
+      return conflict('Bank debits are unavailable for this payment account.');
+    if (gateway.ach_transaction_limit_minor) {
+      // financeTenant serializes reservations. Unsettled debits consume capacity alongside settled sales.
+      const usage = (await db.query(
+        `SELECT coalesce(sum(p.principal_minor+p.tip_minor) FILTER(WHERE
+          (p.created_at AT TIME ZONE $3)::date=(now() AT TIME ZONE $3)::date),0)::text daily,
+          coalesce(sum(p.principal_minor+p.tip_minor),0)::text rolling
+          FROM payment_attempts p LEFT JOIN payment_methods pm ON(pm.tenant_id,pm.id)=(p.tenant_id,p.method_id)
+          WHERE p.tenant_id=$1 AND p.gateway_id=$2 AND (p.channel='ach' OR (p.channel='autopay' AND pm.type='us_bank_account'))
+          AND p.state NOT IN('failed','cancelled') AND p.created_at>now()-interval '30 days'`,
+        [t,i.gatewayId,gateway.timezone]
+      )).rows[0];
+      const debit = amt+tip;
+      if (debit>BigInt(gateway.ach_transaction_limit_minor) ||
+          debit+BigInt(usage.daily)>BigInt(gateway.ach_day_limit_minor) ||
+          debit+BigInt(usage.rolling)>BigInt(gateway.ach_30_day_limit_minor))
+        return conflict('This bank debit exceeds the payment account’s current limit.');
+    }
   } else if (!inv.allowCard) return conflict('Cards are disabled for this invoice.');
   const src =
     (
@@ -289,6 +308,7 @@ export async function settleInvoiceCharge(
     actualTipMinor?: string;
     currency: string;
     receivedAt: string;
+    walletBrand?: 'apple_pay' | 'google_pay';
   }
 ) {
   const t = i.tenantId,
@@ -329,7 +349,7 @@ export async function settleInvoiceCharge(
       when: when.toISOString(),
       effectiveOn: date,
       key: 'charge/' + r.attemptId,
-      method: r.channel,
+      method: r.channel === 'card' && i.walletBrand ? i.walletBrand : r.channel,
       attemptId: r.attemptId,
       actor: r.actorId,
       ref,
@@ -355,14 +375,15 @@ export async function recordInvoicePayment(
     receivedOn: string;
     memberId: string;
     commandId: string;
-  }
+  },
+  receivedExternalFunds = false
 ) {
   const t = i.tenantId;
-  await financeTenant(db, t);
+  await financeTenant(db, t, receivedExternalFunds);
   await db.query('SELECT FROM invoices WHERE tenant_id=$1 AND id=$2 FOR UPDATE', [t, id(i.invoiceId)]);
   const inv = await readInvoiceMoney(db, t, i.invoiceId),
     amount = money(i.amountMinor, true);
-  if (inv.state !== 'issued' || amount > BigInt(inv.availableMinor))
+  if ((!receivedExternalFunds && (inv.state !== 'issued' || amount > BigInt(inv.availableMinor))) || (receivedExternalFunds && !['issued','paid'].includes(inv.state)))
     return conflict('Payment exceeds the unreserved invoice balance.');
   if (!['cash', 'check', 'bank_transfer', 'other'].includes(i.method))
     return bad('Unsupported recorded payment method.');

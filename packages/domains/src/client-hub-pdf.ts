@@ -1,3 +1,4 @@
+import {customerInvoiceLinks,drawInvoiceLinks} from './invoice-pdf-content.ts';
 import type { PoolClient } from 'pg';
 import PDFDocument from 'pdfkit';
 import { formatMinor as money, renderSignedQuotePdf } from './quote-pdf.ts';
@@ -110,6 +111,7 @@ export async function renderHubDocument(
         totalMinor: p.tip_minor
       });
   }
+  const invoiceLinks=kind==='invoice'?await customerInvoiceLinks(db,t,doc.id):[];
   const brand = await quoteBrandSnapshot(db, t);
   const logo = brand.logoAssetId ? await readBrandLogo(db, t, brand.logoAssetId) : null;
   const heading = kind === 'quote' ? brand.terminology : kind[0].toUpperCase() + kind.slice(1);
@@ -179,6 +181,7 @@ export async function renderHubDocument(
         .font('Helvetica-Bold')
         .fontSize(14)
         .text('Total   ' + money(doc.totalMinor, doc.currency), { align: 'right' });
+    drawInvoiceLinks(pdf,invoiceLinks);
     if (brand.footer) {
       const pages = pdf.bufferedPageRange();
       for (let i = pages.start; i < pages.start + pages.count; i++) {

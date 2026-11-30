@@ -186,13 +186,17 @@ for (const binding of Object.values<Binding>(authorization.bindings)) {
   }
   roleCeilings.set(key,roles);
 }
-export async function setMemberPermission(db: PoolClient, actor: TeamActor, input: PermissionInput): Promise<PermissionSelection> {
+export async function setMemberPermission(db: PoolClient, actor: TeamActor, input: PermissionInput, originSessionId?:string): Promise<PermissionSelection> {
   const id=uuid(input.memberId);
   const {capability,action,effect}=input;
   const scope=input.scope ?? null;
   if (!configurableResources.has(capability) || !['allow','deny','inherit'].includes(effect)
       || (effect==='allow' ? !scope || !scopes.has(scope) : scope!==null)) {
     throw new TeamError('INVALID_INPUT','Invalid operational permission, effect or scope.');
+  }
+  const origin=(await db.query('SELECT fsm.shared_seat_origin($1,$2) origin',[actor.tenantId,id])).rows[0].origin;
+  if(origin!==actor.tenantId && (!originSessionId || !(await db.query('SELECT fsm.verify_original_seat_admin($1,$2,$3) allowed',[originSessionId,actor.sessionId,id])).rows[0].allowed)){
+    throw new TeamError('FORBIDDEN','Manage this shared teammate from the workspace that originally invited them.');
   }
   return command(db,actor,'team','member.permission_changed',input.requestId,'member',id,[capability,action,effect,scope],async () => {
     const member = await target(db,actor.tenantId,id);
@@ -216,7 +220,7 @@ export async function setMemberPermission(db: PoolClient, actor: TeamActor, inpu
          ON CONFLICT(tenant_id,member_id,capability,action) DO UPDATE SET effect=EXCLUDED.effect,scope=EXCLUDED.scope,changed_by=EXCLUDED.changed_by`,
         [actor.tenantId,id,capability,action,effect,scope,actor.memberId]);
     }
-    return {value,diff:{capability,action,from:old ?? {effect:'inherit'},to:{effect,scope}}};
+    return {value,diff:{capability,action,from:old ?? {effect:'inherit'},to:{effect,scope},...(originSessionId?{originalTenant:origin,originSessionId}:{})}};
   });
 }
 

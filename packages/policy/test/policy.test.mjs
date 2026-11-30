@@ -233,3 +233,17 @@ test('quote conversion applies job creation scope on the approved quote target',
   ctx.grants = [grant('quotes', 'create')];
   assert.equal(authorizeNamed(ctx, 'convertQuoteToJob', write('FIN-001', { target: record })).allowed, false);
 });
+
+test('a linked original-branch member change uses a named team grant without conferring Central principal rights',async()=>{
+  const {authorizeNamed}=await import('../src/index.ts');
+  const admin=makeCtx({grants:[grant('team','configure')],evidence:{transition}});
+  const linked={...admin,account:{...admin.account,contracts:['linked_accounts']}};
+  const req=write('FR-02');
+  const check=ctx=>authorizeNamed(ctx,'manageOriginalSharedMember',req);
+  assert.equal(check(linked).allowed,true);
+  assert.equal(authorize(linked,req).allowed,false);
+  assert.equal(check(admin).allowed,false);
+  assert.equal(check({...linked,grants:[grant('team','configure','own')]}).allowed,false);
+  assert.equal(check({...linked,principal:{...linked.principal,role:'manager'}}).allowed,false);
+  assert.equal(check({...linked,grants:[grant('team','configure'),grant('team','configure','all','deny','override')]}).allowed,false);
+});

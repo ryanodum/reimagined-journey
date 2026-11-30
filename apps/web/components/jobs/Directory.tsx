@@ -1,12 +1,15 @@
 'use client';
+import {useWebLocale} from '../WebLocale';
 import Link from 'next/link';
+import {ArrivalSettings} from './ArrivalSettings';
 import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../../lib/staff';
 import { Alert, Icon } from '../ui';
 import { queueOptions, summary, type Summary } from './model';
 import './jobs.css';
 export function JobDirectory() {
-  const [access, setAccess] = useState({ createJobs: false, imports: false, rounds: false }),
+  const {t}=useWebLocale();
+  const [access, setAccess] = useState({ createJobs: false, imports: false, rounds: false,manageArrivalWindow:false }),
     [search, setSearch] = useState(''),
     [queue, setQueue] = useState('all'),
     [page, setPage] = useState(0),
@@ -18,7 +21,7 @@ export function JobDirectory() {
     setBusy(true);
     setError('');
     graph<{ jobs: Summary[]; jobWorkspaceAccess: typeof access }>(
-      'query($search:String!,$queue:String!,$offset:Int!){jobWorkspaceAccess{createJobs imports rounds}jobs(search:$search,queue:$queue,limit:26,offset:$offset){' +
+      'query($search:String!,$queue:String!,$offset:Int!){jobWorkspaceAccess{createJobs imports rounds manageArrivalWindow}jobs(search:$search,queue:$queue,limit:26,offset:$offset){' +
         summary +
         '}}',
       { search, queue, offset: page * 25 },
@@ -42,32 +45,33 @@ export function JobDirectory() {
   return (
     <section className="jobs">
       <header className="pagehead">
-        <h1>Jobs</h1>
+        <h1>{t('Jobs')}</h1>
         <div className="actions">
           {access.imports && (
             <Link className="secondary" href="/jobs/import">
-              Import jobs
+              {t('Import jobs')}
             </Link>
           )}
           {access.rounds && (
             <Link className="secondary" href="/jobs/rounds">
-              Service rounds
+              {t('Service rounds')}
             </Link>
           )}
           {access.createJobs && (
             <Link className="primary" href="/jobs/new">
               <Icon name="plus" />
-              New job
+              {t('New job')}
             </Link>
           )}
         </div>
       </header>
+      {access.manageArrivalWindow&&<ArrivalSettings/>}
       <div className="job-filters">
         <label>
-          Search jobs
+          {t('Search jobs')}
           <input
             value={search}
-            placeholder="Job number, title or customer"
+            placeholder={t('Job number, title or customer')}
             onChange={(e) => {
               setSearch(e.target.value);
               setPage(0);
@@ -75,7 +79,7 @@ export function JobDirectory() {
           />
         </label>
         <label>
-          Queue
+          {t('Queue')}
           <select
             value={queue}
             onChange={(e) => {
@@ -85,17 +89,17 @@ export function JobDirectory() {
           >
             {queueOptions.map((q) => (
               <option key={q} value={q}>
-                {q === 'all' ? 'All jobs' : titleCase(q)}
+                {t(q === 'all' ? 'All jobs' : titleCase(q))}
               </option>
             ))}
           </select>
         </label>
       </div>
-      <Alert>{error}</Alert>
+      <Alert>{t(error)}</Alert>
       {busy ? (
-        <p role="status">Loading jobs…</p>
+        <p role="status">{t('Loading jobs…')}</p>
       ) : !rows.length ? (
-        <p className="job-empty">No jobs match this view.</p>
+        <p className="job-empty">{t('No jobs match this view.')}</p>
       ) : (
         <div className="job-table">
           {rows.slice(0, 25).map((j) => (
@@ -108,9 +112,9 @@ export function JobDirectory() {
               </div>
               <div>
                 {j.clientName}
-                <small>{titleCase(j.kind)}</small>
+                <small>{t(titleCase(j.kind))}</small>
               </div>
-              <span className="job-status">{titleCase(j.status)}</span>
+              <span className="job-status">{t(titleCase(j.status))}</span>
               <Icon name="arrow" />
             </Link>
           ))}
@@ -118,10 +122,10 @@ export function JobDirectory() {
       )}
       <div className="actions">
         <button className="secondary" disabled={!page || busy} onClick={() => setPage(page - 1)}>
-          Previous
+          {t('Previous')}
         </button>
         <button className="secondary" disabled={rows.length < 26 || busy} onClick={() => setPage(page + 1)}>
-          Next
+          {t('Next')}
         </button>
       </div>
     </section>

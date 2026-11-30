@@ -142,6 +142,28 @@ test('Invoice checkout authorizes only delivered documents, reserves partial pri
     'declined'
   );
   assert.equal((await http(base + '/payment-options')).data.availableMinor, '7500');
+  // A processor-issued limit and an invoice opt-in are independently required.
+  assert.equal((await http(base+'/payment-options')).data.allowAch,false);
+  await fixture.query('UPDATE invoices SET allow_ach=true WHERE tenant_id=$1 AND id=$2',[tenant,invoice]);
+  assert.equal((await http(base+'/payment-options')).data.allowAch,false);
+  await fixture.query('UPDATE payment_gateways SET ach_transaction_limit_minor=2600,ach_day_limit_minor=3000,ach_30_day_limit_minor=3500 WHERE tenant_id=$1 AND id=$2',[tenant,gateway]);
+  assert.equal((await http(base+'/payment-options')).data.allowAch,true);
+  const bank=await http(base+'/checkout',{commandId:randomUUID(),amountMinor:'2500',channel:'ach'});
+  assert.equal(bank.code,200,JSON.stringify(bank));const bankId=bank.data.attemptId;
+  const authorized=await http(base+'/simulate',{attemptId:bankId,choice:'approve'});
+  assert.equal(authorized.data.status,'processing',JSON.stringify(authorized));
+  assert.equal((await http(base+'/checkout',{commandId:randomUUID(),amountMinor:'1500',channel:'ach'})).code,409);
+  assert.equal((await fixture.query('SELECT count(*)::int n FROM payments WHERE tenant_id=$1 AND attempt_id=$2',[tenant,bankId])).rows[0].n,0);
+  await fixture.query("UPDATE invoice_sim_intents SET settles_at=now()-interval '1 second' WHERE tenant_id=$1 AND attempt_id=$2",[tenant,bankId]);
+  for (let i=0;i<2;i++) assert.equal((await http(base+'/refresh',{attemptId:bankId})).data.status,'succeeded');
+  assert.deepEqual((await fixture.query('SELECT method,principal_minor::text amount FROM payments WHERE tenant_id=$1 AND attempt_id=$2',[tenant,bankId])).rows,[{method:'ach',amount:'2500'}]);
+  await fixture.query("UPDATE payment_attempts SET created_at=now()-interval '2 days' WHERE tenant_id=$1 AND id=$2",[tenant,bankId]);
+  assert.equal((await http(base+'/checkout',{commandId:randomUUID(),amountMinor:'2000',channel:'ach'})).code,409);
+  for (const wallet of ['apple_pay','google_pay']){
+    const w=await http(base+'/checkout',{commandId:randomUUID(),amountMinor:'500'});
+    assert.equal((await http(base+'/simulate',{attemptId:w.data.attemptId,choice:wallet})).data.status,'succeeded');
+    assert.equal((await fixture.query('SELECT method FROM payments WHERE tenant_id=$1 AND attempt_id=$2',[tenant,w.data.attemptId])).rows[0].method,wallet);
+  }
   await fixture.query("UPDATE invoice_deliveries SET state='failed' WHERE tenant_id=$1 AND invoice_id=$2", [
     tenant,
     invoice

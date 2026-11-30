@@ -16,7 +16,9 @@ import {
   permission,
   staffThreads,
   staffMessages,
-  humanNumber, startCustomerThread,threadTarget,
+  humanNumber,
+  startCustomerThread,
+  threadTarget,
   sendStaff
 } from '../../../packages/domains/src/communications.ts';
 import { telephony, telephonyMode } from '../../../packages/connectors/src/telephony.ts';
@@ -68,7 +70,10 @@ interface Config {
   recoveryEnabled: boolean;
   delaySeconds?: number;
   ambient?: string;
-  callbackOwner?: string;allowCancel?:boolean;allowReschedule?:boolean;recordCalls?:boolean;
+  callbackOwner?: string;
+  allowCancel?: boolean;
+  allowReschedule?: boolean;
+  recordCalls?: boolean;
 }
 async function bindNumber(
   db: PoolClient,
@@ -117,11 +122,26 @@ async function bindNumber(
 }
 export const receptionistResolvers = {
   Query: {
-    communicationAccess: (_: unknown, _args: unknown, ctx: ApiContext) => staff(ctx,false,async(db,p)=>{
-      const number=await humanNumber(db,p.account.id);
-      const allowed=(feature:string)=>{try{permission(p,feature,'read',{tenantId:p.account.id,id:p.account.id,collection:true},{humanBoundNumber:!!number});return true;}catch(e){if(e instanceof VoiceError && e.code==='FORBIDDEN')return false;throw e;}};
-      return {receptionist:allowed('AP-079'),human:allowed('AP-100'),history:allowed('CC-017')};
-    }),
+    communicationAccess: (_: unknown, _args: unknown, ctx: ApiContext) =>
+      staff(ctx, false, async (db, p) => {
+        const number = await humanNumber(db, p.account.id);
+        const allowed = (feature: string) => {
+          try {
+            permission(
+              p,
+              feature,
+              'read',
+              { tenantId: p.account.id, id: p.account.id, collection: true },
+              { humanBoundNumber: !!number }
+            );
+            return true;
+          } catch (e) {
+            if (e instanceof VoiceError && e.code === 'FORBIDDEN') return false;
+            throw e;
+          }
+        };
+        return { receptionist: allowed('AP-079'), human: allowed('AP-100'), history: allowed('CC-017') };
+      }),
     receptionistUsage: (_: unknown, _a: unknown, ctx: ApiContext) =>
       staff(ctx, false, async (db, p) => {
         permission(p, 'AP-079', 'read', target(p));
@@ -193,7 +213,12 @@ export const receptionistResolvers = {
               });
             return list;
           })(),
-          recorded:!!(await db.query('SELECT FROM receptionist_audio_segments WHERE tenant_id=$1 AND conversation_id=$2 LIMIT 1',[t,id])).rowCount,
+          recorded: !!(
+            await db.query(
+              'SELECT FROM receptionist_audio_segments WHERE tenant_id=$1 AND conversation_id=$2 LIMIT 1',
+              [t, id]
+            )
+          ).rowCount,
           transferState:
             (
               await db.query(
@@ -369,8 +394,11 @@ export const receptionistResolvers = {
             i.ambient ?? null
           ]
         );
-        await db.query('UPDATE receptionist_settings SET cancel_enabled=coalesce($2,cancel_enabled),reschedule_enabled=coalesce($3,reschedule_enabled),record_calls=coalesce($4,record_calls) WHERE tenant_id=$1',[t,i.allowCancel??null,i.allowReschedule??null,i.recordCalls??null]);
-        await currentCycle(db, t, p.account.subscription?.plan ?? ''); 
+        await db.query(
+          'UPDATE receptionist_settings SET cancel_enabled=coalesce($2,cancel_enabled),reschedule_enabled=coalesce($3,reschedule_enabled),record_calls=coalesce($4,record_calls) WHERE tenant_id=$1',
+          [t, i.allowCancel ?? null, i.allowReschedule ?? null, i.recordCalls ?? null]
+        );
+        await currentCycle(db, t, p.account.subscription?.plan ?? '');
         return (await db.query(cfgSql, [t])).rows[0];
       }),
     configureGreetingMenu: (
@@ -482,13 +510,21 @@ export const receptionistResolvers = {
       staff(ctx, true, async (db, p) => {
         if (!['open', 'acknowledged', 'complete'].includes(a.state))
           fail('INVALID_INPUT', 'Invalid callback state.');
-        const existing = (await db.query<{member_id:string}>(
-          'SELECT member_id FROM receptionist_callbacks WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
-          [p.account.id,a.id],
-        )).rows[0];
-        if(!existing) fail('NOT_FOUND','Callback unavailable.');
-        const decision=permission(p, 'AP-077', 'write', { tenantId: p.account.id, id: a.id, memberIds: [existing.member_id],ownerId:existing.member_id });
-        if(a.memberId!==existing.member_id && decision.scope!=='all') fail('FORBIDDEN','Reassignment requires access to all callbacks.');
+        const existing = (
+          await db.query<{ member_id: string }>(
+            'SELECT member_id FROM receptionist_callbacks WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+            [p.account.id, a.id]
+          )
+        ).rows[0];
+        if (!existing) fail('NOT_FOUND', 'Callback unavailable.');
+        const decision = permission(p, 'AP-077', 'write', {
+          tenantId: p.account.id,
+          id: a.id,
+          memberIds: [existing.member_id],
+          ownerId: existing.member_id
+        });
+        if (a.memberId !== existing.member_id && decision.scope !== 'all')
+          fail('FORBIDDEN', 'Reassignment requires access to all callbacks.');
         const r = await db.query(
           "UPDATE receptionist_callbacks cb SET member_id=m.id,state=$4,completed_at=CASE WHEN $4='complete' THEN now() END FROM members m WHERE cb.tenant_id=$1 AND cb.id=$2 AND m.tenant_id=cb.tenant_id AND m.id=$3 AND m.state='active' RETURNING cb.id",
           [p.account.id, a.id, a.memberId, a.state]
@@ -496,7 +532,11 @@ export const receptionistResolvers = {
         if (!r.rowCount) fail('NOT_FOUND', 'Callback unavailable.');
         return a.id;
       }),
-    startCustomerThread:(_:unknown,{clientId,contactId}:{clientId:string;contactId:string},ctx:ApiContext)=>staff(ctx,true,(db,p)=>startCustomerThread(db,p,clientId,contactId)),
+    startCustomerThread: (
+      _: unknown,
+      { clientId, contactId }: { clientId: string; contactId: string },
+      ctx: ApiContext
+    ) => staff(ctx, true, (db, p) => startCustomerThread(db, p, clientId, contactId)),
     registerStaffNumber: (_: unknown, a: { number: string }, ctx: ApiContext) =>
       staff(ctx, true, async (db, p) => {
         permission(p, 'AP-104', 'write', target(p));
@@ -511,7 +551,9 @@ export const receptionistResolvers = {
     ) =>
       staff(ctx, true, async (db, p) => {
         await staffMessages(db, p, a.id, true);
-        permission(p, 'AP-101', 'write', (await threadTarget(db,p,a.id)).target, { humanBoundNumber: true });
+        permission(p, 'AP-101', 'write', (await threadTarget(db, p, a.id)).target, {
+          humanBoundNumber: true
+        });
         if (a.clientId && !['admin', 'owner'].includes(p.principal.role ?? ''))
           fail('FORBIDDEN', 'Assigning a different customer requires administrator access.');
         await db.query(

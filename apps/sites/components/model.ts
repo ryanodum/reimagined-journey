@@ -45,6 +45,7 @@ export interface Slot {
 export type Answer = string | number | boolean | string[] | { value: number; unit: string };
 export interface Receipt {
   requestId: string;
+  receiptToken?: string;
   status: string;
   booking?: { startsAt: string | null; timezone: string | null };
 }

@@ -48,6 +48,7 @@ export interface Overview {
   contact: { id: string; name: string };
   preview: boolean;
   walletAvailable: boolean;
+  consumerFinancing?: {id:string;title:string;state:string;amountMinor:string}[];
   expiresAt: string;
   properties: { id: string; label: string; address: string }[];
   forms: HubForm[];

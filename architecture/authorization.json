@@ -10697,6 +10697,16 @@
             "member.active"
           ],
           "projection": "staff"
+        },
+        {
+          "principal": "worker",
+          "surfaces": [
+            "worker"
+          ],
+          "guards": [
+            "worker.lineage"
+          ],
+          "projection": "machine"
         }
       ],
       "additionalGrants": []
@@ -15699,6 +15709,22 @@
             "worker.lineage"
           ],
           "projection": "machine"
+        },
+        {
+          "principal": "member",
+          "surfaces": [
+            "api",
+            "ui"
+          ],
+          "roleCeiling": [
+            "owner"
+          ],
+          "guards": [
+            "member.active",
+            "member.owner",
+            "payments.fresh_step_up"
+          ],
+          "projection": "staff"
         }
       ],
       "additionalGrants": []
@@ -18415,7 +18441,26 @@
           "projection": "central"
         }
       ],
-      "additionalGrants": []
+      "additionalGrants": [],
+      "namedPaths": {
+        "manageOriginalSharedMember": {
+          "principal": "member",
+          "surfaces": [
+            "api",
+            "ui"
+          ],
+          "roleCeiling": [
+            "owner",
+            "admin"
+          ],
+          "guards": [
+            "member.active",
+            "member.admin",
+            "policy.settings"
+          ],
+          "projection": "staff"
+        }
+      }
     },
     "FR-03": {
       "rule": "franchise.reports.export",

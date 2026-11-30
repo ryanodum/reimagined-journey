@@ -7,10 +7,11 @@
   "dependencies": {
     "@fsm/contracts": "workspace:*",
     "@fsm/policy": "workspace:*",
-    "pg": "^8",
-    "sharp": "^0.35.6",
     "heic-decode": "2.1.0",
-    "pdfkit": "^0.17.2"
+    "libphonenumber-js": "^1.13.17",
+    "pdfkit": "^0.17.2",
+    "pg": "^8",
+    "sharp": "^0.35.6"
   },
   "exports": {
     "./identity": "./src/identity.ts",

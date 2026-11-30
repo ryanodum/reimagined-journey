@@ -13,6 +13,17 @@ if [[ "$mode" == scenario ]]; then
 fi
 case "$mode" in test|worker-test|serve|workspace|browser-test|browser-run) ;; *) echo "Usage: $0 test|worker-test|serve|workspace|browser-test" >&2; exit 2 ;; esac
 
+# Independent runtime suites use loopback clients. Give each batch a fresh
+# database so logins in unrelated suites do not consume its source allowance.
+if [[ "$mode" == test && $# == 1 && -z "${scenario_id:-}" ]]; then
+  cases=(tests/runtime/*.test.ts packages/domains/test/*.test.ts)
+  batch_size=12
+  for ((offset=0; offset<${#cases[@]}; offset+=batch_size)); do
+    bash tools/core-database.sh test "${cases[@]:offset:batch_size}"
+  done
+  exit 0
+fi
+
 # Each set of browser workflows runs against its own fresh account under the normal API limits.
 if [[ "$mode" == browser-test ]]; then
   python -c 'import playwright' || { echo "Install tests/browser/requirements.txt first." >&2; exit 1; }
@@ -25,6 +36,7 @@ if [[ "$mode" == browser-test ]]; then
   bash tools/core-database.sh browser-run dispatch
   bash tools/core-database.sh browser-run field
   bash tools/core-database.sh browser-run billing
+  bash tools/core-database.sh browser-run money
   bash tools/core-database.sh browser-run accounting
   bash tools/core-database.sh browser-run central
   bash tools/core-database.sh browser-run backoffice
@@ -39,11 +51,12 @@ if [[ "$mode" == browser-run ]]; then
     dispatch) suites=(tests/browser/dispatch.py tests/browser/dispatch_backlog.py tests/browser/calendar_tools.py) ;;
     field) suites=(tests/browser/jobs.py tests/browser/workforce.py tests/browser/field_records.py tests/browser/field_terminals.py tests/browser/media_library.py) ;;
     billing) suites=(tests/browser/billing.py tests/browser/invoice_checkout.py tests/browser/invoice_imports.py) ;;
+    money) suites=(tests/browser/financial_services.py) ;;
     reporting) suites=(tests/browser/reports.py tests/browser/custom_reports.py) ;;
     developer) suites=(tests/browser/assistant_access.py) ;;
     engagement) suites=(tests/browser/automations.py tests/browser/receptionist.py tests/browser/retention.py) ;;
     central) suites=(tests/browser/central.py) ;;
-    backoffice) suites=(tests/browser/bookkeeping.py) ;;
+    backoffice) suites=(tests/browser/bookkeeping.py tests/browser/support_security.py) ;;
     accounting) suites=(tests/browser/recurring_billing.py tests/browser/accounting.py) ;;
     *) echo "Unknown browser suite group" >&2; exit 2 ;;
   esac
@@ -105,6 +118,7 @@ SQL
   redis_port=$(docker port "$redis_container" 6379/tcp | sed -n 's/^127\.0\.0\.1://p')
   export FSM_REDIS_URL="redis://:$redis_password@127.0.0.1:$redis_port"
 fi
+export FSM_MONEY_SIM_SECRET="${FSM_MONEY_SIM_SECRET:-$(openssl rand -hex 32)}"
 if [[ "$mode" == "worker-test" ]]; then
   FSM_TEST_DATABASE_URL="$admin_url" node --test tests/worker/*.test.ts
 elif [[ "$mode" == "test" ]]; then
@@ -113,12 +127,21 @@ elif [[ "$mode" == "test" ]]; then
     cases=(tests/runtime/e2e-*.test.ts)
   elif [[ -n "${scenario_id:-}" ]]; then
     cases=("tests/runtime/${scenario_id,,}.test.ts")
+  elif (( $# > 1 )); then
+    cases=("${@:2}")
+    for path in "${cases[@]}"; do
+      if [[ ! "$path" =~ ^(tests/runtime|packages/domains/test)/[a-z0-9-]+\.test\.ts$ || ! -f "$path" ]]; then
+        echo "Choose an existing domain or runtime test file." >&2
+        exit 2
+      fi
+    done
   else
     cases=(tests/runtime/*.test.ts packages/domains/test/*.test.ts)
   fi
-  FSM_TEST_DATABASE_URL="$admin_url" node --test "${cases[@]}"
+  FSM_TEST_DATABASE_URL="$admin_url" node --test --test-concurrency="${FSM_TEST_CONCURRENCY:-2}" "${cases[@]}"
 else
   if [[ "$local_workspace" == true ]]; then
+    export FSM_API_ORIGIN="http://127.0.0.1:${FSM_PORT:-4000}"
     export FSM_SEED_WORKSPACE=true
     export FSM_HUB_ORIGIN="http://127.0.0.1:${FSM_PORTAL_PORT:-3102}"
     export FSM_PORTAL_ORIGIN="$FSM_HUB_ORIGIN"
@@ -129,12 +152,12 @@ else
   fi
   FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-owner.ts
   if [[ "$mode" == workspace || "${2:-}" == backoffice ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-books.ts; fi
+  if [[ "$mode" == workspace || "${2:-}" == money ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-money.ts; fi
   FSM_WORKER_TENANTS=$("${sql[@]}" -Atc "SELECT id FROM tenants ORDER BY id")
   export FSM_WORKER_TENANTS
   node services/worker/src/main.ts &
   worker_pid=$!
   if [[ "$local_workspace" == true ]]; then
-    export FSM_API_ORIGIN="http://127.0.0.1:${FSM_PORT:-4000}"
     export FSM_DEFAULT_FORM_TOKEN
     FSM_DEFAULT_FORM_TOKEN=$("${sql[@]}" -Atc 'SELECT l.public_token FROM intake_links l JOIN booking_forms f ON (f.tenant_id,f.id)=(l.tenant_id,l.form_id) WHERE f.is_default')
     export FSM_WEB_ORIGIN="http://127.0.0.1:${FSM_WEB_PORT:-3100}"

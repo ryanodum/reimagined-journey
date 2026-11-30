@@ -23,8 +23,8 @@ export async function accessibleReportSchema(
     key: d.key,
     label: d.label,
     columns: d.columns,
-    monetary: ['amountMinor', ...(reportDatasets.find((r) => r.key === d.key)?.monetary ?? [])].filter(
-      (x) => d.columns.includes(x),
+    monetary: ['amountMinor', ...(reportDatasets.find((r) => r.key === d.key)?.monetary ?? [])].filter((x) =>
+      d.columns.includes(x),
     ),
   }));
 }
@@ -67,6 +67,7 @@ export async function compileCustomReport(
   feature: string,
   write: boolean,
 ) {
+  const provenance: { dataset: string; sql: string; values: unknown[] }[] = [];
   const schema = await accessibleReportSchema(db, p);
   plan = validateReportPlan(plan, schema);
   const values: unknown[] = [],
@@ -97,6 +98,8 @@ export async function compileCustomReport(
       from: plan.from,
       to: plan.to,
     });
+    if (src.recordScoped && !provenance.some((source) => source.dataset === s.dataset))
+      provenance.push({ dataset: s.dataset, sql: src.provenanceSql, values: src.values });
     for (const d of src.proofs) {
       if (!d.allowed) return deny();
       proofs.push(d);
@@ -108,11 +111,7 @@ export async function compileCustomReport(
       const name = identifier(f.column),
         v = bind(f.value);
       if (f.test === 'contains') return 'strpos(lower(' + name + '::text),lower(' + v + '::text))>0';
-      const cast = dims.monetary.includes(f.column)
-        ? '::numeric'
-        : f.column === 'date'
-          ? '::date'
-          : '::text';
+      const cast = dims.monetary.includes(f.column) ? '::numeric' : f.column === 'date' ? '::date' : '::text';
       return (
         name +
         cast +
@@ -231,7 +230,7 @@ export async function compileCustomReport(
       }),
     )
     .digest('hex');
-  return { sql, values, columns: cols, plan, scopeDigest: digest };
+  return { sql, values, columns: cols, plan, scopeDigest: digest, provenance };
 }
 export async function checkCustomCatalog(db: PoolClient, p: TrustedPolicyContext) {
   const catalog = await accessibleReportSchema(db, p);

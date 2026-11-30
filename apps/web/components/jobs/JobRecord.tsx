@@ -25,7 +25,7 @@ function Dates({ job, save }: { job: Job; save: Save }) {
               e.preventDefault();
               const f = new FormData(e.currentTarget);
               const frequency = String(f.get('freq'));
-              void save('configureVisitPattern', 'ConfigureJobPatternInput', {
+              void save('setVisitPattern', 'ConfigureJobPatternInput', {
                 pattern: {
                   startsOn: f.get('start'),
                   endsOn: f.get('end') || null,
@@ -570,7 +570,7 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
               <small>
                 Job #{job.number} · {titleCase(job.kind)}
               </small>
-              <h1>{job.title}</h1>
+              <h1>{job.title}</h1><Link href={'/jobs/'+job.id+'/materials'}>Job materials</Link>
               <p>
                 {job.clientName} · {job.address}
               </p>
@@ -587,6 +587,7 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
                 {titleCase(s)}
               </Link>
             ))}
+            {job.status === "closed" && <Link href={"/jobs/"+job.id+"/follow-up"}>Send job follow-up</Link>}
             {job.quoteId && <Link href={'/quotes/' + job.quoteId}>Source quote</Link>}
           </nav>
           <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>

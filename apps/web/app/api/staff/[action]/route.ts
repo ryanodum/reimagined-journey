@@ -4,7 +4,9 @@ import { apiOrigin, graphPath, staffCookie } from '../../../../lib/origin';
 
 const paths: Record<string, string> = {
   login: '/v1/session/login',
+  confirmLogin:'/v1/security/confirm-login',recover:'/v1/credential/recover',resetPassword:'/v1/credential/reset',enrollSms:'/v1/security/enroll',
   logout: '/v1/session/logout',
+  switchLocation:'/v1/session/switch-location',linkedGrant:'/v1/franchise/member-permission',
   graphql: graphPath,
   invite: '/v1/team/invitations',
   invitationList:'/v1/team/invitations/list',
@@ -37,9 +39,11 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
     return error('Send a JSON request.', 415);
 
   const token = request.cookies.get(staffCookie)?.value;
-  const publicAction=['login','invitationPreview','invitationAccept'].includes(action);
+  const publicAction=['login','confirmLogin','recover','resetPassword','invitationPreview','invitationAccept'].includes(action);
   if (!publicAction && !token) return error('Sign in to continue.', 401);
   const headers = new Headers({ ...signedIngressHeaders(request.headers, 'POST', paths[action]), 'content-type': 'application/json' });
+  const trustedDevice=request.cookies.get('fw_owner_device')?.value;
+  if((action==='login'||action==='switchLocation')&&trustedDevice)headers.set('x-fieldwork-device-trust',trustedDevice);
   if (!publicAction && token) headers.set('authorization', 'Bearer ' + token);
   const maxBytes = action === 'graphql' ? 3500000 : 128000;
   if (Number(request.headers.get('content-length') ?? 0) > maxBytes)
@@ -59,6 +63,27 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
     chunks.push(chunk.value);
   }
   const body = Buffer.concat(chunks).toString('utf8');
+  if(action==='linkedGrant'){
+    let input:{destinationId:string;originMemberId:string;permission:Record<string,unknown>;proof?:{handle:string;code:string}};
+    try{input=JSON.parse(body);}catch{return error('Send a valid permission request.',400);}
+    if(!input || typeof input.destinationId!=='string' || typeof input.originMemberId!=='string' || !input.permission)return error('Choose a teammate and destination.',400);
+    const exchange=input.proof?'/v1/security/confirm-login':'/v1/session/switch-location';
+    const relayHeaders=(path:string)=>new Headers({...signedIngressHeaders(request.headers,'POST',path),'content-type':'application/json',authorization:'Bearer '+token});
+    const begin=relayHeaders(exchange);
+    if(trustedDevice)begin.set('x-fieldwork-device-trust',trustedDevice);
+    const transient=await fetch(new URL(exchange,apiOrigin()),{method:'POST',headers:begin,body:JSON.stringify(input.proof?{...input.proof,remember:false}:{tenantId:input.destinationId}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
+    const challenge=await transient.json();
+    if(transient.status===202 || !transient.ok)return NextResponse.json(challenge,{status:transient.status,headers:cacheHeaders});
+    if(!challenge.accessToken)return error('Verify the destination workspace.',403);
+    headers.set('x-fsm-destination-session',challenge.accessToken);
+    try{
+      const response=await fetch(new URL(paths.linkedGrant,apiOrigin()),{method:'POST',headers,body:JSON.stringify({destinationId:input.destinationId,originMemberId:input.originMemberId,permission:input.permission}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
+      return NextResponse.json(await response.json(),{status:response.status,headers:cacheHeaders});
+    }finally{
+      const close=relayHeaders('/v1/session/logout');close.set('authorization','Bearer '+challenge.accessToken);
+      await fetch(new URL('/v1/session/logout',apiOrigin()),{method:'POST',headers:close,body:'{}',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)}).catch(()=>{});
+    }
+  }
   let result: Response;
   try {
     result = await fetch(apiOrigin() + paths[action], {
@@ -72,9 +97,11 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
   } catch {
     return error('The workspace service is unavailable. Try again.', 503);
   }
-  if ((action === 'login'||action==='invitationAccept') && result.ok) {
-    const { accessToken, expiresAt } = (await result.json()) as { accessToken: string; expiresAt: string };
+  if((action==='login'||action==='switchLocation')&&result.status===202)return NextResponse.json(await result.json(),{status:202,headers:cacheHeaders});
+  if ((action === 'login'||action==='confirmLogin'||action==='switchLocation'||action==='invitationAccept') && result.ok) {
+    const { accessToken, expiresAt,deviceProof } = (await result.json()) as { accessToken: string; expiresAt: string;deviceProof?:string };
     const response = NextResponse.json({ ok: true }, { headers: cacheHeaders });
+    if(deviceProof)response.cookies.set('fw_owner_device',deviceProof,{path:'/api/staff',maxAge:2592000,httpOnly:true,sameSite:'strict',secure:request.nextUrl.protocol==='https:'});
     response.cookies.set(staffCookie, accessToken, {
       path: '/',
       expires: new Date(expiresAt),

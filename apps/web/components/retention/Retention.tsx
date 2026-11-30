@@ -1,4 +1,5 @@
 'use client';
+import {CampaignTools} from './CampaignTools';
 import { useState, useEffect, type FormEvent } from 'react';
 import { graph, message, Alert, Feedback, Picker, type Choice } from '../field-records/shared';
 type Stats = {
@@ -214,6 +215,7 @@ function Campaigns({ run, busy, rows }: Actions & { rows: Stats[] }) {
   return (
     <section>
       <h2>Campaigns</h2>
+      <CampaignTools id={draft.id} revision={draft.revision} state={draft.state} {...{run,busy,edit}}/>
       {rows.length > 0 && (
         <table>
           <thead>

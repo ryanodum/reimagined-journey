@@ -1,4 +1,4 @@
-import { createHash,createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { twilioAccount, type SmsResult } from './vehicle-sms.ts';
 export type TelephonyMode = 'simulator' | 'production';
@@ -194,7 +194,22 @@ export class SimulatedTelephony implements TelephonyRail {
     const sid = 'SM' + m.id.replaceAll('-', '');
     await db.query(
       'INSERT INTO comms_sim_sms_mailbox(tenant_id,id,recipient,body,media_hashes) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
-      [m.tenant, m.id, m.to, m.body,await Promise.all((m.mediaUrls??[]).map(async u=>{if(new URL(u).origin!==phoneOrigin())throw new Error('Unexpected simulator media origin');const res=await fetch(u,{redirect:'error',signal:AbortSignal.timeout(5000)});if(!res.ok)throw new Error('Provider could not retrieve media');return createHash('sha256').update(new Uint8Array(await res.arrayBuffer())).digest('hex');}))]
+      [
+        m.tenant,
+        m.id,
+        m.to,
+        m.body,
+        await Promise.all(
+          (m.mediaUrls ?? []).map(async (u) => {
+            if (new URL(u).origin !== phoneOrigin()) throw new Error('Unexpected simulator media origin');
+            const res = await fetch(u, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+            if (!res.ok) throw new Error('Provider could not retrieve media');
+            return createHash('sha256')
+              .update(new Uint8Array(await res.arrayBuffer()))
+              .digest('hex');
+          })
+        )
+      ]
     );
     const r = await simCallback(await localKey(db, m.tenant), providerPath(m.tenant, 'delivery', m.id), {
       MessageSid: sid,

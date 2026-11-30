@@ -45,7 +45,7 @@ export async function withStaffContext<T>(
   let discard = false;
   try {
     await db.query('BEGIN');
-    await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [ctx.actor.tenantId]);
+    await db.query("SELECT set_config('fsm.tenant_id',$1,true),set_config('fsm.audit_session',$2,true)", [ctx.actor.tenantId,ctx.actor.sessionId]);
     const policy = await currentPolicy(db, ctx, write);
     const data = await work(db, policy);
     await db.query('COMMIT');

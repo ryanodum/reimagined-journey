@@ -243,8 +243,9 @@ export async function configureVisitPattern(
   ctx: JobContext,
   input: JobKey & { pattern: PatternInput },
 ) {
-  const t = ctx.actor.tenantId;
-  permit(ctx, await jobTarget(db, t, uuid(input.jobId)), 'OPS056');
+  const t = ctx.actor.tenantId, target=await jobTarget(db,t,uuid(input.jobId));
+  permit(ctx,target,'OPS056');
+  permit(ctx,target,'OPS044');
   return crmMutation(db, ctx.actor, 'job.recurrence.configured', input, 'job', input.jobId, async () => {
     const j = await checkVersion(db, t, input);
     if (j.kind !== 'recurring') invalid('Only recurring jobs have a visit pattern.');

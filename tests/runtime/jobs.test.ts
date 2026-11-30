@@ -99,6 +99,46 @@ describe('Jobs in the versioned staff API', () => {
     await api?.close();
     await Promise.all([db?.end(), identity?.end(), admin?.end()]);
   });
+  it('OPS044 · recurring work can move to a timed DST-spanning pattern without revising billing or duplicating expansion',async()=>{
+    const j=await command('createJob','CreateJobInput',{...base('Recurring route','recurring'),billing:{mode:'periodic',frequency:'MONTHLY',anchorDate:'2028-04-01',fixedAmountMinor:'2800'}});
+    const pattern={startsOn:'2028-03-06',endsOn:'2028-03-20',through:'2028-03-20',frequency:'WEEKLY',weekdays:[1],durationMinutes:60,localTime:'09:00'};
+    const input={...mark(j),pattern};
+    const put=await command('setVisitPattern','ConfigureJobPatternInput',input);
+    assert.deepEqual(put.visits.map((x:{startsAt:string})=>x.startsAt),['2028-03-06T14:00:00.000Z','2028-03-13T13:00:00.000Z','2028-03-20T13:00:00.000Z']);
+    const again=await command('setVisitPattern','ConfigureJobPatternInput',input);
+    assert.deepEqual(again.visits.map((v:{id:string})=>v.id),put.visits.map((v:{id:string})=>v.id));assert.deepEqual(again.billing,j.billing);
+  });
+  it('OPS045 · effective window inherits account default, accepts a job override and restores the default on reset',async()=>{
+    const config='mutation($i:DefaultWindowInput!){setDefaultArrivalWindow(input:$i)}';
+    assert((await result(config,{i:{requestId:key(),minutes:14}})).errors);
+    assert.equal((await run(config,{i:{requestId:key(),minutes:45}})).setDefaultArrivalWindow,45);
+    const created=await command('createJob','CreateJobInput',{...base('Arrival service','one_off'),visits:[{day:'2031-06-04',localTime:'09:00',durationMinutes:45}]});
+    const read=async()=>{const cx=await admin.connect();try{await cx.query('BEGIN');await cx.query("SELECT set_config('fsm.tenant_id',$1,true)",[t]);return(await cx.query('SELECT fsm.visit_arrival_window($1,$2) minutes',[t,created.id])).rows[0].minutes;}finally{await cx.query('ROLLBACK');cx.release();}};
+    assert.equal(await read(),45);
+    const override=await command('setJobArrivalWindow','SetJobWindowInput',{...mark(created),minutes:120});assert.equal(await read(),120);
+    assert((await result(query('setJobArrivalWindow','SetJobWindowInput'),{input:{...mark(override),minutes:241}})).errors);
+    await command('setJobArrivalWindow','SetJobWindowInput',{...mark(override),minutes:null});assert.equal(await read(),45);
+    assert((await result(config,{i:{requestId:key(),minutes:30}},field)).errors);
+  });
+  it('OPS063/064 · assigned crew search, scoped mobile itinerary in dispatch order and protected job prices',async()=>{
+    const day=(await admin.query("SELECT (current_date+21)::text d")).rows[0].d;
+    await admin.query('UPDATE properties SET location=ST_SetSRID(ST_MakePoint(-73.751,42.653),4326)::geography WHERE tenant_id=$1 AND id=$2',[t,property]);
+    const assigned=await command('createJob','CreateJobInput',{...base('Field search scope · Lawn','one_off'),instructions:'Use side entrance',memberIds:[field],
+       lines:[{description:'Pruning',quantity:'1',unitPriceMinor:'2350'}],visits:[{day,durationMinutes:30,memberIds:[field]},{day,durationMinutes:30,memberIds:[field]}]});
+    const hidden=await command('createJob','CreateJobInput',{...base('Field search scope · Unassigned','one_off'),visits:[{day,durationMinutes:30,memberIds:[owner]}]});
+    const route=(await admin.query('INSERT INTO dispatch_routes(tenant_id,member_id,route_day,calculated_at) VALUES($1,$2,$3,now()) RETURNING id',[t,field,day])).rows[0].id;
+    await admin.query('INSERT INTO dispatch_stops(tenant_id,route_id,visit_id,position) VALUES($1,$2,$3,1),($1,$2,$4,2)',[t,route,assigned.visits[1].id,assigned.visits[0].id]);
+    const page=(await run('query{fieldWorkspace(search:"Field search scope"){clients{id} jobs{id title}}}',{},field)).fieldWorkspace;
+    assert.deepEqual(page.jobs.map((j:{id:string})=>j.id),[assigned.id]);assert.equal(page.clients.length,0);
+    const priced=(await run('query($id:ID!){job(id:$id){canPrice lines{unitPriceMinor unitCostMinor}}}',{id:assigned.id},field)).job;
+    assert.equal(priced.canPrice,false);assert.deepEqual(priced.lines,[{unitPriceMinor:null,unitCostMinor:null}]);
+    const stops=(await run('query($d:String!){mobileItinerary(day:$d){id routePosition clientName instructions latitude longitude}}',{d:day},field)).mobileItinerary;
+    assert.deepEqual(stops.map((r:{id:string;routePosition:number})=>[r.id,r.routePosition]),[[assigned.visits[1].id,1],[assigned.visits[0].id,2]]);
+    assert.deepEqual([stops[0].clientName,stops[0].instructions,stops[0].latitude,stops[0].longitude],['Casey','Use side entrance',42.653,-73.751]);
+    const navigation='query($v:ID!){visitNavigation(visitId:$v){id routePosition latitude longitude}}';
+    assert.equal((await run(navigation,{v:assigned.visits[1].id},field)).visitNavigation.routePosition,1);
+    assert((await result(navigation,{v:hidden.visits[0].id},field)).errors);
+  });
   it('permits twenty one-off visits, preserves job line IDs on edit, guards sibling instructions and field scope', async () => {
     const initial = {
       ...base('Installation', 'one_off'),
