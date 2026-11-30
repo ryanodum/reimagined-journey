@@ -1,0 +1,522 @@
+'use client';
+import { useMemo, useRef, useState } from 'react';
+import type { CSSProperties, FormEvent } from 'react';
+import { AddressFields } from './address-fields';
+import { AppointmentFields } from './appointment-fields';
+import { QuestionField } from './question-fields';
+import { encodeFile, publicCommand, PublicCommandError, today, formatMoney } from './model';
+import type { Address, Answer, PublishedForm, Receipt, Slot } from './model';
+
+const blank: Address = {
+  line: '',
+  city: '',
+  region: '',
+  postalCode: '',
+  country: 'US',
+  latitude: '',
+  longitude: ''
+};
+type Stage = 'service' | 'property' | 'questions' | 'appointment' | 'review';
+interface Step {
+  kind: Stage;
+  label: string;
+  page?: PublishedForm['pages'][number];
+}
+export function BookingForm({
+  token,
+  definition: form,
+  utm,
+  referralCode
+}: {
+  token: string;
+  definition: PublishedForm;
+  utm: Record<string, string>;
+  referralCode?: string;
+}) {
+  const [page, setPage] = useState(0),
+    [name, setName] = useState(''),
+    [email, setEmail] = useState(''),
+    [phone, setPhone] = useState(''),
+    [summary, setSummary] = useState('');
+  const [address, setAddress] = useState<Address>(blank),
+    [selected, setSelected] = useState<Record<string, number>>({}),
+    [answers, setAnswers] = useState<Record<string, Answer>>({});
+  const [photos, setPhotos] = useState<Record<string, File[]>>({}),
+    [slot, setSlot] = useState<Slot | null>(null),
+    [refresh, setRefresh] = useState(0);
+  const [receipt, setReceipt] = useState<Receipt | null>(null),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [day, setDay] = useState(() => today(form.timezone));
+  const attempt = useRef({ fingerprint: '', key: '' });
+  const choices = useMemo(
+    () =>
+      form.services
+        .filter((s) => selected[s.id] > 0)
+        .map((s) => ({ serviceId: s.id, quantity: selected[s.id] })),
+    [form.services, selected]
+  );
+  const steps: Step[] = [
+    ...(form.services.length ? [{ kind: 'service' as const, label: 'Service' }] : []),
+    { kind: 'property', label: 'Property' },
+    ...form.pages
+      .filter((p) => p.questions.length)
+      .map((p) => ({ kind: 'questions' as const, label: p.heading, page: p })),
+    ...(form.bookingType === 'request'
+      ? [{ kind: 'review' as const, label: 'Review' }]
+      : [{ kind: 'appointment' as const, label: 'Appointment' }])
+  ];
+  const stage = steps[page];
+  const selectedNames = choices
+    .map(
+      (c) =>
+        form.services.find((s) => s.id === c.serviceId)!.name + (c.quantity > 1 ? ' × ' + c.quantity : '')
+    )
+    .join(', ');
+  const final = page === steps.length - 1;
+  const serviceRequired = form.bookingType === 'service';
+  const booked =
+    form.bookingType === 'service' || (form.bookingType === 'assessment' && !form.approvalRequired);
+  function move(next: number) {
+    setError('');
+    setPage(next);
+    requestAnimationFrame(() => heading.current?.focus());
+  }
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    setError('');
+    if (stage.kind === 'service' && serviceRequired && !choices.length) {
+      setError('Select a service to continue.');
+      return;
+    }
+    if (
+      stage.kind === 'property' &&
+      (!address.line.trim() || !address.city.trim() || !address.latitude || !address.longitude)
+    ) {
+      setError('Choose a service address and confirm its location.');
+      return;
+    }
+    if (stage.kind === 'questions') {
+      for (const q of stage.page!.questions) {
+        const a = answers[q.id];
+        if (
+          q.required &&
+          (q.kind === 'images'
+            ? !photos[q.id]?.length
+            : a === undefined || a === '' || (Array.isArray(a) && !a.length))
+        ) {
+          setError('Please answer “' + q.label + '” to continue.');
+          return;
+        }
+      }
+    }
+    if (stage.kind === 'property') {
+      setBusy(true);
+      try {
+        const result = await publicCommand<{ eligible: boolean }>(token, 'eligibility', {
+          latitude: Number(address.latitude),
+          longitude: Number(address.longitude)
+        });
+        if (!result.eligible) {
+          setError(
+            'This address is outside our service area. Check the service address or adjust the location pin.'
+          );
+          return;
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Could not check the service area.');
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    if (!final) {
+      move(page + 1);
+      return;
+    }
+    if (
+      stage.kind === 'appointment' &&
+      (!slot ||
+        today(form.timezone, new Date(slot.startsAt)) !== day ||
+        new FormData(e.currentTarget).get('appointmentDate') !== day)
+    ) {
+      setError('Choose an available appointment time.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const payload = {
+        version: form.version,
+        name: name.trim(),
+        email: email.trim(),
+        ...(phone.trim() ? { phone: phone.trim() } : {}),
+        summary: summary.trim() || selectedNames || form.name,
+        address: { ...address, latitude: Number(address.latitude), longitude: Number(address.longitude) },
+        answers,
+        services: choices,
+        utm,
+        ...(referralCode ? { referralCode } : {}),
+        ...(slot ? { booking: { startsAt: slot.startsAt, memberId: slot.memberId } } : {})
+      };
+      const images = await Promise.all(
+        Object.entries(photos).flatMap(([questionId, files]) =>
+          files.map(async (file) => ({
+            questionId,
+            name: file.name,
+            mimeType: file.type,
+            base64: await encodeFile(file)
+          }))
+        )
+      );
+      const data = { ...payload, photos: images };
+      // Preserve the command identity across a lost reply. Editing any input starts a new submission.
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(data)));
+      const fingerprint = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('');
+      if (attempt.current.fingerprint !== fingerprint)
+        attempt.current = { fingerprint, key: crypto.randomUUID() };
+      const saved = await publicCommand<Receipt>(token, 'requests', {
+        ...data,
+        submissionKey: attempt.current.key
+      });
+      setReceipt(saved);
+      requestAnimationFrame(() => heading.current?.focus());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not send this request. Please try again.');
+      if (e instanceof PublicCommandError && e.code === 'NO_AVAILABILITY') {
+        setSlot(null);
+        setRefresh((r) => r + 1);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  function choosePhotos(question: string, files: File[]) {
+    if (
+      files.some(
+        (f) =>
+          !['image/png', 'image/jpeg', 'image/heic', 'image/heif'].includes(f.type) ||
+          f.size === 0 ||
+          f.size > 10_000_000
+      )
+    ) {
+      setError('Use JPG, PNG or HEIC photos up to 10 MB each.');
+      setPhotos({ ...photos, [question]: [] });
+      return false;
+    }
+    if (
+      Object.entries(photos)
+        .filter(([key]) => key !== question)
+        .reduce((n, [, f]) => n + f.length, files.length) > 10
+    ) {
+      setError('A request can include up to 10 photos.');
+      setPhotos({ ...photos, [question]: [] });
+      return false;
+    }
+    setError('');
+    setPhotos({ ...photos, [question]: files });
+    return true;
+  }
+  const title = receipt
+    ? booked
+      ? 'Appointment booked'
+      : 'Request received'
+    : stage.kind === 'service'
+      ? 'Choose your service'
+      : stage.kind === 'property'
+        ? 'Your property and contact details'
+        : stage.kind === 'questions'
+          ? stage.label
+          : stage.kind === 'appointment'
+            ? 'Choose an appointment'
+            : 'Review your request';
+  const color = form.accentColor && /^#[\da-f]{6}$/i.test(form.accentColor) ? form.accentColor : '#143e31';
+  // Choose the higher-contrast text color against the tenant's sRGB brand color.
+  const [r, g, b] = [1, 3, 5]
+    .map((i) => parseInt(color.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  const darkText = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179;
+  const business = form.businessName || form.name;
+  const start = receipt?.booking?.startsAt ?? slot?.startsAt;
+  const appointment =
+    start &&
+    new Intl.DateTimeFormat('en-US', {
+      dateStyle: 'long',
+      timeStyle: 'short',
+      timeZone: form.timezone
+    }).format(new Date(start));
+  return (
+    <div
+      className="site"
+      style={{ '--accent': color, '--on-accent': darkText ? '#000' : '#fff' } as CSSProperties}
+    >
+      <header className="mast">
+        <div className="brand">
+          {form.logoAssetId ? (
+            <img className="brand-logo" alt="" src={'/api/book/' + encodeURIComponent(token) + '/logo'} />
+          ) : (
+            <span className="mark" aria-hidden="true">
+              {business.slice(0, 1).toUpperCase()}
+            </span>
+          )}
+          <span>{business}</span>
+        </div>
+        <span className="mast-label">Online booking</span>
+      </header>
+      <div className="workspace">
+        <aside className="side">
+          <h2>{form.name}</h2>
+          <ol aria-label="Booking progress">
+            {steps.map((s, i) => (
+              <li
+                key={i}
+                className={receipt || i < page ? 'complete' : i === page ? 'active' : ''}
+                aria-current={!receipt && i === page ? 'step' : undefined}
+              >
+                <span className="dot" aria-hidden="true">
+                  {receipt || i < page ? '✓' : ''}
+                </span>
+                {s.label}
+              </li>
+            ))}
+          </ol>
+        </aside>
+        <main className="content">
+          <h1 ref={heading} tabIndex={-1}>
+            {title}
+          </h1>
+          {receipt ? (
+            <>
+              <p className="intro">
+                {booked
+                  ? 'Your appointment has been scheduled.'
+                  : form.approvalRequired
+                    ? 'The team will review your requested appointment.'
+                    : 'The team will review your service request.'}
+              </p>
+              <dl className="review">
+                <dt>Service address</dt>
+                <dd>
+                  {address.line}, {address.city}
+                </dd>
+                {appointment && (
+                  <>
+                    <dt>{booked ? 'Appointment' : 'Requested time'}</dt>
+                    <dd>
+                      {appointment} ({form.timezone})
+                    </dd>
+                  </>
+                )}
+                <dt>Request reference</dt>
+                <dd>{receipt.requestId}</dd>
+              </dl>
+            </>
+          ) : (
+            <form onSubmit={submit}>
+              {stage.kind === 'service' && (
+                <>
+                  <p className="intro">
+                    Select{' '}
+                    {serviceRequired
+                      ? 'the services you would like to book.'
+                      : 'any services you are interested in.'}
+                  </p>
+                  <div className="service-list">
+                    {form.services.map((s) => (
+                      <div key={s.id} className={'service' + (selected[s.id] ? ' chosen' : '')}>
+                        <label className="service-select">
+                          <input
+                            type="checkbox"
+                            checked={!!selected[s.id]}
+                            onChange={(e) => {
+                              setSelected({ ...selected, [s.id]: e.target.checked ? 1 : 0 });
+                              setSlot(null);
+                            }}
+                          />
+                          <span>
+                            <strong>{s.name}</strong>
+                            {s.description && <small>{s.description}</small>}
+                            <small className="service-price">
+                              {formatMoney(s.unitPriceMinor, s.currency)}
+                            </small>
+                          </span>
+                          <span className="duration">
+                            <small>Duration</small>
+                            {s.durationMinutes} min
+                          </span>
+                        </label>
+                        {selected[s.id] > 0 && s.quantityAllowed && (
+                          <label className="qty">
+                            Quantity
+                            <input
+                              type="number"
+                              min="1"
+                              max={Math.floor(720 / s.durationMinutes)}
+                              value={selected[s.id]}
+                              onChange={(e) => {
+                                setSelected({ ...selected, [s.id]: Math.max(1, Number(e.target.value)) });
+                                setSlot(null);
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+              {stage.kind === 'property' && (
+                <>
+                  <p className="intro">Where will the work take place, and how can we reach you?</p>
+                  <AddressFields
+                    token={token}
+                    address={address}
+                    onChange={(a) => {
+                      setAddress(a);
+                      setSlot(null);
+                    }}
+                  />
+                  <fieldset className="contact">
+                    <legend>Contact details</legend>
+                    <div className="form-grid">
+                      <label className="span-2">
+                        Full name
+                        <input
+                          required
+                          maxLength={180}
+                          autoComplete="name"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        Email
+                        <input
+                          required
+                          type="email"
+                          autoComplete="email"
+                          maxLength={254}
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        Phone (optional)
+                        <input
+                          type="tel"
+                          autoComplete="tel"
+                          maxLength={40}
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                        />
+                      </label>
+                      <label className="span-2">
+                        What would you like us to know? (optional)
+                        <textarea
+                          maxLength={1500}
+                          value={summary}
+                          onChange={(e) => setSummary(e.target.value)}
+                          rows={2}
+                        />
+                      </label>
+                    </div>
+                  </fieldset>
+                </>
+              )}
+              {stage.kind === 'questions' && (
+                <div className="questions">
+                  {stage.page!.questions.map((q) => (
+                    <QuestionField
+                      key={q.id}
+                      q={q}
+                      value={answers[q.id]}
+                      files={photos[q.id]}
+                      onValue={(v) => {
+                        setAnswers((prev) => {
+                          const next = { ...prev };
+                          if (v === undefined) delete next[q.id];
+                          else next[q.id] = v;
+                          return next;
+                        });
+                      }}
+                      onPhotos={(files) => choosePhotos(q.id, files)}
+                    />
+                  ))}
+                </div>
+              )}
+              {stage.kind === 'appointment' && (
+                <>
+                  <p className="intro">
+                    Choose an opening for {address.line}. Times are shown in {form.timezone}.
+                  </p>
+                  <AppointmentFields
+                    token={token}
+                    zone={form.timezone}
+                    latitude={Number(address.latitude)}
+                    longitude={Number(address.longitude)}
+                    services={choices}
+                    day={day}
+                    onDayChange={(value) => {
+                      setDay(value);
+                      setSlot(null);
+                    }}
+                    slot={slot}
+                    onSelect={setSlot}
+                    refresh={refresh}
+                  />
+                </>
+              )}
+              {stage.kind === 'review' && (
+                <dl className="review">
+                  <dt>Contact</dt>
+                  <dd>
+                    {name} · {email}
+                  </dd>
+                  <dt>Service address</dt>
+                  <dd>
+                    {address.line}, {address.city}
+                  </dd>
+                  {selectedNames && (
+                    <>
+                      <dt>Services</dt>
+                      <dd>{selectedNames}</dd>
+                    </>
+                  )}
+                  {summary && (
+                    <>
+                      <dt>Details</dt>
+                      <dd>{summary}</dd>
+                    </>
+                  )}
+                </dl>
+              )}
+              {error && (
+                <p className="error" role="alert">
+                  {error}
+                </p>
+              )}
+              <div className="actions">
+                {page > 0 && (
+                  <button className="back" disabled={busy} type="button" onClick={() => move(page - 1)}>
+                    ← Back
+                  </button>
+                )}
+                <button className="primary" disabled={busy} type="submit">
+                  {busy
+                    ? 'Please wait…'
+                    : final
+                      ? booked
+                        ? 'Book appointment'
+                        : 'Send request'
+                      : 'Continue'}{' '}
+                  {!busy && <span aria-hidden="true">→</span>}
+                </button>
+              </div>
+            </form>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

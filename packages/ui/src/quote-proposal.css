@@ -1,0 +1,234 @@
+.quote-proposal {
+  max-width: 850px;
+  color: var(--text, #24362e);
+  display: grid;
+  gap: 22px;
+  overflow-wrap: anywhere;
+}
+.quote-proposal h2,
+.quote-proposal h3,
+.quote-proposal p,
+.quote-proposal figure,
+.quote-proposal blockquote,
+.quote-proposal dl,
+.quote-proposal dd {
+  margin: 0;
+}
+.quote-proposal h3 {
+  font-size: 1.35rem;
+}
+.qp-header {
+  border-top: 5px solid #17392e;
+  padding: 18px 0 14px;
+  border-bottom: 1px solid #c5c9bd;
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: 14px;
+}
+.qp-header > div:last-child {
+  text-align: right;
+}
+.qp-header span {
+  text-transform: capitalize;
+  font-weight: 650;
+}
+.qp-header small,
+.qp-item small {
+  display: block;
+  color: #526158;
+  font-size: 0.9rem;
+}
+.qp-cover {
+  width: 100%;
+  max-height: 320px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.qp-section,
+.qp-response,
+.qp-signature {
+  display: grid;
+  gap: 12px;
+}
+.qp-prose,
+.qp-terms p,
+.qp-item p,
+.qp-reviews blockquote {
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+.qp-items {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-top: 1px solid #c5c9bd;
+}
+.qp-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  border-bottom: 1px solid #c5c9bd;
+  padding: 16px 0;
+}
+.qp-item img {
+  width: 68px;
+  height: 68px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.qp-item-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+.qp-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  line-height: 1.45;
+}
+.qp-choice input {
+  width: 1.1rem;
+  min-height: auto;
+  flex: none;
+}
+.qp-totals {
+  display: grid;
+  gap: 6px;
+  padding: 16px 0;
+  border-bottom: 1px solid #c5c9bd;
+}
+.qp-totals > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+}
+.qp-totals > div:first-child {
+  font-size: 1.23rem;
+  font-weight: 650;
+}
+.qp-gallery,
+.qp-reviews {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+  gap: 12px;
+}
+.qp-gallery img {
+  display: block;
+  width: 100%;
+  height: 150px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.qp-reviews figure {
+  border-left: 3px solid #adb6a7;
+  padding: 4px 12px;
+}
+.qp-reviews figcaption,
+.qp-footer {
+  color: #56635b;
+  font-size: 0.9rem;
+}
+.qp-terms summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.qp-terms p {
+  margin-top: 8px;
+}
+.qp-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.qp-actions button,
+.qp-signature button {
+  border: 1px solid #274938;
+  border-radius: 5px;
+  min-height: 43px;
+  padding: 0.65rem 1rem;
+  background: transparent;
+  color: #193e2e;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.qp-actions .qp-primary {
+  background: #765716;
+  border-color: #765716;
+  color: #fff;
+}
+.quote-proposal button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.qp-response {
+  border: 1px solid #b6bcae;
+  background: #fffefa;
+  padding: clamp(16px, 3vw, 26px);
+  border-radius: 8px;
+}
+.qp-response label:not(.qp-choice) {
+  display: grid;
+  gap: 6px;
+}
+.qp-response :is(input:not([type='checkbox']), select, textarea) {
+  border: 1px solid #a8afa2;
+  background: white;
+  border-radius: 4px;
+  padding: 10px;
+  font: inherit;
+}
+.qp-signature canvas {
+  width: 100%;
+  height: 150px;
+  background: #fff;
+  border: 1px dashed #849180;
+  border-radius: 4px;
+  touch-action: none;
+}
+.qp-signature button {
+  justify-self: start;
+}
+.qp-typed {
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: 1.65rem;
+}
+.qp-error,
+.qp-notice {
+  padding: 10px 14px;
+  border-left: 3px solid #986521;
+  background: #f7efde;
+}
+.qp-notice {
+  background: #e9efdf;
+  border-color: #355338;
+}
+@media (max-width: 560px) {
+  .qp-item {
+    gap: 9px;
+  }
+  .qp-item img {
+    width: 45px;
+    height: 45px;
+  }
+  .qp-header {
+    align-items: start;
+  }
+  .qp-header h2 {
+    font-size: 1.6rem;
+  }
+  .qp-actions button {
+    flex: 1;
+  }
+}
+.qp-logo {
+  max-width: 140px;
+  max-height: 56px;
+  object-fit: contain;
+  display: block;
+  margin-bottom: 8px;
+}

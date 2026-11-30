@@ -1,5 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
+import {drainQuoteDelivery,drainQuoteReceipt,drainSimQuoteCallback} from './quote-delivery.ts';
+import { drainWalletDetachment } from '../../../packages/domains/src/wallet.ts';
 import { OutboxWorker, readTenants } from './delivery.ts';
 import { connectConsumer, connectRelay, enqueue } from './queue.ts';
 
@@ -35,6 +37,10 @@ try {
     await Promise.all(assignments.map(async ({tenantId,queue}) => {
       try { await runtime.relay(tenantId,pointer => enqueue(queue,pointer)); }
       catch { console.error('Tenant outbox reconciliation failed',tenantId); }
+      try { await drainQuoteReceipt(pool,tenantId); await drainQuoteDelivery(pool,tenantId); await drainSimQuoteCallback(pool,tenantId); }
+      catch { console.error('Quote delivery reconciliation failed',tenantId); }
+      try { await drainWalletDetachment(pool,tenantId); }
+      catch { console.error('Wallet detachment reconciliation failed',tenantId); }
     }));
     await delay(500,undefined,{signal:stop.signal}).catch(() => {});
   }

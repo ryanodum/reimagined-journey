@@ -21,7 +21,12 @@
     "db:migrate": "node tools/migrate.ts",
     "test:policy": "node --test packages/policy/test/*.test.mjs",
     "test:worker": "bash tools/core-database.sh worker-test",
-    "check:core": "npm run typecheck:core && npm run test:policy && npm run test:core && npm run test:worker"
+    "check:core": "npm run typecheck:core && npm run test:policy && npm run test:core && npm run test:worker",
+    "dev:workspace": "bash tools/core-database.sh workspace",
+    "test:browser": "bash tools/core-database.sh browser-test",
+    "build:web": "pnpm --filter @fsm/web build",
+    "build:sites": "pnpm --filter @fsm/sites build",
+    "build:portal": "pnpm --filter @fsm/portal build"
   },
   "devDependencies": {
     "typescript": "5.8.3",

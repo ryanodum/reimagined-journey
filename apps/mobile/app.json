@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "Fieldwork",
+    "slug": "fieldwork",
+    "version": "0.1.0",
+    "orientation": "default",
+    "platforms": [
+      "ios",
+      "android",
+      "web"
+    ],
+    "scheme": "fieldwork",
+    "ios": {
+      "bundleIdentifier": "com.fieldwork.fsm",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.fieldwork.fsm"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "Fieldwork"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-document-picker"
+    ]
+  }
+}

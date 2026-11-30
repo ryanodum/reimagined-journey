@@ -1,3 +1,5 @@
+import {pricebookSchema,pricebookResolvers,registerQuoteCsvUpload} from './pricebook-api.ts';
+import {requestSource} from './source.ts';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createSchema, createYoga } from 'graphql-yoga';
@@ -7,6 +9,26 @@ import { admit, DocumentLimit, documentCost, GRAPHQL_PATH } from './budget.ts';
 import type { GraphBody } from './budget.ts';
 import { resolvers, typeDefs } from './team-api.ts';
 import type { ApiContext } from './team-api.ts';
+import { customerSchema } from './customer-schema.ts';
+import { customerResolvers,registerStaffAttachmentsAndNotices } from './customer-api.ts';
+import { crmTransferSchema,crmTransferResolvers } from './crm-transfer.ts';
+import { registerQuoteMedia } from './quote-media.ts';
+import { MediaError } from '../../../packages/domains/src/quote-media.ts';
+import { registerWalletRoutes } from './wallet-routes.ts';
+import { quoteSchema,quoteResolvers } from './quote-api.ts';
+import { customFieldSchema,customFieldResolvers } from './custom-fields.ts';
+import { registerHubQuotes } from './hub-quotes.ts';
+import { registerHubRoutes } from './hub-routes.ts';
+import { UploadCapacityError } from './upload-limit.ts';
+import { HubError } from '../../../packages/domains/src/client-hub.ts';
+import { pipelineSchema,pipelineResolvers } from './pipeline.ts';
+import { propertyAddressesSchema,propertyAddressesResolvers } from './property-addresses.ts';
+import { propertySchema,propertyResolvers } from './property-api.ts';
+import {registerQuoteWebhooks} from './quote-webhooks.ts';
+import { quoteDeliverySchema,quoteDeliveryResolvers,registerStaffQuoteLogo } from './quote-delivery.ts';
+import { hubSettingsSchema,hubSettingsResolvers } from './hub-settings.ts';
+import { formEditorSchema,formEditorResolvers } from './form-editor.ts';
+import { publicError,registerPublicForms } from './public-forms.ts';
 
 export interface ApiOptions {
   appPool: Pool;
@@ -59,7 +81,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const app = Fastify({bodyLimit:65536,requestTimeout:15000,connectionTimeout:15000,
     ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger:false});
   const yoga = createYoga<ApiContext>({
-    schema:createSchema({typeDefs,resolvers}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
+    schema:createSchema({typeDefs:[typeDefs,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
     logging:false,cors:false,maskedErrors:true,landingPage:false,batching:false
   });
   const secureProxy = (request: FastifyRequest) => options.trustLoopbackTlsProxy === true &&
@@ -72,6 +94,20 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     }
   });
   app.setErrorHandler((err, _request, reply) => {
+    if(err instanceof MediaError)return failure(reply,err.status,'QUOTE_MEDIA',err.message);
+    if(err instanceof UploadCapacityError) {
+      reply.header('retry-after','2');
+      return failure(reply,429,'UPLOAD_CAPACITY',err.message);
+    }
+    if(err instanceof HubError) {
+      const status={UNAUTHORIZED:401,REVERIFY:401,FORBIDDEN:403,NOT_FOUND:404,CONFLICT:409,INVALID_INPUT:400}[err.code];
+      return failure(reply,status,err.code,err.message);
+    }
+    const problem=publicError(err);
+    if(problem) {
+      if(problem.retryAfter) reply.header('retry-after',problem.retryAfter);
+      return failure(reply,problem.status,problem.code,problem.message);
+    }
     if (err instanceof IdentityError) return failure(reply,401,err.code,err.message);
     if (err instanceof DocumentLimit) return failure(reply,400,'invalid_query',err.message);
     const error = err as {statusCode?:number};
@@ -80,11 +116,21 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     }
     return failure(reply,500,'internal_error','The request could not be completed.');
   });
+  registerPublicForms(app,appPool);
+  registerQuoteWebhooks(app,appPool);
+  registerHubRoutes(app,appPool);
+  registerHubQuotes(app,appPool);
+  registerWalletRoutes(app,appPool);
+  const staffSession=async(request:FastifyRequest):Promise<ApiContext>=>({actor:await authenticate(identityPool,bearer(request)),appPool,transport:tls(request)?'tls':'authenticated_service'});
+  registerQuoteMedia(app,staffSession);
+  registerStaffQuoteLogo(app,staffSession);
+  registerQuoteCsvUpload(app,staffSession);
+  registerStaffAttachmentsAndNotices(app,staffSession);
   type LoginInput = Parameters<typeof login>[1];
   app.post<{Body:LoginInput}>('/v1/session/login',{schema:{body:loginSchema}},async (request,reply) => {
     const {email,tenantId} = request.body;
     // Reject at the source limit before allocating additional buckets for guessed addresses.
-    const source = await admit(appPool,'login_source',request.ip,1);
+    const source = await admit(appPool,'login_source',requestSource(request),1);
     if (!source.allowed) {
       reply.header('retry-after',source.wait_seconds);
       return failure(reply,429,'rate_limited','Too many login attempts.');
@@ -104,7 +150,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     await revokeSession(identityPool,bearer(request));
     return reply.code(204).send();
   });
-  app.post<{Body:GraphBody}>(GRAPHQL_PATH,{schema:{body:graphSchema}},async (request,reply) => {
+  app.post<{Body:GraphBody}>(GRAPHQL_PATH,{schema:{body:graphSchema},bodyLimit:3500000},async (request,reply) => {
     const actor = await authenticate(identityPool,bearer(request));
     let cost=1;
     let documentError: unknown;

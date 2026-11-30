@@ -1,44 +1,2835 @@
 {
   "OPS122": {
     "verified": "An authorized administrator can assign a seeded role, deactivate or reactivate an existing member, preserve billed seats and replay the same command safely.",
-    "entryPoints": ["Mutation.assignTeamRole", "Mutation.deactivateTeamMember", "Mutation.reactivateTeamMember"],
-    "code": ["packages/domains/src/team.ts", "services/api/src/team-api.ts"],
-    "tests": ["tests/runtime/team.test.ts", "tests/runtime/core-http.test.ts"]
+    "entryPoints": [
+      "Mutation.assignTeamRole",
+      "Mutation.deactivateTeamMember",
+      "Mutation.reactivateTeamMember"
+    ],
+    "code": [
+      "packages/domains/src/team.ts",
+      "services/api/src/team-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/team.test.ts",
+      "tests/runtime/core-http.test.ts"
+    ]
   },
   "OPS123": {
     "verified": "An administrator can set a scoped member override or remove it to inherit the preset. Server checks enforce explicit denials.",
-    "entryPoints": ["Mutation.setMemberPermission"],
-    "code": ["packages/policy/src/index.ts", "packages/domains/src/team.ts", "services/api/src/team-api.ts"],
-    "tests": ["tests/runtime/team.test.ts", "tests/runtime/core-http.test.ts"]
+    "entryPoints": [
+      "Mutation.setMemberPermission"
+    ],
+    "code": [
+      "packages/policy/src/index.ts",
+      "packages/domains/src/team.ts",
+      "services/api/src/team-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/team.test.ts",
+      "tests/runtime/core-http.test.ts"
+    ]
   },
   "OPS124": {
     "verified": "Team roster and settings operations require authorized current sessions. A crew member cannot change account settings by calling GraphQL directly.",
-    "entryPoints": ["Query.teamMembers", "Query.regionalSettings", "Mutation.updateRegionalSettings"],
-    "code": ["packages/policy/src/index.ts", "services/api/src/team-api.ts"],
-    "tests": ["tests/runtime/core-http.test.ts"]
+    "entryPoints": [
+      "Query.teamMembers",
+      "Query.regionalSettings",
+      "Mutation.updateRegionalSettings"
+    ],
+    "code": [
+      "packages/policy/src/index.ts",
+      "services/api/src/team-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/core-http.test.ts"
+    ]
   },
   "GAP-005": {
     "verified": "Country and currency stay consistent when an administrator changes local date, time and week settings.",
-    "entryPoints": ["Query.regionalSettings", "Mutation.updateRegionalSettings"],
-    "code": ["packages/domains/src/team.ts", "services/api/src/team-api.ts"],
-    "tests": ["tests/runtime/team.test.ts", "tests/runtime/core-http.test.ts"]
+    "entryPoints": [
+      "Query.regionalSettings",
+      "Mutation.updateRegionalSettings"
+    ],
+    "code": [
+      "packages/domains/src/team.ts",
+      "services/api/src/team-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/team.test.ts",
+      "tests/runtime/core-http.test.ts"
+    ]
   },
   "AP-147": {
     "verified": "Password authentication issues an expiring tenant-bound session. Logout revokes it. The internal recovery command redeems a single-use password-reset token and invalidates prior sessions.",
-    "entryPoints": ["POST /v1/session/login", "POST /v1/session/logout", "GET /v1/me"],
-    "code": ["packages/domains/src/identity.ts", "services/api/src/server.ts"],
-    "tests": ["tests/runtime/identity.test.ts", "tests/runtime/core-http.test.ts"]
+    "entryPoints": [
+      "POST /v1/session/login",
+      "POST /v1/session/logout",
+      "GET /v1/me"
+    ],
+    "code": [
+      "packages/domains/src/identity.ts",
+      "services/api/src/server.ts"
+    ],
+    "tests": [
+      "tests/runtime/identity.test.ts",
+      "tests/runtime/core-http.test.ts"
+    ]
   },
   "AP-110": {
     "verified": "Deactivating the authorizing member revokes database grants. A durable worker stops pending sync jobs for the disconnected grant and acknowledges the event once.",
-    "entryPoints": ["Mutation.deactivateTeamMember", "identity.member.deactivated"],
-    "code": ["packages/domains/src/team.ts", "services/worker/src/delivery.ts", "db/50-platform.sql"],
-    "tests": ["tests/runtime/team.test.ts", "tests/worker/delivery.test.ts", "tests/blueprint/sql/platform.sql"]
+    "entryPoints": [
+      "Mutation.deactivateTeamMember",
+      "identity.member.deactivated"
+    ],
+    "code": [
+      "packages/domains/src/team.ts",
+      "services/worker/src/delivery.ts",
+      "db/50-platform.sql"
+    ],
+    "tests": [
+      "tests/runtime/team.test.ts",
+      "tests/worker/delivery.test.ts",
+      "tests/blueprint/sql/platform.sql"
+    ]
   },
   "AP-141": {
     "verified": "The authenticated staff API enforces a shared rolling request budget and a separate query-cost ceiling and returns admission headers.",
-    "entryPoints": ["POST /api/graphql/2026-11-01"],
-    "code": ["services/api/src/budget.ts", "services/api/src/server.ts", "db/98-http-limits.sql"],
-    "tests": ["tests/blueprint/sql/http-budget.sql", "tests/runtime/core-http.test.ts"]
+    "entryPoints": [
+      "POST /api/graphql/2026-11-01"
+    ],
+    "code": [
+      "services/api/src/budget.ts",
+      "services/api/src/server.ts",
+      "db/98-http-limits.sql"
+    ],
+    "tests": [
+      "tests/blueprint/sql/http-budget.sql",
+      "tests/runtime/core-http.test.ts"
+    ]
+  },
+  "OPS001": {
+    "verified": "Staff can create, edit, search and view scoped customer records.",
+    "entryPoints": [
+      "Query.clientDirectory",
+      "Query.clientDetail",
+      "Mutation.createClient",
+      "Mutation.editClient"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts",
+      "apps/web/components/Directory.tsx"
+    ],
+    "tests": [
+      "tests/runtime/crm.test.ts",
+      "apps/web/tests/staff-browser.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "idempotency, atomic rollback, literal directory search, attribution and limited duplicate matching",
+        "proves": "Searching literal characters and contact identifiers returns the expected tenant record; a replay returns the original creation."
+      },
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "scoped reads and bulk edits recheck every client and never expose out-of-scope candidates",
+        "proves": "An unassigned field worker cannot read the directory until a qualifying assignment grants visibility."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/clients",
+        "test": "apps/web/tests/staff-browser.py",
+        "proves": "Signs in, creates and edits a company and finds it by searching the directory."
+      }
+    ]
+  },
+  "OPS002": {
+    "verified": "Contacts keep multiple normalized email/phone methods and one primary per kind.",
+    "entryPoints": [
+      "Mutation.setContactMethods",
+      "Query.clientDetail"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/crm.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "contacts, property pins, communication preferences, revision guards and cross-client billing assignments",
+        "proves": "Changing the primary email retains the existing method ID and normalized value."
+      },
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "idempotency, atomic rollback, literal directory search, attribution and limited duplicate matching",
+        "proves": "The created contact has two methods."
+      }
+    ]
+  },
+  "OPS003": {
+    "verified": "Staff can create and edit additional client contacts with independent billing and notification preferences.",
+    "entryPoints": [
+      "Mutation.createClientContact",
+      "Mutation.updateClientContact",
+      "Query.clientDetail"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts",
+      "apps/web/components/RecordEditors.tsx"
+    ],
+    "tests": [
+      "tests/runtime/crm.test.ts",
+      "apps/web/tests/staff-browser.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "contacts, property pins, communication preferences, revision guards and cross-client billing assignments",
+        "proves": "Changing a contact name and preferences persists, stale edits reject, and the contact receives its own methods."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/clients/:id",
+        "test": "apps/web/tests/staff-browser.py",
+        "proves": "Edits a contact on the client record and verifies the saved result."
+      }
+    ]
+  },
+  "OPS006": {
+    "verified": "One customer can hold multiple properties with independent addresses, labels and map positions.",
+    "entryPoints": [
+      "Mutation.createProperty",
+      "Mutation.updateProperty",
+      "Query.clientDetail"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts",
+      "packages/domains/src/crm-files.ts",
+      "packages/domains/src/crm-file-formats.ts",
+      "services/api/src/crm-transfer.ts",
+      "db/106-crm-files.sql",
+      "apps/web/components/RecordEditors.tsx"
+    ],
+    "tests": [
+      "tests/runtime/crm-files.test.ts",
+      "tests/runtime/crm.test.ts",
+      "apps/web/tests/staff-browser.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm-files.test.ts",
+        "case": "administrator client portability through real PostgreSQL roles",
+        "proves": "Two addresses imported under the same normalized email export as two distinct properties."
+      },
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "contacts, property pins, communication preferences, revision guards and cross-client billing assignments",
+        "proves": "Property creation ties the address to its customer and persists coordinate edits."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/clients/:id",
+        "test": "apps/web/tests/staff-browser.py",
+        "proves": "Creates a service property then updates its label."
+      }
+    ]
+  },
+  "OPS007": {
+    "verified": "Associate a customer’s contact with a selected property and its billing-contact flag.",
+    "entryPoints": [
+      "Mutation.assignPropertyContact",
+      "Query.clientDetail"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/crm.test.ts",
+      "tests/runtime/crm-files.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "contacts, property pins, communication preferences, revision guards and cross-client billing assignments",
+        "proves": "A same-customer property/contact assignment is visible in details; a cross-customer pairing is rejected."
+      },
+      {
+        "test": "tests/runtime/crm-files.test.ts",
+        "case": "administrator client portability through real PostgreSQL roles",
+        "proves": "A property-specific contact association survives a structured export and reimport."
+      }
+    ]
+  },
+  "OPS008": {
+    "verified": "Staff and public booking users can resolve address suggestions and geocoordinates. Staff can persist an adjusted property pin. Google Places wire-contract tests use a simulated response.",
+    "entryPoints": [
+      "POST /public/forms/:token/addresses/search",
+      "POST /public/forms/:token/addresses/resolve",
+      "Mutation.updateProperty",
+      "Query.propertyAddressSuggestions",
+      "Query.resolvePropertyAddress",
+      "Mutation.createProperty"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts",
+      "packages/connectors/src/places.ts",
+      "services/api/src/public-addresses.ts",
+      "apps/sites/components/booking-form.tsx",
+      "services/api/src/property-addresses.ts",
+      "apps/web/components/PropertyAddressFields.tsx"
+    ],
+    "tests": [
+      "tests/runtime/places.test.ts",
+      "tests/runtime/crm.test.ts",
+      "tests/browser/public_booking.py",
+      "tests/runtime/crm-history.test.ts",
+      "apps/web/tests/staff-browser.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/places.test.ts",
+        "case": "local address search and resolution include sites on both sides of the seeded service area",
+        "proves": "The local provider resolves addresses inside and outside the test service region."
+      },
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "contacts, property pins, communication preferences, revision guards and cross-client billing assignments",
+        "proves": "Changing the stored property latitude succeeds with the current revision and stale updates reject."
+      },
+      {
+        "test": "tests/runtime/crm-history.test.ts",
+        "case": "requires the corresponding scoped property create or edit grant for staff autocomplete and resolution",
+        "proves": "Checks both staff queries, normalizes the selected address and returns both coordinates. The current member needs the corresponding create or edit grant and access to this customer; tenant and property substitutions are rejected."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "sites:/book/:token",
+        "test": "tests/browser/public_booking.py",
+        "proves": "Selects an address in the booking UI and sees the service-area rejection for an outside address."
+      },
+      {
+        "route": "web:/clients/:id",
+        "test": "apps/web/tests/staff-browser.py",
+        "proves": "Staff resolve a Google-compatible suggestion in the local simulator, read its populated address and pin, override latitude and reopen the saved property with both coordinates intact."
+      }
+    ]
+  },
+  "OPS009": {
+    "verified": "Merge two properties of a single customer and keep canonical resolution and contact associations.",
+    "entryPoints": [
+      "Mutation.mergeProperties"
+    ],
+    "code": [
+      "packages/domains/src/crm-transfer.ts",
+      "services/api/src/crm-transfer.ts"
+    ],
+    "tests": [
+      "tests/runtime/crm-merge.test.ts",
+      "tests/runtime/crm-transfer-http.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm-merge.test.ts",
+        "case": "merge customers and properties without rebinding credentials or rewriting historical documents",
+        "proves": "The retired property resolves to the surviving property and the combined property retains its client contact."
+      },
+      {
+        "test": "tests/runtime/crm-transfer-http.test.ts",
+        "case": "staff GraphQL imports, exports and merges through versioned production entrypoints",
+        "proves": "A real GraphQL mutation merges the selected pair under the current revisions."
+      }
+    ]
+  },
+  "OPS010": {
+    "verified": "Work creation converts a qualifying lead once, while retries preserve the first conversion timestamp and revision.",
+    "entryPoints": [
+      "Mutation.convertLead",
+      "Mutation.convertRequest",
+      "Query.clientDetail"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts",
+      "packages/domains/src/booking.ts",
+      "services/api/src/public-forms.ts"
+    ],
+    "tests": [
+      "tests/runtime/crm.test.ts",
+      "tests/runtime/e2e-01.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "protected lifecycle, optimistic updates, archive/restore, source locking and capacity",
+        "proves": "Manual promotion of an already converted lead retains the original conversion and revision."
+      },
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "The reviewed lead is still a lead before its job. After conversion and retry its client lifecycle, conversion time and revision are stable."
+      }
+    ]
+  },
+  "OPS011": {
+    "verified": "An administrator can create and list lead sources under the account’s 100-source limit.",
+    "entryPoints": [
+      "Mutation.saveLeadSource",
+      "Query.leadSources"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/crm.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "protected lifecycle, optimistic updates, archive/restore, source locking and capacity",
+        "proves": "Two concurrent creations at the final slot admit only one; the catalog contains 100 sources."
+      }
+    ]
+  },
+  "OPS012": {
+    "verified": "Public intake preserves all five UTM parameters and associates them with the approved customer without disclosing duplicate matches.",
+    "entryPoints": [
+      "POST /public/forms/:token/requests",
+      "Query.clientDetail"
+    ],
+    "code": [
+      "packages/domains/src/intake.ts",
+      "packages/domains/src/intake-validation.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts",
+      "packages/domains/src/crm.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-01.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "The public confirmation omits the existing customer identity. After staff review and job conversion the client detail contains all five original UTM values."
+      }
+    ]
+  },
+  "OPS013": {
+    "verified": "Bulk tag changes apply only to clients the actor can edit. Customer detail and directory filters use the stored tags.",
+    "entryPoints": [
+      "Mutation.bulkTagClients",
+      "Query.clientDirectory"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/crm.test.ts",
+      "tests/runtime/crm-files.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "scoped reads and bulk edits recheck every client and never expose out-of-scope candidates",
+        "proves": "The domain verifies every target’s scope and the resulting client detail contains the expected tags."
+      },
+      {
+        "test": "tests/runtime/crm-files.test.ts",
+        "case": "administrator client portability through real PostgreSQL roles",
+        "proves": "Tagged export selects the intended group and returns its labels."
+      }
+    ]
+  },
+  "OPS014": {
+    "verified": "Archive and restore operations change directory visibility under optimistic concurrency.",
+    "entryPoints": [
+      "Mutation.setClientArchived",
+      "Query.clientDirectory"
+    ],
+    "code": [
+      "packages/domains/src/crm.ts",
+      "services/api/src/customer-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/crm.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm.test.ts",
+        "case": "protected lifecycle, optimistic updates, archive/restore, source locking and capacity",
+        "proves": "An archived customer is omitted from active results and can be restored."
+      }
+    ]
+  },
+  "OPS015": {
+    "verified": "Customer merge keeps the original document and payment ownership while combining the canonical customer view.",
+    "entryPoints": [
+      "Mutation.mergeClients",
+      "Query.clientDetail"
+    ],
+    "code": [
+      "packages/domains/src/crm-transfer.ts",
+      "services/api/src/crm-transfer.ts"
+    ],
+    "tests": [
+      "tests/runtime/crm-merge.test.ts",
+      "tests/runtime/crm-transfer-http.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm-merge.test.ts",
+        "case": "merge customers and properties without rebinding credentials or rewriting historical documents",
+        "proves": "Historical document client IDs and payment credentials remain with their original owner while canonical client/property resolution is available."
+      },
+      {
+        "test": "tests/runtime/crm-transfer-http.test.ts",
+        "case": "staff GraphQL imports, exports and merges through versioned production entrypoints",
+        "proves": "Retrying the same merge command through GraphQL returns the original result."
+      }
+    ]
+  },
+  "OPS016": {
+    "verified": "Administrators import mapped CSV, TSV, PSV and vCard data transactionally. Import groups properties, tags and contacts, supports typed custom fields and posts balanced opening adjustments.",
+    "entryPoints": [
+      "Mutation.importClients"
+    ],
+    "code": [
+      "packages/domains/src/crm-files.ts",
+      "packages/domains/src/crm-file-formats.ts",
+      "services/api/src/crm-transfer.ts",
+      "db/106-crm-files.sql"
+    ],
+    "tests": [
+      "tests/runtime/crm-files.test.ts",
+      "tests/runtime/crm-transfer-http.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm-files.test.ts",
+        "case": "administrator client portability through real PostgreSQL roles",
+        "proves": "A repeated normalized email creates one client with two properties, the opening journal balances, and a bad later row rolls back the entire transfer."
+      },
+      {
+        "test": "tests/runtime/crm-transfer-http.test.ts",
+        "case": "staff GraphQL imports, exports and merges through versioned production entrypoints",
+        "proves": "Importing via authenticated GraphQL and repeating the key returns the same result."
+      }
+    ]
+  },
+  "OPS017": {
+    "verified": "Administrators export a tag-filtered client set as CSV or vCard with grouped properties, contacts, tags and typed fields.",
+    "entryPoints": [
+      "Mutation.exportClients"
+    ],
+    "code": [
+      "packages/domains/src/crm-files.ts",
+      "packages/domains/src/crm-file-formats.ts",
+      "services/api/src/crm-transfer.ts",
+      "db/106-crm-files.sql"
+    ],
+    "tests": [
+      "tests/runtime/crm-files.test.ts",
+      "tests/runtime/crm-transfer-http.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm-files.test.ts",
+        "case": "administrator client portability through real PostgreSQL roles",
+        "proves": "A 1,500-client export has CSV parts of 1,499 and one. vCard round-trip retains the property-contact association, area and Boolean custom fields."
+      },
+      {
+        "test": "tests/runtime/crm-transfer-http.test.ts",
+        "case": "staff GraphQL imports, exports and merges through versioned production entrypoints",
+        "proves": "Authenticated GraphQL export returns the encoded file contents and selected client count."
+      }
+    ]
+  },
+  "OPS022": {
+    "verified": "Staff can record an inquiry and review it in the tenant request list.",
+    "entryPoints": [
+      "Mutation.recordInquiry",
+      "Query.intakeRequests",
+      "Query.intakeRequest"
+    ],
+    "code": [
+      "packages/domains/src/intake.ts",
+      "packages/domains/src/intake-validation.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts",
+      "apps/web/components/Requests.tsx"
+    ],
+    "tests": [
+      "tests/runtime/intake.test.ts",
+      "apps/web/tests/staff-browser.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/intake.test.ts",
+        "case": "matches only after staff review, carries the request into one draft quote and supports independent staff inquiries",
+        "proves": "An independent staff inquiry is idempotent and appears alongside the public request."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/requests",
+        "test": "apps/web/tests/staff-browser.py",
+        "proves": "Records an inquiry and opens its detail in the staff UI."
+      }
+    ]
+  },
+  "OPS023": {
+    "verified": "Staff publish reusable versioned forms. Republish preserves the link and rejects edits based on a stale version.",
+    "entryPoints": [
+      "Mutation.publishBookingForm",
+      "GET /public/forms/:token"
+    ],
+    "code": [
+      "packages/domains/src/intake.ts",
+      "services/api/src/customer-api.ts",
+      "packages/domains/src/intake-validation.ts",
+      "services/api/src/public-forms.ts",
+      "apps/web/components/FormBuilder.tsx"
+    ],
+    "tests": [
+      "tests/runtime/intake.test.ts",
+      "tests/browser/form_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/intake.test.ts",
+        "case": "publishes immutable question order, branding and default link only for active authorized accounts",
+        "proves": "Only an authorized active account can publish the defined questions and branding."
+      },
+      {
+        "test": "tests/runtime/intake.test.ts",
+        "case": "republishes one stable link, prevents stale edits and replays completed submissions across revisions",
+        "proves": "Republishing increments the version and keeps the public token stable."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/forms",
+        "test": "tests/browser/form_editor.py",
+        "proves": "Creates and publishes a form, reopens the saved question, then edits and publishes revision two under the same public link."
+      }
+    ]
+  },
+  "OPS024": {
+    "verified": "Published forms validate typed answers and attachments, and staff can download their original image bytes.",
+    "entryPoints": [
+      "POST /public/forms/:token/requests",
+      "Query.intakeRequest",
+      "GET /v1/requests/:requestId/uploads/:assetId"
+    ],
+    "code": [
+      "packages/domains/src/intake.ts",
+      "packages/domains/src/intake-validation.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts",
+      "apps/web/components/FormBuilder.tsx"
+    ],
+    "tests": [
+      "tests/runtime/intake.test.ts",
+      "tests/runtime/e2e-01.test.ts",
+      "tests/browser/form_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/intake.test.ts",
+        "case": "atomically rejects out-of-area requests and invalid choices, sizes and missing photos",
+        "proves": "Invalid choice, file-size and required-photo inputs reject before work creation."
+      },
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "Typed answers and a genuine garden JPEG remain available to staff after the booking is converted."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/forms",
+        "test": "tests/browser/form_editor.py",
+        "proves": "A required choice question is authored in the editor and survives publication and reopening."
+      }
+    ]
+  },
+  "OPS025": {
+    "verified": "The public renderer presents saved tenant branding and ordered pages from an immutable form version.",
+    "entryPoints": [
+      "Mutation.publishBookingForm",
+      "GET /public/forms/:token"
+    ],
+    "code": [
+      "packages/domains/src/intake.ts",
+      "services/api/src/customer-api.ts",
+      "packages/domains/src/intake-validation.ts",
+      "services/api/src/public-forms.ts",
+      "apps/sites/components/booking-form.tsx",
+      "apps/web/components/FormBuilder.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-01.test.ts",
+      "tests/browser/public_booking.py",
+      "tests/browser/form_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "The assessment form serves the configured accent and two pages, and the service form serves one page."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "sites:/book/:token",
+        "test": "tests/browser/public_booking.py",
+        "proves": "The branded form moves through service, address and appointment steps on desktop and phone widths."
+      },
+      {
+        "route": "web:/forms",
+        "test": "tests/browser/form_editor.py",
+        "proves": "Creates multiple pages and checks that the page/question editor fits a 390-pixel viewport."
+      }
+    ]
+  },
+  "OPS026": {
+    "verified": "A stable shareable form URL resolves the current published version.",
+    "entryPoints": [
+      "Mutation.publishBookingForm",
+      "GET /public/forms/:token"
+    ],
+    "code": [
+      "packages/domains/src/intake.ts",
+      "services/api/src/customer-api.ts",
+      "packages/domains/src/intake-validation.ts",
+      "services/api/src/public-forms.ts",
+      "apps/sites/components/booking-form.tsx",
+      "apps/web/components/FormBuilder.tsx"
+    ],
+    "tests": [
+      "tests/runtime/intake.test.ts",
+      "tests/browser/public_booking.py",
+      "tests/browser/form_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/intake.test.ts",
+        "case": "republishes one stable link, prevents stale edits and replays completed submissions across revisions",
+        "proves": "An earlier public token loads the republished version, and stale submissions do not create new work."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "sites:/book/:token",
+        "test": "tests/browser/public_booking.py",
+        "proves": "Opens the live linked booking form at both viewport sizes."
+      },
+      {
+        "route": "web:/forms",
+        "test": "tests/browser/form_editor.py",
+        "proves": "A published customer link has the expected high-entropy path and remains stable after a new revision."
+      }
+    ]
+  },
+  "OPS027": {
+    "verified": "Staff can approve or decline held assessment appointments and explicitly match a candidate client.",
+    "entryPoints": [
+      "Mutation.reviewAssessmentBooking",
+      "Mutation.reviewIntakeRequest"
+    ],
+    "code": [
+      "packages/domains/src/booking.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts",
+      "packages/domains/src/intake.ts",
+      "packages/domains/src/intake-validation.ts"
+    ],
+    "tests": [
+      "tests/runtime/booking.test.ts",
+      "tests/runtime/e2e-01.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/booking.test.ts",
+        "case": "holds an assessment, releases on decline, approves, completes and converts without losing lineage",
+        "proves": "A declined assessment releases capacity; an approved one may be completed and converted."
+      },
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "A verified duplicate candidate is linked by staff before the scheduled assessment is approved."
+      }
+    ]
+  },
+  "OPS028": {
+    "verified": "Submitting a direct service booking atomically creates the job and visit, with conflict and replay protection.",
+    "entryPoints": [
+      "POST /public/forms/:token/requests"
+    ],
+    "code": [
+      "packages/domains/src/booking.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts",
+      "packages/domains/src/intake.ts",
+      "packages/domains/src/intake-validation.ts",
+      "apps/sites/components/booking-form.tsx"
+    ],
+    "tests": [
+      "tests/runtime/booking.test.ts",
+      "tests/runtime/e2e-01.test.ts",
+      "tests/browser/public_booking.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/booking.test.ts",
+        "case": "serializes duplicate and competing bookings, writes one job/visit and freezes submitted prices",
+        "proves": "Competing slot requests yield one job/visit and preserve the quoted service price."
+      },
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "Concurrent HTTP posts return one 201 and one 409. A replay of the winner returns the same receipt."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "sites:/book/:token",
+        "test": "tests/browser/public_booking.py",
+        "proves": "Two browser sessions compete for one service appointment; the winner gets the confirmation and the stale slot disappears from the other."
+      }
+    ]
+  },
+  "OPS029": {
+    "verified": "Staff can publish a priced service with a duration and quantity policy, and public booking computes the selected services’ duration.",
+    "entryPoints": [
+      "Mutation.setBookableService",
+      "GET /public/forms/:token",
+      "POST /public/forms/:token/slots"
+    ],
+    "code": [
+      "packages/domains/src/booking.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts",
+      "packages/domains/src/intake.ts",
+      "packages/domains/src/intake-validation.ts"
+    ],
+    "tests": [
+      "tests/runtime/booking.test.ts",
+      "tests/runtime/e2e-01.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/booking.test.ts",
+        "case": "checks polygon boundaries, quantity, timed conflicts, events and provider travel estimates",
+        "proves": "Quantity contributes to availability and timed conflicts remove the affected candidate slots."
+      },
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "A 30-minute published service appears for booking and the chosen option ends 30 minutes after its start."
+      }
+    ]
+  },
+  "OPS030": {
+    "verified": "Lead-time and slot grids use the local booking timezone, including daylight-saving transitions.",
+    "entryPoints": [
+      "POST /public/forms/:token/slots"
+    ],
+    "code": [
+      "packages/domains/src/booking.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts"
+    ],
+    "tests": [
+      "tests/runtime/booking.test.ts",
+      "tests/runtime/e2e-01.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/booking.test.ts",
+        "case": "respects lead time, both DST fold instants and the missing spring-forward hour",
+        "proves": "The timing test checks the lead-time cutoff, both instants of a repeated local time and the absent spring-forward interval."
+      },
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "A 30-minute grid is honored against a pinned 07:00 UTC booking clock."
+      }
+    ]
+  },
+  "OPS031": {
+    "verified": "PostGIS service polygons reject outside requests before any job or visit is created.",
+    "entryPoints": [
+      "POST /public/forms/:token/eligibility",
+      "POST /public/forms/:token/requests"
+    ],
+    "code": [
+      "packages/domains/src/booking.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts",
+      "packages/domains/src/intake.ts",
+      "packages/domains/src/intake-validation.ts",
+      "apps/sites/components/booking-form.tsx",
+      "apps/web/components/FormBuilder.tsx"
+    ],
+    "tests": [
+      "tests/runtime/booking.test.ts",
+      "tests/runtime/e2e-01.test.ts",
+      "tests/browser/public_booking.py",
+      "tests/browser/form_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/booking.test.ts",
+        "case": "checks polygon boundaries, quantity, timed conflicts, events and provider travel estimates",
+        "proves": "Boundary and outside points are checked against the published service area."
+      },
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "The outside HTTP submission returns OUTSIDE_AREA and leaves the existing job and request counts unchanged."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "sites:/book/:token",
+        "test": "tests/browser/public_booking.py",
+        "proves": "Selecting an outside service address displays the geographic rejection in the form."
+      },
+      {
+        "route": "web:/forms",
+        "test": "tests/browser/form_editor.py",
+        "proves": "Configures a service-area polygon on a form and publishes the form."
+      }
+    ]
+  },
+  "OPS032": {
+    "verified": "Employee work windows exclude timed work while an event remains nonblocking.",
+    "entryPoints": [
+      "POST /public/forms/:token/slots",
+      "POST /public/forms/:token/requests"
+    ],
+    "code": [
+      "packages/domains/src/booking.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-01.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "The 09:00 timed task blocks two starts. The overlapping event leaves 10:00 available to the same worker, and a reserved assessment blocks 11:00."
+      }
+    ]
+  },
+  "OPS033": {
+    "verified": "Slot search considers the travel time to and from neighboring stops and avoids unrouteable or disconnected options.",
+    "entryPoints": [
+      "POST /public/forms/:token/slots"
+    ],
+    "code": [
+      "packages/domains/src/booking.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts"
+    ],
+    "tests": [
+      "tests/runtime/booking.test.ts",
+      "tests/runtime/booking-routing.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/booking.test.ts",
+        "case": "checks polygon boundaries, quantity, timed conflicts, events and provider travel estimates",
+        "proves": "The domain checks the candidate slots against the route provider’s travel estimates."
+      },
+      {
+        "test": "tests/runtime/booking-routing.test.ts",
+        "case": "Google routing sends coordinate-only requests, handles unreachable paths and propagates provider failures",
+        "proves": "The Google adapter sends coordinate-only requests and handles unreachable paths and provider failures under a controlled HTTP transport."
+      }
+    ]
+  },
+  "OPS034": {
+    "verified": "Staff convert an approved request into a draft quote or a scheduled job with preserved source links and idempotent retries.",
+    "entryPoints": [
+      "Mutation.convertRequest"
+    ],
+    "code": [
+      "packages/domains/src/intake.ts",
+      "packages/domains/src/intake-validation.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts",
+      "packages/domains/src/booking.ts",
+      "apps/web/components/Review.tsx"
+    ],
+    "tests": [
+      "tests/runtime/intake.test.ts",
+      "tests/runtime/e2e-01.test.ts",
+      "apps/web/tests/staff-browser.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/intake.test.ts",
+        "case": "matches only after staff review, carries the request into one draft quote and supports independent staff inquiries",
+        "proves": "Converting a reviewed request twice yields the original quote for the matched customer."
+      },
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "A separate assessment-derived job retains the request, property and image; conversion retry creates no new visit or notification."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/requests/:id",
+        "test": "apps/web/tests/staff-browser.py",
+        "proves": "Approves a staff request and converts it to a quote, with the final request status shown as converted."
+      }
+    ]
+  },
+  "OPS035": {
+    "verified": "Staff can schedule a selected assessment, approve or decline a request, and complete it while retaining the original request and appointment lineage.",
+    "entryPoints": [
+      "Mutation.reviewAssessmentBooking",
+      "Mutation.completeAssessment",
+      "Mutation.scheduleAssessment"
+    ],
+    "code": [
+      "packages/domains/src/booking.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts"
+    ],
+    "tests": [
+      "tests/runtime/booking.test.ts",
+      "tests/runtime/e2e-01.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/booking.test.ts",
+        "case": "holds an assessment, releases on decline, approves, completes and converts without losing lineage",
+        "proves": "Holding and declining releases capacity; an approved assessment is completed and converted without losing request lineage."
+      },
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "Staff complete the booked assessment and the authorized confirmation reports its changed status."
+      },
+      {
+        "test": "tests/runtime/booking.test.ts",
+        "case": "schedules a staff-selected assessment directly and preserves its assigned member",
+        "proves": "Direct scheduling creates a reservation and persists the explicitly selected technician as its assignee."
+      }
+    ]
+  },
+  "OPS036": {
+    "verified": "A booking produces a customer receipt and owner/admin notices. The authenticated feed supports idempotent read status.",
+    "entryPoints": [
+      "POST /public/forms/:token/receipt",
+      "GET /v1/me/booking-notifications",
+      "POST /v1/me/booking-notifications/:id/read",
+      "Query.bookingConfirmation"
+    ],
+    "code": [
+      "packages/domains/src/booking.ts",
+      "services/api/src/customer-api.ts",
+      "services/api/src/public-forms.ts",
+      "packages/domains/src/intake.ts",
+      "packages/domains/src/intake-validation.ts",
+      "apps/sites/components/booking-form.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-01.test.ts",
+      "tests/browser/public_booking.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-01.test.ts",
+        "case": "E2E-01 • Lead to scheduled work via staff GraphQL and the published customer form",
+        "proves": "The customer reads the converted receipt; an unrelated form rejects it. The owner sees one direct booking notice plus the expected assessment notices, and repeated marking does not change the timestamp."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "sites:/book/:token",
+        "test": "tests/browser/public_booking.py",
+        "proves": "The confirmation displays the scheduled day and remains consistent after switching dates before submission."
+      }
+    ]
+  },
+  "CC-001": {
+    "verified": "Client Hub serves tenant branding and contacts see properties within their own authorized scope.",
+    "entryPoints": [
+      "GET /hub/overview",
+      "Query.hubSettings",
+      "Mutation.saveHubSettings",
+      "GET /hub/logo"
+    ],
+    "code": [
+      "packages/domains/src/client-hub.ts",
+      "services/api/src/hub-routes.ts",
+      "packages/domains/src/hub-settings.ts",
+      "services/api/src/hub-settings.ts"
+    ],
+    "tests": [
+      "tests/runtime/client-hub.test.ts",
+      "tests/browser/client_hub.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "returns branded, contact-scoped records, five future appointments and paginated history; confirms a revision once",
+        "proves": "The verified customer sees the seeded business name and one permitted property; a restricted property is excluded."
+      },
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "serves only delivered documents to their intended property and contact, including direct links when navigation is hidden",
+        "proves": "Business name, public contact, uploaded logo and visibility settings reach the Hub. Clearing the logo makes the previous logo route unavailable."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "portal:/",
+        "test": "tests/browser/client_hub.py",
+        "proves": "A signed-in customer sees their branded home and appointments on desktop."
+      }
+    ]
+  },
+  "CC-002": {
+    "verified": "Passwordless access verifies a one-time link, enforces a 14-day proof window and supports reverification and logout.",
+    "entryPoints": [
+      "POST /hub/access/request",
+      "POST /hub/access/exchange",
+      "POST /hub/access/reverify",
+      "POST /hub/access/logout"
+    ],
+    "code": [
+      "packages/domains/src/client-hub.ts",
+      "services/api/src/hub-routes.ts"
+    ],
+    "tests": [
+      "tests/runtime/client-hub.test.ts",
+      "tests/browser/client_hub.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "delivers a one-use verification link only to the customer mailbox and issues a separate staff preview",
+        "proves": "Only one concurrent exchange of the same emailed token succeeds, and the app role cannot read the mailbox directly."
+      },
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "requires fresh mailbox proof at 14 days, revokes a session and stops staff preview after staff sign-out",
+        "proves": "An expired proof requires reverification and a revoked session cannot read the overview."
+      },
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "preserves access for archived customers and rejects expired verification links",
+        "proves": "Archived customers retain verified Hub access. An expired verification link cannot be exchanged."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "portal:/",
+        "test": "tests/browser/client_hub.py",
+        "proves": "Customer requests a sign-in link, redeems it from the private mailbox, loses the secret fragment and signs out."
+      }
+    ]
+  },
+  "CC-004": {
+    "verified": "The client sees five upcoming appointments, paged past work and may confirm an authorized appointment revision once.",
+    "entryPoints": [
+      "GET /hub/overview",
+      "POST /hub/appointments/confirm"
+    ],
+    "code": [
+      "packages/domains/src/client-hub.ts",
+      "services/api/src/hub-routes.ts"
+    ],
+    "tests": [
+      "tests/runtime/client-hub.test.ts",
+      "tests/browser/client_hub.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "returns branded, contact-scoped records, five future appointments and paginated history; confirms a revision once",
+        "proves": "The first past page contains five and the second two appointments. Duplicate confirmations produce one database confirmation; a stale revision is rejected."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "portal:/",
+        "test": "tests/browser/client_hub.py",
+        "proves": "Customer confirms an appointment, sees confirmation and opens past appointments."
+      }
+    ]
+  },
+  "CC-005": {
+    "verified": "Real customer sessions can submit work on a permitted property with idempotent retries and see their own submitted history.",
+    "entryPoints": [
+      "POST /hub/requests",
+      "GET /hub/overview"
+    ],
+    "code": [
+      "packages/domains/src/client-hub.ts",
+      "services/api/src/hub-routes.ts"
+    ],
+    "tests": [
+      "tests/runtime/client-hub.test.ts",
+      "tests/browser/client_hub.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "submits a visible request against the existing client and property; private property, staff-only requests and preview writes remain isolated",
+        "proves": "A duplicate submission returns its original result. Private properties, staff-only submissions and preview writes are excluded."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "portal:/",
+        "test": "tests/browser/client_hub.py",
+        "proves": "Customer selects service and time for their property, submits work and sees it in their history."
+      }
+    ]
+  },
+  "CC-007": {
+    "verified": "A staff delegate can preview a scoped customer session without permission to confirm or submit work.",
+    "entryPoints": [
+      "Mutation.startHubPreview",
+      "GET /hub/overview"
+    ],
+    "code": [
+      "packages/domains/src/client-hub.ts",
+      "services/api/src/hub-routes.ts"
+    ],
+    "tests": [
+      "tests/runtime/client-hub.test.ts",
+      "tests/browser/client_hub.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "delivers a one-use verification link only to the customer mailbox and issues a separate staff preview",
+        "proves": "The preview session is distinct from the customer session and has a limited lifetime."
+      },
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "submits a visible request against the existing client and property; private property, staff-only requests and preview writes remain isolated",
+        "proves": "A preview cannot submit a request."
+      },
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "requires fresh mailbox proof at 14 days, revokes a session and stops staff preview after staff sign-out",
+        "proves": "Staff sign-out invalidates that staff member’s delegate preview."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "portal:/",
+        "test": "tests/browser/client_hub.py",
+        "proves": "A mobile preview shows read-only status, disables request submission, hides the wallet and removes the secret URL fragment."
+      }
+    ]
+  },
+  "CC-019": {
+    "verified": "A personalized referral code resolves the current default form, records the referring link on a submitted request and stops resolving when sharing is disabled.",
+    "entryPoints": [
+      "GET /hub/overview",
+      "GET /public/referrals/:tenant/:code",
+      "POST /public/forms/:token/requests"
+    ],
+    "code": [
+      "packages/domains/src/client-hub.ts",
+      "services/api/src/hub-routes.ts",
+      "packages/domains/src/referrals.ts",
+      "packages/domains/src/intake.ts",
+      "services/api/src/public-forms.ts"
+    ],
+    "tests": [
+      "tests/runtime/client-hub.test.ts",
+      "tests/runtime/intake.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "returns branded, contact-scoped records, five future appointments and paginated history; confirms a revision once",
+        "proves": "An enabled referral message, a nonempty referral code and token for the default public form are visible to the customer."
+      },
+      {
+        "test": "tests/runtime/intake.test.ts",
+        "case": "keeps a shared referral current through default-form changes and honors the account switch",
+        "proves": "The same code resolves the replacement default form, the booking stores the original referring link, another tenant gets no match and disabling sharing blocks subsequent use."
+      }
+    ]
+  },
+  "CC-006": {
+    "verified": "Verified customers can add, view, designate or remove processor-tokenized cards. The wallet blocks removal while a card backs an active autopay mandate and lets the customer explicitly reassign that mandate.",
+    "entryPoints": [
+      "GET /hub/wallet",
+      "POST /hub/wallet/setup",
+      "POST /hub/wallet/complete",
+      "POST /hub/wallet/default",
+      "POST /hub/wallet/remove",
+      "POST /hub/wallet/simulate"
+    ],
+    "code": [
+      "services/api/src/wallet-routes.ts",
+      "packages/domains/src/wallet.ts",
+      "packages/domains/src/client-hub.ts",
+      "packages/connectors/src/wallet.ts",
+      "db/109-wallet.sql"
+    ],
+    "tests": [
+      "tests/runtime/wallet.test.ts",
+      "tests/browser/client_hub.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/wallet.test.ts",
+        "case": "requires eligible processor and verified nonpreview principal and rejects unknown card fields",
+        "proves": "An unauthenticated caller cannot open a wallet. Preview access and a disabled processor prevent use. Setup requires consent and rejects raw card fields."
+      },
+      {
+        "test": "tests/runtime/wallet.test.ts",
+        "case": "persists only successful, processor-verified setup and isolates each customer",
+        "proves": "Declined and cancelled setup attempts store no card. A different customer cannot operate the setup."
+      },
+      {
+        "test": "tests/runtime/wallet.test.ts",
+        "case": "serializes concurrent setup, protects active mandates, audits explicit reassignment and durably detaches",
+        "proves": "Repeated setup and completion produce one card each. Active mandates block removal even after changing the default. Explicit reassignment authorizes removal, then a worker detaches the old card exactly once in the simulator."
+      },
+      {
+        "test": "tests/runtime/wallet.test.ts",
+        "case": "production wallet uses connected-account Checkout setup and rejects an inconsistent remote owner",
+        "proves": "A mocked Stripe transport checks connected-account headers, idempotency keys, setup fields, customer ownership and detach behavior."
+      },
+      {
+        "test": "tests/runtime/wallet.test.ts",
+        "case": "resolves previously vaulted cards from the connected merchant before assigning or detaching them",
+        "proves": "Previously vaulted processor tokens are resolved against their connected merchant before assignment or detachment."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "portal:/",
+        "test": "tests/browser/client_hub.py",
+        "proves": "Customer declines a simulated card, saves a simulated Visa, verifies its last four digits and removes it with confirmation."
+      }
+    ]
+  },
+  "OPS018": {
+    "verified": "Staff configure typed definitions and edit values for customers, properties, team members and work documents. Entitlement, object scope, data type and reporting visibility govern reads and writes.",
+    "entryPoints": [
+      "Mutation.defineCustomField",
+      "Mutation.setCustomFieldValue",
+      "Query.recordCustomFields",
+      "Query.customFieldDefinitions"
+    ],
+    "code": [
+      "db/108-custom-fields.sql",
+      "packages/domains/src/custom-fields.ts",
+      "services/api/src/custom-fields.ts"
+    ],
+    "tests": [
+      "tests/runtime/custom-fields.test.ts",
+      "apps/web/tests/staff-browser.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/custom-fields.test.ts",
+        "case": "OPS018/OPS019 typed values, account and record policy, workflow inheritance and recipient projections",
+        "proves": "Checks boolean false, arbitrary precision numeric values, area units, dropdown validation, reporting visibility and denial for a field worker or Core subscription."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/custom-fields",
+        "test": "apps/web/tests/staff-browser.py",
+        "proves": "The administrator creates a definition, saves its value on a client, closes the field panel, then reopens it and reads the saved value."
+      }
+    ]
+  },
+  "OPS019": {
+    "verified": "Transferable values populate related quote, job and invoice snapshots. Customer-visible document fields depend on delivery, recipient and current visibility.",
+    "entryPoints": [
+      "Mutation.transferCustomFields",
+      "Query.recordCustomFields",
+      "GET /hub/documents/:kind/:id"
+    ],
+    "code": [
+      "db/108-custom-fields.sql",
+      "packages/domains/src/custom-fields.ts",
+      "services/api/src/custom-fields.ts"
+    ],
+    "tests": [
+      "tests/runtime/custom-fields.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/custom-fields.test.ts",
+        "case": "OPS018/OPS019 typed values, account and record policy, workflow inheritance and recipient projections",
+        "proves": "Source edits leave the quote snapshot intact. A job and an invoice inherit expected values, replay copies zero additional fields, and an unaddressed recipient sees none."
+      },
+      {
+        "test": "tests/runtime/custom-fields.test.ts",
+        "case": "OPS018/OPS019 typed values, account and record policy, workflow inheritance and recipient projections",
+        "proves": "A verified mailbox session opens a delivered quote through the Hub HTTP endpoint and reads the snapshotted public custom values."
+      }
+    ]
+  },
+  "OPS004": {
+    "verified": "Customer work history includes requests, quotes, jobs, visits, invoices and payment entries according to the viewer’s object grants. Balance and saved-method summaries are outside this verified path.",
+    "entryPoints": [
+      "Query.clientTimeline"
+    ],
+    "code": [
+      "packages/domains/src/crm-transfer.ts",
+      "services/api/src/crm-transfer.ts",
+      "db/104-crm-transfer.sql"
+    ],
+    "tests": [
+      "tests/runtime/crm-history.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm-history.test.ts",
+        "case": "filters the chronological work file by current record grants and keeps customer messages scoped and ordered",
+        "proves": "An owner sees one request, approved quote, job, two visits, invoice and payment. Restricting object grants shows only the request. Foreign-tenant and unrelated customers are unavailable to scoped staff."
+      }
+    ]
+  },
+  "OPS005": {
+    "verified": "Staff with scoped access can page through customer-level email and SMS channel, direction and time. Message body contents are outside this verified path.",
+    "entryPoints": [
+      "Query.clientCommunications"
+    ],
+    "code": [
+      "packages/domains/src/crm-transfer.ts",
+      "services/api/src/crm-transfer.ts",
+      "db/104-crm-transfer.sql"
+    ],
+    "tests": [
+      "tests/runtime/crm-history.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/crm-history.test.ts",
+        "case": "filters the chronological work file by current record grants and keeps customer messages scoped and ordered",
+        "proves": "A Core staff member sees their customer’s inbound SMS then outbound email. An offset returns the earlier email. Another customer and a different tenant are excluded."
+      }
+    ]
+  },
+  "OPS020": {
+    "verified": "US property enrichment requires a qualifying account, property and staff grant. Results retain provider, reference, retrieval time and record revision.",
+    "entryPoints": [
+      "Query.propertyIntelligenceLinks",
+      "Query.propertyEnrichment",
+      "Mutation.refreshPropertyEnrichment"
+    ],
+    "code": [
+      "services/api/src/property-api.ts",
+      "packages/connectors/src/property.ts",
+      "db/110-property-research.sql"
+    ],
+    "tests": [
+      "tests/runtime/property.test.ts",
+      "apps/web/tests/staff-browser.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/property.test.ts",
+        "case": "OPS020–021 restrict reports by country, entitlement, permission and tenant, and preserve the exact research source",
+        "proves": "Signed-in users reach eligible US records only. The HTTP adapter checks a matched RentCast parcel, removes owner data and reports available values with units."
+      },
+      {
+        "test": "tests/runtime/property.test.ts",
+        "case": "RentCast transport checks the matched parcel, strips owner data, converts units and records provenance",
+        "proves": "The mocked production transport verifies request paths, key headers, geographic matching, conversion and unavailable values."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/properties/:id/intelligence",
+        "test": "apps/web/tests/staff-browser.py",
+        "proves": "The staff browser opens the property’s intelligence view, refreshes its facts, asks when it was built and reads the answer with a source."
+      }
+    ]
+  },
+  "OPS021": {
+    "verified": "Authorized staff can ask a question about an eligible property, retrieve its saved answer and trace the response to the fact set used.",
+    "entryPoints": [
+      "Mutation.researchProperty",
+      "Query.propertyEnrichment"
+    ],
+    "code": [
+      "services/api/src/property-api.ts",
+      "packages/connectors/src/property.ts",
+      "db/110-property-research.sql"
+    ],
+    "tests": [
+      "tests/runtime/property.test.ts",
+      "apps/web/tests/staff-browser.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/property.test.ts",
+        "case": "OPS020–021 restrict reports by country, entitlement, permission and tenant, and preserve the exact research source",
+        "proves": "Research retries return the same answer and source snapshot. Grounded input omits owner details, and unsupported questions are constrained to available facts."
+      },
+      {
+        "test": "tests/runtime/property.test.ts",
+        "case": "grounded research sends only known facts and returns provider provenance; local answers are deterministic",
+        "proves": "The test inspects a mocked OpenAI request and the provider reference, and exercises deterministic local answers."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/properties/:id/intelligence",
+        "test": "apps/web/tests/staff-browser.py",
+        "proves": "The staff browser opens the property’s intelligence view, refreshes its facts, asks when it was built and reads the answer with a source."
+      }
+    ]
+  },
+  "CC-003": {
+    "verified": "Eligible delivered quotes and invoices appear in the recipient’s Hub and remain accessible by direct authorized link when navigation is hidden. Every PDF request rechecks customer, contact, delivery and property scope.",
+    "entryPoints": [
+      "GET /hub/overview",
+      "GET /hub/documents/:kind/:id",
+      "GET /hub/documents/:kind/:id/pdf"
+    ],
+    "code": [
+      "packages/domains/src/client-hub.ts",
+      "packages/domains/src/client-hub-pdf.ts",
+      "services/api/src/hub-routes.ts",
+      "packages/domains/src/custom-fields.ts"
+    ],
+    "tests": [
+      "tests/runtime/client-hub.test.ts",
+      "tests/runtime/custom-fields.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "serves only delivered documents to their intended property and contact, including direct links when navigation is hidden",
+        "proves": "The intended recipient reads correct totals and complete PDF bytes for a delivered quote and invoice. Drafts, archived or written-off documents, unsent invoices, restricted properties, other contacts and other customers receive no document."
+      },
+      {
+        "test": "tests/runtime/custom-fields.test.ts",
+        "case": "OPS018/OPS019 typed values, account and record policy, workflow inheritance and recipient projections",
+        "proves": "A customer logs in using the private mailbox and receives only eligible snapshotted custom values on the delivered quote."
+      }
+    ]
+  },
+  "AP-059": {
+    "verified": "Requests and quotes populate one scoped opportunity across conversion. Plus or the Sales Pipeline add-on and all required non-admin grants govern access.",
+    "entryPoints": [
+      "Query.pipelineAccess",
+      "Query.pipelineBoard"
+    ],
+    "code": [
+      "db/115-pipeline.sql",
+      "packages/domains/src/pipeline.ts",
+      "services/api/src/pipeline.ts",
+      "apps/web/components/Pipeline.tsx"
+    ],
+    "tests": [
+      "tests/runtime/pipeline.test.ts",
+      "tests/browser/pipeline.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/pipeline.test.ts",
+        "case": "AP-059–065 pipeline from live requests through stage workflows, scoped tasks, ownership and filtered outcomes",
+        "proves": "Activating Sales Pipeline on Connect exposes an existing request. Converting it adds its quote to the same card. Removing any prerequisite from the manager denies the board; own scope excludes another seller’s card."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/pipeline",
+        "test": "tests/browser/pipeline.py",
+        "proves": "Uses the authorized workspace link to open a board populated by a real staff inquiry."
+      }
+    ]
+  },
+  "AP-060": {
+    "verified": "Members with stage-configuration rights can add, rename and reorder 25 custom stages alongside fixed system stages.",
+    "entryPoints": [
+      "Mutation.configurePipelineStages",
+      "Query.pipelineBoard"
+    ],
+    "code": [
+      "db/115-pipeline.sql",
+      "packages/domains/src/pipeline.ts",
+      "services/api/src/pipeline.ts",
+      "apps/web/components/Pipeline.tsx"
+    ],
+    "tests": [
+      "tests/runtime/pipeline.test.ts",
+      "tests/browser/pipeline.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/pipeline.test.ts",
+        "case": "AP-059–065 pipeline from live requests through stage workflows, scoped tasks, ownership and filtered outcomes",
+        "proves": "Configures 25 custom stages, replays the command, reverses their order, renames one and rejects a 26th."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/pipeline/stages",
+        "test": "tests/browser/pipeline.py",
+        "proves": "Adds a custom stage and confirms it persists on the board."
+      }
+    ]
+  },
+  "AP-061": {
+    "verified": "Moving a card between custom stages records history. Moving through system stages runs the corresponding request or quote workflow and preserves its approval and delivery rules.",
+    "entryPoints": [
+      "Mutation.moveOpportunity",
+      "Query.opportunityBrief"
+    ],
+    "code": [
+      "db/115-pipeline.sql",
+      "packages/domains/src/pipeline.ts",
+      "services/api/src/pipeline.ts",
+      "services/api/src/pipeline-workflow.ts",
+      "apps/web/components/Pipeline.tsx"
+    ],
+    "tests": [
+      "tests/runtime/pipeline.test.ts",
+      "tests/browser/pipeline.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/pipeline.test.ts",
+        "case": "AP-059–065 pipeline from live requests through stage workflows, scoped tasks, ownership and filtered outcomes",
+        "proves": "Two concurrent retries of a custom move leave the system-event count unchanged. Draft conversion is idempotent, backward moves fail, issuance produces one delivery and explicit approval produces a won card. A signature-required quote resists a manual move to won."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/pipeline",
+        "test": "tests/browser/pipeline.py",
+        "proves": "Drags the opportunity to a custom column and confirms the move. Marks the request lost through the stage action."
+      }
+    ]
+  },
+  "AP-062": {
+    "verified": "An opportunity has at most one active salesperson, with support for clearing and replacing its owner.",
+    "entryPoints": [
+      "Mutation.assignOpportunityOwner",
+      "Query.opportunityBrief"
+    ],
+    "code": [
+      "db/115-pipeline.sql",
+      "packages/domains/src/pipeline.ts",
+      "services/api/src/pipeline.ts",
+      "apps/web/components/Pipeline.tsx"
+    ],
+    "tests": [
+      "tests/runtime/pipeline.test.ts",
+      "tests/browser/pipeline.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/pipeline.test.ts",
+        "case": "AP-059–065 pipeline from live requests through stage workflows, scoped tasks, ownership and filtered outcomes",
+        "proves": "Assigns a seller, refuses a foreign member, preserves the assignment through pricing changes, clears it and assigns a seller again."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/pipeline",
+        "test": "tests/browser/pipeline.py",
+        "proves": "Changes the opportunity owner and verifies that the card shows the assigned seller."
+      }
+    ]
+  },
+  "AP-063": {
+    "verified": "The opportunity brief exposes the source documents, stage history and up to five open and five completed follow-up tasks with owners and due dates.",
+    "entryPoints": [
+      "Query.opportunityBrief",
+      "Mutation.updateOpportunityTask"
+    ],
+    "code": [
+      "db/115-pipeline.sql",
+      "packages/domains/src/pipeline.ts",
+      "services/api/src/pipeline.ts",
+      "apps/web/components/Pipeline.tsx"
+    ],
+    "tests": [
+      "tests/runtime/pipeline.test.ts",
+      "tests/browser/pipeline.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/pipeline.test.ts",
+        "case": "AP-059–065 pipeline from live requests through stage workflows, scoped tasks, ownership and filtered outcomes",
+        "proves": "Saves ten tasks in two independent buckets, rejects a sixth task in either bucket, blocks completion into a full bucket, then removes a completed task and completes an open follow-up."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/pipeline",
+        "test": "tests/browser/pipeline.py",
+        "proves": "Adds a dated follow-up in the brief and edits its completion state."
+      }
+    ]
+  },
+  "AP-064": {
+    "verified": "The board supports customer/title search, owner and date filters, age in days, pagination and activity or value ordering.",
+    "entryPoints": [
+      "Query.filterOpportunities",
+      "Query.pipelineBoard"
+    ],
+    "code": [
+      "db/115-pipeline.sql",
+      "packages/domains/src/pipeline.ts",
+      "services/api/src/pipeline.ts",
+      "apps/web/components/Pipeline.tsx"
+    ],
+    "tests": [
+      "tests/runtime/pipeline.test.ts",
+      "tests/browser/pipeline.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/pipeline.test.ts",
+        "case": "AP-059–065 pipeline from live requests through stage workflows, scoped tasks, ownership and filtered outcomes",
+        "proves": "Checks case-insensitive client search and owner, unassigned and date filters, confirms a stored custom-field value cannot match, and reads 17 days of inactivity."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/pipeline",
+        "test": "tests/browser/pipeline.py",
+        "proves": "Searches by the opportunity title and inspects the matching card."
+      }
+    ]
+  },
+  "AP-065": {
+    "verified": "Filtered outcomes exclude open opportunities, expose the won and lost counts, group values by currency and report reasons for losses.",
+    "entryPoints": [
+      "Query.pipelineOutcomes"
+    ],
+    "code": [
+      "db/115-pipeline.sql",
+      "packages/domains/src/pipeline.ts",
+      "services/api/src/pipeline.ts",
+      "apps/web/components/Pipeline.tsx"
+    ],
+    "tests": [
+      "tests/runtime/pipeline.test.ts",
+      "tests/browser/pipeline.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/pipeline.test.ts",
+        "case": "AP-059–065 pipeline from live requests through stage workflows, scoped tasks, ownership and filtered outcomes",
+        "proves": "Two wins and one loss yield 6,667 basis points while an open quote is excluded. Separate currency totals, loss reason, owner filter and empty-denominator behavior are checked."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/pipeline/outcomes",
+        "test": "tests/browser/pipeline.py",
+        "proves": "Filters the report to the sample request, checks that the loss is counted and sees the recorded reason."
+      }
+    ]
+  },
+  "FIN-001": {
+    "verified": "Staff create itemized quotes, approve their current revision and convert the accepted lines into a single job with the original customer and property.",
+    "entryPoints": [
+      "Mutation.createQuote",
+      "Mutation.convertQuoteToJob"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes.ts",
+      "services/api/src/quote-api.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/e2e-02.test.ts",
+      "apps/mobile/tests/quote-mobile.py",
+      "tests/browser/quote_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "A duplicate conversion returns the same job, excludes the unselected upgrade and preserves the approved unit price."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "The selected assembly and extras from the accepted proposal reach the job."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Created draft and converted approved quote to job. The test exercises the Expo web renderer."
+      },
+      {
+        "route": "web:/quotes/:id",
+        "test": "tests/browser/quote_editor.py",
+        "proves": "Creates a draft for a property belonging to the selected customer."
+      }
+    ],
+    "limits": [
+      "Creating a resulting invoice and posting its financial journal are separate finance workflows."
+    ]
+  },
+  "FIN-002": {
+    "verified": "Quote lines snapshot catalog or one-time items, quantities, prices and optional choices.",
+    "entryPoints": [
+      "Mutation.createQuote",
+      "Mutation.saveQuoteDraft",
+      "Query.quote"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-edit.ts",
+      "services/api/src/quote-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/e2e-02.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "One-time installation lines accept exact decimal quantities and selling prices."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "A priced catalog service assembly and two one-time optional items are loaded together on a reusable quote."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-003": {
+    "verified": "Staff save versioned reusable quotes and apply them to new drafts with independent line and section IDs.",
+    "entryPoints": [
+      "Mutation.saveQuoteTemplate",
+      "Mutation.applyQuoteTemplate",
+      "Query.quoteTemplates"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes.ts",
+      "services/api/src/quote-api.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/e2e-02.test.ts",
+      "apps/mobile/tests/quote-mobile.py",
+      "tests/browser/quote_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "Applies a template with the original totals and new line IDs, then rejects a thirty-first template."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Applying the proposal template carries forward gallery assets, an introduction, review snapshots and pricing."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Saved/applied template in field UI. The test exercises the Expo web renderer."
+      },
+      {
+        "route": "web:/quotes/:id",
+        "test": "tests/browser/quote_editor.py",
+        "proves": "Saves the authored quote as a reusable template."
+      }
+    ]
+  },
+  "FIN-005": {
+    "verified": "The customer presentation applies quantity, unit, line and total visibility controls before serializing a quote. Delivered proposals retain per-revision quantity, unit price, line total and grand total controls. PDF output omits hidden unit prices and confidential costs.",
+    "entryPoints": [
+      "Mutation.saveQuoteDraft",
+      "Query.previewQuote",
+      "Mutation.sendQuote",
+      "GET /hub/documents/:kind/:id/pdf"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-read.ts",
+      "services/api/src/quote-api.ts",
+      "packages/domains/src/quote-pdf.ts"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/quote-delivery.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "Disabling quantity and unit prices yields null for both across every preview line."
+      },
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "seals the issued version, sends a branded PDF once, rechecks reminder consent, and discloses only the recipient quote",
+        "proves": "The parsed PDF text shows quantity and line total, omits unit price, and the sealed customer JSON contains no internal unit cost."
+      },
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "keeps each delivered price visibility flag after later staff edits",
+        "proves": "With all four flags off, the issued document omits quantity, unit price, line total and grand total even after the staff draft exposes those fields on a later revision."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-007": {
+    "verified": "Staff set terms on a draft and carry the configured terms into subsequent quote versions. Default terms apply when a quote does not supply a per-document override. Issued revisions retain the chosen terms.",
+    "entryPoints": [
+      "Mutation.saveQuoteDraft",
+      "Mutation.createQuote",
+      "Mutation.updateDocumentBranding",
+      "GET /hub/documents/:kind/:id/pdf"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-edit.ts",
+      "services/api/src/quote-api.ts",
+      "packages/domains/src/quote-brand.ts",
+      "packages/domains/src/quote-pdf.ts",
+      "apps/web/components/DocumentSettings.tsx",
+      "packages/domains/src/quotes-read.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/quote-delivery.test.ts",
+      "tests/runtime/e2e-02.test.ts",
+      "apps/mobile/tests/quote-mobile.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "Creates an estimate with warranty terms and saves revised terms on a historical draft."
+      },
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "seals the issued version, sends a branded PDF once, rechecks reminder consent, and discloses only the recipient quote",
+        "proves": "The sealed customer snapshot and the rendered PDF both contain the configured default terms."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "The quote editor saves individual terms as part of the reusable proposal exercised through issuance and approval."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Saved client-facing terms. The test exercises the Expo web renderer."
+      }
+    ]
+  },
+  "FIN-009": {
+    "verified": "A verified recipient approves the delivered quote revision with a bound signature, selections and an immutable signed PDF. Staff receive a persistent approval notice.",
+    "entryPoints": [
+      "POST /hub/quotes/:quoteId/approve",
+      "Query.quoteNotices",
+      "Mutation.readQuoteNotice"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-approval.ts",
+      "services/api/src/quote-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-02.test.ts",
+      "tests/runtime/quotes.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "The verified recipient signs the current quote, stale/preview approvals fail, and the downloaded PDF equals the immutable stored artifact."
+      },
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "Approval creates a recipient notice and acknowledging it removes it from the unread feed."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-010": {
+    "verified": "Verified recipients request changes. Staff revise the draft and issue the next revision. A verified recipient can request changes to the delivered quote. Preview cannot request changes. The revision and scoped request produce a persisted status change.",
+    "entryPoints": [
+      "POST /hub/quotes/:quoteId/changes",
+      "Mutation.saveQuoteDraft",
+      "Mutation.sendQuote",
+      "POST /hub/quotes/:id/changes"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-approval.ts",
+      "services/api/src/quote-api.ts",
+      "services/api/src/hub-quotes.ts",
+      "packages/domains/src/client-hub.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-02.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Requested changes alter quote state, the staff edit creates a new revision and stale approval is refused."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "The delegate preview gets 403; the verified contact requests changes, staff revise and deliver a new version before customer approval."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-011": {
+    "verified": "On-site approval validates customer consent and a typed or drawn signature when required, saves the signed PDF in note history and permits job conversion.",
+    "entryPoints": [
+      "Mutation.captureOnsiteApproval",
+      "Mutation.convertQuoteToJob"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-approval.ts",
+      "services/api/src/quote-api.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/e2e-02.test.ts",
+      "apps/mobile/tests/quote-mobile.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "A missing required signature fails. A normalized drawn signature produces a PDF, linked note and sealed evidence record."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "A separate on-site quote accepts an explicitly consented typed signature via the staff API."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Actual pointer stroke signing and affirmative consent. The test exercises the Expo web renderer."
+      }
+    ],
+    "limits": [
+      "Physical iOS or Android signing requires a device run."
+    ]
+  },
+  "FIN-012": {
+    "verified": "Optimistic revisions guard quote editing, reopening, approval, archival with a reason and conversion.",
+    "entryPoints": [
+      "Mutation.archiveQuote",
+      "Mutation.reopenQuote",
+      "Mutation.saveQuoteDraft",
+      "Mutation.convertQuoteToJob"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes.ts",
+      "services/api/src/quote-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/e2e-02.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "An old revision fails to save. An archived quote reopens with a new revision."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Exercises awaiting response, changes requested, reissue, approval and conversion."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-013": {
+    "verified": "Staff can preview the customer proposal before sending, including visible prices, optional selections, reviews and media.",
+    "entryPoints": [
+      "Query.previewQuote"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-read.ts",
+      "services/api/src/quote-api.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/e2e-02.test.ts",
+      "apps/mobile/tests/quote-mobile.py",
+      "tests/browser/quote_editor.py",
+      "tests/runtime/quote-media-access.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "The preview recomputes a deselected optional item and suppresses hidden pricing columns."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Previews the authored introduction, galleries and selected review."
+      },
+      {
+        "test": "tests/runtime/quote-media-access.test.ts",
+        "case": "uses the effective crew membership interval consistently in the quote editor and inherited job image",
+        "proves": "A future crew assignment cannot read quote media. Current membership survives a scheduled departure until that departure takes effect. The converted job checks its own record permission."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Customer-facing preview and selected-price display. The test exercises the Expo web renderer."
+      },
+      {
+        "route": "web:/quotes/:id",
+        "test": "tests/browser/quote_editor.py",
+        "proves": "The customer preview recalculates a $20 deposit after deselecting an optional item."
+      }
+    ]
+  },
+  "FIN-016": {
+    "verified": "The scoped customer selection endpoint validates optional line IDs and recalculates totals and the deposit using exact pricing rules. Required and selected optional lines determine the subtotal, line and global discounts, tax, total, and percentage deposit. The Client Hub recalculates a selection before accepting the revision.",
+    "entryPoints": [
+      "POST /hub/quotes/:quoteId/selection",
+      "POST /hub/quotes/:quoteId/approve",
+      "Mutation.saveQuoteDraft"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-approval.ts",
+      "services/api/src/quote-api.ts",
+      "packages/domains/src/quote-pricing.ts",
+      "packages/domains/src/quotes-read.ts",
+      "services/api/src/hub-quotes.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-02.test.ts",
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/quote-pricing.test.ts",
+      "apps/mobile/tests/quote-mobile.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Recalculates the selected and deselected totalling cases, rejects a foreign ID and converts only the accepted lines."
+      },
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "Core cannot create an optional line."
+      },
+      {
+        "test": "tests/runtime/quote-pricing.test.ts",
+        "case": "prices optional quote selections, discounts, tax, deposit, and margin using integer or scaled decimal arithmetic",
+        "proves": "A customer can deselect all recommended extras. Half-up line and deposit rounding remain exact above JavaScript's safe integer range."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "The signed selection determines the stored total and required deposit."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Client deselected optional line. The test exercises the Expo web renderer."
+      }
+    ]
+  },
+  "FIN-017": {
+    "verified": "Grow-class drafts support preselected optional items whose customer selection controls their conversion. A recommended optional item starts selected. A customer can remove it, sign a different selection, and convert the approved quote into a job containing only the chosen items.",
+    "entryPoints": [
+      "Mutation.saveQuoteDraft",
+      "POST /hub/quotes/:quoteId/selection",
+      "Mutation.createQuote",
+      "POST /hub/quotes/:quoteId/approve",
+      "Mutation.convertQuoteToJob"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-edit.ts",
+      "services/api/src/quote-api.ts",
+      "packages/domains/src/quote-pricing.ts",
+      "packages/domains/src/quotes-approval.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/e2e-02.test.ts",
+      "tests/runtime/quote-pricing.test.ts",
+      "apps/mobile/tests/quote-mobile.py",
+      "tests/browser/quote_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "Preselected option included in draft total is omitted from the signed amount and final job when unchecked."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Changes package choice before signature and asserts the accepted optional IDs in durable evidence."
+      },
+      {
+        "test": "tests/runtime/quote-pricing.test.ts",
+        "case": "prices optional quote selections, discounts, tax, deposit, and margin using integer or scaled decimal arithmetic",
+        "proves": "Preselection changes the initial totals. Explicit selection overrides it."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "The converted job contains the chosen optional items and excludes the other option."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Recommended option appeared preselected. The test exercises the Expo web renderer."
+      },
+      {
+        "route": "web:/quotes/:id",
+        "test": "tests/browser/quote_editor.py",
+        "proves": "Marks a line as optional and preselected."
+      }
+    ]
+  },
+  "FIN-018": {
+    "verified": "Staff attach a scoped image to a quote line and a verified recipient can open the immutable asset from the delivered revision.",
+    "entryPoints": [
+      "POST /v1/quotes/:quoteId/media/line",
+      "Mutation.saveQuoteDraft",
+      "GET /hub/quotes/:quoteId/media/:assetId"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quote-media.ts",
+      "services/api/src/quote-api.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-02.test.ts",
+      "apps/mobile/tests/quote-mobile.py",
+      "tests/browser/quote_editor.py",
+      "packages/domains/test/quote-media.test.ts",
+      "tests/runtime/quote-media-access.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Uploads and attaches the line image, verifies it in preview and reads quote-bound media as its verified recipient."
+      },
+      {
+        "test": "tests/runtime/quote-media-access.test.ts",
+        "case": "uses the effective crew membership interval consistently in the quote editor and inherited job image",
+        "proves": "A future crew assignment cannot read quote media. Current membership survives a scheduled departure until that departure takes effect. The converted job checks its own record permission."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Uploaded and rendered a real quote line image. The test exercises the Expo web renderer."
+      },
+      {
+        "route": "web:/quotes/:id",
+        "test": "tests/browser/quote_editor.py",
+        "proves": "Uploads a line image from a local JPEG."
+      }
+    ],
+    "limits": [
+      "Native field-device rendering is tracked with separate mobile evidence."
+    ]
+  },
+  "FIN-019": {
+    "verified": "Only an eligible administrator can see or enter internal costs and markups. Decimal pricing computes a separate internal profit and margin. Quote margin excludes tax and uses the selected lines’ frozen costs. Administrative access and the margin entitlement protect cost and markup. The quote picker masks internal data for a manager.",
+    "entryPoints": [
+      "Mutation.saveQuoteDraft",
+      "Query.quote",
+      "Query.quoteCatalogChoices",
+      "Query.pricebookCatalog"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-edit.ts",
+      "services/api/src/quote-api.ts",
+      "packages/domains/src/quote-pricing.ts",
+      "packages/domains/src/quotes-read.ts",
+      "services/api/src/pricebook-api.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/runtime/e2e-02.test.ts",
+      "tests/runtime/quote-pricing.test.ts",
+      "apps/mobile/tests/quote-mobile.py",
+      "tests/browser/quote_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "Two units at a 3,000 minor-unit cost and 20% markup sell at 3,600 apiece. A manager receives null cost and margin and cannot set cost."
+      },
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Compares computed administrator margin against an unprivileged staff projection."
+      },
+      {
+        "test": "tests/runtime/quote-pricing.test.ts",
+        "case": "prices optional quote selections, discounts, tax, deposit, and margin using integer or scaled decimal arithmetic",
+        "proves": "A selected quote computes 383 minor units of profit and 6148 basis points of margin after discount."
+      },
+      {
+        "test": "tests/runtime/quote-pricing.test.ts",
+        "case": "rejects revoked administrator sessions and hides protected costs from the customer quote picker",
+        "proves": "A manager cannot open the administrative catalog and cannot obtain cost, markup or internal assembly components in the quote picker."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Owner set internal costs and viewed calculated margin. The test exercises the Expo web renderer."
+      },
+      {
+        "route": "web:/quotes/:id",
+        "test": "tests/browser/quote_editor.py",
+        "proves": "Shows $75 profit and 50% margin on a $150 quote."
+      }
+    ]
+  },
+  "FIN-021": {
+    "verified": "Quote authors can add ordered text-only sections on Core and higher plans. Conversion creates a zero-value narrative line.",
+    "entryPoints": [
+      "Mutation.saveQuoteDraft",
+      "Mutation.convertQuoteToJob"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes.ts",
+      "services/api/src/quote-api.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "apps/mobile/tests/quote-mobile.py",
+      "tests/browser/quote_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "Creates a Core narrative section and verifies an accepted proposal’s explanation becomes a zero-price job line."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Authored and displayed a text section. The test exercises the Expo web renderer."
+      },
+      {
+        "route": "web:/quotes/:id",
+        "test": "tests/browser/quote_editor.py",
+        "proves": "Places explanatory text and groups a line under a named items section."
+      }
+    ]
+  },
+  "FIN-022": {
+    "verified": "Advanced proposals preserve the introduction, header image and authored content in immutable quote and template revisions.",
+    "entryPoints": [
+      "Mutation.saveQuoteDraft",
+      "Mutation.saveQuoteTemplate",
+      "Mutation.applyQuoteTemplate",
+      "Query.previewQuote"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-edit.ts",
+      "services/api/src/quote-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-02.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Inspecting the customer-visible proposal and its applied template verifies the saved introduction and header reference."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-023": {
+    "verified": "A versioned quote can include a gallery backed by quote-scoped uploads and retain it when applied to a template.",
+    "entryPoints": [
+      "POST /v1/quotes/:quoteId/media/gallery",
+      "Mutation.saveQuoteDraft",
+      "GET /hub/quotes/:quoteId/media/:assetId"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-edit.ts",
+      "services/api/src/quote-api.ts",
+      "apps/mobile/src/Draft.tsx",
+      "apps/mobile/src/Approval.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-02.test.ts",
+      "apps/mobile/tests/quote-mobile.py",
+      "tests/browser/quote_editor.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Checks gallery order, media access for the recipient and refusal for a file outside the authorized quote."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/quotes/:id",
+        "test": "apps/mobile/tests/quote-mobile.py",
+        "proves": "Uploaded a gallery image and displayed it in customer preview. The test exercises the Expo web renderer."
+      },
+      {
+        "route": "web:/quotes/:id",
+        "test": "tests/browser/quote_editor.py",
+        "proves": "Uploads and previews a gallery image."
+      }
+    ]
+  },
+  "FIN-024": {
+    "verified": "Embedding a review requires advanced proposals, the marketing entitlement and a verified connected Google location. Quote revisions retain review snapshots.",
+    "entryPoints": [
+      "Query.quoteReviewChoices",
+      "Mutation.saveQuoteDraft",
+      "Query.previewQuote"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes-edit.ts",
+      "services/api/src/quote-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-02.test.ts",
+      "tests/runtime/quotes.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-02.test.ts",
+        "case": "E2E-02 | Reusable proposal, option pricing, scoped review and media, signatures and converted job",
+        "proves": "Grow without the marketing add-on is denied. The authorized review appears in the saved proposal after entitlement changes."
+      },
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "An attempted unentitled review selection is rejected."
+      }
+    ],
+    "surfaces": [],
+    "limits": [
+      "The regression provisions an existing verified Google review fixture. It does not attest live Google ingestion."
+    ]
+  },
+  "FIN-025": {
+    "verified": "A permitted seller assignment on a quote carries into the converted job and a draft invoice linked to that job.",
+    "entryPoints": [
+      "Mutation.createQuote",
+      "Mutation.saveQuoteDraft",
+      "Mutation.convertQuoteToJob"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes.ts",
+      "services/api/src/quote-api.ts"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "The invoice-source database trigger retains the quoted seller on the draft invoice for the converted job."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-026": {
+    "verified": "The role-gated staff report uses each distinct sent quote once and applies identical seller and local-date filters to its counts, weighted conversion rate, chart and table.",
+    "entryPoints": [
+      "Query.sellerConversion",
+      "Query.sellerConversionAccess"
+    ],
+    "code": [
+      "db/113-quotes.sql",
+      "packages/domains/src/quotes.ts",
+      "services/api/src/quote-api.ts",
+      "apps/web/components/SellerReport.tsx",
+      "apps/web/components/quotes/QuoteDirectory.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quotes.test.ts",
+      "tests/browser/seller_conversion.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quotes.test.ts",
+        "case": "staff quotes across revisions, commercial gates, consent, margin masking, templates and conversion",
+        "proves": "Four delivered quotes with one conversion for the selected seller yield 25.00 percent. A delivery after UTC midnight is counted on the prior New York calendar date, and impossible calendar dates are rejected."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/reports/salesperson",
+        "test": "tests/browser/seller_conversion.py",
+        "proves": "The staff report counts five unique sent quotes and two conversions (40%) across two sellers. The selected seller shows one conversion from four quotes (25%). Charts, date filters, table sorting, an empty cohort, mobile layout and denial of direct access for field crew are exercised."
+      }
+    ]
+  },
+  "FIN-004": {
+    "verified": "Staff set business contact details, normalized logo, header color, footer, envelope layout and terminology. Delivered quotes preserve their branding. The Client Hub renders contact-scoped logo images and printable PDFs.",
+    "entryPoints": [
+      "Query.documentBranding",
+      "Mutation.updateDocumentBranding",
+      "GET /hub/quotes/:quote/logo",
+      "GET /hub/documents/:kind/:id/pdf"
+    ],
+    "code": [
+      "packages/domains/src/quote-brand.ts",
+      "packages/domains/src/quote-pdf.ts",
+      "apps/web/components/DocumentSettings.tsx",
+      "packages/domains/src/client-hub.ts",
+      "packages/domains/src/client-hub-pdf.ts",
+      "services/api/src/hub-routes.ts"
+    ],
+    "tests": [
+      "tests/runtime/quote-delivery.test.ts",
+      "tests/runtime/client-hub.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "seals the issued version, sends a branded PDF once, rechecks reminder consent, and discloses only the recipient quote",
+        "proves": "The test configures an estimate with envelope layout, normalized logo and footer, opens its scoped logo and prints the delivered PDF. A different quote rejects the same customer token."
+      },
+      {
+        "test": "tests/runtime/client-hub.test.ts",
+        "case": "serves only delivered documents to their intended property and contact, including direct links when navigation is hidden",
+        "proves": "The printed invoice contains the issued line item and frozen total after the staff invoice changes."
+      },
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "seals the issued version, sends a branded PDF once, rechecks reminder consent, and discloses only the recipient quote",
+        "proves": "The test configures an estimate with envelope layout, normalized logo and footer, opens its scoped logo and prints the delivered PDF. A different quote rejects the same customer token. The window envelope prints the sealed service address after it is edited, and excludes another property’s address."
+      }
+    ]
+  },
+  "FIN-006": {
+    "verified": "The saved document term appears in sealed quote snapshots, printed PDFs and outbound subjects and messages.",
+    "entryPoints": [
+      "Mutation.updateDocumentBranding",
+      "Mutation.sendQuote",
+      "GET /hub/documents/:kind/:id/pdf"
+    ],
+    "code": [
+      "packages/domains/src/quote-brand.ts",
+      "packages/domains/src/quote-pdf.ts",
+      "apps/web/components/DocumentSettings.tsx",
+      "packages/domains/src/quote-delivery.ts",
+      "services/worker/src/quote-delivery.ts",
+      "packages/connectors/src/quote-messenger.ts",
+      "services/api/src/quote-delivery.ts",
+      "services/api/src/quote-webhooks.ts"
+    ],
+    "tests": [
+      "tests/runtime/quote-delivery.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "seals the issued version, sends a branded PDF once, rechecks reminder consent, and discloses only the recipient quote",
+        "proves": "A configured Estimate is labeled Estimate in the frozen projection, PDF contents and simulator email subject."
+      }
+    ]
+  },
+  "FIN-008": {
+    "verified": "Scoped email/SMS delivery checks current role, recipient and consent and seals the proposal and email attachments in the submission transaction. Retries use a durable queue and each recipient receives a one-use quote-scoped Client Hub link. Production adapters implement Resend and Twilio HTTP requests and signed callbacks. Production contracts were exercised with mocked HTTP transports.",
+    "entryPoints": [
+      "Mutation.sendQuote",
+      "Query.quoteDeliveries",
+      "POST /hub/access/exchange",
+      "POST /webhooks/quotes/twilio/:tenant/:id",
+      "POST /webhooks/quotes/resend/:tenant"
+    ],
+    "code": [
+      "packages/domains/src/quote-delivery.ts",
+      "services/worker/src/quote-delivery.ts",
+      "packages/connectors/src/quote-messenger.ts",
+      "services/api/src/quote-delivery.ts",
+      "services/api/src/quote-webhooks.ts",
+      "packages/domains/src/client-hub.ts",
+      "packages/domains/src/client-hub-pdf.ts",
+      "services/api/src/hub-routes.ts"
+    ],
+    "tests": [
+      "tests/runtime/quote-delivery.test.ts",
+      "tests/runtime/quote-messaging-adapters.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "seals the issued version, sends a branded PDF once, rechecks reminder consent, and discloses only the recipient quote",
+        "proves": "A repeated command yields one PDF email. The sandbox posts a real signed callback to a running API. The correct contact opens its quote; another document and general portal writes are rejected."
+      },
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "sends consented SMS and suppresses opted-out or unauthorized sends before disclosing a document",
+        "proves": "An SMS simulator retry succeeds once. A STOP suppression prevents a new pending send and the expired SMS quote session is renewed on the original phone number."
+      },
+      {
+        "test": "tests/runtime/quote-messaging-adapters.test.ts",
+        "case": "production quote messaging sends real Resend and Twilio request formats, validates signatures, and handles ambiguous transport results",
+        "proves": "Outbound request bodies, provider idempotency, Twilio signatures, timestamp-bound Svix signatures and ambiguous SMS results are checked using mocked provider HTTP."
+      },
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "seals the issued version, sends a branded PDF once, rechecks reminder consent, and discloses only the recipient quote",
+        "proves": "A repeated command yields one PDF email. The sandbox posts a real signed callback to a running API. The correct contact opens its quote; another document and general portal writes are rejected. A different staff member cannot replay the same delivery receipt. A property-restricted contact cannot be sent the other property’s attached PDF."
+      }
+    ]
+  },
+  "FIN-014": {
+    "verified": "Staff can configure separate internal quote reminders. When due on an unanswered quote, the worker creates an assigned calendar reminder without sending a customer message.",
+    "entryPoints": [
+      "Mutation.sendQuote",
+      "worker:drainQuoteDelivery"
+    ],
+    "code": [
+      "packages/domains/src/quote-delivery.ts",
+      "services/worker/src/quote-delivery.ts",
+      "packages/connectors/src/quote-messenger.ts",
+      "services/api/src/quote-delivery.ts",
+      "services/api/src/quote-webhooks.ts"
+    ],
+    "tests": [
+      "tests/runtime/quote-delivery.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "seals the issued version, sends a branded PDF once, rechecks reminder consent, and discloses only the recipient quote",
+        "proves": "The one-day internal follow-up creates one schedule item and the one-day customer follow-up creates one message. The later customer reminder is suppressed after consent withdrawal."
+      },
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "limits customer reminders to two per recipient and revision and reevaluates entitlement and sender permission",
+        "proves": "A Core account can configure an internal reminder, and a subsequent sender permission revocation suppresses delivery."
+      }
+    ]
+  },
+  "FIN-015": {
+    "verified": "Opt-in customer reminders are limited to two per recipient and revision. They use the original channel and local wall-clock time. The worker rechecks subscription, authorization, revision, consent and delivery state before dispatch.",
+    "entryPoints": [
+      "Mutation.sendQuote",
+      "worker:drainQuoteDelivery"
+    ],
+    "code": [
+      "packages/domains/src/quote-delivery.ts",
+      "services/worker/src/quote-delivery.ts",
+      "packages/connectors/src/quote-messenger.ts",
+      "services/api/src/quote-delivery.ts",
+      "services/api/src/quote-webhooks.ts"
+    ],
+    "tests": [
+      "tests/runtime/quote-delivery.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "seals the issued version, sends a branded PDF once, rechecks reminder consent, and discloses only the recipient quote",
+        "proves": "More than two delays and delays above 90 days are rejected. The due follow-up posts once and withdrawn email consent suppresses the later follow-up."
+      },
+      {
+        "test": "tests/runtime/quote-delivery.test.ts",
+        "case": "limits customer reminders to two per recipient and revision and reevaluates entitlement and sender permission",
+        "proves": "Resending the same revision never produces a third customer reminder; Core fails the live customer-reminder entitlement."
+      }
+    ]
+  },
+  "FIN-020": {
+    "verified": "An entitled administrator can save a quote line’s cost, selling price, markup and image to the Pricebook. A later quote using the saved catalog item receives the verified image while preserving the original cost and selling price.",
+    "entryPoints": [
+      "Mutation.saveQuoteItemToCatalog",
+      "Query.pricebookCatalog",
+      "Query.quoteCatalogChoices"
+    ],
+    "code": [
+      "packages/domains/src/pricebook.ts",
+      "services/api/src/pricebook-api.ts",
+      "packages/domains/src/quotes-edit.ts",
+      "packages/domains/src/quote-media.ts"
+    ],
+    "tests": [
+      "tests/runtime/quote-pricing.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quote-pricing.test.ts",
+        "case": "recalculates assembly prices when a component changes, retaining the exact accepted cost snapshot",
+        "proves": "Saving the historical line creates a catalog entry at cost 5000, price 6000, and markup 2000 basis points after its source assembly is repriced. An actual JPEG is stored and its ready preview can be read on a second quote only after that quote reuses the saved catalog image."
+      }
+    ]
+  },
+  "FIN-027": {
+    "verified": "Staff validate, commit, cancel and revert historical quote imports. Each row must identify one existing customer. A used or edited quote prevents rollback of the entire batch. A successful rollback releases its business numbers.",
+    "entryPoints": [
+      "web:/pricebook",
+      "POST /v1/quote-imports/:commandId/file",
+      "Mutation.stageQuoteCsv",
+      "Mutation.commitQuoteCsv",
+      "Mutation.cancelQuoteCsv",
+      "Mutation.revertQuoteCsv",
+      "Query.quoteImportHistory"
+    ],
+    "code": [
+      "packages/domains/src/quote-csv.ts",
+      "services/api/src/pricebook-api.ts",
+      "db/114-quote-pricing.sql",
+      "apps/web/components/QuoteImports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quote-pricing.test.ts",
+      "tests/browser/pricebook.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quote-pricing.test.ts",
+        "case": "validates whole files, unambiguous customer matches and all size/line limits before writing a quote",
+        "proves": "A fresh PostgreSQL transaction accepts 5000 rows across 50 quotes with 100 items each, and rejects a 5001st row, a 101st line, ambiguous and missing customers, unsupported columns, and committing a cancelled batch."
+      },
+      {
+        "test": "tests/runtime/quote-pricing.test.ts",
+        "case": "commits once, reverts untouched quote batches atomically and permits reimporting the released number",
+        "proves": "Concurrent commit is idempotent, untouched quotes revert atomically and one directly edited line prevents a whole batch reverting."
+      },
+      {
+        "test": "tests/runtime/quote-pricing.test.ts",
+        "case": "CSV parser accepts the full 5000 rows with long descriptions beyond the CRM import size",
+        "proves": "All 5000 CSV rows parse when valid descriptions bring the file above 2.5 MB."
+      },
+      {
+        "test": "tests/browser/pricebook.py",
+        "case": "Staff Pricebook assembly authoring and reversible historical quote CSV via the running workspace.",
+        "proves": "A staff user uploads a CSV, commits the validated batch and confirms its reversal in the staff workspace at a 390-pixel viewport."
+      }
+    ]
+  },
+  "GAP-001": {
+    "verified": "Administrators compose material and labor with per-component quantities and markup to sell a single service. Updating costs reprices the catalog assembly and preserves the existing quote’s internal breakdown.",
+    "entryPoints": [
+      "web:/pricebook",
+      "Mutation.savePricebookItem",
+      "Query.pricebookCatalog",
+      "Query.quoteCatalogChoices"
+    ],
+    "code": [
+      "packages/domains/src/pricebook.ts",
+      "packages/domains/src/quote-pricing.ts",
+      "db/114-quote-pricing.sql",
+      "services/api/src/pricebook-api.ts",
+      "apps/web/components/Pricebook.tsx"
+    ],
+    "tests": [
+      "tests/runtime/quote-pricing.test.ts",
+      "tests/browser/pricebook.py",
+      "tests/runtime/e2e-02.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/quote-pricing.test.ts",
+        "case": "recalculates assembly prices when a component changes, retaining the exact accepted cost snapshot",
+        "proves": "Two material units at 1000 plus labor at 3000 and 20% markup produce 5000 cost and 6000 price. A component change raises the catalog price to 7200 while prior component costs remain frozen."
+      },
+      {
+        "test": "tests/browser/pricebook.py",
+        "case": "Staff Pricebook assembly authoring and reversible historical quote CSV via the running workspace.",
+        "proves": "The browser creates both components and assembles them into the 60.00 USD customer service."
+      }
+    ]
   }
 }

@@ -112,6 +112,11 @@ def assemble():
             "Missing decision or invalid resolution links")
     require([s["id"] for s in scenarios] == [f"E2E-{i:02}" for i in range(1, 13)], "Scenario coverage")
     require(all(set(s["featureIds"]) <= EXPECTED and s["steps"] and s["expect"] for s in scenarios), "Invalid scenario")
+    scenario_tests = {s["id"]: s["runtime"] for s in scenarios if "runtime" in s}
+    for key, test in scenario_tests.items():
+        require((ROOT / test["entryPoint"]).is_file() and test["runner"] and test["boundary"],
+                f"Missing executable scenario evidence for {key}")
+        require((ROOT / test["browserRegression"]).is_file(), f"Missing browser regression for {key}")
     runtime = json.loads((ARCH / "runtime-evidence.json").read_text())
     require(set(runtime) <= EXPECTED, "Unknown feature in runtime evidence")
     for proof in runtime.values():
@@ -135,6 +140,7 @@ def assemble():
         })
     return {"schemaVersion": 1, "benchmarkDate": "2026-11-29", "stage": "architecture",
             "sources": sources, "featureCount": len(features),
+            "executableScenarios": scenario_tests,
             "contracts": {"schema": "db", "erd": "architecture/relations.mmd",
                           "policy": "architecture/policy.md", "authorization": "architecture/authorization.json",
                           "entitlements": "architecture/entitlements.json",

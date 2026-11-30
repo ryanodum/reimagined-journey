@@ -28,7 +28,13 @@
       "The public response discloses no private matching client data. Staff can link the existing lead; attribution, photo, property and source request remain available on converted work.",
       "The outside location is declined before creating work. The timed task excludes 09:00; the event leaves 10:00 free. Exactly one of the two competing service bookings creates a job and visit. Replaying its key returns that original result.",
       "One separate job references the assessment request; the first qualifying job creation converts the lead once. The conversion retry creates neither extra work nor notifications."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-01.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Fastify HTTP, published and staff APIs, actual PostgreSQL transactions, PostGIS and deterministic travel times.",
+      "browserRegression": "tests/browser/public_booking.py"
+    }
   },
   {
     "id": "E2E-02",
@@ -59,7 +65,13 @@
       "Both editors and client previews preserve gallery order and text, enforce the Reviews entitlement, and show one customer-facing assembly price with its internal component costs excluded.",
       "Deselection yields $100 and a $20 deposit. Restoration yields $150 and a $30 deposit. The admin sees $75 profit and 50% margin; customer and crew responses omit costs.",
       "Each approved revision retains one verifiable signature, its PDF and the choices that produced the signed total; each job contains only its selected items."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-02.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Versioned staff GraphQL, customer HTTP, PostgreSQL, signed revision PDFs and deterministic delivery. The browser suites cover the staff editor, Client Hub and Expo web field app. Native binaries require a physical-device run.",
+      "browserRegression": "tests/browser/quote_approval.py"
+    }
   },
   {
     "id": "E2E-03",

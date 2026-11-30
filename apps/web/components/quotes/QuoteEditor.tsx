@@ -1,0 +1,409 @@
+'use client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { priceQuote } from '../../../../packages/domains/src/quote-pricing';
+import type {
+  QuoteSection,
+  QuoteReview,
+  QuoteDraftInput
+} from '../../../../packages/contracts/src/quote-editor';
+import { useWorkspace } from '../WorkspaceContext';
+import { message, graph, titleCase } from '../../lib/staff';
+import { Alert, Feedback } from '../ui';
+import { major, minor, money, staffFields, type StaffQuote } from './model';
+import { QuoteItems, QuoteSections, toLine, wireLines, type Line } from './QuoteContent';
+import { QuoteActions } from './QuoteActions';
+import './quotes.css';
+
+function initial(quote: StaffQuote) {
+  return {
+    terms: quote.terms ?? '',
+    clientMessage: quote.clientMessage ?? '',
+    signatureRequired: quote.signatureRequired,
+    depositMode: quote.depositMode,
+    deposit:
+      quote.depositMode === 'fixed'
+        ? major(quote.depositAmountMinor, quote.currency)
+        : String((quote.depositBps ?? 0) / 100),
+    globalDiscountBps: quote.globalDiscountBps,
+    showQuantity: quote.showQuantity,
+    showUnitPrice: quote.showUnitPrice,
+    showLineTotal: quote.showLineTotal,
+    showTotal: quote.showTotal,
+    salespersonId: quote.salespersonId ?? '',
+    lines: quote.lines.map((l) => toLine(l, quote.currency)),
+    sections: quote.sections,
+    reviews: quote.reviews
+  };
+}
+type Draft = ReturnType<typeof initial>;
+function payload(draft: Draft, quote: StaffQuote): QuoteDraftInput {
+  return {
+    terms: draft.terms || null,
+    clientMessage: draft.clientMessage || null,
+    signatureRequired: draft.signatureRequired,
+    depositMode: draft.depositMode,
+    depositAmountMinor: draft.depositMode === 'fixed' ? minor(draft.deposit || '0', quote.currency) : null,
+    depositBps: draft.depositMode === 'percent' ? Math.round(Number(draft.deposit) * 100) : null,
+    globalDiscountBps: draft.globalDiscountBps,
+    showQuantity: draft.showQuantity,
+    showUnitPrice: draft.showUnitPrice,
+    showLineTotal: draft.showLineTotal,
+    showTotal: draft.showTotal,
+    salespersonId: draft.salespersonId || null,
+    lines: wireLines(draft.lines, quote.currency, quote.canEditCosts),
+    sections: draft.sections,
+    reviewIds: draft.reviews.map((r) => r.id)
+  };
+}
+export function QuoteEditor({ id }: { id: string }) {
+  const { role } = useWorkspace(),
+    admin = ['owner', 'admin'].includes(role),
+    [quote, setQuote] = useState<StaffQuote | null>(null),
+    [draft, setDraft] = useState<Draft | null>(null);
+  const [error, setError] = useState(''),
+    [notice, setNotice] = useState(''),
+    [busy, setBusy] = useState(false),
+    [tab, setTab] = useState('Items'),
+    [sellers, setSellers] = useState<{ id: string; displayName: string }[]>([]);
+  const last = useRef({ fingerprint: '', id: '' });
+  const load = useCallback(async () => {
+    const data = await graph<{ quote: StaffQuote }>(`query($id:ID!){quote(id:$id){${staffFields(admin)}}}`, {
+      id
+    });
+    setQuote(data.quote);
+    setDraft(initial(data.quote));
+  }, [id, admin]);
+  useEffect(() => {
+    load().catch((e) => setError(message(e)));
+  }, [load]);
+  const dirty = !!quote && !!draft && JSON.stringify(draft) !== JSON.stringify(initial(quote));
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+  const update = (patch: Partial<Draft>) => {
+    setDraft((d) => d && { ...d, ...patch });
+    setNotice('');
+  };
+  if (!quote || !draft)
+    return (
+      <section className="quote-screen">
+        <Alert>{error}</Alert>
+        {!error && <p role="status">Loading quote…</p>}
+      </section>
+    );
+  const features = quote.availableFeatures,
+    editable = features.includes('FIN-002'),
+    priced = quote.totalMinor !== null;
+  async function save() {
+    if (!quote || !draft || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const now = payload(draft, quote),
+        before = payload(initial(quote), quote);
+      const changed = Object.fromEntries(
+        Object.entries(now).filter(
+          ([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k as keyof QuoteDraftInput])
+        )
+      );
+      const fingerprint = JSON.stringify([id, quote.revision, changed]);
+      if (last.current.fingerprint !== fingerprint) last.current = { fingerprint, id: crypto.randomUUID() };
+      const data = await graph<{ saveQuoteDraft: StaffQuote }>(
+        `mutation($input:SaveQuoteDraftInput!){saveQuoteDraft(input:$input){${staffFields(admin)}}}`,
+        { input: { quoteId: id, expectedRevision: quote.revision, requestId: last.current.id, ...changed } }
+      );
+      setQuote(data.saveQuoteDraft);
+      setDraft(initial(data.saveQuoteDraft));
+      setNotice('Quote saved.');
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  let prices: ReturnType<typeof priceQuote> | undefined;
+  if (priced && editable)
+    try {
+      const p = payload(draft, quote);
+      prices = priceQuote(
+        (p.lines ?? []).map((l) => ({
+          id: l.id!,
+          quantity: l.quantity!,
+          unitPriceMinor: l.unitPriceMinor ?? '0',
+          unitCostMinor: l.unitCostMinor ?? '0',
+          taxBps: l.taxBps ?? 0,
+          discountBps: l.discountBps ?? 0,
+          isOptional: !!l.optional,
+          isPreselected: !!l.preselected,
+          isSelected: !l.optional || !!l.preselected
+        })),
+        p
+      );
+    } catch {
+      /* While a money field is being edited, wait for a complete amount. */
+    }
+  return (
+    <section className="quote-screen">
+      <header className="quote-heading">
+        <div>
+          <span className="quote-status">
+            {titleCase(quote.status)} · Revision {quote.revision}
+          </span>
+          <h1>
+            {quote.label} {quote.number}
+          </h1>
+          <p>{quote.clientName}</p>
+        </div>
+        <div>
+          <Link
+            className="secondary"
+            href={'/quotes/' + id + '/preview'}
+            onClick={(e) => {
+              if (dirty) {
+                e.preventDefault();
+                setError('Save changes before opening the customer preview.');
+              }
+            }}
+          >
+            Customer preview
+          </Link>
+          {editable && (
+            <button className="primary" type="button" onClick={save} disabled={!dirty || busy}>
+              {busy ? 'Saving…' : 'Save quote'}
+            </button>
+          )}
+        </div>
+      </header>
+      <Alert>{error}</Alert>
+      <Feedback>{notice}</Feedback>
+      {quote.changeRequests.length > 0 && (
+        <details className="quote-panel" open={quote.status === 'changes_requested'}>
+          <summary>Customer change requests</summary>
+          {quote.changeRequests.map((r) => (
+            <div key={r.createdAt}>
+              <h3>Revision {r.revision}</h3>
+              <p>{r.details}</p>
+              <time dateTime={r.createdAt}>{new Date(r.createdAt).toLocaleDateString()}</time>
+            </div>
+          ))}
+        </details>
+      )}
+      <div className="quote-workbench">
+        <div>
+          <div className="quote-tabs" role="navigation" aria-label="Quote editor">
+            {['Items', 'Proposal', 'Settings'].map((k) => (
+              <button
+                type="button"
+                key={k}
+                aria-current={tab === k ? 'page' : undefined}
+                onClick={() => setTab(k)}
+              >
+                {k}
+              </button>
+            ))}
+          </div>
+          <fieldset disabled={!editable || busy} className="quote-edit-fields">
+            {tab === 'Items' && (
+              <QuoteItems
+                id={id}
+                clientId={quote.clientId}
+                currency={quote.currency}
+                features={features}
+                priced={priced}
+                costs={quote.marginMinor != null}
+                sections={draft.sections}
+                savedIds={quote.lines.map((l) => l.id)}
+                lines={draft.lines}
+                update={(lines: Line[]) => update({ lines })}
+                problem={setError}
+              />
+            )}
+            {tab === 'Proposal' && (
+              <QuoteSections
+                features={features}
+                id={id}
+                sections={draft.sections}
+                update={(sections: QuoteSection[]) =>
+                  update({
+                    sections,
+                    lines: draft.lines.map((l) =>
+                      l.sectionId && !sections.some((s) => s.id === l.sectionId)
+                        ? { ...l, sectionId: null }
+                        : l
+                    )
+                  })
+                }
+                reviews={draft.reviews}
+                setReviews={(reviews: QuoteReview[]) => update({ reviews })}
+                problem={setError}
+              />
+            )}
+            {tab === 'Settings' && (
+              <section className="quote-panel">
+                <h2>Quote settings</h2>
+                <label>
+                  Customer message
+                  <textarea
+                    rows={3}
+                    value={draft.clientMessage}
+                    onChange={(e) => update({ clientMessage: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Terms
+                  <textarea
+                    disabled={!features.includes('FIN-007')}
+                    rows={4}
+                    value={draft.terms}
+                    onChange={(e) => update({ terms: e.target.value })}
+                  />
+                </label>
+                <label className="quote-check">
+                  <input
+                    type="checkbox"
+                    checked={draft.signatureRequired}
+                    onChange={(e) => update({ signatureRequired: e.target.checked })}
+                  />
+                  Require a signature
+                </label>
+                <div className="quote-grid">
+                  <label>
+                    Deposit method
+                    <select
+                      disabled={!quote.canEditPrices}
+                      value={draft.depositMode}
+                      onChange={(e) =>
+                        update({ depositMode: e.target.value as Draft['depositMode'], deposit: '0' })
+                      }
+                    >
+                      <option value="none">No deposit</option>
+                      <option value="percent">Percentage</option>
+                      <option value="fixed">Fixed amount</option>
+                    </select>
+                  </label>
+                  {draft.depositMode !== 'none' && (
+                    <label>
+                      {draft.depositMode === 'fixed' ? 'Deposit amount' : 'Deposit (%)'}
+                      <input
+                        type="number"
+                        min="0"
+                        step=".01"
+                        max={draft.depositMode === 'percent' ? 100 : undefined}
+                        value={draft.deposit}
+                        onChange={(e) => update({ deposit: e.target.value })}
+                      />
+                    </label>
+                  )}
+                  <label>
+                    Overall discount (%)
+                    <input
+                      disabled={!quote.canEditPrices}
+                      type="number"
+                      min="0"
+                      max="100"
+                      step=".01"
+                      value={draft.globalDiscountBps / 100}
+                      onChange={(e) =>
+                        update({ globalDiscountBps: Math.round(Number(e.target.value) * 100) })
+                      }
+                    />
+                  </label>
+                </div>
+                <h3>Customer price display</h3>
+                {(['showQuantity', 'showUnitPrice', 'showLineTotal', 'showTotal'] as const).map((k, i) => (
+                  <label key={k} className="quote-check">
+                    <input
+                      type="checkbox"
+                      disabled={!features.includes('FIN-005')}
+                      checked={draft[k]}
+                      onChange={(e) => update({ [k]: e.target.checked })}
+                    />
+                    {['Quantity', 'Unit price', 'Line total', 'Grand total'][i]}
+                  </label>
+                ))}
+                <button
+                  type="button"
+                  hidden={!features.includes('FIN-025')}
+                  className="secondary"
+                  onClick={async () => {
+                    try {
+                      setSellers(
+                        (
+                          await graph<{ teamMembers: { id: string; displayName: string }[] }>(
+                            '{teamMembers(limit:100){id displayName}}'
+                          )
+                        ).teamMembers
+                      );
+                    } catch (e) {
+                      setError(message(e));
+                    }
+                  }}
+                >
+                  Choose salesperson
+                </button>
+                {!!sellers.length && (
+                  <label>
+                    Salesperson
+                    <select
+                      value={draft.salespersonId}
+                      onChange={(e) => update({ salespersonId: e.target.value })}
+                    >
+                      <option value="">Unassigned</option>
+                      {sellers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.displayName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </section>
+            )}
+          </fieldset>
+        </div>
+        <aside className="quote-aside">
+          {priced && (
+            <section className="quote-panel summary">
+              <h2>Quote summary</h2>
+              <dl>
+                {prices && (
+                  <>
+                    <dt>Subtotal</dt>
+                    <dd>{money(prices.subtotalMinor, quote.currency)}</dd>
+                    <dt>Discount</dt>
+                    <dd>{money(prices.discountMinor, quote.currency)}</dd>
+                    <dt>Tax</dt>
+                    <dd>{money(prices.taxMinor, quote.currency)}</dd>
+                  </>
+                )}
+                <dt>Total</dt>
+                <dd>
+                  <strong>{money(prices?.totalMinor ?? quote.totalMinor, quote.currency)}</strong>
+                </dd>
+                <dt>Deposit</dt>
+                <dd>{money(prices?.depositMinor ?? quote.depositMinor, quote.currency)}</dd>
+                {quote.marginMinor != null && (
+                  <>
+                    <dt>Internal profit</dt>
+                    <dd>{money(prices?.profitMinor ?? quote.marginMinor, quote.currency)}</dd>
+                    <dt>Margin</dt>
+                    <dd>
+                      {(prices?.marginBps ?? quote.marginBps) != null
+                        ? String((prices?.marginBps ?? quote.marginBps)! / 100) + '%'
+                        : '—'}
+                    </dd>
+                  </>
+                )}
+              </dl>
+            </section>
+          )}
+          <QuoteActions quote={quote} dirty={dirty} reload={load} notify={setNotice} problem={setError} />
+        </aside>
+      </div>
+    </section>
+  );
+}

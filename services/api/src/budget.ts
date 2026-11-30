@@ -32,12 +32,15 @@ export function documentCost(body: GraphBody): number {
     // The maximum validated domain page size is the bound for unspecified or omitted variables.
     return typeof raw === 'number' && Number.isInteger(raw) ? Math.max(1,Math.min(100,raw)) : 100;
   }
+  const paged = new Set(['teamMembers','clientDirectory','intakeRequests']);
+  const boundedLists:Record<string,number> = {bookableServices:100,leadSources:100,duplicateCandidates:25,
+    properties:20,contacts:20,methods:5,attributions:10,uploads:10};
   function visit(set: SelectionSetNode, depth: number, multiplier: number, path: Set<string>): void {
     if (depth > 12) throw new DocumentLimit('Maximum query depth exceeded');
     for (const node of set.selections) {
       if (++nodesVisited > 512 || charge > 2500) throw new DocumentLimit('Maximum operation complexity exceeded');
       if (node.kind === Kind.FIELD) {
-        const perItem = node.name.value === 'teamMembers' ? listLimit(node.arguments?.find(a => a.name.value === 'limit')?.value) : 1;
+        const perItem = paged.has(node.name.value) ? listLimit(node.arguments?.find(a => a.name.value === 'limit')?.value) : boundedLists[node.name.value] ?? 1;
         charge += multiplier * perItem;
         if (node.selectionSet) visit(node.selectionSet, depth + 1, multiplier * perItem, path);
       } else if (node.kind === Kind.INLINE_FRAGMENT) {

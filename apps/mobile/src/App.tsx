@@ -1,0 +1,396 @@
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import {
+  AppState,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StatusBar,
+  Text,
+  View,
+} from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { Approval } from './Approval';
+import { Directory } from './Directory';
+import { Draft, type Page } from './Draft';
+import { convert, getAddresses, getQuote, reusableCommand, type Place, type StaffQuote } from './quotes';
+import { describe, login, logout, restore, type Viewer } from './transport';
+import { Button, Heading, Input, Loading, Notice, colors, s, serif } from './ui';
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <Frame />
+    </SafeAreaProvider>
+  );
+}
+function Frame() {
+  const [viewer, setViewer] = useState<Viewer | null>(null),
+    [starting, setStarting] = useState(true),
+    [quote, setQuote] = useState<StaffQuote | null>(null),
+    [opening, setOpening] = useState(false),
+    [error, setError] = useState(''),
+    [page, setPage] = useState<Page>('Items'),
+    [dismiss, setDismiss] = useState(false),
+    [dirty, setDirty] = useState(false),
+    [ink, setInk] = useState(false),
+    [notice, setNotice] = useState(''),
+    [epoch, setEpoch] = useState(0),
+    [client, setClient] = useState(''),
+    [properties, setProperties] = useState<Place[]>([]),
+    [property, setProperty] = useState<string | null>(null),
+    [converting, setConverting] = useState(false);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null),
+    key = useRef(reusableCommand());
+  useEffect(() => {
+    let active = true;
+    restore()
+      .then((v) => {
+        if (active) {
+          setViewer(v);
+          setStarting(false);
+        }
+      })
+      .catch((e) => {
+        if (active) {
+          setStarting(false);
+          setError(describe(e));
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!viewer || Platform.OS === 'web') return;
+    const listener = AppState.addEventListener('change', (state) => {
+      if (state === 'active')
+        void restore()
+          .then((v) => {
+            if (!v) {
+              setViewer(null);
+              setQuote(null);
+            }
+          })
+          .catch((e) => setError(describe(e)));
+    });
+    return () => listener.remove();
+  }, [viewer]);
+  const clientId = quote?.clientId,
+    propertyId = quote?.propertyId;
+  useEffect(() => {
+    let current = true;
+    setClient('');
+    setProperties([]);
+    setProperty(propertyId ?? null);
+    if (clientId)
+      getAddresses(clientId)
+        .then((r) => {
+          if (current) {
+            setClient(r.displayName);
+            setProperties(r.properties);
+            if (!propertyId && r.properties.length === 1) setProperty(r.properties[0].id);
+          }
+        })
+        .catch((e) => {
+          if (current) setError(describe(e));
+        });
+    return () => {
+      current = false;
+    };
+  }, [clientId, propertyId]);
+  function top() {
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }
+  function accept(q: StaffQuote, text: string) {
+    setQuote(q);
+    setDirty(false);
+    setDismiss(false);
+    setError('');
+    setNotice(text);
+    setEpoch((e) => e + 1);
+    top();
+  }
+  async function open(id: string, loaded?: StaffQuote) {
+    setError('');
+    setNotice('');
+    setOpening(true);
+    try {
+      accept(loaded ?? (await getQuote(id)), '');
+      setPage('Items');
+    } catch (e) {
+      setError(describe(e));
+    } finally {
+      setOpening(false);
+    }
+  }
+  function leave() {
+    setQuote(null);
+    setDirty(false);
+    setDismiss(false);
+    setError('');
+    setNotice('');
+    setInk(false);
+    top();
+  }
+  async function signout() {
+    setError('');
+    try {
+      await logout();
+    } catch (e) {
+      setError(describe(e));
+    } finally {
+      setViewer(null);
+      leave();
+    }
+  }
+  const tabs: Page[] = ['Details', 'Items', 'Proposal', 'Approve'];
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.forest }}>
+      <StatusBar barStyle="light-content" />
+      <KeyboardAvoidingView
+        style={{ flex: 1, backgroundColor: '#f3f5f2' }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View style={{ backgroundColor: colors.forest }}>
+          <View
+            style={{
+              maxWidth: 650,
+              width: '100%',
+              alignSelf: 'center',
+              height: 61,
+              paddingHorizontal: 16,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            {quote ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Back to quotes"
+                onPress={() => (dirty ? setDismiss(true) : leave())}
+                style={{ paddingVertical: 10 }}
+              >
+                <Text style={{ color: 'white', fontSize: 15 }}>‹ Quotes</Text>
+              </Pressable>
+            ) : (
+              <View style={{ width: 50 }} />
+            )}
+            <Text style={{ fontFamily: serif, fontWeight: 'bold', fontSize: 25, color: 'white' }}>
+              Fieldwork.
+            </Text>
+            {viewer && !quote ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="Sign out" onPress={signout}>
+                <Text style={{ color: 'white', fontSize: 14 }}>Sign out</Text>
+              </Pressable>
+            ) : (
+              <View style={{ width: 50 }} />
+            )}
+          </View>
+        </View>
+        <ScrollView
+          ref={scroll}
+          scrollEnabled={!ink}
+          keyboardShouldPersistTaps="handled"
+          style={{ width: '100%', maxWidth: 650, alignSelf: 'center', backgroundColor: 'white' }}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 45, flexGrow: 1 }}
+        >
+          <Notice text={error} error />
+          <Notice text={notice} />
+          {starting || opening ? (
+            <Loading />
+          ) : !viewer ? (
+            <Login signed={setViewer} />
+          ) : !quote ? (
+            <Directory open={open} />
+          ) : (
+            <View style={s.stack}>
+              <Heading>
+                {quote.label || 'Quote'} {quote.number}
+              </Heading>
+              <View style={s.row}>
+                <Text
+                  style={{
+                    backgroundColor: '#f8ecd7',
+                    color: colors.amber,
+                    fontWeight: '600',
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    borderRadius: 13,
+                  }}
+                >
+                  {quote.status[0].toUpperCase() + quote.status.slice(1).replaceAll('_', ' ')}
+                </Text>
+                <Text style={s.small}>{client || quote.clientName}</Text>
+              </View>
+              {dismiss && (
+                <View style={s.panel}>
+                  <Text style={s.p}>Discard unsaved changes?</Text>
+                  <View style={s.row}>
+                    <Button onPress={() => setDismiss(false)}>Keep editing</Button>
+                    <Button onPress={leave}>Discard changes</Button>
+                  </View>
+                </View>
+              )}
+              {quote.status === 'approved' && (
+                <View style={s.panel}>
+                  <Text style={s.strong}>Approved quote</Text>
+                  {!quote.propertyId &&
+                    properties.map((p) => (
+                      <Button
+                        key={p.id}
+                        variant={property === p.id ? 'primary' : 'secondary'}
+                        onPress={() => setProperty(p.id)}
+                      >
+                        {p.label ?? p.addressLine}
+                      </Button>
+                    ))}
+                  <Button
+                    variant="primary"
+                    disabled={converting || !property}
+                    onPress={async () => {
+                      setError('');
+                      setConverting(true);
+                      try {
+                        const r = await convert(
+                          quote,
+                          property,
+                          key.current([quote.id, quote.revision, property])
+                        );
+                        accept(await getQuote(quote.id), 'Converted to job ' + r.jobId + '.');
+                        setPage('Details');
+                      } catch (e) {
+                        setError(describe(e));
+                      } finally {
+                        setConverting(false);
+                      }
+                    }}
+                  >
+                    Convert to job
+                  </Button>
+                </View>
+              )}
+              <View
+                accessibilityRole="tablist"
+                style={{ flexDirection: 'row', borderBottomColor: colors.rule, borderBottomWidth: 1 }}
+              >
+                {tabs.map((t) => (
+                  <Pressable
+                    key={t}
+                    accessibilityRole="tab"
+                    aria-selected={page === t}
+                    accessibilityLabel={t}
+                    accessibilityState={{ selected: page === t }}
+                    style={{
+                      flex: 1,
+                      alignItems: 'center',
+                      paddingVertical: 12,
+                      borderBottomWidth: 3,
+                      borderBottomColor: page === t ? '#73a66d' : 'transparent',
+                    }}
+                    onPress={() => {
+                      if (dirty && t === 'Approve') {
+                        setError('Save your changes before reviewing the quote for signature.');
+                        return;
+                      }
+                      setPage(t);
+                      setError('');
+                      setNotice('');
+                      top();
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: page === t ? colors.forest : colors.muted,
+                        fontSize: 15,
+                        fontWeight: page === t ? '700' : '500',
+                      }}
+                    >
+                      {t}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {page === 'Approve' ? (
+                <Approval
+                  key={quote.id + '-' + epoch}
+                  q={quote}
+                  drawing={setInk}
+                  reload={async () =>
+                    accept(await getQuote(quote.id), 'Latest revision loaded. Review the quote again.')
+                  }
+                  approved={async () => {
+                    accept(await getQuote(quote.id), 'Approval recorded.');
+                    setPage('Details');
+                  }}
+                />
+              ) : (
+                <Draft
+                  key={quote.id + '-' + epoch}
+                  q={quote}
+                  admin={['owner', 'admin'].includes(viewer.roleKey)}
+                  page={page}
+                  adopt={accept}
+                  dirtyChanged={setDirty}
+                />
+              )}
+            </View>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+function Login({ signed }: { signed: (v: Viewer) => void }) {
+  const [workspace, setWorkspace] = useState(''),
+    [email, setEmail] = useState(''),
+    [password, setPassword] = useState(''),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  async function submit() {
+    setBusy(true);
+    setError('');
+    try {
+      signed(await login(workspace.trim(), email.trim(), password));
+      setPassword('');
+    } catch (e) {
+      setError(describe(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <View style={s.section}>
+      <Heading>Sign in</Heading>
+      <Text style={s.p}>Open your field workspace.</Text>
+      <Notice text={error} error />
+      <Input
+        label="Workspace ID"
+        value={workspace}
+        onChangeText={setWorkspace}
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+      <Input
+        label="Email"
+        value={email}
+        onChangeText={setEmail}
+        keyboardType="email-address"
+        autoComplete="email"
+        autoCapitalize="none"
+      />
+      <Input
+        label="Password"
+        value={password}
+        onChangeText={setPassword}
+        secureTextEntry
+        autoComplete="current-password"
+        onSubmitEditing={submit}
+      />
+      <Button variant="primary" disabled={busy || !workspace || !email || !password} onPress={submit}>
+        {busy ? 'Signing in…' : 'Sign in'}
+      </Button>
+    </View>
+  );
+}

@@ -3,18 +3,49 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-}
-case "$mode" in test|worker-test|serve) ;; *) echo "Usage: $0 test|worker-test|serve" >&2; exit 2 ;; esac
+case "$mode" in test|worker-test|serve|workspace|browser-test|browser-run) ;; *) echo "Usage: $0 test|worker-test|serve|workspace|browser-test" >&2; exit 2 ;; esac
 
+# Every browser suite runs against the normal API rate limits. Give the two sets of
+# business workflows independent accounts, workers and databases.
+if [[ "$mode" == browser-test ]]; then
+  python -c 'import playwright' || { echo "Install tests/browser/requirements.txt first." >&2; exit 1; }
+  export NEXT_TELEMETRY_DISABLED=1
+  for app in web sites portal; do
+    npm run build --prefix "apps/$app"
+  done
+  bash tools/core-database.sh browser-run customers
+  exec bash tools/core-database.sh browser-run sales
+fi
+if [[ "$mode" == browser-run ]]; then
+  case "${2:-}" in
+    customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/document_settings.py) ;;
+    sales) suites=(tests/browser/quote_editor.py tests/browser/quote_approval.py tests/browser/pipeline.py tests/browser/seller_conversion.py tests/browser/pricebook.py) ;;
+    *) echo "Unknown browser suite group" >&2; exit 2 ;;
+  esac
+  mode=browser-test
+  export FSM_PORT="${FSM_PORT:-4210}" FSM_WEB_PORT="${FSM_WEB_PORT:-3210}" FSM_SITES_PORT="${FSM_SITES_PORT:-3211}" FSM_PORTAL_PORT="${FSM_PORTAL_PORT:-3212}"
+  export FSM_DEMO_PASSWORD
+  FSM_DEMO_PASSWORD=$(openssl rand -hex 25)
+fi
+local_workspace=false
+db_label="$mode"
+if [[ "$mode" == workspace || "$mode" == browser-test ]]; then
+  local_workspace=true
+  db_label=workspace
+fi
 docker build -q -t fsm-blueprint-pg:16 infra/postgres >/dev/null
 umask 077
 admin_password=$(openssl rand -hex 24)
 app_password=$(openssl rand -hex 24)
 identity_password=$(openssl rand -hex 24)
-container=$(docker run -d --rm -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data:rw \
+container=$(docker run -d --rm --label "fsm.disposable.mode=$db_label" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data:rw \
     -e POSTGRES_PASSWORD="$admin_password" fsm-blueprint-pg:16)
 redis_container=''
 worker_pid=''
+ui_pids=()
 cleanup() {
+  for pid in "${ui_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  for pid in "${ui_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
   if [[ -n "$worker_pid" ]]; then kill "$worker_pid" 2>/dev/null || true; wait "$worker_pid" 2>/dev/null || true; fi
   if [[ -n "$redis_container" ]]; then docker rm -f "$redis_container" >/dev/null 2>&1 || true; fi
   docker rm -f "$container" >/dev/null 2>&1 || true
@@ -51,12 +82,67 @@ fi
 if [[ "$mode" == "worker-test" ]]; then
   FSM_TEST_DATABASE_URL="$admin_url" node --test tests/worker/*.test.ts
 elif [[ "$mode" == "test" ]]; then
-  FSM_TEST_DATABASE_URL="$admin_url" node --test tests/runtime/*.test.ts
+  FSM_TEST_DATABASE_URL="$admin_url" node --test tests/runtime/*.test.ts packages/domains/test/*.test.ts
 else
+  if [[ "$local_workspace" == true ]]; then
+    export FSM_SEED_WORKSPACE=true
+    export FSM_HUB_ORIGIN="http://127.0.0.1:${FSM_PORTAL_PORT:-3102}"
+    export FSM_PORTAL_ORIGIN="$FSM_HUB_ORIGIN"
+    export FSM_HUB_MAIL_MODE=simulator
+    echo "Local Client Hub mailbox: bash tools/local-hub-mail.sh $container avery@example.test"
+    echo "Local quote mailbox: bash tools/local-quote-messages.sh $container avery@example.test"
+  fi
   FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-owner.ts
   FSM_WORKER_TENANTS=$("${sql[@]}" -Atc "SELECT id FROM tenants ORDER BY id")
   export FSM_WORKER_TENANTS
   node services/worker/src/main.ts &
   worker_pid=$!
-  node services/api/src/main.ts
+  if [[ "$local_workspace" == true ]]; then
+    export FSM_API_ORIGIN="http://127.0.0.1:${FSM_PORT:-4000}"
+    export FSM_DEFAULT_FORM_TOKEN
+    FSM_DEFAULT_FORM_TOKEN=$("${sql[@]}" -Atc 'SELECT l.public_token FROM intake_links l JOIN booking_forms f ON (f.tenant_id,f.id)=(l.tenant_id,l.form_id) WHERE f.is_default')
+    export FSM_WEB_ORIGIN="http://127.0.0.1:${FSM_WEB_PORT:-3100}"
+    export FSM_SITES_ORIGIN="http://127.0.0.1:${FSM_SITES_PORT:-3101}"
+    export FSM_PORTAL_ORIGIN="http://127.0.0.1:${FSM_PORTAL_PORT:-3102}"
+    launch_ui(){
+      local app=$1 port=$2
+      local next_args=(dev --webpack)
+      if [[ "$mode" == browser-test || "${FSM_NEXT_MODE:-development}" == production ]]; then next_args=(start); fi
+      (cd "apps/$app" && exec node node_modules/next/dist/bin/next "${next_args[@]}" --hostname 127.0.0.1 --port "$port") &
+      ui_pids+=("$!")
+    }
+    launch_ui web "${FSM_WEB_PORT:-3100}"
+    launch_ui sites "${FSM_SITES_PORT:-3101}"
+    launch_ui portal "${FSM_PORTAL_PORT:-3102}"
+    echo "Staff workspace http://127.0.0.1:${FSM_WEB_PORT:-3100}/clients"
+  fi
+  if [[ "$mode" == browser-test ]]; then
+    export FSM_WEB_ORIGIN="http://127.0.0.1:$FSM_WEB_PORT" FSM_TEST_TENANT="$FSM_WORKER_TENANTS" FSM_TEST_EMAIL="owner@fsm.test"
+    export FSM_TEST_PASSWORD="$FSM_DEMO_PASSWORD" FSM_TEST_MAIL_CONTAINER="$container"
+    if [[ -z "${FSM_CHROMIUM:-}" ]] && command -v chromium >/dev/null; then export FSM_CHROMIUM; FSM_CHROMIUM=$(command -v chromium); fi
+    node services/api/src/main.ts &
+    api_pid=$!
+    ui_pids+=("$api_pid")
+    # Wait for all four listeners before driving either browser through a login or publication.
+    python - "$FSM_PORT" "$FSM_WEB_PORT" "$FSM_SITES_PORT" "$FSM_PORTAL_PORT" <<'PYREADY'
+import socket, sys, time
+for port in map(int,sys.argv[1:]):
+    until=time.monotonic()+90
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1",port), timeout=1):
+                break
+        except OSError:
+            if time.monotonic()>until:
+                raise RuntimeError(f"Local service on {port} did not start")
+            time.sleep(.2)
+PYREADY
+    kill -0 "$api_pid"
+    for suite in "${suites[@]}"; do
+      python "$suite"
+      echo "Passed $suite"
+    done
+  else
+    node services/api/src/main.ts
+  fi
 fi

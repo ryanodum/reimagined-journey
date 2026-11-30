@@ -1,0 +1,7 @@
+.pricebook fieldset {border:0;padding:0;margin:0;min-width:0}
+.pricebook-filter,.pricebook-part,.quote-import-item{display:flex;gap:16px;align-items:flex-end;margin:14px 0}
+.pricebook-filter{justify-content:space-between}.pricebook-filter label{max-width:420px;flex:1}
+.pricebook-part label{flex:1;min-width:0}.pricebook-part label:first-child{flex:2}
+.pricebook-line{grid-template-columns:minmax(0,1.3fr) .65fr minmax(108px,.65fr)}.pricebook-line span:last-child{text-align:right}
+.quote-import-item{align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:15px}.quote-import-item small{color:var(--muted);display:block}
+@media(max-width:650px){.pricebook-part{display:grid;grid-template-columns:1fr 1fr}.pricebook-part label:first-child{grid-column:1/-1}.pricebook-part button{justify-self:start}.pricebook-line{grid-template-columns:1.25fr .65fr 1fr}.quote-import-item{flex-wrap:wrap}}

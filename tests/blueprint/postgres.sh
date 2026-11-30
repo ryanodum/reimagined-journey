@@ -11,7 +11,8 @@ for _ in {1..120}; do
   sleep 1
 done
 sql=(docker exec -i "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres)
-{ echo 'BEGIN;'; for file in db/*.sql; do
+mapfile -t migrations < <(printf '%s\n' db/*.sql | LC_ALL=C sort -t/ -k2,2n -k2,2)
+{ echo 'BEGIN;'; for file in "${migrations[@]}"; do
     echo "\\echo Loading $file"
     cat "$file"; echo
   done; echo 'COMMIT;'; } | "${sql[@]}"

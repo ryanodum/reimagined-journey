@@ -186,12 +186,54 @@ function checkGuard(name:string, ctx:TrustedPolicyContext, req:PolicyRequest, bi
 
 /** Authorize one concrete command or read. Build context and target on the server,
  * and apply the returned filter and field paths before loading/serializing results. */
+interface NamedOperation {principal?:'member'|'portal_customer';feature:string; operation:'read'|'write'; resource:string; action:string; scopeClass:string}
+const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
+  createPropertyAddressLookup:{feature:'OPS006',operation:'read',resource:'properties',action:'create',scopeClass:'client'},
+  editPropertyAddressLookup:{feature:'OPS008',operation:'read',resource:'properties',action:'edit',scopeClass:'client'},
+  customFieldDefinitions:{feature:'OPS018',operation:'read',resource:'settings',action:'configure',scopeClass:'tenant'},
+  ...Object.fromEntries(['client','property','quote','job','invoice','member'].flatMap(kind => {
+    const resource=kind==='property'?'properties':kind==='member'?'team':kind+'s';
+    return (['read','write'] as const).map(operation => [`customFields.${kind}.${operation}`,
+      {feature:'OPS019',operation,resource,action:kind==='member'?'configure':operation==='read'?'read':'edit',scopeClass:kind==='member'?'tenant':kind}]);
+  })),
+  saveHubSettings:{feature:'OPS124',operation:'write',resource:'settings',action:'configure',scopeClass:'tenant'},
+  pricebookServiceEditAccess:{principal:'member',feature:'FIN-020',operation:'read',resource:'margin',action:'edit',scopeClass:'tenant'},
+  pricebookAssemblyEditAccess:{principal:'member',feature:'GAP-001',operation:'read',resource:'margin',action:'edit',scopeClass:'tenant'},
+  pricebookCatalog:{principal:'member',feature:'GAP-001',operation:'read',resource:'margin',action:'read',scopeClass:'tenant'},
+  quoteImportHistory:{principal:'member',feature:'FIN-027',operation:'read',resource:'quotes',action:'import',scopeClass:'tenant'},
+  convertQuoteToJob:{principal:'member',feature:'FIN-001',operation:'write',resource:'jobs',action:'create',scopeClass:'job'},
+  quoteCatalogChoices:{principal:'member',feature:'FIN-001',operation:'read',resource:'quotes',action:'create',scopeClass:'client'},
+  listHubWallet:{principal:'portal_customer',feature:'CC-006',operation:'read',resource:'wallet',action:'manage',scopeClass:'client'},
+  createClient:{feature:'OPS001',operation:'write',resource:'clients',action:'create',scopeClass:'client'},
+  editClient:{feature:'OPS001',operation:'write',resource:'clients',action:'edit',scopeClass:'client'},
+  leadSources:{feature:'OPS001',operation:'read',resource:'clients',action:'read',scopeClass:'client'},
+  intakeRequests:{feature:'OPS022',operation:'read',resource:'requests',action:'read',scopeClass:'request'},
+  intakeRequest:{feature:'OPS022',operation:'read',resource:'requests',action:'read',scopeClass:'request'},
+  bookableServices:{feature:'OPS029',operation:'read',resource:'settings',action:'configure',scopeClass:'tenant'}
+});
+
+/** Registered auxiliary procedures share commercial and resource policy with their
+ * source feature. Each resolver supplies its constant operation name on the server. */
+export function authorizeNamed(ctx:TrustedPolicyContext, operationName:string, request:PolicyRequest):PolicyDecision {
+  if (!Object.hasOwn(namedOperations,operationName)) return denial('unknown_operation');
+  const variant=namedOperations[operationName];
+  if (!variant || request.featureId!==variant.feature || request.operation!==variant.operation ||
+      ctx.principal.kind!==(variant.principal??'member') || (request.surface!=='api' && request.surface!=='ui')) return denial('operation_mismatch');
+  return evaluate(ctx,request,variant);
+}
+
 export function authorize(ctx:TrustedPolicyContext, request:PolicyRequest):PolicyDecision {
+  return evaluate(ctx,request);
+}
+
+function evaluate(ctx:TrustedPolicyContext, request:PolicyRequest, variant?:NamedOperation):PolicyDecision {
   if (!Object.hasOwn(bindings,request.featureId) || !Object.hasOwn(offers,request.featureId)) return denial('unknown_feature');
   if (!request.target.id || !ctx.principal.id || !ctx.account.id || ctx.account.id!==request.target.tenantId ||
       ctx.principal.tenantId!==ctx.account.id) return denial('tenant_mismatch');
-  if (!operations.get(request.featureId)?.has(request.operation) || (request.target.collection && request.operation==='write')) return denial('operation_mismatch');
-  const b=bindings[request.featureId]!,p=ctx.principal;
+  if ((!variant && !operations.get(request.featureId)?.has(request.operation)) || (request.target.collection && request.operation==='write')) return denial('operation_mismatch');
+  const base=bindings[request.featureId]!,p=ctx.principal;
+  const b=variant ? {...base,resource:variant.resource,action:variant.action,scopeClass:variant.scopeClass,
+    guards:request.operation==='write' && !base.guards.includes('record.transition') ? [...base.guards,'record.transition'] : base.guards} : base;
   const path=b.paths.find(v=>v.principal===p.kind && v.surfaces.includes(request.surface));
   if (!path || (path.roleCeiling && (!p.role || !path.roleCeiling.includes(p.role)))) return denial('principal_or_surface');
   if (!p.active || !future(p.expiresAt,ctx.asOf)) return denial('inactive_principal');

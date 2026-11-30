@@ -275,6 +275,22 @@ export type LeadSource = LeadPort & Callback<LeadNotice>;
 // This explicit registry keys the public ABI by the exact provider names in adapters.tsv.
 // OAuth is attached to OAuth-capable connections. Static-credential channels use
 // credentials supplied through the connection's secret reference.
+export interface ParcelAddress {
+  addressLine: string; city:string; region:string|null; postalCode:string|null; countryCode:string;
+}
+export interface ParcelFacts {
+  provider:string; reference:string; homeValueMinor:string|null; builtYear:number|null;
+  lotAreaSqm:number|null; observedAt:string;
+}
+export interface PropertyDataPort {
+  readonly provider:string;
+  lookup(address:ParcelAddress, now:Date):Promise<ParcelFacts|null>;
+}
+export interface PropertyResearchPort {
+  readonly provider:string;
+  answer(question:string,facts:ParcelFacts):Promise<{text:string;model:string;reference:string}>;
+}
+
 export interface ProviderCapabilities {
   'Stripe Connect': OnboardingPort & PaymentPort & Callback<PaymentNotice>;
   'Stripe Terminal': DeviceCollectionPort;
@@ -282,7 +298,7 @@ export interface ProviderCapabilities {
   'Plaid': BankFeedPort & Callback<BankNotice>;
   'Twilio': VoiceCarrier;
   'Telnyx': VoiceCarrier;
-  'OpenAI': StructuredLanguagePort & EmbeddingPort & VoiceLanguagePort;
+  'OpenAI': StructuredLanguagePort & EmbeddingPort & VoiceLanguagePort & PropertyResearchPort;
   'Anthropic': StructuredLanguagePort;
   'Gemini': StructuredLanguagePort & EmbeddingPort & VoiceLanguagePort;
   'QuickBooks Online': QuickBooksPort & PayrollPort & AuthorizationPort;
@@ -324,6 +340,7 @@ export interface ProviderCapabilities {
   'Transactional email': MailPort & Callback<MailNotice>;
   'OCR': DocumentExtractionPort;
   'Private object storage': ObjectPort;
+  'RentCast': PropertyDataPort;
 }
 // A supported activation selects one merchant/provider per tenant. The four
 // legacy gateway variants collect online payments. A capability check controls

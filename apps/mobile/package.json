@@ -7,6 +7,33 @@
   "dependencies": {
     "@fsm/contracts": "workspace:*",
     "@fsm/policy": "workspace:*",
-    "@fsm/i18n": "workspace:*"
+    "@fsm/i18n": "workspace:*",
+    "expo": "58.1.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-web": "~0.21.4",
+    "react-native-svg": "15.16.0",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.15",
+    "expo-secure-store": "~58.0.3",
+    "react-native-safe-area-context": "~5.11.1",
+    "@expo/metro-runtime": "~58.0.17",
+    "expo-crypto": "~58.0.9"
+  },
+  "main": "index.ts",
+  "devDependencies": {
+    "@types/react": "^19",
+    "typescript": "5.8.3"
+  },
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "web": "expo export --platform web --max-workers 2 && node tools/serve-web.ts",
+    "export": "expo export --max-workers 2",
+    "typecheck": "tsc --noEmit && tsc -p tools/tsconfig.json",
+    "serve:web": "node tools/serve-web.ts",
+    "test:browser": "python3 tools/test-workspace.py"
   }
 }

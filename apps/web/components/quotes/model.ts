@@ -1,0 +1,89 @@
+import { graph } from '../../lib/staff';
+import type {
+  PublicQuote,
+  QuoteDraftInput,
+  QuoteSummary,
+  StaffQuote
+} from '../../../../packages/contracts/src/quote-editor';
+export type { PublicQuote, QuoteDraftInput, QuoteSummary, StaffQuote };
+export const sectionFields = 'id kind title body headerImageId assetIds';
+export const reviewFields = 'id author rating text publishedAt';
+export const brandFields =
+  'businessName publicContact logoAssetId headerColor layout footer standardTerms terminology';
+const displayFields =
+  'id number status revision currency label terms clientMessage signatureRequired depositMode depositAmountMinor depositBps globalDiscountBps showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
+const lineFields =
+  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps discountBps';
+export const publicFields = `${displayFields} brand{${brandFields}} sections{${sectionFields}} reviews{${reviewFields}} lines{${lineFields}}`;
+export const staffFields = (
+  cost: boolean
+) => `${displayFields} clientId clientName propertyId salespersonId canEditPrices canEditCosts availableFeatures changeRequests{revision details createdAt} ${cost ? 'marginMinor marginBps' : ''}
+ brand{${brandFields}} sections{${sectionFields}} reviews{${reviewFields}} lines{${lineFields} catalogItemId ${cost ? 'unitCostMinor markupRate' : ''}}`;
+export type CatalogItem = {
+  id: string;
+  name: string;
+  kind: string;
+  unitPriceMinor: string | null;
+  unitCostMinor: string | null;
+  description: string | null;
+  currency: string;
+};
+export function money(minor: string | null, currency: string) {
+  if (minor === null) return '—';
+  const format = new Intl.NumberFormat('en-US', { style: 'currency', currency });
+  const places = format.resolvedOptions().maximumFractionDigits ?? 2;
+  const n = BigInt(minor),
+    scale = 10n ** BigInt(places),
+    positive = n < 0n ? -n : n;
+  const display = format
+    .formatToParts(positive / scale)
+    .map((p) => (p.type === 'fraction' ? (positive % scale).toString().padStart(places, '0') : p.value))
+    .join('');
+  return (n < 0n ? '−' : '') + display;
+}
+export function major(minor: string | null | undefined, currency: string) {
+  if (minor == null) return '';
+  const digits =
+    new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ??
+    2;
+  const s = minor.padStart(digits + 1, '0');
+  return digits ? s.slice(0, -digits) + '.' + s.slice(-digits) : s;
+}
+export function minor(input: string, currency: string) {
+  const digits =
+    new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ??
+    2;
+  const value = input.trim();
+  if (!/^\d+(\.\d*)?$/.test(value)) throw new Error('Enter a positive amount or zero.');
+  const [whole, frac = ''] = value.split('.');
+  if (frac.length > digits) throw new Error('The amount has too many decimal places for ' + currency + '.');
+  return BigInt(whole + frac.padEnd(digits, '0')).toString();
+}
+export function assetUrl(quote: string, asset: string) {
+  return '/api/staff/quotes/' + encodeURIComponent(quote) + '/media/' + encodeURIComponent(asset);
+}
+export async function uploadAsset(quote: string, kind: string, file: File) {
+  const res = await fetch(assetUrl(quote, kind), {
+    method: 'POST',
+    body: file,
+    headers: {
+      'content-type': file.type,
+      'x-file-name': encodeURIComponent(file.name),
+      'idempotency-key': crypto.randomUUID()
+    }
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw new Error(error?.error?.message ?? 'The file could not be uploaded.');
+  }
+  const data = (await res.json()) as { assetId: string };
+  return data.assetId;
+}
+export async function previewQuote(id: string, selectedIds?: string[]) {
+  return (
+    await graph<{ previewQuote: PublicQuote }>(
+      `query($id:ID!,$selected:[ID!]){previewQuote(id:$id,selectedIds:$selected){${publicFields}}}`,
+      { id, selected: selectedIds }
+    )
+  ).previewQuote;
+}

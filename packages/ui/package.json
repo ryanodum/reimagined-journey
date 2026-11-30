@@ -6,5 +6,12 @@
   "description": "Shared accessible interface components",
   "dependencies": {
     "@fsm/i18n": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "react": "^19.2.0"
   }
 }

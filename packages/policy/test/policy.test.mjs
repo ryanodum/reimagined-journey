@@ -170,3 +170,66 @@ test('mobile voice verifies the named tool and record command, then rechecks the
   assert.equal(authorize(voice,req).allowed,true);
   assert.equal(authorize({...voice,evidence:{...voice.evidence,tool:{...tool,name:'deleteInvoice'}}},write('FIN-001',{surface:'ai_tool'})).allowed,false);
 });
+
+test('named customer procedures bind feature, operation, resource grant, principal and target scope',async()=>{
+  const {authorizeNamed}=await import('../src/index.ts');
+  const ctx=makeCtx({grants:[grant('clients','read','assigned')],evidence:{transition}});
+  assert.equal(authorizeNamed(ctx,'createClient',write('OPS001')).allowed,false);
+  ctx.grants.push(grant('clients','create','all'));
+  assert.equal(authorizeNamed(ctx,'createClient',write('OPS001')).allowed,true);
+  assert.equal(authorizeNamed(ctx,'createClient',read('OPS001')).allowed,false);
+  assert.equal(authorizeNamed(ctx,'createClient',write('OPS022')).allowed,false);
+  assert.equal(authorizeNamed(ctx,'createClient',write('OPS001',{surface:'ai_tool'})).allowed,false);
+  assert.equal(authorizeNamed(ctx,'editClient',write('OPS001')).allowed,false);
+  ctx.grants.push(grant('clients','edit','assigned'));
+  assert.equal(authorizeNamed(ctx,'editClient',write('OPS001',{target:{...target,memberIds:['other']}})).allowed,false);
+  assert.equal(authorizeNamed(ctx,'leadSources',read('OPS001')).allowed,true);
+  assert.equal(authorizeNamed(ctx,'intakeRequest',read('OPS022')).allowed,false);
+  ctx.grants.push(grant('requests','read','assigned'));
+  assert.equal(authorizeNamed(ctx,'intakeRequest',read('OPS022')).allowed,true);
+  ctx.evidence={};assert.equal(authorizeNamed(ctx,'createClient',write('OPS001')).allowed,false);
+  assert.equal(authorizeNamed(ctx,'__proto__',read('OPS001')).allowed,false);
+});
+
+test('customer wallet listing is scoped to the actual customer with an active processor and never available to preview',async()=>{
+  const {authorizeNamed}=await import('../src/index.ts');
+  const ctx=makeCtx({principal:{id:'portal-session',kind:'portal_customer',customerId:'customer',tenantId:'tenant',active:true,expiresAt:endsAt,featureScopes:['CC-006']},
+    grants:[grant('wallet','manage')],evidence:{processor:{active:true,capabilities:[]}}});
+  const request=read('CC-006',{target:{...target,clientVisible:true}});
+  assert.equal(authorizeNamed(ctx,'listHubWallet',request).allowed,true);
+  ctx.principal.kind='portal_preview';assert.equal(authorizeNamed(ctx,'listHubWallet',request).allowed,false);
+  ctx.principal.kind='portal_customer';ctx.evidence.processor.active=false;assert.equal(authorizeNamed(ctx,'listHubWallet',request).allowed,false);
+  assert.equal(authorizeNamed(ctx,'listHubWallet',write('CC-006')).allowed,false);
+});
+
+test('catalog and historical quote auxiliary reads enforce admin, pricing, client and import scope',async()=>{
+  const {authorizeNamed}=await import('../src/index.ts');
+  const ctx=makeCtx({grants:[grant('margin','read'),grant('quotes','import'),grant('quotes','create','own')]});
+  assert(authorizeNamed(ctx,'pricebookCatalog',read('GAP-001')).allowed);
+  assert(authorizeNamed(ctx,'quoteImportHistory',read('FIN-027')).allowed);
+  assert(!authorizeNamed(ctx,'pricebookCatalog',write('GAP-001')).allowed);
+  ctx.principal.role='field_crew';
+  assert(!authorizeNamed(ctx,'pricebookCatalog',read('GAP-001')).allowed);
+  assert(!authorizeNamed(ctx,'quoteImportHistory',read('FIN-027')).allowed);
+  assert(!authorizeNamed(ctx,'quoteCatalogChoices',read('FIN-001')).allowed);
+  assert(authorizeNamed(ctx,'quoteCatalogChoices',read('FIN-001',{target:{...target,ownerId:'operator'}})).allowed);
+});
+
+test('quote conversion applies job creation scope on the approved quote target', async () => {
+  const { authorizeNamed } = await import('../src/index.ts');
+  const ctx = makeCtx({ evidence: { transition } });
+  ctx.principal.crewIds = ['active-crew'];
+  const record = { ...target, ownerId: 'another', memberIds: ['operator'], crewIds: ['active-crew'] };
+  function allowed(scope, target) {
+    ctx.grants = [grant('jobs', 'create', scope)];
+    return authorizeNamed(ctx, 'convertQuoteToJob', write('FIN-001', { target })).allowed;
+  }
+  assert.equal(allowed('own', record), false);
+  assert.equal(allowed('own', { ...record, ownerId: 'operator' }), true);
+  assert.equal(allowed('assigned', record), true);
+  assert.equal(allowed('assigned', { ...record, memberIds: [] }), false);
+  assert.equal(allowed('crew', { ...record, memberIds: [] }), true);
+  assert.equal(allowed('crew', { ...record, memberIds: [], crewIds: ['expired-crew'] }), false);
+  ctx.grants = [grant('quotes', 'create')];
+  assert.equal(authorizeNamed(ctx, 'convertQuoteToJob', write('FIN-001', { target: record })).allowed, false);
+});

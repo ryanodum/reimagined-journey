@@ -47,3 +47,4 @@ royalty.statement_closed	central	statementId:uuid,ruleVersion:int,currency:curre
 purchase_order.received	procurement	orderId:uuid,receiptId:uuid,jobId:uuid?	material-reconciliation,expense-matching	receiptId
 equipment.serviced	assets	equipmentId:uuid,jobId:uuid,serviceEventId:uuid	warranty-history,portal-history	serviceEventId
 membership.renewed	memberships	membershipId:uuid,renewalDate:date	benefit-balances,billing	membershipId+renewalDate
+pipeline.stage.changed	pipeline	opportunityId:uuid,stageId:uuid,systemKey:string,eventId:uuid	automations,pipeline-outcomes	eventId

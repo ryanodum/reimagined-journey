@@ -1,6 +1,7 @@
 // Seed only the empty disposable database created by dev:core.
 import { randomBytes } from 'node:crypto';
 import { Client } from 'pg';
+import { publishDemoBooking } from './local-booking.ts';
 import { hashPassword } from '../packages/domains/src/identity.ts';
 
 const url = process.env.FSM_BOOTSTRAP_DATABASE_URL;
@@ -15,14 +16,28 @@ try {
   await db.query('LOCK TABLE tenants IN EXCLUSIVE MODE');
   if ((await db.query('SELECT 1 FROM tenants LIMIT 1')).rowCount) throw new Error('Bootstrap requires an empty database');
   const tenant = await db.query<{id:string}>(`
-    INSERT INTO tenants(display_name,country,currency) VALUES ('Local service company','US','USD') RETURNING id`);
+    INSERT INTO tenants(display_name,country,currency) VALUES ('Linden Field Services','US','USD') RETURNING id`);
   const id = tenant.rows[0].id;
   const identity = await db.query<{id:string}>('INSERT INTO identities(email,password_hash) VALUES ($1,$2) RETURNING id',[email,hash]);
   await db.query(`INSERT INTO subscriptions(tenant_id,plan,included_seats,state,commitment,valid_during,regular_monthly_equivalent)
     VALUES($1,'Plus',5,'paid','month_to_month',tstzrange(now(),NULL,'[)'),49900)`,[id]);
   await db.query(`INSERT INTO members(tenant_id,identity_id,display_name,role_key,state,activated_at)
     VALUES($1,$2,'Local owner','owner','active',now())`,[id,identity.rows[0].id]);
+  if (process.env.FSM_SEED_WORKSPACE === 'true') {
+    await db.query(`INSERT INTO portal_settings(tenant_id,public_business_name,show_referrals) VALUES($1,'Linden Field Services',true)`,[id]);
+    await db.query(`INSERT INTO payment_gateways(tenant_id,provider,country,credential_ref,merchant_ref,enabled)
+      VALUES($1,'stripe_connect','US','simulator:wallet','acct_local',true)`,[id]);
+  }
   await db.query('COMMIT');
+  if(process.env.FSM_SEED_WORKSPACE === 'true') {
+    const forms=await publishDemoBooking(id,email,password);
+    const site='http://127.0.0.1:'+(process.env.FSM_SITES_PORT??3101);
+    console.log(`Customer booking ${site}/book/${forms.serviceToken}\nAssessment request ${site}/book/${forms.assessmentToken}`);
+  }
+  if(process.env.FSM_SEED_WORKSPACE === 'true'){
+    console.log(`Client Hub ${process.env.FSM_HUB_ORIGIN}/?tenant=${id}
+Demo customer avery@example.test`);
+  }
   console.log(`Local tenant ${id}\nOwner email ${email}`);
   if (!process.env.FSM_DEMO_PASSWORD) console.log(`Temporary local password ${password}`);
 } catch (error) {

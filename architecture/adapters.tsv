@@ -47,3 +47,4 @@ Google Maps Platform	address autocomplete and drive times	Places Autocomplete, d
 Transactional email	delivery, replies, opened events	Verified sending domain and inbound/receipt webhooks	Store each MIME envelope, skew or duplicate delivery/open events and route a real inbound reply fixture
 OCR	document and receipt extraction	Contracted document-analysis API with private object references	Emit typed line amounts, confidence scores, missing PO, rotated photo and duplicate digest
 Private object storage	media, reports, signatures	S3-compatible signed upload/download and object lifecycle	Bucket isolation, checksum mismatch, multipart recovery and private presigned expiry against a local store
+RentCast	US residential property enrichment	Licensed Property Records and AVM Value endpoints with X-Api-Key and parcel-matched estimates	Address-seeded parcel facts with source identifiers and an injected observation clock

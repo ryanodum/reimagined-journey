@@ -24,6 +24,30 @@ After installing the dependencies below, run `pnpm dev:core` to start the API an
 
 The running API accepts a JSON body with `tenantId`, `email` and `password` at `POST /v1/session/login`. Use the returned bearer token with `GET /v1/me` or `POST /api/graphql/2026-11-01`. A core GraphQL query is `{ viewer { memberId roleKey } regionalSettings { country currency timezone } }`. Team commands assign roles, change permissions and deactivate or reactivate an existing member. Mutations take an idempotency key. The authenticated transport derives permissions from the database. `pnpm check:core` runs the strict TypeScript checker, policy tests and live PostgreSQL, HTTP and worker suites.
 
+## Run the staff workspace, booking site and Client Hub
+
+Run `pnpm dev:workspace` after installing dependencies. The launcher starts three Next.js applications, the API, the worker and disposable databases. It prints the staff credentials, booking links and a customer mailbox command. All demo customer messages stay in the local database.
+
+| Application | Local entry point | Try it |
+| --- | --- | --- |
+| Staff workspace | `http://127.0.0.1:3100/clients` | Find or add a customer, edit a property and contact, review a request, approve an assessment, and convert it to work. Publish a booking form, author a quote, send it for signature, and track the opportunity in Sales pipeline. |
+| Public booking | `http://127.0.0.1:3101` | Choose Lawn care and search for **1 Main Street** in Burlington. The simulator also contains **115 State Street** in Montpelier, outside the service polygon. |
+| Client Hub | Tenant link printed on startup, port 3102 | Enter **avery@example.test**. Run the printed mailbox command in another terminal, open the single-use sign-in link, then view or book work at Avery’s saved property. |
+
+In the demo each booking creates real database records. Stopping the launcher removes its data. Configure `FSM_WEB_PORT`, `FSM_SITES_PORT`, `FSM_PORTAL_PORT` and `FSM_PORT` to run another isolated instance.
+
+To repeat the customer-browser regression, install Python Playwright and Chromium, then run the browser gate. It starts its own disposable workspace. It opens desktop and phone-sized browsers, rejects an out-of-area address, changes the date, races two submissions for one slot, and compares the stored appointment with the displayed receipt.
+
+```sh
+python -m pip install -r tests/browser/requirements.txt
+python -m playwright install chromium
+pnpm test:browser
+```
+
+The same gate exercises passwordless Client Hub access, staff quote authoring and preview, customer selection and e-signature, the Sales Pipeline board, Pricebook imports and document settings. To run the cross-device quote test, use `pnpm --filter @fsm/mobile test:browser`. It opens the same quote in the React Native web renderer and the staff workspace and checks that a revision change requires fresh consent.
+
+The [staff browser test](apps/web/tests/staff-browser.py) exercises authenticated customer editing and request conversion. It reads the disposable test identity and origin from the environment variables listed at the top of the script.
+
 ## Domain design
 
 | Areas | Domain model and operations |
@@ -51,8 +75,8 @@ For a feature change, update its curated row in `architecture/mappings`, its pol
 
 The [simulator design](architecture/simulation.md) and its [isolated database](infra/simulator/schema.sql) define virtual time, provider-side records and signed callback attempts. The simulator SQL suite runs twice-seeded fixtures in a separate database.
 
-The [API guide](services/api/README.md) documents the supported routes, headers and local startup. The [runtime evidence register](architecture/runtime-evidence.json) links verified portions of features to running code and tests. The commercial policy engine evaluates the full 448-feature rule set. The only HTTP business operations wired so far concern identity, team administration and regional settings.
+The [API guide](services/api/README.md) documents the supported routes, headers and local startup. The [runtime evidence register](architecture/runtime-evidence.json) links verified portions of features to running code and tests. The commercial policy engine evaluates the full 448-feature rule set. Staff GraphQL, public booking and Client Hub HTTP routes are available in the running workspace. Each runtime evidence entry describes the specific behavior its tests cover.
 
 ## Verification boundary
 
-A feature marked `specified` has a traceable design contract. The PostgreSQL and SQLite suites exercise concrete invariants including journal balance and immutability, same-client relationships, tenant boundaries, capacity, offline state, credit application, payroll locks, metering and royalties. The 12 acceptance fixtures describe runtime verification across clients and services. The blueprint tests do not establish external integrations, native device support or end-to-end product parity.
+A feature marked `specified` has a traceable design contract. The PostgreSQL and SQLite suites exercise concrete invariants including journal balance and immutability, same-client relationships, tenant boundaries, capacity, offline state, credit application, payroll locks, metering and royalties. E2E-01 runs through the HTTP API on PostgreSQL and verifies lead-to-scheduled-work behavior. E2E-02 exercises quote pricing, media and review access, revised proposals, signatures, PDF evidence and conversion into jobs. E2E-03 through E2E-12 currently have design fixtures. External account certification, native device testing and the remaining end-to-end workflows require separate runtime evidence.
