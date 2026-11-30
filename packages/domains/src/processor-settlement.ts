@@ -1,0 +1,843 @@
+import { randomUUID, createHash, createHmac } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import type { TrustedPolicyContext } from '../../policy/src/index.ts';
+import { authorize } from '../../policy/src/index.ts';
+import type { Merchant } from '../../connectors/src/wallet.ts';
+import {
+  settlementRail,
+  simulateSettlement,
+  type Settlement,
+  type Part,
+  type ProcessorEvent,
+} from '../../connectors/src/settlements.ts';
+import { postJournal, financeTenant, emitMoneyEvent, type Posting } from './financial-ledger.ts';
+import { storePaymentReceipt } from './financial-receipts.ts';
+import { allow, fail, uuid, workspaceTarget } from './accounting-access.ts';
+
+export interface Gateway extends Merchant {
+  key: Buffer;
+  floor: string;
+  enabled: boolean;
+}
+export async function getGateway(db: PoolClient, t: string, id?: string) {
+  const r = (
+    await db.query<Gateway>(
+      'SELECT id,tenant_id AS "tenantId",provider,merchant_ref AS "merchantRef",credential_ref AS "credentialRef",country,settlement_callback_key AS key,refund_floor_minor::text AS floor,enabled FROM payment_gateways WHERE tenant_id=$1 AND provider=\'stripe_connect\' AND ' +
+        (id ? 'id=$2' : 'enabled'),
+      id ? [t, uuid(id)] : [t],
+    )
+  ).rows[0];
+  if (!r) fail('NOT_FOUND', 'Payment processor unavailable.');
+  return r;
+}
+function amount(v: string, zero = false) {
+  if (typeof v !== 'string' || !/^\d{1,16}$/.test(v))
+    fail('INVALID_INPUT', 'Use positive integer minor units.');
+  const n = BigInt(v);
+  if (n === 0n && !zero) fail('INVALID_INPUT', 'Amount must be positive.');
+  return n;
+}
+async function financialPermission(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  feature: string,
+  write = false,
+  actual?: { customer: string; id: string; balance: bigint; requested: bigint },
+) {
+  const active = !!(
+    await db.query(
+      "SELECT FROM payment_gateways WHERE tenant_id=$1 AND enabled AND provider='stripe_connect'",
+      [p.account.id],
+    )
+  ).rowCount;
+  const e = {
+    ...p.evidence,
+    processor: { active, capabilities: active ? ['online' as const] : [] },
+    payment: {
+      transitionAllowed: true,
+      postedImmutable: true,
+      refundAvailable: actual ? Number(actual.balance) : undefined,
+      refundRequested: actual ? Number(actual.requested) : undefined,
+    },
+    transition: { expected: 'current', current: 'current', permitted: true },
+  };
+  return allow(
+    authorize(
+      { ...p, evidence: e },
+      {
+        featureId: feature,
+        surface: 'api',
+        operation: write ? 'write' : 'read',
+        target: actual
+          ? { id: actual.id, tenantId: p.account.id, customerId: actual.customer }
+          : workspaceTarget(p),
+      },
+    ),
+  );
+}
+async function receipt(db: PoolClient, g: Gateway, intent: string) {
+  const r = (
+    await db.query(
+      `SELECT p.*,p.id AS payment_id,a.gateway_id,o.gateway_id AS deposit_gateway,cc.id AS credit_id
+  FROM payments p LEFT JOIN payment_attempts a ON(a.tenant_id,a.id)=(p.tenant_id,p.attempt_id) LEFT JOIN processor_deposit_orders o ON(o.tenant_id,o.payment_id)=(p.tenant_id,p.id)
+  LEFT JOIN client_credits cc ON(cc.tenant_id,cc.payment_id)=(p.tenant_id,p.id) AND cc.kind='deposit'
+  WHERE p.tenant_id=$1 AND (p.external_ref=$2 OR a.gateway_intent_ref=$2) AND COALESCE(a.gateway_id,o.gateway_id)=$3 FOR UPDATE OF p`,
+      [g.tenantId, intent, g.id],
+    )
+  ).rows;
+  if (r.length !== 1) fail('CONFLICT', 'The charge does not match exactly one captured tenant payment.');
+  return r[0];
+}
+export async function depositOrder(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: { commandId: string; clientId: string; quoteId?: string | null; amountMinor: string; currency: string },
+) {
+  const g = await getGateway(db, p.account.id);
+  await financialPermission(db, p, 'FIN-072');
+  const t = p.account.id,
+    id = uuid(i.commandId),
+    client = uuid(i.clientId),
+    n = amount(i.amountMinor);
+  const valid = (
+    await db.query(
+      'SELECT FROM clients c JOIN tenants t ON t.id=c.tenant_id WHERE c.tenant_id=$1 AND c.id=$2 AND c.merged_into IS NULL AND t.currency=$3 AND ($4::uuid IS NULL OR EXISTS(SELECT FROM quotes q WHERE q.tenant_id=c.tenant_id AND q.id=$4 AND q.client_id=c.id))',
+      [t, client, i.currency, i.quoteId ? uuid(i.quoteId) : null],
+    )
+  ).rowCount;
+  if (!valid) fail('NOT_FOUND', 'Deposit customer, quote or currency is unavailable.');
+  const r = (
+    await db.query(
+      `INSERT INTO processor_deposit_orders(tenant_id,id,client_id,quote_id,amount_minor,currency,gateway_id,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+ ON CONFLICT(tenant_id,id) DO UPDATE SET id=excluded.id WHERE processor_deposit_orders.client_id=excluded.client_id AND processor_deposit_orders.gateway_id=excluded.gateway_id AND processor_deposit_orders.currency=excluded.currency AND processor_deposit_orders.amount_minor=excluded.amount_minor AND processor_deposit_orders.quote_id IS NOT DISTINCT FROM excluded.quote_id AND processor_deposit_orders.created_by=excluded.created_by RETURNING id`,
+      [t, id, client, i.quoteId ?? null, n.toString(), i.currency, g.id, p.principal.memberId],
+    )
+  ).rows[0];
+  if (!r) fail('CONFLICT', 'Deposit command already identifies different terms.');
+  return {
+    orderId: id,
+    metadata: { fsm_tenant: t, fsm_deposit_order: id },
+    amountMinor: i.amountMinor,
+    currency: i.currency,
+  };
+}
+export async function requestRefund(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: {
+    commandId: string;
+    paymentId: string;
+    principalMinor: string;
+    tipMinor: string;
+    allocationId?: string | null;
+    creditId?: string | null;
+  },
+) {
+  const t = p.account.id,
+    key = uuid(i.commandId),
+    pay = uuid(i.paymentId),
+    principal = amount(i.principalMinor, true),
+    tip = amount(i.tipMinor, true);
+  await financeTenant(db, t);
+  const old = (await db.query('SELECT * FROM refunds WHERE tenant_id=$1 AND id=$2', [t, key])).rows[0];
+  const r = (
+    await db.query(
+      `SELECT p.*,COALESCE(a.gateway_id,o.gateway_id) AS gateway,COALESCE(a.gateway_intent_ref,p.external_ref) intent FROM payments p LEFT JOIN payment_attempts a ON(a.tenant_id,a.id)=(p.tenant_id,p.attempt_id)
+ LEFT JOIN processor_deposit_orders o ON(o.tenant_id,o.payment_id)=(p.tenant_id,p.id) WHERE p.tenant_id=$1 AND p.id=$2 AND COALESCE(a.gateway_id,o.gateway_id) IS NOT NULL FOR UPDATE OF p`,
+      [t, pay],
+    )
+  ).rows[0];
+  if (!r) fail('NOT_FOUND', 'Original processor capture unavailable.');
+  const g = await getGateway(db, t, r.gateway);
+  if (!g.enabled) fail('CONFLICT', 'The original gateway is disconnected.');
+  const alloc = i.allocationId ? uuid(i.allocationId) : null,
+    credit = i.creditId ? uuid(i.creditId) : null;
+  if ((alloc && credit) || (principal > 0n && !alloc && !credit))
+    fail('INVALID_INPUT', 'Select the original invoice allocation or remaining credit.');
+  const prior = (
+    await db.query(
+      `SELECT coalesce(sum(principal_minor),0)::text principal,coalesce(sum(tip_minor),0)::text tip FROM refunds WHERE tenant_id=$1 AND payment_id=$2 AND id<>$3 AND state NOT IN('paused','failed')`,
+      [t, pay, key],
+    )
+  ).rows[0];
+  const available =
+      BigInt(r.principal_minor) + BigInt(r.tip_minor) - BigInt(prior.principal) - BigInt(prior.tip),
+    requested = principal + tip;
+  await financialPermission(db, p, 'FIN-068', true, {
+    id: pay,
+    customer: r.client_id,
+    balance: available,
+    requested,
+  });
+  if (
+    principal > BigInt(r.principal_minor) - BigInt(prior.principal) ||
+    tip > BigInt(r.tip_minor) - BigInt(prior.tip)
+  )
+    fail('CONFLICT', 'Refund exceeds remaining principal or tip.');
+  if (alloc || credit) {
+    const remaining = (
+      await db.query(
+        alloc
+          ? `SELECT a.amount_minor-coalesce((SELECT sum(principal_minor) FROM refunds WHERE tenant_id=a.tenant_id AND allocation_id=a.id AND id<>$4 AND state NOT IN('failed','paused')),0) available FROM payment_allocations a WHERE a.tenant_id=$1 AND a.payment_id=$2 AND a.id=$3`
+          : `SELECT c.original_minor-coalesce((SELECT sum(amount_minor) FROM credit_applications WHERE tenant_id=c.tenant_id AND credit_id=c.id AND release_entry_id IS NULL),0)-coalesce((SELECT sum(principal_minor) FROM refunds WHERE tenant_id=c.tenant_id AND credit_id=c.id AND id<>$4 AND state NOT IN('paused','failed')),0) available FROM client_credits c WHERE c.tenant_id=$1 AND c.payment_id=$2 AND c.id=$3`,
+        [t, pay, alloc ?? credit, key],
+      )
+    ).rows[0];
+    if (!remaining || BigInt(remaining.available) < principal)
+      fail('CONFLICT', 'Selected allocation or credit lacks refundable principal.');
+  }
+  if (
+    old &&
+    (old.payment_id !== pay ||
+      old.allocation_id !== alloc ||
+      old.credit_id !== credit ||
+      old.principal_minor !== principal.toString() ||
+      old.tip_minor !== tip.toString())
+  )
+    fail('CONFLICT', 'Refund request ID already identifies different terms.');
+  if (old && old.state !== 'paused') return { id: old.id, state: old.state, reference: old.provider_ref };
+  const port = settlementRail(g),
+    funds = await port.available(db, g, r.currency);
+  const reserved = BigInt(
+    (
+      await db.query(
+        `SELECT COALESCE(sum(ref.principal_minor+ref.tip_minor),0)::text AS reserved
+  FROM refunds ref JOIN payments pp ON(pp.tenant_id,pp.id)=(ref.tenant_id,ref.payment_id)
+  LEFT JOIN payment_attempts pa ON(pa.tenant_id,pa.id)=(pp.tenant_id,pp.attempt_id)
+  LEFT JOIN processor_deposit_orders od ON(od.tenant_id,od.payment_id)=(pp.tenant_id,pp.id)
+  WHERE ref.tenant_id=$1 AND ref.id<>$2 AND pp.currency=$3 AND coalesce(pa.gateway_id,od.gateway_id)=$4 AND ref.state IN('submitted','queued')`,
+        [t, key, r.currency, g.id],
+      )
+    ).rows[0].reserved,
+  );
+  const state = funds - reserved < requested ? 'paused' : 'queued';
+  await db.query(
+    `INSERT INTO refunds(tenant_id,id,payment_id,allocation_id,credit_id,principal_minor,tip_minor,state,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(tenant_id,id) DO UPDATE SET state=excluded.state`,
+    [t, key, pay, alloc, credit, principal.toString(), tip.toString(), state, 'refund/' + key],
+  );
+  if (state === 'paused') return { id: key, state, reference: null };
+  const ref = await port.refund(db, g, {
+    id: key,
+    intent: r.intent,
+    currency: r.currency,
+    principal: principal.toString(),
+    tip: tip.toString(),
+    allocation: alloc,
+  });
+  await db.query("UPDATE refunds SET state='submitted',provider_ref=$3 WHERE tenant_id=$1 AND id=$2", [
+    t,
+    key,
+    ref,
+  ]);
+  return { id: key, state: 'submitted', reference: ref };
+}
+export async function processFacts(db: PoolClient, g: Gateway, event: ProcessorEvent) {
+  const t = g.tenantId;
+  await financeTenant(db, t, true);
+  if (
+    (
+      await db.query(
+        'SELECT FROM processor_events WHERE tenant_id=$1 AND gateway_id=$2 AND provider_event=$3',
+        [t, g.id, event.id],
+      )
+    ).rowCount
+  )
+    return false;
+  for (const fact of await settlementRail(g).facts(db, g, event)) await apply(db, g, fact);
+  await db.query(
+    'INSERT INTO processor_events(tenant_id,gateway_id,provider_event,kind,object_ref) VALUES($1,$2,$3,$4,$5)',
+    [t, g.id, event.id, event.type, event.data.object.id],
+  );
+  return true;
+}
+async function apply(db: PoolClient, g: Gateway, f: Settlement) {
+  const t = g.tenantId,
+    post = (event: string, doc: string, lines: Posting[]) =>
+      postJournal(db, {
+        tenantId: t,
+        key: 'processor/' + g.id + '/' + event + '/' + f.id,
+        document: doc,
+        event,
+        date: f.day,
+        currency: f.currency,
+        memo: event.replaceAll('.', ' '),
+        lines,
+      });
+  if (f.kind === 'deposit') {
+    const o = (
+      await db.query(
+        'SELECT * FROM processor_deposit_orders WHERE tenant_id=$1 AND id=$2 AND gateway_id=$3 FOR UPDATE',
+        [t, uuid(f.orderId), g.id],
+      )
+    ).rows[0];
+    if (!o || o.amount_minor !== f.gross || o.currency !== f.currency)
+      fail('CONFLICT', 'Deposit receipt differs from its authorized customer or amount.');
+    if (o.payment_id) {
+      const old = await receipt(db, g, f.intent);
+      if (old.payment_id !== o.payment_id)
+        fail('CONFLICT', 'Deposit order already has another captured payment.');
+      return;
+    }
+    const pay = randomUUID(),
+      credit = randomUUID(),
+      d = { clientId: o.client_id },
+      n = amount(f.gross),
+      entry = await post('deposit.captured', 'credit/' + credit, [
+        { ...d, account: 'processor_clearing', amount: n },
+        { ...d, account: 'client_credit_liability', amount: -n },
+      ]);
+    await db.query(
+      "INSERT INTO payments(tenant_id,id,client_id,currency,principal_minor,method,external_ref,posted_entry_id,received_at) VALUES($1,$2,$3,$4,$5,'card',$6,$7,$8::date)",
+      [t, pay, o.client_id, o.currency, n.toString(), f.intent, entry, f.day],
+    );
+    await db.query(
+      "INSERT INTO client_credits(tenant_id,id,client_id,payment_id,quote_id,kind,currency,original_minor,entry_id) VALUES($1,$2,$3,$4,$5,'deposit',$6,$7,$8)",
+      [t, credit, o.client_id, pay, o.quote_id, f.currency, n.toString(), entry],
+    );
+    await db.query(
+      'UPDATE processor_deposit_orders SET payment_id=$3,credit_id=$4 WHERE tenant_id=$1 AND id=$2',
+      [t, o.id, pay, credit],
+    );
+    await storePaymentReceipt(db, t, pay);
+    return;
+  }
+  if (f.kind === 'payout') {
+    const existing = (
+      await db.query(
+        'SELECT state,net_minor FROM payouts WHERE tenant_id=$1 AND gateway_id=$2 AND provider_ref=$3',
+        [t, g.id, f.id],
+      )
+    ).rows[0];
+    if (existing?.state === 'paid') {
+      if (existing.net_minor !== f.net) fail('CONFLICT', 'Payout amount changed.');
+      return;
+    }
+    const parts: {
+        kind: string;
+        payment: string | null;
+        refund: string | null;
+        amount: bigint;
+        ref: string;
+      }[] = [],
+      bank = BigInt(f.net);
+    let instant = 0n;
+    for (const pt of f.parts) {
+      const n = BigInt(pt.gross),
+        fee = BigInt(pt.fee);
+      if (pt.kind === 'charge') {
+        const pay = await receipt(db, g, pt.source);
+        if (pay.currency !== f.currency || BigInt(pay.principal_minor) + BigInt(pay.tip_minor) !== n)
+          fail('CONFLICT', 'Payout charge differs from captured principal and tip.');
+        parts.push({
+          kind: 'payment',
+          payment: pay.id,
+          refund: null,
+          amount: BigInt(pay.principal_minor),
+          ref: pt.balanceRef,
+        });
+        if (BigInt(pay.tip_minor))
+          parts.push({
+            kind: 'tip',
+            payment: pay.id,
+            refund: null,
+            amount: BigInt(pay.tip_minor),
+            ref: pt.balanceRef,
+          });
+        if (fee) {
+          await apply(db, g, {
+            kind: 'fee',
+            id: pt.balanceRef,
+            intent: pt.source,
+            amount: fee.toString(),
+            currency: f.currency,
+            day: f.day,
+          });
+          parts.push({
+            kind: 'processor_fee',
+            payment: pay.id,
+            refund: null,
+            amount: -fee,
+            ref: pt.balanceRef,
+          });
+        }
+      } else if (pt.kind === 'refund') {
+        const rr = (
+          await db.query(
+            `SELECT r.*,p.currency FROM refunds r JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id) LEFT JOIN payment_attempts a ON(a.tenant_id,a.id)=(p.tenant_id,p.attempt_id) LEFT JOIN processor_deposit_orders o ON(o.tenant_id,o.payment_id)=(p.tenant_id,p.id)
+     WHERE r.tenant_id=$1 AND r.provider_ref=$2 AND r.state='settled' AND COALESCE(a.gateway_id,o.gateway_id)=$3`,
+            [t, pt.source, g.id],
+          )
+        ).rows[0];
+        if (
+          !rr ||
+          rr.currency !== f.currency ||
+          -(BigInt(rr.principal_minor) + BigInt(rr.tip_minor)) !== n ||
+          fee
+        )
+          fail('CONFLICT', 'Payout refund differs from its settled allocation.');
+        parts.push({ kind: 'refund', payment: rr.payment_id, refund: rr.id, amount: n, ref: pt.balanceRef });
+      } else if (pt.kind === 'instant_fee') {
+        instant += -(n - fee);
+        parts.push({ kind: 'instant_fee', payment: null, refund: null, amount: n - fee, ref: pt.balanceRef });
+      } else if (pt.kind === 'dispute') {
+        const dp = (
+          await db.query(
+            'SELECT payment_id,amount_minor,fee_minor FROM payment_disputes WHERE tenant_id=$1 AND provider_ref=$2',
+            [t, pt.source],
+          )
+        ).rows[0];
+        if (!dp || BigInt(dp.amount_minor) !== (n < 0n ? -n : n))
+          fail('CONFLICT', 'Dispute payout lacks a matching dispute.');
+        parts.push({
+          kind: 'dispute',
+          payment: dp.payment_id,
+          refund: null,
+          amount: n - fee,
+          ref: pt.balanceRef,
+        });
+      } else if (pt.kind === 'repayment') {
+        const matches = (
+          await db.query(
+            `SELECT r.id,r.principal_minor,r.fee_minor FROM funding_repayments r JOIN funding_offers o ON(o.tenant_id,o.id)=(r.tenant_id,r.offer_id) JOIN journal_entries j ON(j.tenant_id,j.id)=(r.tenant_id,r.entry_id) WHERE r.tenant_id=$1 AND r.provider_ref=$2 AND o.provider='capital' AND o.accepted_at IS NOT NULL AND o.currency=$3 AND j.currency=$3 AND j.posted`,
+            [t, pt.source, f.currency],
+          )
+        ).rows;
+        if (
+          matches.length !== 1 ||
+          n >= 0n ||
+          fee !== 0n ||
+          -n !== BigInt(matches[0].principal_minor) + BigInt(matches[0].fee_minor)
+        )
+          fail('CONFLICT', 'Capital repayment differs from its posted contract allocation.');
+        parts.push({ kind: 'repayment', payment: null, refund: null, amount: n, ref: pt.balanceRef });
+      } else
+        fail(
+          'CONFLICT',
+          'The processor adjustment requires a corresponding posted settlement before payout.',
+        );
+    }
+    if (parts.reduce((a, x) => a + x.amount, 0n) !== bank || bank <= 0n)
+      fail('CONFLICT', 'Payout components do not reconcile to the bank amount.');
+    if (
+      (
+        await db.query(
+          'SELECT FROM payout_components WHERE tenant_id=$1 AND provider_balance_ref=ANY($2::text[])',
+          [t, parts.map((pt) => pt.ref)],
+        )
+      ).rowCount
+    )
+      fail('CONFLICT', 'A balance transaction already belongs to another payout.');
+    const id = randomUUID(),
+      entry = await post('payout.paid', 'payout/' + id, [
+        { account: 'settlement_bank', amount: bank },
+        { account: 'processor_fees', amount: instant },
+        { account: 'processor_clearing', amount: -(bank + instant) },
+      ]);
+    await db.query(
+      "INSERT INTO payouts(tenant_id,id,gateway_id,provider_ref,speed,currency,net_minor,instant_fee_minor,arrival_on,state,entry_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'paid',$10)",
+      [t, id, g.id, f.id, f.speed, f.currency, bank.toString(), instant.toString(), f.day, entry],
+    );
+    for (const pt of parts)
+      await db.query(
+        'INSERT INTO payout_components(tenant_id,payout_id,payment_id,refund_id,kind,amount_minor,provider_balance_ref) VALUES($1,$2,$3,$4,$5,$6,$7)',
+        [t, id, pt.payment, pt.refund, pt.kind, pt.amount.toString(), pt.ref],
+      );
+    await emitMoneyEvent(db, t, 'payout.paid', 'payout', id, 1, {
+      payoutId: id,
+      netMinor: f.net,
+      currency: f.currency,
+      journalId: entry,
+    });
+    return;
+  }
+  const pay = await receipt(db, g, f.intent);
+  if (pay.currency !== f.currency) fail('CONFLICT', 'Processor currency differs from the original payment.');
+  if (f.kind === 'fee') {
+    const old = (
+      await db.query(
+        'SELECT amount_minor,payment_id FROM processor_fees WHERE tenant_id=$1 AND gateway_id=$2 AND provider_ref=$3',
+        [t, g.id, f.id],
+      )
+    ).rows[0];
+    if (old) {
+      if (old.payment_id !== pay.id || old.amount_minor !== f.amount)
+        fail('CONFLICT', 'Fee differs from the recorded amount.');
+      return;
+    }
+    const n = amount(f.amount),
+      entry = await post('processor.fee', 'payment/' + pay.id, [
+        { account: 'processor_fees', amount: n },
+        { account: 'processor_clearing', amount: -n },
+      ]);
+    await db.query(
+      'INSERT INTO processor_fees(tenant_id,gateway_id,payment_id,provider_ref,amount_minor,currency,entry_id,charged_on) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+      [t, g.id, pay.id, f.id, f.amount, f.currency, entry, f.day],
+    );
+    return;
+  }
+  if (f.kind === 'refund') {
+    const r = (
+      await db.query(
+        'SELECT * FROM refunds WHERE tenant_id=$1 AND payment_id=$2 AND id=$3 AND provider_ref=$4 FOR UPDATE',
+        [t, pay.id, uuid(f.request ?? ''), f.id],
+      )
+    ).rows[0];
+    if (
+      !r ||
+      r.principal_minor !== f.principal ||
+      r.tip_minor !== f.tip ||
+      r.allocation_id !== f.allocation ||
+      BigInt(f.amount) !== BigInt(f.principal) + BigInt(f.tip)
+    )
+      fail('CONFLICT', 'Refund differs from the reserved allocation.');
+    if (r.state === 'settled') return;
+    const entry = await post('payment.refunded', 'payment/' + pay.id, [
+      {
+        account: r.credit_id ? 'client_credit_liability' : 'accounts_receivable',
+        amount: BigInt(f.principal),
+        clientId: pay.client_id,
+      },
+      { account: 'tips_payable', amount: BigInt(f.tip), clientId: pay.client_id },
+      { account: 'processor_clearing', amount: -BigInt(f.amount) },
+    ]);
+    await db.query("UPDATE refunds SET state='settled',entry_id=$3 WHERE tenant_id=$1 AND id=$2", [
+      t,
+      r.id,
+      entry,
+    ]);
+    if (r.allocation_id)
+      await db.query(
+        "UPDATE invoices i SET state='issued' FROM payment_allocations a WHERE a.tenant_id=$1 AND a.id=$2 AND (i.tenant_id,i.id)=(a.tenant_id,a.invoice_id) AND i.state='paid' AND invoice_unallocated(i.tenant_id,i.id)>0",
+        [t, r.allocation_id],
+      );
+    await storePaymentReceipt(db, t, pay.id, r.id);
+    await emitMoneyEvent(db, t, 'payment.refunded', 'payment', pay.id, 1, {
+      paymentId: pay.id,
+      refundId: r.id,
+      journalId: entry,
+    });
+    return;
+  }
+  const old = (
+    await db.query('SELECT * FROM payment_disputes WHERE tenant_id=$1 AND provider_ref=$2 FOR UPDATE', [
+      t,
+      f.id,
+    ])
+  ).rows[0];
+  if (old && ['won', 'lost'].includes(old.state)) return;
+  const n = amount(f.amount),
+    fee = amount(f.fee, true);
+  if (n > BigInt(pay.principal_minor) + BigInt(pay.tip_minor))
+    fail('CONFLICT', 'Disputed amount exceeds its source payment.');
+  if (!old) {
+    const entry = await post('dispute.opened', 'payment/' + pay.id, [
+      { account: 'disputed_funds', amount: n },
+      { account: 'processor_fees', amount: fee },
+      { account: 'processor_clearing', amount: -(n + fee) },
+    ]);
+    await db.query(
+      "INSERT INTO payment_disputes(tenant_id,payment_id,provider_ref,state,amount_minor,fee_minor,evidence_due_at,entry_id) VALUES($1,$2,$3,'needs_response',$4,$5,$6,$7)",
+      [t, pay.id, f.id, f.amount, f.fee, f.due, entry],
+    );
+  }
+  if (f.state === 'won' || f.state === 'lost')
+    await post('dispute.' + f.state, 'payment/' + pay.id, [
+      { account: f.state === 'won' ? 'processor_clearing' : 'bad_debt_expense', amount: n },
+      { account: 'disputed_funds', amount: -n },
+    ]);
+  await db.query('UPDATE payment_disputes SET state=$3 WHERE tenant_id=$1 AND provider_ref=$2', [
+    t,
+    f.id,
+    f.state,
+  ]);
+}
+export async function reconciliation(db: PoolClient, p: TrustedPolicyContext) {
+  await financialPermission(db, p, 'FIN-072');
+  const t = p.account.id;
+  const payments = (
+    await db.query(
+      `SELECT p.id,p.client_id AS "clientId",p.principal_minor::text principal,p.tip_minor::text tip,p.currency,p.external_ref AS reference,
+ coalesce((SELECT sum(amount_minor) FROM processor_fees f WHERE f.tenant_id=p.tenant_id AND f.payment_id=p.id),0)::text fee,
+ coalesce((SELECT sum(principal_minor+tip_minor) FROM refunds r WHERE r.tenant_id=p.tenant_id AND r.payment_id=p.id AND state='settled'),0)::text refunded,
+ ARRAY(SELECT a.id FROM payment_allocations a WHERE a.tenant_id=p.tenant_id AND a.payment_id=p.id) allocations,ARRAY(SELECT cc.id FROM client_credits cc WHERE cc.tenant_id=p.tenant_id AND cc.payment_id=p.id) AS credits,
+ (p.attempt_id IS NOT NULL OR EXISTS(SELECT FROM processor_deposit_orders o WHERE o.tenant_id=p.tenant_id AND o.payment_id=p.id)) AS processor FROM payments p WHERE p.tenant_id=$1 ORDER BY received_at DESC,id LIMIT 250`,
+      [t],
+    )
+  ).rows;
+  const payouts = await payoutHistory(db, p);
+  const deposits = (
+    await db.query(
+      'SELECT id,payment_id AS "paymentId",credit_id AS "creditId" FROM processor_deposit_orders WHERE tenant_id=$1',
+      [t],
+    )
+  ).rows;
+  const disputes = (
+    await db.query(
+      'SELECT id,provider_ref AS reference,payment_id AS "paymentId",state,amount_minor::text amount,fee_minor::text fee,evidence_due_at AS due FROM payment_disputes WHERE tenant_id=$1',
+      [t],
+    )
+  ).rows;
+  return { payments, payouts, deposits, disputes };
+}
+export async function simulatorEvent(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: {
+    kind: 'deposit' | 'fee' | 'payout' | 'dispute';
+    commandId: string;
+    orderId?: string;
+    paymentId?: string;
+    amountMinor?: string;
+    day: string;
+    paymentIds?: string[];
+    refundIds?: string[];
+    disputeState?: 'needs_response' | 'won' | 'lost';
+  },
+) {
+  await financialPermission(db, p, 'FIN-072');
+  const g = await getGateway(db, p.account.id),
+    t = g.tenantId,
+    key = uuid(i.commandId);
+  if (!/^\d{4}-\d\d-\d\d$/.test(i.day) || !g.credentialRef.startsWith('simulator:'))
+    fail('INVALID_INPUT', 'Local settlement sandbox and ISO date required.');
+  let fact: Settlement;
+  const find = async (id: string) => {
+    const data = (
+      await db.query('SELECT external_ref FROM payments WHERE tenant_id=$1 AND id=$2', [t, uuid(id)])
+    ).rows[0];
+    if (!data?.external_ref) fail('NOT_FOUND', 'Processor receipt unavailable.');
+    return receipt(db, g, data.external_ref);
+  };
+  if (i.kind === 'deposit') {
+    const o = (
+      await db.query(
+        'SELECT amount_minor,currency FROM processor_deposit_orders WHERE tenant_id=$1 AND id=$2 AND gateway_id=$3',
+        [t, uuid(i.orderId ?? ''), g.id],
+      )
+    ).rows[0];
+    if (!o) fail('NOT_FOUND', 'Deposit order unavailable.');
+    fact = {
+      kind: 'deposit',
+      id: 'ch_sim' + key.replaceAll('-', ''),
+      orderId: i.orderId!,
+      intent: 'pi_sim' + key.replaceAll('-', ''),
+      currency: o.currency,
+      gross: o.amount_minor,
+      day: i.day,
+    };
+  } else if (i.kind === 'fee' || i.kind === 'dispute') {
+    const pay = await find(i.paymentId ?? ''),
+      n = amount(i.amountMinor ?? '').toString();
+    fact =
+      i.kind === 'fee'
+        ? {
+            kind: i.kind,
+            id: 'bt_sim' + pay.id,
+            intent: pay.external_ref,
+            currency: pay.currency,
+            amount: n,
+            day: i.day,
+          }
+        : {
+            kind: 'dispute',
+            id: 'dp_sim' + key,
+            intent: pay.external_ref,
+            currency: pay.currency,
+            amount: n,
+            fee: '0',
+            state: i.disputeState ?? 'needs_response',
+            due: i.day + 'T23:59:59Z',
+            day: i.day,
+          };
+  } else if (i.kind === 'payout') {
+    const parts: Part[] = [];
+    let currency: string | undefined,
+      net = 0n;
+    for (const id of i.paymentIds ?? []) {
+      const pay = await find(id);
+      if (currency && currency !== pay.currency) fail('CONFLICT', 'Mixed payout currency.');
+      currency = pay.currency;
+      const fee = (
+        await db.query(
+          'SELECT provider_ref,amount_minor FROM processor_fees WHERE tenant_id=$1 AND payment_id=$2',
+          [t, pay.id],
+        )
+      ).rows;
+      if (fee.length > 1) fail('CONFLICT', 'Select a single captured balance transaction.');
+      const gross = BigInt(pay.principal_minor) + BigInt(pay.tip_minor),
+        n = BigInt(fee[0]?.amount_minor ?? 0);
+      net += gross - n;
+      parts.push({
+        kind: 'charge',
+        source: pay.external_ref,
+        balanceRef: fee[0]?.provider_ref ?? 'bt_sim' + pay.id,
+        gross: gross.toString(),
+        fee: n.toString(),
+      });
+    }
+    for (const id of i.refundIds ?? []) {
+      const r = (
+        await db.query(
+          "SELECT provider_ref,principal_minor,tip_minor FROM refunds WHERE tenant_id=$1 AND id=$2 AND state='settled'",
+          [t, uuid(id)],
+        )
+      ).rows[0];
+      if (!r) fail('CONFLICT', 'Refund has not settled.');
+      const n = -(BigInt(r.principal_minor) + BigInt(r.tip_minor));
+      net += n;
+      parts.push({
+        kind: 'refund',
+        source: r.provider_ref,
+        balanceRef: 'bt_sim_re' + id,
+        gross: n.toString(),
+        fee: '0',
+      });
+    }
+    if (!currency || net <= 0n || new Set(parts.map((x) => x.balanceRef)).size !== parts.length)
+      fail('INVALID_INPUT', 'Select distinct settled items for a positive payout.');
+    fact = {
+      kind: 'payout',
+      id: 'po_sim' + key,
+      currency: currency!,
+      net: net.toString(),
+      day: i.day,
+      speed: 'standard',
+      parts,
+    };
+  } else fail('INVALID_INPUT', 'Unsupported simulator event.');
+  const eventId = await simulateSettlement(db, g, fact!);
+  return { eventId, gatewayId: g.id, reference: fact!.id };
+}
+export async function drainSimulatedSettlement(
+  pool: Pool,
+  t: string,
+  origin: string,
+  transport: typeof fetch = fetch,
+) {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [t]);
+    const e = (
+      await db.query(
+        `SELECT s.id,s.gateway_id,s.kind,s.provider_ref,g.merchant_ref,g.settlement_callback_key FROM processor_sim_settlements s JOIN payment_gateways g ON(g.tenant_id,g.id)=(s.tenant_id,s.gateway_id) WHERE s.tenant_id=$1 AND s.delivered_at IS NULL AND g.credential_ref LIKE 'simulator:%' ORDER BY CASE s.kind WHEN 'deposit' THEN 0 WHEN 'fee' THEN 1 WHEN 'refund' THEN 2 WHEN 'dispute' THEN 3 ELSE 4 END,s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`,
+        [t],
+      )
+    ).rows[0];
+    if (!e) {
+      await db.query('COMMIT');
+      return false;
+    }
+    const raw = JSON.stringify({
+        id: e.id,
+        type: 'simulator.' + e.kind,
+        account: e.merchant_ref,
+        data: { object: { id: e.provider_ref } },
+      }),
+      timestamp = Math.floor(Date.now() / 1000),
+      signature = createHmac('sha256', e.settlement_callback_key)
+        .update(timestamp + '.' + raw)
+        .digest('hex');
+    const res = await transport(new URL('/v1/settlements/' + t + '/' + e.gateway_id + '/webhook', origin), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-fsm-settlement-signature': 't=' + timestamp + ',v1=' + signature,
+      },
+      body: raw,
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error('Settlement callback was not accepted.');
+    await db.query('UPDATE processor_sim_settlements SET delivered_at=now() WHERE tenant_id=$1 AND id=$2', [
+      t,
+      e.id,
+    ]);
+    await db.query('COMMIT');
+    return true;
+  } catch (e) {
+    await db.query('ROLLBACK');
+    throw e;
+  } finally {
+    db.release();
+  }
+}
+
+export async function payoutHistory(db: PoolClient, p: TrustedPolicyContext) {
+  await financialPermission(db, p, 'FIN-070');
+  const t = p.account.id;
+  const payouts = (
+    await db.query(
+      `SELECT p.id,p.provider_ref AS reference,p.net_minor::text net,p.currency,p.state,to_char(p.arrival_on,'YYYY-MM-DD') AS day,coalesce((SELECT jsonb_agg(jsonb_build_object('kind',c.kind,'amount',c.amount_minor::text,'paymentId',c.payment_id,'refundId',c.refund_id,'reference',c.provider_balance_ref) ORDER BY c.kind,c.id) FROM payout_components c WHERE c.tenant_id=p.tenant_id AND c.payout_id=p.id),'[]') parts FROM payouts p WHERE tenant_id=$1 ORDER BY arrival_on DESC,id LIMIT 250`,
+      [t],
+    )
+  ).rows;
+  return payouts;
+}
+
+export async function submitDisputeEvidence(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: {
+    commandId: string;
+    disputeId: string;
+    customerName?: string;
+    serviceDate?: string;
+    description: string;
+  },
+) {
+  const t = p.account.id,
+    key = uuid(i.commandId),
+    disputeId = uuid(i.disputeId);
+  const row = (
+    await db.query(
+      `SELECT d.*,p.client_id,COALESCE(a.gateway_id,o.gateway_id) AS gateway FROM payment_disputes d
+ JOIN payments p ON(p.tenant_id,p.id)=(d.tenant_id,d.payment_id) LEFT JOIN payment_attempts a ON(a.tenant_id,a.id)=(p.tenant_id,p.attempt_id)
+ LEFT JOIN processor_deposit_orders o ON(o.tenant_id,o.payment_id)=(p.tenant_id,p.id)
+ WHERE d.tenant_id=$1 AND d.id=$2 FOR UPDATE OF d`,
+      [t, disputeId],
+    )
+  ).rows[0];
+  if (!row?.gateway) fail('NOT_FOUND', 'The original processor dispute is unavailable.');
+  await financialPermission(db, p, 'FIN-073', true, {
+    id: row.payment_id,
+    customer: row.client_id,
+    balance: 0n,
+    requested: 0n,
+  });
+  const fields: Record<string, string> = { product_description: i.description.trim() };
+  if (!fields.product_description || fields.product_description.length > 2000)
+    fail('INVALID_INPUT', 'Describe the service in up to 2,000 characters.');
+  if (i.customerName?.trim()) {
+    if (i.customerName.length > 200) fail('INVALID_INPUT', 'Customer name is too long.');
+    fields.customer_name = i.customerName.trim();
+  }
+  if (i.serviceDate) {
+    if (!/^\d{4}-\d\d-\d\d$/.test(i.serviceDate)) fail('INVALID_INPUT', 'Enter an ISO service date.');
+    fields.service_date = i.serviceDate;
+  }
+  const old = (
+    await db.query(
+      'SELECT id,dispute_id,evidence=$3::jsonb AS same FROM processor_dispute_submissions WHERE tenant_id=$1 AND id=$2',
+      [t, key, fields],
+    )
+  ).rows[0];
+  if (old) {
+    if (old.dispute_id !== disputeId || !old.same)
+      fail('CONFLICT', 'The evidence command identifies another submission.');
+    return true;
+  }
+  if (row.state !== 'needs_response' || new Date(row.evidence_due_at).valueOf() <= Date.parse(p.asOf))
+    fail('CONFLICT', 'The dispute is closed or the evidence deadline has passed.');
+  const gateway = await getGateway(db, t, row.gateway);
+  await settlementRail(gateway).evidence(gateway, row.provider_ref, fields);
+  await db.query(
+    'INSERT INTO processor_dispute_submissions(tenant_id,id,dispute_id,submitted_by,evidence) VALUES($1,$2,$3,$4,$5)',
+    [t, key, disputeId, p.principal.memberId, fields],
+  );
+  await db.query("UPDATE payment_disputes SET state='submitted' WHERE tenant_id=$1 AND id=$2", [
+    t,
+    disputeId,
+  ]);
+  return true;
+}

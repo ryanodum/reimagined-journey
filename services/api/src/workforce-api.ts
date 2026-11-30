@@ -1,0 +1,298 @@
+import { GraphQLError } from 'graphql';
+import type { PoolClient } from 'pg';
+import { withStaffContext, type ApiContext } from './staff-context.ts';
+import {
+  access,
+  config,
+  tenantTarget,
+  WorkError,
+  memberTarget,
+  workJob,
+  type WorkContext,
+} from '../../../packages/domains/src/workforce-access.ts';
+import {
+  configureCrewControl,
+  crewClock,
+  crewClockChoices,
+  configureCategory,
+  deleteManualTime,
+  listWorkTime,
+  saveManualTime,
+  setLaborRate,
+  workTimer,
+} from '../../../packages/domains/src/workforce.ts';
+import {
+  allocateTip,
+  approveEntries,
+  confirmPaid,
+  createPeriod,
+  payrollSummary,
+  preparePeriod,
+  setOvertimeRule,
+} from '../../../packages/domains/src/workforce-payroll.ts';
+import {
+  approveExpense,
+  digestProfit,
+  expenseCategory,
+  jobMargin,
+  logExpense,
+  setThreshold,
+} from '../../../packages/domains/src/workforce-costs.ts';
+import {
+  configureLocation,
+  locationPermission,
+  locationSettings,
+  locationWaypoints,
+  recordLocation,
+} from '../../../packages/domains/src/workforce-location.ts';
+import { exportQboPayroll } from '../../../packages/domains/src/workforce-qbo.ts';
+export const workforceSchema = `
+ type WorkforceEntryResult{id:ID!,startedAt:String!,endedAt:String,version:Int!}
+ type WorkPeriod{id:ID!,start:String!,end:String!,cadence:String!,status:String!}
+ type WorkMargin{jobId:ID!,asOf:String!,revenueMinor:String!,materialMinor:String!,laborMinor:String!,expensesMinor:String!,costMinor:String!,profitMinor:String!,marginBps:Float,thresholdBps:Int,thresholdId:ID,below:Boolean!}
+ input WorkCrewClockInput{commandId:ID!,deviceId:ID!,visitId:ID,memberIds:[ID!]!,action:String!}
+ input CrewClockSetting{commandId:ID!,enabled:Boolean!}
+ input WorkLocationConfig{commandId:ID!,mode:String!,radiusM:Int!}
+ input WorkPermissionInput{commandId:ID!,deviceId:ID!,consent:String!}
+ input WorkLocationEvent{commandId:ID!,deviceId:ID!,visitId:ID!,kind:String!,observedAt:String!,latitude:Float!,longitude:Float!,accuracyM:Float!,sourceId:ID}
+ input WorkTimerInput{commandId:ID!,timerId:ID!,visitId:ID,memberId:ID!,action:String!,category:String,note:String,breakMinutes:Int}
+ input WorkManualInput{commandId:ID!,memberId:ID!,entryId:ID,expectedVersion:Int,jobId:ID,visitId:ID,category:String,startedAt:String!,endedAt:String!,note:String}
+ input WorkDeleteInput{commandId:ID!,entryId:ID!,memberId:ID!,expectedVersion:Int!}
+ input WorkRateInput{commandId:ID!,memberId:ID!,effectiveAt:String!,hourlyMinor:String!}
+ input WorkCategoryInput{commandId:ID!,id:ID,label:String!,enabled:Boolean!}
+ input WorkPeriodInput{commandId:ID!,start:String!,end:String,cadence:String!}
+ input WorkPeriodAction{commandId:ID!,periodId:ID!}
+ input WorkPayConfirmation{commandId:ID!,periodId:ID!,confirm:Boolean!}
+ input WorkApproval{commandId:ID!,entryIds:[ID!]!}
+ input WorkOvertimeInput{commandId:ID!,effectiveOn:String!,weekStart:Int!,dailyMinutes:Int,doubleMinutes:Int,weeklyMinutes:Int,seventhDay:Boolean!,seventhDoubleMinutes:Int}
+ input WorkTipInput{commandId:ID!,paymentId:ID!,jobId:ID!,memberIds:[ID!]!,earnedOn:String!}
+ input WorkExpenseCategory{commandId:ID!,code:String!,name:String!}
+ input WorkExpenseInput{commandId:ID!,jobId:ID!,workerId:ID!,categoryId:ID!,amountMinor:String!,title:String!,supplier:String,expenseOn:String!,receiptReference:String,receiptAssetId:ID,reimbursable:Boolean!}
+ input WorkExpenseApproval{commandId:ID!,expenseId:ID!}
+ input WorkThresholdInput{commandId:ID!,scope:String!,jobId:ID,jobType:String,marginBps:Int}
+ input WorkDigestInput{commandId:ID!,asOf:String!}
+ input WorkQboExport{commandId:ID!,periodId:ID!,connectionId:ID!}
+ extend type Query{workCrewClockChoices(deviceId:ID!,visitId:ID):Answers!,workLocationSettings(deviceId:ID!):Answers!,workActionWaypoints(memberId:ID!,start:String!,end:String!):Answers!,workforceHome:Answers!,workforceTime(memberId:ID!,start:String!,end:String!):Answers!,workforcePayroll(periodId:ID!):Answers!,workforceJobMargin(jobId:ID!,asOf:String!):WorkMargin!}
+ extend type Mutation{workCrewClock(input:WorkCrewClockInput!):Answers!,configureWorkCrewClock(input:CrewClockSetting!):Answers!,configureWorkLocation(input:WorkLocationConfig!):Answers!,setWorkLocationPermission(input:WorkPermissionInput!):Answers!,recordWorkLocation(input:WorkLocationEvent!):Answers!,
+ workTimer(input:WorkTimerInput!):WorkforceEntryResult!,saveManualTime(input:WorkManualInput!):WorkforceEntryResult!,deleteManualTime(input:WorkDeleteInput!):Answers!,
+ setWorkforceLaborRate(input:WorkRateInput!):Answers!,configureWorkCategory(input:WorkCategoryInput!):Answers!,
+ createWorkPayPeriod(input:WorkPeriodInput!):WorkPeriod!,approveWorkTime(input:WorkApproval!):Answers!,setWorkOvertimeRule(input:WorkOvertimeInput!):Answers!,
+ allocateWorkTip(input:WorkTipInput!):Answers!,prepareWorkPayPeriod(input:WorkPeriodAction!):Answers!,confirmWorkPayrollPaid(input:WorkPayConfirmation!):Answers!,
+ saveExpenseCategory(input:WorkExpenseCategory!):Answers!,recordJobExpense(input:WorkExpenseInput!):Answers!,approveJobExpense(input:WorkExpenseApproval!):Answers!,
+ setWorkProfitThreshold(input:WorkThresholdInput!):Answers!,runWorkProfitDigest(input:WorkDigestInput!):Answers!,exportWorkPayrollToQbo(input:WorkQboExport!):Answers!
+ }
+`;
+function run<T>(ctx: ApiContext, write: boolean, fn: (db: PoolClient, c: WorkContext) => Promise<T>) {
+  return withStaffContext(ctx, write, (db, policy) =>
+    fn(db, { actor: ctx.actor, policy: { ...policy, transaction: db } })
+  ).catch((e) => {
+    if (e instanceof WorkError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
+    throw e;
+  });
+}
+function write<I, R>(fn: (db: PoolClient, c: WorkContext, i: I) => Promise<R>) {
+  return (_: unknown, { input }: { input: I }, ctx: ApiContext) => run(ctx, true, (db, c) => fn(db, c, input));
+}
+function can(f: () => unknown) {
+  try {
+    f();
+    return true;
+  } catch (e) {
+    if (e instanceof WorkError) return false;
+    throw e;
+  }
+}
+async function home(db: PoolClient, c: WorkContext) {
+  const t = c.actor.tenantId,
+    cfg = await config(db, t),
+    cap = (feature: string) =>
+      can(() =>
+        access(c, feature, tenantTarget(c), 'write', undefined, {
+          transition: { expected: 'capability', current: 'capability', permitted: true },
+          device: { online: true, mobile: false },
+        })
+      );
+  const prepare = cap('OPS086'),
+    rates = cap('OPS102'),
+    thresholds = cap('OPS103'),
+    category = cap('OPS094'),
+    costing = can(() => access(c, 'OPS101', tenantTarget(c), 'read'));
+  const staff = (
+    await db.query(
+      "SELECT id,display_name name FROM members WHERE tenant_id=$1 AND state='active' ORDER BY display_name,id",
+      [t]
+    )
+  ).rows;
+  const members = [];
+  for (const m of staff) {
+    const b = await memberTarget(db, c, m.id);
+    if (can(() => access(b.ctx, 'OPS082', b.target, 'read', 'workforceTime')) || prepare || rates)
+      members.push(m);
+  }
+  const jobs = [];
+  for (const j of (
+    await db.query("SELECT id FROM jobs WHERE tenant_id=$1 AND status<>'archived' ORDER BY job_number", [t])
+  ).rows) {
+    try {
+      const r = await workJob(db, c, j.id);
+      jobs.push({
+        id: r.row.id,
+        title: r.row.title,
+        jobType: r.row.job_type,
+        memberIds: r.row.active_workers,
+        canCost: can(() => access(r.ctx, 'OPS101', r.target, 'read')),
+      });
+    } catch (e) {
+      if (!(e instanceof WorkError)) throw e;
+    }
+  }
+  const periods = prepare
+    ? (
+        await db.query(
+          "SELECT id,to_char(starts_on,'YYYY-MM-DD') start,to_char(ends_on,'YYYY-MM-DD') AS end,cadence,status FROM pay_periods WHERE tenant_id=$1 ORDER BY starts_on DESC",
+          [t]
+        )
+      ).rows
+    : [];
+  const categories = (
+    await db.query(
+      'SELECT id,code,label,enabled,is_payable AS payable FROM time_categories WHERE tenant_id=$1 ORDER BY label',
+      [t]
+    )
+  ).rows;
+  const own = await memberTarget(db, c, c.actor.memberId),
+    canExpense = can(() =>
+      access(own.ctx, 'OPS096', own.target, 'write', undefined, {
+        transition: { expected: 'available', current: 'available', permitted: true },
+      })
+    );
+  const expenses = canExpense
+    ? (
+        await db.query(
+          'SELECT id,name FROM expense_categories WHERE tenant_id=$1 AND retired_at IS NULL ORDER BY name',
+          [t]
+        )
+      ).rows
+    : [];
+  const approvals = cap('OPS099')
+    ? (
+        await db.query(
+          'SELECT e.id,e.title,e.amount_minor AS "amountMinor",e.expense_on AS "expenseOn" FROM expenses e WHERE tenant_id=$1 AND e.approved_at IS NULL AND e.reimbursable ORDER BY expense_on,id',
+          [t]
+        )
+      ).rows
+    : [];
+  const qbo =
+    prepare && ['owner', 'admin'].includes(String(c.policy.principal.role))
+      ? (
+          await db.query(
+            "SELECT id,account_ref AS account FROM accounting_connections WHERE tenant_id=$1 AND provider='qbo' AND active AND payroll_enabled",
+            [t]
+          )
+        ).rows
+      : [];
+  const tips = cap('OPS087')
+    ? (
+        await db.query(
+          `SELECT p.id,p.tip_minor AS "amountMinor",to_char(p.received_at AT TIME ZONE a.timezone,'YYYY-MM-DD') AS date,link.job_id AS "jobId" FROM payments p JOIN tenants a ON a.id=p.tenant_id
+ JOIN LATERAL(SELECT at.job_id FROM payment_attempts at WHERE (at.tenant_id,at.id)=(p.tenant_id,p.attempt_id) AND at.job_id IS NOT NULL
+ UNION SELECT s.job_id FROM payment_allocations x JOIN invoice_sources s ON(s.tenant_id,s.invoice_id)=(x.tenant_id,x.invoice_id) WHERE (x.tenant_id,x.payment_id)=(p.tenant_id,p.id)) link ON true
+ WHERE p.tenant_id=$1 AND p.tip_minor>0 AND link.job_id=ANY($2::uuid[]) AND NOT EXISTS(SELECT FROM payroll_extras e WHERE e.tenant_id=p.tenant_id AND e.kind='invoice_tip' AND e.source_id=p.id) ORDER BY date,p.id`,
+          [t, jobs.map((j) => j.id)]
+        )
+      ).rows
+    : [];
+  const visits = (
+    await db.query(
+      `SELECT v.id,s.title FROM visits v JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id) WHERE v.tenant_id=$1 AND v.job_id=ANY($3::uuid[]) AND s.state='open' AND (EXISTS(SELECT FROM schedule_assignments a WHERE(a.tenant_id,a.schedule_item_id,a.member_id)=(v.tenant_id,v.schedule_item_id,$2) AND a.source_crew_id IS NULL) OR EXISTS(SELECT FROM schedule_crews sc JOIN fsm.current_crew_memberships cm USING(tenant_id,crew_id) WHERE(sc.tenant_id,sc.schedule_item_id,cm.member_id)=(v.tenant_id,v.schedule_item_id,$2))) ORDER BY s.local_day,s.starts_at LIMIT 250`,
+      [t, c.actor.memberId, jobs.map((j) => j.id)]
+    )
+  ).rows;
+  const reminders = (
+    await db.query(
+      "SELECT id,subject,body FROM workforce_notifications WHERE tenant_id=$1 AND member_id=$2 AND kind='break_end' AND due_at<=now() AND acknowledged_at IS NULL",
+      [t, c.actor.memberId]
+    )
+  ).rows;
+  const canLocation = cap('OPS090');
+  const loc = canLocation
+    ? ((
+        await db.query(
+          'SELECT location_timer_mode mode,geofence_radius_m AS "radiusM" FROM field_settings WHERE tenant_id=$1',
+          [t]
+        )
+      ).rows[0] ?? { mode: 'off', radiusM: 100 })
+    : null;
+  const crewSetting =
+    category && ['owner', 'admin'].includes(c.policy.principal.role ?? '')
+      ? ((await db.query('SELECT crew_clock_enabled FROM field_settings WHERE tenant_id=$1', [t])).rows[0]
+          ?.crew_clock_enabled ?? true)
+      : null;
+  return {
+    ...cfg,
+    locationConfig: loc,
+    crewClockEnabled: crewSetting,
+    viewerId: c.actor.memberId,
+    members,
+    jobs,
+    periods,
+    categories,
+    expenses,
+    approvals,
+    qbo,
+    reminders,
+    tips,
+    visits,
+    canExpense,
+    canExpenseCategory: cap('OPS097'),
+    canSetOvertime: cap('OPS095'),
+    canPrepare: prepare,
+    canSetRates: rates,
+    canSetThresholds: thresholds,
+    canCost: costing || jobs.some((j) => j.canCost),
+    canConfigureCategories: category,
+    canApprove: cap('OPS085'),
+    canConfirm: cap('OPS088'),
+  };
+}
+export const workforceResolvers = {
+  Query: {
+    workCrewClockChoices: (_: unknown, a: { deviceId: string; visitId?: string }, ctx: ApiContext) =>
+      run(ctx, false, (db, c) => crewClockChoices(db, c, a.deviceId, a.visitId)),
+    workLocationSettings: (_: unknown, a: { deviceId: string }, ctx: ApiContext) =>
+      run(ctx, false, (db, c) => locationSettings(db, c, a.deviceId)),
+    workActionWaypoints: (_: unknown, a: { memberId: string; start: string; end: string }, ctx: ApiContext) =>
+      run(ctx, false, (db, c) => locationWaypoints(db, c, a.memberId, a.start, a.end)),
+    workforceHome: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, false, home),
+    workforceTime: (_: unknown, a: { memberId: string; start: string; end: string }, ctx: ApiContext) =>
+      run(ctx, false, (db, c) => listWorkTime(db, c, a.memberId, a.start, a.end)),
+    workforcePayroll: (_: unknown, a: { periodId: string }, ctx: ApiContext) =>
+      run(ctx, false, (db, c) => payrollSummary(db, c, a.periodId)),
+    workforceJobMargin: (_: unknown, a: { jobId: string; asOf: string }, ctx: ApiContext) =>
+      run(ctx, false, (db, c) => jobMargin(db, c, a)),
+  },
+  Mutation: {
+    workCrewClock: write(crewClock),
+    configureWorkCrewClock: write(configureCrewControl),
+    configureWorkLocation: write(configureLocation),
+    setWorkLocationPermission: write(locationPermission),
+    recordWorkLocation: write(recordLocation),
+    workTimer: write(workTimer),
+    saveManualTime: write(saveManualTime),
+    deleteManualTime: write(deleteManualTime),
+    setWorkforceLaborRate: write(setLaborRate),
+    configureWorkCategory: write(configureCategory),
+    createWorkPayPeriod: write(createPeriod),
+    approveWorkTime: write(approveEntries),
+    setWorkOvertimeRule: write(setOvertimeRule),
+    allocateWorkTip: write(allocateTip),
+    prepareWorkPayPeriod: write(preparePeriod),
+    confirmWorkPayrollPaid: write(confirmPaid),
+    saveExpenseCategory: write(expenseCategory),
+    recordJobExpense: write(logExpense),
+    approveJobExpense: write(approveExpense),
+    setWorkProfitThreshold: write(setThreshold),
+    runWorkProfitDigest: write(digestProfit),
+    exportWorkPayrollToQbo: write(exportQboPayroll),
+  },
+};

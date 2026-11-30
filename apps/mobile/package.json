@@ -1,0 +1,53 @@
+{
+  "name": "@fsm/mobile",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Offline-first field application",
+  "dependencies": {
+    "@expo/metro-runtime": "~58.0.17",
+    "@fsm/contracts": "workspace:*",
+    "@fsm/i18n": "workspace:*",
+    "@fsm/policy": "workspace:*",
+    "@noble/hashes": "2.2.0",
+    "@stripe/stripe-terminal-react-native": "6.0.0",
+    "expo": "58.1.0",
+    "expo-crypto": "~58.0.9",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.15",
+    "expo-image-picker": "~58.0.10",
+    "expo-location": "~58.0.23",
+    "expo-network": "~58.0.6",
+    "expo-notifications": "~58.1.10",
+    "expo-secure-store": "~58.0.3",
+    "expo-speech-recognition": "^58.0.2",
+    "expo-sqlite": "~58.0.18",
+    "expo-task-manager": "~58.0.14",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-svg": "15.16.0",
+    "react-native-web": "~0.21.4"
+  },
+  "main": "index.ts",
+  "devDependencies": {
+    "@types/react": "^19",
+    "typescript": "5.8.3"
+  },
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "web": "expo export --platform web --max-workers 2 && node tools/serve-web.ts",
+    "export": "expo export --max-workers 2",
+    "typecheck": "tsc --noEmit && tsc -p tools/tsconfig.json",
+    "serve:web": "node tools/serve-web.ts",
+    "test:browser": "python3 tools/test-workspace.py",
+    "test:field": "python3 tools/test-workspace.py --field",
+    "test:invitation": "python3 tools/test-workspace.py --invitation",
+    "test:receipts": "python3 tools/test-workspace.py --expenses",
+    "test:locations": "python3 tools/test-workspace.py --location",
+    "test:assistant": "python3 tools/test-workspace.py --assistant"
+  }
+}

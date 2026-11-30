@@ -1,0 +1,15 @@
+{
+  "name": "@fsm/connectors",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Provider implementations and stateful local simulator drivers",
+  "dependencies": {
+    "@fsm/contracts": "workspace:*",
+    "onnxruntime-web": "1.22.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.0"
+  }
+}

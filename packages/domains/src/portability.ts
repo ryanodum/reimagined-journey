@@ -1,0 +1,324 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import { authorize, authorizeNamed } from '../../policy/src/index.ts';
+import { grantedScope } from '../../policy/src/facts.ts';
+import type { CentralContext } from './central.ts';
+import { id, WorkError } from './workforce-access.ts';
+import { exportClients } from './crm-files.ts';
+import { financePdf } from './financial-exports.ts';
+import { renderFinancialInvoicePdf } from './financial-batches.ts';
+import { draftSnapshot } from './quotes-read.ts';
+import { renderSignedQuotePdf } from './quote-pdf.ts';
+import { priceQuote } from './quote-pricing.ts';
+import { PortableZip } from './portable-zip.ts';
+
+export function csv(headers: string[], rows: Record<string, unknown>[]) {
+  const cell = (v: unknown) => '"' + String(v ?? '').replaceAll('"', '""') + '"';
+  return Buffer.from(
+    [headers.map(cell).join(','), ...rows.map((r) => headers.map((h) => cell(r[h])).join(','))].join('\r\n') +
+      '\r\n',
+  );
+}
+const deny = () => {
+  throw new WorkError(
+    'FORBIDDEN',
+    'An administrator with full export, reporting, pricing and work-record access is required.',
+  );
+};
+async function permitted(db: PoolClient, c: CentralContext, key: string) {
+  if (!['owner', 'admin'].includes(c.actor.roleKey)) deny();
+  const policy = { ...c.policy, transaction: db },
+    target = { tenantId: c.actor.tenantId, id: key, collection: true, ownerId: c.actor.memberId };
+  const sources = ['clients', 'jobs', 'schedule', 'quotes', 'invoices', 'ledger', 'pricing'];
+  const requiredChecks = sources.map(() => ({ kind: 'export' as const, featureId: 'OPS001', targetId: key }));
+  const nestedChecks = sources.map((source) => ({
+    kind: 'export' as const,
+    decision: authorizeNamed(policy, 'reportSource.' + source, {
+      featureId: 'OPS001',
+      operation: 'read',
+      surface: 'api',
+      target,
+    }),
+  }));
+  if (
+    nestedChecks.some((n) => !n.decision.allowed || n.decision.scope !== 'all') ||
+    grantedScope(policy.grants, 'reports', 'read') !== 'all'
+  )
+    deny();
+  const evidence = {
+    ...policy.evidence,
+    transition: { current: '1', expected: '1', permitted: true },
+    requiredChecks,
+    nestedChecks,
+    exportTicket: {
+      requesterId: c.actor.memberId,
+      targetId: key,
+      expiresAt: new Date(Date.parse(c.policy.asOf) + 60000).toISOString(),
+    },
+  };
+  if (
+    !authorize(
+      { ...policy, evidence },
+      { featureId: 'GAP-007', operation: 'write', surface: 'api', target: { ...target, collection: false } },
+    ).allowed
+  )
+    deny();
+}
+async function cipherKey(db: PoolClient, t: string, key: string) {
+  const v = process.env.FSM_EXPORT_ENCRYPTION_KEY;
+  if (v) {
+    const bytes = Buffer.from(v, 'base64');
+    if (bytes.length === 32) return bytes;
+    throw new Error('Configure a 256-bit export encryption key.');
+  }
+  if (process.env.NODE_ENV === 'production') throw new Error('Configure the export encryption key.');
+  return Buffer.from(
+    (await db.query('SELECT fsm.terminal_sim_mac($1) k', ['portability/' + t + '/' + key])).rows[0].k,
+    'hex',
+  );
+}
+const extracts: Record<string, { fields: string[]; query: string }> = {
+  quotes: {
+    fields: ['id', 'client_id', 'property_id', 'number', 'status', 'currency'],
+    query: 'SELECT id,client_id,property_id,quote_number AS number,status,currency FROM quotes',
+  },
+  properties: {
+    fields: ['id', 'client_id', 'address_line', 'city', 'region', 'country_code', 'postal_code'],
+    query: 'SELECT id,client_id,address_line,city,region,country_code,postal_code FROM properties',
+  },
+  jobs: {
+    fields: ['id', 'client_id', 'property_id', 'number', 'title', 'kind', 'status', 'currency', 'created_at'],
+    query:
+      'SELECT id,client_id,property_id,job_number AS number,title,kind,status,currency,created_at::text FROM jobs',
+  },
+  job_lines: {
+    fields: ['id', 'job_id', 'description', 'quantity', 'unit_price_minor'],
+    query: 'SELECT id,job_id,description,quantity,unit_price_minor FROM job_lines',
+  },
+  visits: {
+    fields: ['id', 'job_id', 'schedule_item_id', 'completed_at'],
+    query: 'SELECT id,job_id,schedule_item_id,completed_at::text FROM visits',
+  },
+  invoices: {
+    fields: [
+      'id',
+      'client_id',
+      'property_id',
+      'number',
+      'state',
+      'currency',
+      'issued_on',
+      'due_on',
+      'subtotal_minor',
+      'discount_minor',
+      'tax_minor',
+      'total_minor',
+    ],
+    query:
+      'SELECT id,client_id,property_id,number,state,currency,issued_on::text,due_on::text,subtotal_minor,discount_minor,tax_minor,total_minor FROM invoices',
+  },
+  invoice_lines: {
+    fields: [
+      'id',
+      'invoice_id',
+      'job_id',
+      'sequence',
+      'description',
+      'quantity',
+      'unit_price_minor',
+      'net_minor',
+      'taxable',
+    ],
+    query:
+      'SELECT id,invoice_id,job_id,sequence,description,quantity,unit_price_minor,net_minor,taxable FROM invoice_lines',
+  },
+  invoice_sources: {
+    fields: ['id', 'invoice_id', 'job_id', 'visit_id'],
+    query: 'SELECT id,invoice_id,job_id,visit_id FROM invoice_sources',
+  },
+  payments: {
+    fields: ['id', 'client_id', 'currency', 'principal_minor', 'tip_minor', 'received_at'],
+    query: 'SELECT id,client_id,currency,principal_minor,tip_minor,received_at::text FROM payments',
+  },
+  allocations: {
+    fields: ['id', 'payment_id', 'invoice_id', 'amount_minor', 'currency'],
+    query: 'SELECT id,payment_id,invoice_id,amount_minor,currency FROM payment_allocations',
+  },
+  catalog: {
+    fields: ['id', 'kind', 'sku', 'name', 'description', 'currency', 'unit_price_minor'],
+    query: 'SELECT id,kind,sku,name,description,currency,unit_price_minor FROM catalog_items',
+  },
+};
+export async function requestDataExport(db: PoolClient, c: CentralContext, input: { commandId: string }) {
+  const t = c.actor.tenantId,
+    key = id(input.commandId);
+  await permitted(db, c, key);
+  await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
+  const prior = (
+    await db.query(
+      "SELECT id,encode(digest,'hex') digest FROM data_exports WHERE tenant_id=$1 AND id=$2 AND requester_id=$3 AND state='ready' AND expires_at>now()",
+      [t, key, c.actor.memberId],
+    )
+  ).rows[0];
+  if (prior) return { ...prior, filename: 'fieldwork-export.zip' };
+  const encryption = await cipherKey(db, t, key),
+    digest = createHash('sha256');
+  let part = 0;
+  await db.query(
+    "INSERT INTO data_exports(tenant_id,id,requester_id,resource_kind,fields,filters,format,state,expires_at) VALUES($1,$2,$3,'workspace',$4,'{}','zip','running',now()+interval '7 days')",
+    [t, key, c.actor.memberId, Object.keys(extracts)],
+  );
+  const zip = new PortableZip(async (bytes) => {
+    digest.update(bytes);
+    for (let offset = 0; offset < bytes.length; offset += 1024 * 1024) {
+      const nonce = randomBytes(12),
+        cipher = createCipheriv('aes-256-gcm', encryption, nonce);
+      cipher.setAAD(Buffer.from(t + '/' + key + '/' + part));
+      const encrypted = Buffer.concat([
+        cipher.update(bytes.subarray(offset, offset + 1024 * 1024)),
+        cipher.final(),
+      ]);
+      await db.query('INSERT INTO portability_files(tenant_id,export_id,part,bytes) VALUES($1,$2,$3,$4)', [
+        t,
+        key,
+        part++,
+        Buffer.concat([nonce, cipher.getAuthTag(), encrypted]),
+      ]);
+    }
+  });
+  const entries: { path: string; bytes: number; sha256: string }[] = [];
+  async function put(path: string, bytes: Buffer) {
+    entries.push({ path, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+    await zip.entry(path, bytes);
+  }
+  for (const format of ['csv', 'vcard'] as const) {
+    const group = await exportClients(db, c.actor, { requestId: randomUUID(), format });
+    for (const f of group.files) await put('customers/' + f.name, Buffer.from(f.contentBase64, 'base64'));
+  }
+  for (const [name, extract] of Object.entries(extracts)) {
+    const rows = (await db.query(extract.query + ' WHERE tenant_id=$1 ORDER BY id', [t])).rows;
+    await put('reports/' + name + '.csv', csv(extract.fields, rows));
+    if (name === 'quotes')
+      for (const r of rows) {
+        const signed = (
+          await db.query<{ signed_pdf: Buffer }>(
+            'SELECT signed_pdf FROM quote_acceptances WHERE tenant_id=$1 AND quote_id=$2 ORDER BY accepted_at DESC LIMIT 1',
+            [t, r.id],
+          )
+        ).rows[0];
+        if (signed) {
+          await put('quotes/' + r.id + '.pdf', signed.signed_pdf);
+          continue;
+        }
+        const snapshot = await draftSnapshot(db, t, r.id),
+          priced = priceQuote(
+            snapshot.lines.map((l) => ({ ...l, isOptional: l.optional, isSelected: l.selected })),
+            snapshot,
+          );
+        await put(
+          'quotes/' + r.id + '.pdf',
+          await renderSignedQuotePdf(db, t, snapshot, {
+            lineIds: priced.lines.filter((l) => l.selected).map((l) => l.id),
+            totalMinor: priced.totalMinor,
+            depositMinor: priced.depositMinor,
+          }),
+        );
+      }
+    if (name === 'invoices')
+      for (const r of rows)
+        await put('invoices/' + r.id + '.pdf', await renderFinancialInvoicePdf(db, t, r.id));
+    if (name === 'jobs')
+      for (const r of rows)
+        await put(
+          'jobs/' + r.id + '.pdf',
+          await financePdf('Job ' + r.number, (doc) => {
+            doc.fontSize(18).text(r.title);
+            doc
+              .fontSize(11)
+              .text('Status ' + r.status)
+              .text('Customer ' + r.client_id)
+              .text('Property ' + r.property_id);
+          }),
+        );
+  }
+  const attachments = (
+    await db.query(
+      `SELECT im.id,im.invoice_id,m.id asset_id,m.display_name,m.mime_type,m.byte_length,m.sha256,m.scan_state FROM invoice_media im JOIN media_assets m ON(m.tenant_id,m.id)=(im.tenant_id,im.asset_id) WHERE im.tenant_id=$1 ORDER BY im.invoice_id,im.display_order`,
+      [t],
+    )
+  ).rows;
+  const done = new Set<string>();
+  for (const a of attachments) {
+    if (a.scan_state !== 'ready')
+      throw new WorkError('CONFLICT', 'Attachment security review is incomplete for ' + a.asset_id + '.');
+    a.path =
+      'attachments/' +
+      a.asset_id +
+      '/' +
+      a.display_name.replaceAll(/[^\p{L}\p{N}._ -]/gu, '_').replace(/^\.+/, '_');
+    if (done.has(a.path)) continue;
+    const parts = (
+      await db.query(
+        'SELECT content FROM field_asset_chunks WHERE tenant_id=$1 AND asset_id=$2 ORDER BY position',
+        [t, a.asset_id],
+      )
+    ).rows;
+    const fallback = parts.length
+      ? parts
+      : (
+          await db.query(
+            'SELECT content FROM quote_asset_parts WHERE tenant_id=$1 AND asset_id=$2 ORDER BY part',
+            [t, a.asset_id],
+          )
+        ).rows;
+    const bytes = Buffer.concat(fallback.map((p) => p.content));
+    if (
+      BigInt(bytes.length) !== BigInt(a.byte_length) ||
+      !createHash('sha256').update(bytes).digest().equals(a.sha256)
+    )
+      throw new WorkError('CONFLICT', 'Attachment bytes are unavailable for ' + a.asset_id + '.');
+    await put(a.path, bytes);
+    done.add(a.path);
+  }
+  await put(
+    'reports/invoice_attachments.csv',
+    csv(['id', 'invoice_id', 'asset_id', 'mime_type', 'path'], attachments),
+  );
+  await zip.entry(
+    'manifest.json',
+    Buffer.from(JSON.stringify({ schemaVersion: 1, tenantId: t, files: entries }, null, 2)),
+  );
+  await zip.finish();
+  const checksum = digest.digest();
+  await db.query(
+    "UPDATE data_exports SET digest=$3,encrypted_blob_key=$2::text,state='ready' WHERE tenant_id=$1 AND id=$2::uuid",
+    [t, key, checksum],
+  );
+  return { id: key, digest: checksum.toString('hex'), filename: 'fieldwork-export.zip' };
+}
+export async function readExportPart(db: PoolClient, c: CentralContext, key: string, part: number) {
+  key = id(key);
+  await permitted(db, c, key);
+  const record = (
+    await db.query(
+      "SELECT FROM data_exports WHERE tenant_id=$1 AND id=$2 AND requester_id=$3 AND state='ready' AND expires_at>now()",
+      [c.actor.tenantId, key, c.actor.memberId],
+    )
+  ).rowCount;
+  if (!record) throw new WorkError('NOT_FOUND', 'Export unavailable.');
+  const blob = (
+    await db.query<{ bytes: Buffer }>(
+      'SELECT bytes FROM portability_files WHERE tenant_id=$1 AND export_id=$2 AND part=$3',
+      [c.actor.tenantId, key, part],
+    )
+  ).rows[0]?.bytes;
+  if (!blob) return null;
+  const dec = createDecipheriv(
+    'aes-256-gcm',
+    await cipherKey(db, c.actor.tenantId, key),
+    blob.subarray(0, 12),
+  );
+  dec.setAuthTag(blob.subarray(12, 28));
+  dec.setAAD(Buffer.from(c.actor.tenantId + '/' + key + '/' + part));
+  return Buffer.concat([dec.update(blob.subarray(28)), dec.final()]);
+}

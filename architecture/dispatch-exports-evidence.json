@@ -1,0 +1,109 @@
+{
+  "OPS041": {
+    "verified": "Staff save their default month, week, day or map view, team and work-type filters, and appointment or staff color overrides. Each member has a separate revisioned preference record.",
+    "entryPoints": [
+      "Query.calendarPreferences",
+      "Mutation.saveCalendarPreferences"
+    ],
+    "code": [
+      "packages/domains/src/dispatch-exports.ts",
+      "services/api/src/dispatch-exports.ts",
+      "db/127-dispatch-exports.sql",
+      "apps/web/components/CalendarTools.tsx",
+      "apps/web/components/schedule/DispatchBoard.tsx",
+      "apps/web/components/schedule/CalendarGrid.tsx"
+    ],
+    "tests": [
+      "tests/runtime/dispatch-exports.test.ts",
+      "tests/browser/calendar_tools.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/dispatch-exports.test.ts",
+        "case": "personal optimistic calendar preferences",
+        "proves": "Reload restores the layout, visible member, work-type filter and color. Identical update replay returns the existing revision. A stale change fails. Another user has independent preferences and cannot select a hidden worker."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/schedule/preferences",
+        "test": "tests/browser/calendar_tools.py",
+        "proves": "Opens the saved calendar settings and verifies day layout, work-type and team filters, and the rendered appointment color after reload."
+      }
+    ]
+  },
+  "OPS052": {
+    "verified": "Bearer iCalendar subscriptions support staff-selected appointment types and Google, Apple, Outlook or generic clients. Rendering intersects the current schedule grant with its issue-time scope and excludes private job details.",
+    "entryPoints": [
+      "Query.calendarSubscription",
+      "Mutation.issueCalendarFeed",
+      "Mutation.revokeCalendarFeed",
+      "GET /calendar/feed/:tenantId/:feedId/:token"
+    ],
+    "code": [
+      "packages/domains/src/dispatch-exports.ts",
+      "services/api/src/dispatch-exports.ts",
+      "db/127-dispatch-exports.sql",
+      "apps/web/components/CalendarTools.tsx",
+      "packages/domains/src/dispatch-read.ts",
+      "services/api/src/staff-context.ts",
+      "apps/web/app/calendar/feed/[tenantId]/[feedId]/[token]/route.ts"
+    ],
+    "tests": [
+      "tests/runtime/dispatch-exports.test.ts",
+      "tests/browser/calendar_tools.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/dispatch-exports.test.ts",
+        "case": "published iCal has stable read-only credentials, bounded horizon, live/grant ceilings and private event projection",
+        "proves": "The feed includes the two-weeks-back and twenty-weeks-ahead endpoints, emits escaped, UTF-8 folded, read-only events, excludes unauthorized work, rejects altered tokens and revocations, and narrows with account and member permissions."
+      },
+      {
+        "test": "tests/runtime/dispatch-exports.test.ts",
+        "case": "Google compatibility limit is distinct from generic iCal publication",
+        "proves": "From 1,112 eligible reminders, a Google subscription emits 1,111 while a generic client receives all 1,112."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/schedule/calendar-feeds",
+        "test": "tests/browser/calendar_tools.py",
+        "proves": "Creates a Google-style subscription for selected work, opens the public iCal link without a staff cookie and verifies it stops working on revocation."
+      }
+    ]
+  },
+  "OPS053": {
+    "verified": "The current staff calendar generates a multi-page PDF with work for the selected local day, crew and worker. It prints route-ordered anytime visits, permitted job instructions and authorized prices.",
+    "entryPoints": [
+      "Query.printableDaySheet",
+      "GET /v1/schedule/day-sheet.pdf"
+    ],
+    "code": [
+      "packages/domains/src/dispatch-exports.ts",
+      "services/api/src/dispatch-exports.ts",
+      "db/127-dispatch-exports.sql",
+      "apps/web/components/CalendarTools.tsx",
+      "packages/domains/src/dispatch-read.ts",
+      "apps/web/app/api/staff/schedule/day-sheet/route.ts"
+    ],
+    "tests": [
+      "tests/runtime/dispatch-exports.test.ts",
+      "tests/browser/calendar_tools.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/dispatch-exports.test.ts",
+        "case": "day sheet prints selected day and crew in route order with permission-masked details and multipage text",
+        "proves": "Extraction from the served PDF confirms selected crew/date, route order, the last line of the multipage job instructions and authorized prices, plus field-crew masking, an empty day and unauthorized requests."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/schedule/day-sheet",
+        "test": "tests/browser/calendar_tools.py",
+        "proves": "Selects a staff member at a mobile viewport and opens the genuine PDF through the authenticated staff link. An anonymous browser receives HTTP 401."
+      }
+    ]
+  }
+}

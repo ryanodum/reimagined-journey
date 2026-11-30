@@ -1,0 +1,196 @@
+import { t } from '../locale';
+import { useState } from 'react';
+import { Text, View } from 'react-native';
+import type { FieldChecklist } from '../../../../packages/contracts/src/field-records';
+import type { StoredPhoto, QueueEntry } from '../../../../packages/domains/src/field-sync-store';
+import { SignaturePad, type Point } from '../Signature';
+import { Button, Check, Heading, Input, Notice, s } from '../ui';
+export function checklistValues(form: FieldChecklist, ops: QueueEntry[]) {
+  const start: Record<string, unknown> = Object.fromEntries(
+    form.questions.map((q) => [q.id, q.value])
+  );
+  for (const item of ops) {
+    const b = item.body;
+    if (
+      b.kind === 'save_checklist' &&
+      b.instanceId === form.id &&
+      item.status !== 'superseded' &&
+      (item.status !== 'done' || (item.result?.revision ?? 0) > form.revision)
+    )
+      for (const answer of b.answers) start[answer.questionId] = answer.value;
+  }
+  return start;
+}
+export function ChecklistForm({
+  form,
+  ops,
+  pick,
+  save,
+  disabled,
+  drawing,
+}: {
+  form: FieldChecklist;
+  ops: QueueEntry[];
+  pick: () => Promise<StoredPhoto | null>;
+  save: (answers: { questionId: string; value: unknown }[], photos: StoredPhoto[]) => Promise<void>;
+  disabled: boolean;
+  drawing: (v: boolean) => void;
+}) {
+  const start = checklistValues(form, ops);
+  const [values, setValues] = useState(start),
+    [photos, setPhotos] = useState<StoredPhoto[]>([]),
+    [error, setError] = useState(''),
+    [dirty, setDirty] = useState<string[]>([]),
+    [busy, setBusy] = useState(false);
+  function set(id: string, value: unknown) {
+    setValues((prev) => ({ ...prev, [id]: value }));
+    setDirty((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  }
+  const locked = disabled || busy;
+  const photoCount = form.questions
+    .filter((q) => q.kind === 'photo')
+    .reduce((count, q) => {
+      const v = values[q.id];
+      return count + (Array.isArray(v) ? v.length : 0);
+    }, 0);
+  return (
+    <View style={s.panel}>
+      <Heading small>{form.name}</Heading>
+      <Notice text={error} error />
+      {form.questions.map((q) => {
+        const value = values[q.id];
+        const label = q.prompt + (q.required ? t(' (required)') : '');
+        const list = Array.isArray(value) ? (value as string[]) : [];
+        if (q.kind === 'checkbox')
+          return (
+            <Check
+              key={q.id}
+              checked={value === true}
+              disabled={locked}
+              onPress={() => set(q.id, !value)}
+            >
+              {label}
+            </Check>
+          );
+        if (q.kind === 'single_select' || q.kind === 'multi_select')
+          return (
+            <View key={q.id} style={s.stack}>
+              <Text style={s.strong}>{label}</Text>
+              {q.options.map((o) => (
+                <Check
+                  key={o}
+                  disabled={locked}
+                  checked={q.kind === 'single_select' ? value === o : list.includes(o)}
+                  onPress={() =>
+                    set(
+                      q.id,
+                      q.kind === 'single_select'
+                        ? o
+                        : list.includes(o)
+                          ? list.filter((x) => x !== o)
+                          : [...list, o]
+                    )
+                  }
+                >
+                  {o}
+                </Check>
+              ))}
+            </View>
+          );
+        if (q.kind === 'photo')
+          return (
+            <View key={q.id} style={s.stack}>
+              <Text style={s.strong}>{label}</Text>
+              <Text style={s.small}>
+                {list.length}
+                {t(' photos')}
+              </Text>
+              <Button
+                disabled={locked || photoCount >= 10}
+                onPress={async () => {
+                  setBusy(true);
+                  try {
+                    const file = await pick();
+                    if (file) {
+                      if (file.size >= 50000000)
+                        throw new Error(t('Checklist photos must be under 50 MB.'));
+                      setPhotos((prev) => [...prev.filter((p) => p.hash !== file.hash), file]);
+                      set(q.id, [...new Set([...list, 'local:' + file.hash])]);
+                    }
+                  } catch (e) {
+                    setError(String(e));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {t('Add checklist photo')}
+              </Button>
+            </View>
+          );
+        if (q.kind === 'signature') {
+          const signature = (value ?? {}) as { name?: string; strokes?: Point[][] };
+          return (
+            <View key={q.id} style={s.stack}>
+              <Text style={s.strong}>{label}</Text>
+              <Input
+                label={t('Signer name')}
+                editable={!locked}
+                value={signature.name ?? ''}
+                onChangeText={(name) => set(q.id, { ...signature, name })}
+              />
+              {!locked && (
+                <SignaturePad
+                  strokes={signature.strokes ?? []}
+                  update={(strokes) => set(q.id, { ...signature, strokes })}
+                  active={drawing}
+                />
+              )}
+            </View>
+          );
+        }
+        return (
+          <Input
+            key={q.id}
+            label={label}
+            editable={!locked}
+            placeholder={q.kind === 'date' ? t('YYYY-MM-DD') : undefined}
+            keyboardType={q.kind === 'number' ? 'decimal-pad' : 'default'}
+            value={value == null ? '' : String(value)}
+            onChangeText={(v) => set(q.id, v)}
+          />
+        );
+      })}
+      <Button
+        disabled={locked || !dirty.length}
+        onPress={async () => {
+          setBusy(true);
+          setError('');
+          try {
+            const answers = dirty.map((id) => {
+              const q = form.questions.find((f) => f.id === id)!,
+                raw = values[id];
+              if (q.kind === 'number') {
+                if (raw === '' || !Number.isFinite(Number(raw)))
+                  throw new Error(t('Enter a valid number for ') + q.prompt);
+                return { questionId: id, value: Number(raw) };
+              }
+              if (q.kind === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(String(raw)))
+                throw new Error(t('Enter a calendar date for ') + q.prompt);
+              return { questionId: id, value: raw };
+            });
+            await save(answers, photos);
+            setDirty([]);
+            setPhotos([]);
+          } catch (e) {
+            setError(e instanceof Error ? e.message : t('Unable to save the checklist.'));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {t('Save checklist')}
+      </Button>
+    </View>
+  );
+}

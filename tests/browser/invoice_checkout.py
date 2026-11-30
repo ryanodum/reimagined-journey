@@ -1,0 +1,51 @@
+"""Pay a delivered invoice from the passwordless Client Hub, then read the posted balance."""
+import os
+import re
+import subprocess
+from datetime import date, timedelta
+from uuid import uuid4
+from playwright.sync_api import sync_playwright, expect
+from client_hub import post, TENANT, EMAIL, ROOT, PORTAL
+
+def main():
+    owner=post('/v1/session/login',{'tenantId':TENANT,'email':os.environ['FSM_TEST_EMAIL'],'password':os.environ['FSM_TEST_PASSWORD']})['accessToken']
+    def gql(q,variables=None):
+        r=post('/api/graphql/2026-11-01',{'query':q,'variables':variables or {}},owner)
+        assert not r.get('errors'),r.get('errors')
+        return r['data']
+    client=gql('{clientDirectory(search:"Avery Morgan",limit:5){id}}')['clientDirectory'][0]['id']
+    detail=gql('query($c:ID!){clientDetail(clientId:$c){contacts{id displayName} properties{id}}}',{'c':client})['clientDetail']
+    prop,contact=detail['properties'][0]['id'],detail['contacts'][0]['id']
+    gql('mutation($i:AssignPropertyContactInput!){assignPropertyContact(input:$i)}',{'i':{'requestId':str(uuid4()),'clientId':client,'propertyId':prop,'contactId':contact,'billingContact':True}})
+    new_invoice={'commandId':str(uuid4()),'clientId':client,'propertyId':prop,
+                 'issuedOn':date.today().isoformat(),'dueOn':(date.today()+timedelta(days=10)).isoformat(),
+                 'currency':'USD','allowPartial':True,'lines':[{'description':'Pump service','quantity':'1','unitPriceMinor':'8000','taxable':False}]}
+    issued=gql('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',{'i':new_invoice})
+    invoice=issued['issueFinancialInvoice']['id']
+    post('/hub/access/request',{'tenantId':TENANT,'email':EMAIL})
+    mail=subprocess.check_output(['bash',str(ROOT/'tools/local-hub-mail.sh'),os.environ['FSM_TEST_MAIL_CONTAINER'],EMAIL],text=True)
+    secret=re.search(r'#verify=([^\s]+)',mail).group(1)
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'))
+        page=browser.new_page(viewport={'width':420,'height':850})
+        expect.set_options(timeout=15000)
+        page.goto(PORTAL+'/?kind=invoice&document='+invoice+'#verify='+secret)
+        expect(page.get_by_text('Pay this invoice',exact=True)).to_be_visible()
+        page.get_by_label('Payment amount (USD)').fill('20.00')
+        page.get_by_label('Tip (USD, optional)').fill('2.50')
+        page.get_by_role('button',name='Continue to card payment').click()
+        expect(page.get_by_text('Local payment simulator')).to_be_visible()
+        page.reload()
+        expect(page.get_by_role('button',name='Approve payment')).to_be_visible()
+        page.get_by_role('button',name='Approve payment').click()
+        expect(page.get_by_text('Payment received.')).to_be_visible()
+        expect(page.locator('.invoice-pay')).to_contain_text('USD 60.00')
+        expect(page.get_by_label('Payment amount (USD)')).to_have_value('60.00')
+        page.get_by_role('button',name='Continue to card payment').click()
+        page.get_by_role('button',name='Approve payment').click()
+        expect(page.locator('.invoice-pay')).to_contain_text('USD 0.00')
+        expect(page.get_by_role('button',name='Continue to card payment')).to_have_count(0)
+        browser.close()
+
+if __name__ == '__main__':
+    main()

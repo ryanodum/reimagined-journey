@@ -1,0 +1,164 @@
+.book-work {
+  max-width: 1320px;
+  margin: auto;
+  padding: 14px 8px;
+  color: #203029;
+  font:
+    15px/1.5 'DM Sans',
+    system-ui,
+    sans-serif;
+}
+.book-work header,
+.book-work nav,
+.book-metrics,
+.book-fields {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.book-work header {
+  justify-content: space-between;
+}
+.book-work h1 {
+  font-size: 36px;
+  font-weight: 600;
+  line-height: 1.1;
+  margin: 7px 0 20px;
+}
+.book-work header span,
+.book-case,
+.book-metrics span {
+  color: #52675d;
+}
+.book-work nav {
+  border-bottom: 1px solid #ccd7cf;
+  margin-bottom: 16px;
+  gap: 4px;
+}
+.book-work nav button {
+  color: #3f5549;
+  background: transparent;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  padding: 10px 15px;
+}
+.book-work nav button[aria-current='page'] {
+  color: #1b5635;
+  border-color: #30704d;
+}
+.book-work button {
+  border: 0;
+  background: #215c3e;
+  color: white;
+  border-radius: 5px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+.book-work button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.book-body {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.book-card,
+.book-metrics > div {
+  background: #fff;
+  border: 1px solid #dce4de;
+  border-radius: 8px;
+  padding: 20px;
+  margin: 0 0 14px;
+}
+.book-metrics > div {
+  flex: 1;
+  min-width: 145px;
+}
+.book-metrics strong {
+  display: block;
+  font-size: 27px;
+  margin-top: 5px;
+}
+.book-columns {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 16px;
+}
+.book-work h2 {
+  font-size: 21px;
+  margin: 0 0 14px;
+}
+.book-work h3 {
+  font-size: 17px;
+  margin: 18px 0 8px;
+}
+.book-work label {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+}
+.book-work input,
+.book-work textarea,
+.book-work select {
+  border: 1px solid #bacabe;
+  border-radius: 4px;
+  padding: 7px 9px;
+  background: white;
+  color: inherit;
+  font: inherit;
+  max-width: 100%;
+}
+.book-work article {
+  border-bottom: 1px solid #e0e6e1;
+  padding: 10px 0;
+}
+.book-work table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.book-work th,
+.book-work td {
+  border-bottom: 1px solid #e0e6e1;
+  text-align: left;
+  padding: 7px;
+}
+.book-work [role='alert'] {
+  background: #fff0ec;
+  color: #8f341f;
+  padding: 10px;
+}
+.book-work [role='status'] {
+  background: #ecf5ed;
+  color: #1c5635;
+  padding: 8px;
+}
+.book-work dialog {
+  border: 1px solid #c0cec3;
+  border-radius: 8px;
+  padding: 24px;
+}
+.book-work details {
+  margin: 8px 0;
+}
+.book-work .book-scroll {
+  overflow: auto;
+}
+@media (max-width: 760px) {
+  .book-columns {
+    grid-template-columns: 1fr;
+  }
+  .book-work {
+    padding: 8px;
+  }
+  .book-card {
+    padding: 12px;
+  }
+  .book-work nav button {
+    padding: 9px 6px;
+  }
+}

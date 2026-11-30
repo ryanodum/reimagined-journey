@@ -1,0 +1,27 @@
+{
+  "name": "@fsm/sites",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Host-routed published business websites",
+  "dependencies": {
+    "@fsm/contracts": "workspace:*",
+    "@fsm/i18n": "workspace:*",
+    "next": "^16.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "@fontsource/dm-sans": "^5.2.0",
+    "@fontsource/source-serif-4": "^5.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "5.8.3"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build --webpack",
+    "start": "next start",
+    "typecheck": "tsc --noEmit"
+  }
+}

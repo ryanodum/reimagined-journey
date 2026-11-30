@@ -1,0 +1,336 @@
+{
+  "FIN-068": {
+    "verified": "A scoped partial principal refund targets the original card allocation and produces a separate immutable refund receipt.",
+    "entryPoints": [
+      "Mutation.requestRefund"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "The $20 principal refund preserves the $10 tip, reopens AR to $20 and replays the same refund ID."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-072": {
+    "verified": "The processor reconciliation view itemizes principal, tips, refunds, fees and payout components.",
+    "entryPoints": [
+      "Query.paymentReconciliation"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "The $90 capture minus $3 fee and $20 principal refund produces a separate $67 payout, excluding the $20 deposit payout."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-073": {
+    "verified": "The authorized operator submits service evidence on a pending processor dispute.",
+    "entryPoints": [
+      "Mutation.submitDisputeEvidence"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "Submitting and replaying the original evidence produces one submission and changes the dispute to submitted."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-081": {
+    "verified": "QuickBooks authorization binds the initiating active administrator, tenant and remote organization.",
+    "entryPoints": [
+      "Mutation.connectQuickBooks"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts",
+      "apps/web/components/AccountingDashboard.tsx",
+      "apps/web/components/BookConsent.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts",
+      "tests/browser/accounting.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "The US Connect owner grants simulator consent and obtains an organization-scoped QuickBooks connection."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/accounting",
+        "test": "tests/browser/accounting.py",
+        "proves": "Connects an organization by opening and approving its local consent page."
+      }
+    ]
+  },
+  "FIN-082": {
+    "verified": "Optional QuickBooks customer and item import stages duplicate candidates for deliberate mapping.",
+    "entryPoints": [
+      "Mutation.importQuickBooksDirectory",
+      "Mutation.resolveAccountingDuplicate"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts",
+      "apps/web/components/AccountingDashboard.tsx",
+      "apps/web/components/BookConsent.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts",
+      "tests/browser/accounting.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "The external customer matches exactly one current CRM client and keeps its original remote ID across outbound updates."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/accounting",
+        "test": "tests/browser/accounting.py",
+        "proves": "Imports customers and items and confirms the one-time import is disabled after completion."
+      }
+    ]
+  },
+  "FIN-083": {
+    "verified": "One-way activity retains source revisions, provider identities, validation failures, retries and signed acknowledgments.",
+    "entryPoints": [
+      "Mutation.syncAccountingRecord",
+      "Mutation.configureAccounting"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts",
+      "apps/web/components/AccountingDashboard.tsx",
+      "apps/web/components/BookConsent.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts",
+      "tests/browser/accounting.py",
+      "tests/runtime/accounting-connectors.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "The remote-only edit leaves CRM intact. A corrected failed update reuses its external ID and rejects a stale acknowledgment."
+      },
+      {
+        "test": "tests/runtime/accounting-connectors.test.ts",
+        "case": "Production book transports propagate the correct realm, fresh SyncToken, tenant header, stable writes and exact refund amount",
+        "proves": "Mocked external HTTP verifies QuickBooks optimistic tokens and Xero credit-note/refund payment mapping. Live production credentials were not exercised."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/accounting",
+        "test": "tests/browser/accounting.py",
+        "proves": "Changes the invoice trigger from creation to sent and verifies it persists after reload."
+      }
+    ]
+  },
+  "FIN-084": {
+    "verified": "QuickBooks historical backfill can start from a selected date and deduplicates posted financial records.",
+    "entryPoints": [
+      "Mutation.backfillQuickBooks"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts",
+      "apps/web/components/AccountingDashboard.tsx",
+      "apps/web/components/BookConsent.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts",
+      "tests/browser/accounting.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "The $40 historical invoice creates one remote invoice across repeated backfill requests."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/accounting",
+        "test": "tests/browser/accounting.py",
+        "proves": "Requests historical sync from a selected date."
+      }
+    ]
+  },
+  "FIN-085": {
+    "verified": "QuickBooks reconciles verified processor payments, tips, processing fees, deposit release, partial refunds, and payouts.",
+    "entryPoints": [
+      "Query.quickBooksReconciliation"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts",
+      "tests/runtime/accounting-connectors.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "The book contains the $100 invoice, $80 payment, isolated $10 tip, $3 fee, $20 refund and separate $20/$67 payouts."
+      },
+      {
+        "test": "tests/runtime/accounting-connectors.test.ts",
+        "case": "Production book transports propagate the correct realm, fresh SyncToken, tenant header, stable writes and exact refund amount",
+        "proves": "Mocked external HTTP verifies QuickBooks optimistic tokens and Xero credit-note/refund payment mapping. Live production credentials were not exercised."
+      }
+    ],
+    "surfaces": []
+  },
+  "FIN-088": {
+    "verified": "Xero authorization binds its tenant and begins outbound synchronization following consent.",
+    "entryPoints": [
+      "Mutation.connectXero"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts",
+      "apps/web/components/AccountingDashboard.tsx",
+      "apps/web/components/BookConsent.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts",
+      "tests/browser/accounting.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "Xero rejects both initial import and historical backfill with zero remote writes. Current sales sync to its isolated organization."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/accounting",
+        "test": "tests/browser/accounting.py",
+        "proves": "Authorizes the local Xero organization and sees creation-only synchronization."
+      }
+    ]
+  },
+  "FIN-089": {
+    "verified": "The Xero sync queue exposes actionable errors and manual reconciliation items.",
+    "entryPoints": [
+      "Query.xeroSyncStatus"
+    ],
+    "code": [
+      "db/143-accounting.sql",
+      "services/api/src/accounting.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/accounting.ts",
+      "packages/connectors/src/settlements.ts",
+      "apps/web/components/AccountingDashboard.tsx",
+      "apps/web/components/BookConsent.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts",
+      "tests/browser/accounting.py",
+      "tests/runtime/accounting-connectors.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "The refund is exported, the tip and prepayment are explicit manual work, and retry restores the original mapped customer."
+      },
+      {
+        "test": "tests/runtime/accounting-connectors.test.ts",
+        "case": "Production book transports propagate the correct realm, fresh SyncToken, tenant header, stable writes and exact refund amount",
+        "proves": "Mocked external HTTP verifies QuickBooks optimistic tokens and Xero credit-note/refund payment mapping. Live production credentials were not exercised."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/accounting",
+        "test": "tests/browser/accounting.py",
+        "proves": "Filters Xero sync activity by manual reconciliation at mobile width."
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@fsm/contracts",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Shared domain and provider contracts",
+  "exports": {
+    "./provider-ports": {
+      "types": "./src/provider-ports.d.ts"
+    }
+  }
+}

@@ -1,0 +1,126 @@
+"""Run the Expo app with Chromium's network actually disabled, including an offline cold reload."""
+import os
+from pathlib import Path
+from playwright.sync_api import expect, sync_playwright
+
+expect.set_options(timeout=30000)
+photo=Path(__file__).resolve().parents[3]/'tests/runtime/fixtures/inspection-flower.jpg'
+
+def main():
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
+        ctx=browser.new_context(viewport={'width':390,'height':844},service_workers='allow',geolocation={'latitude':44.479,'longitude':-73.212,'accuracy':5},permissions=['geolocation'])
+        page=ctx.new_page()
+        errors=[]
+        page.on('pageerror',lambda e:errors.append(str(e)))
+        card_calls=[]
+        page.on('request',lambda r:card_calls.append(r.method) if r.url.endswith('/card-present') else None)
+        page.goto(os.environ['FSM_MOBILE_ORIGIN'])
+        page.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT'])
+        page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
+        page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
+        b=lambda name:page.get_by_role('button',name=name,exact=True)
+        b('Sign in').click();expect(page.get_by_role('heading',name='Quotes')).to_be_visible()
+        b('Language').click();b('Spanish').click()
+        expect(page.get_by_role('heading',name='Presupuestos')).to_be_visible()
+        page.reload();expect(page.get_by_role('heading',name='Presupuestos')).to_be_visible()
+        b('Jornada de campo').click()
+        expect(page.get_by_role('heading',name='Visitas asignadas')).to_be_visible()
+        expect(b('Abrir Irrigation field inspection')).to_be_visible()
+        b('Idioma').click();b('Inglés').click();expect(page.get_by_role('heading',name='Assigned visits')).to_be_visible()
+        open_visit=b('Open Irrigation field inspection')
+        try:expect(open_visit).to_be_visible()
+        except AssertionError:
+            raise RuntimeError('Field snapshot unavailable: '+page.locator('body').inner_text()+' '+str(errors))
+        b('Find clients and jobs').click()
+        page.get_by_label('Client, job or property').fill('Field day work')
+        b('Search workspace').click()
+        b('View job Field day work').click()
+        expect(page.get_by_text('Check the irrigation valves at the service entrance.',exact=True).first).to_be_visible()
+        b('Find clients and jobs').click()
+        b('Visit itinerary').click()
+        b('Show visits').click()
+        expect(b('Get directions').first).to_be_visible()
+        ctx.route('https://www.google.com/maps/**',lambda route: route.fulfill(status=200,body='Map handoff'))
+        with page.expect_popup() as handoff:
+            b('Get directions').first.click()
+        handoff.value.wait_for_load_state('domcontentloaded')
+        from urllib.parse import urlparse,parse_qs
+        assert parse_qs(urlparse(handoff.value.url).query)['destination']==['44.478,-73.211']
+        handoff.value.close()
+        expect(page.get_by_text('Tomorrow’s inspection',exact=True)).to_have_count(0)
+        b('Visit itinerary').click()
+        expect(b('Open Tomorrow’s inspection')).to_have_count(0)
+        expect(b('Open Other crew inspection')).to_have_count(0)
+        page.wait_for_function("navigator.serviceWorker.controller !== null",timeout=30000)
+        ctx.set_offline(True)
+        page.reload()
+        expect(page.get_by_role('heading',name='Field day',exact=True)).to_be_visible()
+        expect(open_visit).to_be_visible()
+        open_visit.click()
+        expect(page.get_by_text('Offline',exact=True)).to_be_visible()
+        expect(b('Collect payment')).to_be_disabled()
+        b('Start timer').click();expect(b('Stop timer')).to_be_visible()
+        page.get_by_label('Visit note').fill('Checked valve head in the field.')
+        with page.expect_file_chooser() as chooser:
+            b('Add photo').click()
+        chooser.value.set_files(photo)
+        expect(page.get_by_text('1 photos selected')).to_be_visible()
+        b('Save note').click()
+        page.get_by_label('Valve condition (required)').fill('Clean and pressure tested')
+        with page.expect_file_chooser() as chooser:
+            b('Add checklist photo').click()
+        chooser.value.set_files(photo)
+        expect(page.get_by_text('1 photos',exact=True)).to_be_visible()
+        b('Save checklist').click()
+        b('Stop timer').click();b('Complete visit').click()
+        expect(page.get_by_text('Completion saved on this device')).to_be_visible()
+        expect(page.get_by_text('5 pending',exact=False)).to_be_visible()
+        assert not card_calls
+        page.reload()
+        expect(open_visit).to_be_visible()
+        expect(page.get_by_text('5 pending',exact=False)).to_be_visible()
+        open_visit.click()
+        expect(page.get_by_label('Valve condition (required)')).to_have_value('Clean and pressure tested')
+        artifacts=os.environ.get('FSM_BROWSER_ARTIFACTS')
+        if artifacts:
+            Path(artifacts).mkdir(parents=True,exist_ok=True)
+            page.screenshot(path=str(Path(artifacts)/'field-day-offline.png'))
+        ctx.set_offline(False)
+        try:expect(page.get_by_text('Visit completed',exact=True)).to_be_visible(timeout=60000)
+        except AssertionError:
+            raise RuntimeError('Replay failed: '+page.locator('body').inner_text()+' '+str(errors))
+        expect(page.get_by_text('0 pending · 0 KB of 500 MB')).to_be_visible()
+        expect(b('Collect payment')).to_be_enabled()
+        assert not card_calls
+        b('Back to assigned visits').click()
+        b('Location settings').click();b('Enable action waypoints').click()
+        expect(page.get_by_text('Device permission · foreground',exact=False)).to_be_visible()
+        b('Open Valve follow-up').click()
+        b('Start timer').click();expect(b('Stop timer')).to_be_visible()
+        expect(page.get_by_text('0 pending · 0 KB of 500 MB')).to_be_visible()
+        b('Stop timer').click();expect(b('Start timer')).to_be_visible()
+        expect(page.get_by_text('0 pending · 0 KB of 500 MB')).to_be_visible()
+        page.wait_for_function("""async () => {
+          const api='/mobile-api/api/graphql/2026-11-01';
+          const json=async(query,variables={})=>(await (await fetch(api,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({query,variables})})).json()).data;
+          const who=await json('{viewer{memberId}}');
+          const first=new Date(Date.now()-86400000).toISOString().slice(0,10),last=new Date(Date.now()+86400000).toISOString().slice(0,10);
+          const out=await json('query($m:ID!,$s:String!,$e:String!){workActionWaypoints(memberId:$m,start:$s,end:$e)}',{m:who.viewer.memberId,s:first,e:last});
+          const events=out?.workActionWaypoints?.points??out?.workActionWaypoints??[];
+          return Array.isArray(events)&&events.some(v=>v.kind==='clock_in')&&events.some(v=>v.kind==='clock_out')&&!events.some(v=>v.kind==='visit_complete');
+        }""",timeout=30000,polling=1200)
+        b('Crew clock').click()
+        member=page.get_by_role('checkbox',name='Local owner',exact=True)
+        member.click();b('Start selected timers').click();expect(page.get_by_text('Clocked in 1 team member',exact=False)).to_be_visible()
+        b('Clock out').click();member.click();b('Stop selected timers').click();expect(page.get_by_text('Clocked out 1 team member',exact=False)).to_be_visible()
+        assert not errors,errors
+        ctx.close()
+        spanish=browser.new_context(locale='es-ES')
+        landing=spanish.new_page();landing.goto(os.environ['FSM_MOBILE_ORIGIN'])
+        expect(landing.get_by_role('heading',name='Iniciar sesión')).to_be_visible()
+        expect(landing.get_by_label('Contraseña',exact=True)).to_be_visible()
+        browser.close()
+
+if __name__=='__main__':
+    main()

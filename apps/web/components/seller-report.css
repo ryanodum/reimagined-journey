@@ -1,0 +1,148 @@
+.seller-conversion {
+  max-width: 1100px;
+  min-width: 0;
+  margin: 0 0 2rem;
+}
+.seller-conversion > header,
+.seller-table-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.seller-conversion > header a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.seller-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+  margin: 1.1rem 0 1.5rem;
+}
+.seller-filters label {
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+}
+.seller-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+.seller-summary div,
+.seller-panel {
+  border: 1px solid #dce4de;
+  background: white;
+  border-radius: 12px;
+  padding: 1.1rem;
+}
+.seller-summary dt,
+.seller-footnote {
+  font-size: 0.9rem;
+  color: #53655a;
+}
+.seller-summary dd {
+  margin: 0.35rem 0 0;
+  color: #193d2d;
+  font-size: clamp(1.5rem, 3vw, 2.25rem);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.seller-panel {
+  margin: 1.2rem 0;
+}
+.seller-panel h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+.seller-panel ul {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0 0;
+}
+.seller-panel li {
+  display: grid;
+  grid-template-columns: minmax(80px, 1fr) 3fr minmax(58px, auto);
+  gap: 1rem;
+  align-items: center;
+  margin: 0.8rem 0;
+}
+.seller-panel li > span {
+  overflow-wrap: anywhere;
+}
+.seller-track {
+  height: 0.75rem;
+  background: #e5ede7;
+  border-radius: 0.4rem;
+  overflow: hidden;
+}
+.seller-track span {
+  display: block;
+  height: 100%;
+  background: #2b6b4b;
+}
+.seller-panel li strong,
+.seller-panel td {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.seller-table {
+  overflow-x: auto;
+}
+.seller-table table {
+  border-collapse: collapse;
+  width: 100%;
+  margin-top: 1rem;
+}
+.seller-table th,
+.seller-table td {
+  padding: 0.7rem 0.4rem;
+  border-bottom: 1px solid #e4eae5;
+}
+.seller-table th {
+  text-align: left;
+}
+.seller-table thead th:not(:first-child) {
+  text-align: right;
+}
+.seller-footnote {
+  margin-top: 1rem;
+}
+@media (max-width: 600px) {
+  .seller-summary {
+    gap: 0.3rem;
+  }
+  .seller-summary div {
+    padding: 0.7rem 0.45rem;
+  }
+  .seller-summary dt {
+    font-size: 0.75rem;
+  }
+  .seller-filters label {
+    flex: 1 1 45%;
+    min-width: 0;
+  }
+  .seller-filters input,
+  .seller-filters select {
+    width: 100%;
+    min-width: 0;
+  }
+  .seller-table th,
+  .seller-table td {
+    font-size: 0.82rem;
+  }
+  .seller-panel {
+    padding: 0.8rem;
+  }
+}
+.seller-table .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

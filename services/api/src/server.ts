@@ -1,0 +1,246 @@
+import {webLanguageSchema,webLanguageResolvers} from './web-language.ts';
+import {invoiceContentSchema,invoiceContentResolvers,registerInvoiceContentRoutes} from './invoice-content.ts';
+import {teamActivitySchema,teamActivityResolvers} from './team-activity.ts';
+import {requestAiSchema,requestAiResolvers} from './request-ai.ts';
+import {serviceNoticeSchema,serviceNoticeResolvers,registerServiceNoticeRoutes} from './service-notices.ts';
+import {partnerSchema,partnerResolvers,registerPartnerMarketplace} from './partner-marketplace.ts';
+import {moneyServicesSchema,moneyServicesResolvers,registerMoneyServicesRoutes} from './money-services.ts';
+import {securitySchema,securityResolvers,registerAccountSecurity} from './account-security.ts';
+import {protectOwnerLogin} from '../../../packages/domains/src/account-security.ts';
+import {supportSchema,supportResolvers,registerSupport} from './support.ts';
+import {websiteSchema,websiteResolvers,registerWebsites} from './websites.ts';
+import {marketingSchema,marketingResolvers,registerMarketingRoutes} from './marketing.ts';
+import {bookSchema,bookResolvers,registerBookkeeperRoutes} from './bookkeeping.ts';
+import {registerCustomReports,customReportSchema,customReportResolvers} from './custom-reports.ts';
+import {centralSchema,centralResolvers,registerCentralRoutes} from './central.ts';
+import {reportingSchema,reportingResolvers,registerReportDownloads} from './reporting.ts';
+import {retentionSchema,retentionResolvers,registerRetentionRoutes} from './retention.ts';
+import {aiSchema,aiResolvers} from './ai.ts';
+import {developerSchema,developerResolvers,registerDeveloper} from './developer.ts';
+import {automationSchema,automationResolvers,registerAutomationCallbacks} from './automations.ts';
+import {registerReceptionist,receptionistSchema,receptionistResolvers} from './receptionist.ts';
+import {registerExpenseIntake} from './expense-intake.ts';
+import {terminalEnrollmentSchema,terminalEnrollmentResolvers} from './terminal-enrollment.ts';
+import {accountingSchema,accountingResolvers,registerAccounting} from './accounting.ts';
+import {registerStaffInvitations} from './staff-invitations.ts';
+import {recurringBillingSchema,recurringBillingResolvers,registerRecurringHubRoutes} from './recurring-billing.ts';
+import {mediaLibrarySchema,mediaLibraryResolvers,registerMediaLibraryRoutes} from './media-library.ts';
+import {invoiceImportSchema,invoiceImportResolvers,registerInvoiceImports} from './invoice-imports.ts';
+import {financialSchema,financialResolvers} from './financial.ts';
+import {registerInvoiceCheckout,InvoiceRailError} from './invoice-checkout.ts';
+import {WorkError} from '../../../packages/domains/src/workforce-access.ts';
+import {registerVehicle} from './vehicle.ts';
+import {registerFieldTerminal} from './field-terminal.ts';
+import {CollectionError} from '../../../packages/domains/src/field-terminal.ts';
+import {fieldRecordsSchema,fieldRecordsResolvers,registerFieldRecordRoutes} from './field-records.ts';
+import {dispatchExportsSchema,dispatchExportsResolvers,registerDispatchExports} from './dispatch-exports.ts';
+import {workforceSchema,workforceResolvers} from './workforce-api.ts';
+import {dispatchSchema,dispatchResolvers} from './dispatch.ts';
+import {jobsSchema,jobsResolvers} from './jobs.ts';
+import {registerFieldSync} from './field-sync.ts';
+import {pricebookSchema,pricebookResolvers,registerQuoteCsvUpload} from './pricebook-api.ts';
+import {requestSource} from './source.ts';
+import Fastify from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { createSchema, createYoga } from 'graphql-yoga';
+import type { Pool } from 'pg';
+import { authenticate, IdentityError, login, revokeSession } from '../../../packages/domains/src/identity.ts';
+import { admit, DocumentLimit, documentCost, GRAPHQL_PATH } from './budget.ts';
+import type { GraphBody } from './budget.ts';
+import { resolvers, typeDefs } from './team-api.ts';
+import type { ApiContext } from './team-api.ts';
+import { customerSchema } from './customer-schema.ts';
+import { customerResolvers,registerStaffAttachmentsAndNotices } from './customer-api.ts';
+import { crmTransferSchema,crmTransferResolvers } from './crm-transfer.ts';
+import { registerQuoteMedia } from './quote-media.ts';
+import { MediaError } from '../../../packages/domains/src/quote-media.ts';
+import { registerWalletRoutes } from './wallet-routes.ts';
+import { quoteSchema,quoteResolvers } from './quote-api.ts';
+import { customFieldSchema,customFieldResolvers } from './custom-fields.ts';
+import { registerHubQuotes } from './hub-quotes.ts';
+import { registerHubRoutes } from './hub-routes.ts';
+import { UploadCapacityError } from './upload-limit.ts';
+import { HubError } from '../../../packages/domains/src/client-hub.ts';
+import { pipelineSchema,pipelineResolvers } from './pipeline.ts';
+import { propertyAddressesSchema,propertyAddressesResolvers } from './property-addresses.ts';
+import { propertySchema,propertyResolvers } from './property-api.ts';
+import {registerQuoteWebhooks} from './quote-webhooks.ts';
+import { quoteDeliverySchema,quoteDeliveryResolvers,registerStaffQuoteLogo } from './quote-delivery.ts';
+import { hubSettingsSchema,hubSettingsResolvers } from './hub-settings.ts';
+import { formEditorSchema,formEditorResolvers } from './form-editor.ts';
+import { publicError,registerPublicForms } from './public-forms.ts';
+
+export interface ApiOptions {
+  appPool: Pool;
+  identityPool: Pool;
+  requireTls?: boolean;
+  trustLoopbackTlsProxy?: boolean;
+}
+
+function failure(reply: FastifyReply, status: number, code: string, message: string) {
+  if (status === 401) reply.header('www-authenticate','Bearer realm="fsm"');
+  return reply.code(status).send({error:{code,message}});
+}
+function bearer(request: FastifyRequest): string {
+  const match = /^Bearer ([A-Za-z0-9._-]{1,160})$/i.exec(request.headers.authorization ?? '');
+  if (!match) throw new IdentityError();
+  return match[1];
+}
+
+async function verifyPool(pool: Pool, role: string, otherRole: string) {
+  const { rows } = await pool.query<{valid:boolean}>(`
+    SELECT pg_has_role(current_user,$1,'USAGE') AND NOT pg_has_role(current_user,$2,'MEMBER')
+    AND NOT EXISTS (SELECT FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER')
+        AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole))
+    AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname IN ('fsm','public','fsm_api_guard') AND c.relkind IN ('r','p') AND pg_has_role(session_user,c.relowner,'MEMBER'))
+    AS valid`, [role,otherRole]);
+  if (!rows[0]?.valid) throw new Error('Database login does not satisfy the required ' + role + ' privilege boundary');
+}
+
+const loginSchema = {
+  type:'object',additionalProperties:false,required:['tenantId','email','password'],
+  properties:{
+    tenantId:{type:'string',pattern:'^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$'},
+    email:{type:'string',minLength:1,maxLength:320},password:{type:'string',minLength:1,maxLength:1024},
+    deviceRef:{type:'string',minLength:1,maxLength:256}
+  }
+} as const;
+const graphSchema = {
+  type:'object',additionalProperties:false,required:['query'],
+  properties:{query:{type:'string',minLength:1,maxLength:32768},operationName:{type:'string',maxLength:255},variables:{type:'object'}}
+} as const;
+
+function isLoopback(address: string|undefined) {
+  return address === '::1' || address === '127.0.0.1' || address === '::ffff:127.0.0.1';
+}
+
+export async function buildServer(options: ApiOptions): Promise<FastifyInstance> {
+  const { appPool, identityPool } = options;
+  await Promise.all([verifyPool(appPool,'fsm_app_runtime','fsm_identity_runtime'),verifyPool(identityPool,'fsm_identity_runtime','fsm_app_runtime')]);
+  const app = Fastify({bodyLimit:65536,requestTimeout:15000,connectionTimeout:15000,
+    ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger:false});
+  const yoga = createYoga<ApiContext>({
+    schema:createSchema({typeDefs:[typeDefs,webLanguageSchema,invoiceContentSchema,teamActivitySchema,serviceNoticeSchema,partnerSchema,moneyServicesSchema,securitySchema,supportSchema,websiteSchema,customReportSchema,marketingSchema,requestAiSchema,bookSchema,centralSchema,reportingSchema,retentionSchema,aiSchema,developerSchema,automationSchema,receptionistSchema,mediaLibrarySchema,invoiceImportSchema,accountingSchema,recurringBillingSchema,financialSchema,terminalEnrollmentSchema,fieldRecordsSchema,workforceSchema,dispatchExportsSchema,dispatchSchema,jobsSchema,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,webLanguageResolvers,invoiceContentResolvers,teamActivityResolvers,serviceNoticeResolvers,partnerResolvers,moneyServicesResolvers(identityPool),securityResolvers,supportResolvers,websiteResolvers,customReportResolvers,marketingResolvers,requestAiResolvers,bookResolvers,centralResolvers(identityPool),reportingResolvers,retentionResolvers,aiResolvers,developerResolvers,automationResolvers,receptionistResolvers,mediaLibraryResolvers,invoiceImportResolvers,accountingResolvers,recurringBillingResolvers,financialResolvers,terminalEnrollmentResolvers,fieldRecordsResolvers,workforceResolvers,dispatchExportsResolvers,dispatchResolvers,jobsResolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
+    logging:false,cors:false,maskedErrors:true,landingPage:false,batching:false
+  });
+  const secureProxy = (request: FastifyRequest) => options.trustLoopbackTlsProxy === true &&
+    isLoopback(request.raw.socket.remoteAddress) && request.headers['x-forwarded-proto'] === 'https';
+  const tls = (request: FastifyRequest) => ('encrypted' in request.raw.socket && request.raw.socket.encrypted === true) || secureProxy(request);
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('cache-control','no-store').header('x-content-type-options','nosniff');
+    if ((options.requireTls ?? process.env.NODE_ENV==='production') && !tls(request)) {
+      return failure(reply,403,'tls_required','Secure transport is required.');
+    }
+  });
+  app.setErrorHandler((err, _request, reply) => {
+    if(err instanceof WorkError)return failure(reply,{INVALID_INPUT:400,NOT_FOUND:404,FORBIDDEN:403,CONFLICT:409}[err.code],err.code,err.message);
+    if(err instanceof InvoiceRailError)return failure(reply,503,'PROCESSOR_UNAVAILABLE',err.message);
+    if(err instanceof CollectionError)return failure(reply,err.status,'TERMINAL_COLLECTION',err.message);
+    if(err instanceof MediaError)return failure(reply,err.status,'QUOTE_MEDIA',err.message);
+    if(err instanceof UploadCapacityError) {
+      reply.header('retry-after','2');
+      return failure(reply,429,'UPLOAD_CAPACITY',err.message);
+    }
+    if(err instanceof HubError) {
+      const status={UNAUTHORIZED:401,REVERIFY:401,FORBIDDEN:403,NOT_FOUND:404,CONFLICT:409,INVALID_INPUT:400}[err.code];
+      return failure(reply,status,err.code,err.message);
+    }
+    const problem=publicError(err);
+    if(problem) {
+      if(problem.retryAfter) reply.header('retry-after',problem.retryAfter);
+      return failure(reply,problem.status,problem.code,problem.message);
+    }
+    if (err instanceof IdentityError) return failure(reply,401,err.code,err.message);
+    if (err instanceof DocumentLimit) return failure(reply,400,'invalid_query',err.message);
+    const error = err as {statusCode?:number};
+    if (error.statusCode && [400,413,415].includes(error.statusCode)) {
+      return failure(reply,error.statusCode,'invalid_request','The request does not match the accepted format.');
+    }
+    return failure(reply,500,'internal_error','The request could not be completed.');
+  });
+  registerPublicForms(app,appPool);
+  registerQuoteWebhooks(app,appPool);
+  registerHubRoutes(app,appPool);
+  registerHubQuotes(app,appPool);
+  registerWalletRoutes(app,appPool);
+  registerInvoiceCheckout(app,appPool);
+  registerRecurringHubRoutes(app,appPool);
+  const staffSession=async(request:FastifyRequest):Promise<ApiContext>=>({actor:await authenticate(identityPool,bearer(request)),appPool,transport:tls(request)?'tls':'authenticated_service'});
+  registerQuoteMedia(app,staffSession);
+  registerFieldSync(app,staffSession);
+  registerStaffInvitations(app,appPool,identityPool,staffSession);
+  await registerReceptionist(app,appPool,staffSession);
+  registerAutomationCallbacks(app,appPool);
+  registerDeveloper(app,appPool,identityPool);
+  registerRetentionRoutes(app,appPool);
+  registerCentralRoutes(app,staffSession,identityPool);
+  registerCustomReports(app,staffSession);
+  registerReportDownloads(app,staffSession);
+  registerInvoiceContentRoutes(app,appPool,staffSession);
+  registerBookkeeperRoutes(app,appPool,identityPool);
+  registerMarketingRoutes(app,appPool);
+  registerWebsites(app,appPool,staffSession);
+  registerSupport(app,appPool,identityPool);
+  registerPartnerMarketplace(app,appPool,staffSession);
+  registerServiceNoticeRoutes(app,appPool);
+  registerMoneyServicesRoutes(app,appPool,identityPool);
+  registerAccountSecurity(app,appPool,identityPool);
+  registerAccounting(app,appPool);
+  registerExpenseIntake(app,appPool,staffSession);
+  registerVehicle(app,appPool,staffSession);
+  registerFieldTerminal(app,appPool,staffSession);
+  registerFieldRecordRoutes(app,staffSession);
+  registerDispatchExports(app,appPool,staffSession);
+  registerStaffQuoteLogo(app,staffSession);
+  registerQuoteCsvUpload(app,staffSession);
+  registerInvoiceImports(app,staffSession);
+  registerMediaLibraryRoutes(app,staffSession);
+  registerStaffAttachmentsAndNotices(app,staffSession);
+  type LoginInput = Parameters<typeof login>[1];
+  app.post<{Body:LoginInput}>('/v1/session/login',{schema:{body:loginSchema}},async (request,reply) => {
+    const {email,tenantId} = request.body;
+    // Reject at the source limit before allocating additional buckets for guessed addresses.
+    const source = await admit(appPool,'login_source',requestSource(request),1);
+    if (!source.allowed) {
+      reply.header('retry-after',source.wait_seconds);
+      return failure(reply,429,'rate_limited','Too many login attempts.');
+    }
+    const account = await admit(appPool,'login_account',tenantId.toLowerCase()+'|'+email.trim().toLowerCase(),1);
+    if (!account.allowed) {
+      reply.header('retry-after',account.wait_seconds);
+      return failure(reply,429,'rate_limited','Too many login attempts.');
+    }
+    const session = await protectOwnerLogin(appPool, identityPool, await login(identityPool, request.body), String(request.headers['x-fieldwork-device-trust'] ?? ''));
+    if ('verificationRequired' in session) reply.code(202);
+    return session;
+  });
+  app.get('/v1/me',async request => authenticate(identityPool,bearer(request)));
+  app.post('/v1/session/logout',async (request,reply) => {
+    if (request.body != null && (typeof request.body!=='object' || Object.keys(request.body).length!==0 || Array.isArray(request.body))) {
+      return failure(reply,400,'invalid_request','Logout takes no parameters.');
+    }
+    await revokeSession(identityPool,bearer(request));
+    return reply.code(204).send();
+  });
+  app.post<{Body:GraphBody}>(GRAPHQL_PATH,{schema:{body:graphSchema},bodyLimit:3500000},async (request,reply) => {
+    const actor = await authenticate(identityPool,bearer(request));
+    let cost=1;
+    let documentError: unknown;
+    try { cost=documentCost(request.body); } catch (err) { documentError=err; }
+    const budget=await admit(appPool,'staff_graphql',actor.tenantId,cost);
+    reply.header('x-ratelimit-limit',2500).header('x-ratelimit-remaining',budget.remaining)
+      .header('x-ratelimit-window',300).header('x-query-cost',cost)
+      .header('x-query-cost-limit',10000).header('x-query-cost-remaining',budget.cost_remaining);
+    if (!budget.allowed) {
+      reply.header('retry-after',budget.wait_seconds);
+      return failure(reply,429,'rate_limited','The current API budget is exhausted.');
+    }
+    if (documentError) throw documentError;
+    const result=await yoga.fetch('http://api.local'+GRAPHQL_PATH,{
+      method:'POST',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify(request.body)
+    },{actor,appPool,transport:tls(request)?'tls':'authenticated_service'});
+    return reply.code(result.status).type('application/json').send(await result.text());
+  });
+  return app;
+}

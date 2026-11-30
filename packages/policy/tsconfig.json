@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
+    "strict": true, "resolveJsonModule": true, "noEmit": true, "allowImportingTsExtensions": true,
+    "types": [], "verbatimModuleSyntax": true
+  },
+  "include": ["src/**/*.ts"]
+}

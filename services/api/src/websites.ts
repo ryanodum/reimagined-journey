@@ -1,0 +1,330 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Pool, PoolClient } from 'pg';
+import { GraphQLError } from 'graphql';
+import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
+import { withStaffContext, type ApiContext } from './staff-context.ts';
+import * as W from '../../../packages/domains/src/websites.ts';
+import * as D from '../../../packages/domains/src/site-domains.ts';
+import * as C from '../../../packages/domains/src/website-chat.ts';
+import {
+  domainMode,
+  validDomainSignature,
+  domainWebhookSignature
+} from '../../../packages/connectors/src/website-domains.ts';
+import { localKey, phoneOrigin } from '../../../packages/connectors/src/telephony.ts';
+import { IntakeError, type SubmissionInput } from '../../../packages/domains/src/intake.ts';
+import { BookingError } from '../../../packages/domains/src/booking.ts';
+import { randomUUID } from 'node:crypto';
+import { VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
+import { admit } from './budget.ts';
+import { requestSource } from './source.ts';
+import { streamedUploadLimit } from './upload-limit.ts';
+import { submission, allowPublic } from './public-forms.ts';
+export const websiteSchema = `
+ type WebsiteRevision {id:ID!,siteId:ID!,subdomain:String!,revision:Int!,version:Int!,state:String!,reviewReason:String,theme:Answers,chatEnabled:Boolean,pages:[WebsitePage!]}
+ type WebsitePage {id:ID!,slug:String!,parentId:ID,nav:String!,title:String!,description:String!,position:Int!,sections:Answers!}
+ type WebsiteDomain {id:ID!,hostname:String!,state:String!,method:String,renewalDate:String,orderKey:String}
+ input SiteGeneration {commandId:ID!,subdomain:String!,story:String!,serviceNames:[String!]!}
+ input SiteRevision {commandId:ID!,releaseId:ID!,expectedVersion:Int!}
+ input SiteNavigationPage {id:ID,parentId:ID,nav:String!,slug:String!}
+ input SiteNavigation {commandId:ID!,releaseId:ID!,expectedVersion:Int!,pages:[SiteNavigationPage!]!}
+ input SiteSections {commandId:ID!,releaseId:ID!,expectedVersion:Int!,pageId:ID!,sections:Answers!}
+ input SiteMetadata {commandId:ID!,releaseId:ID!,expectedVersion:Int!,pageId:ID!,title:String!,description:String!}
+ input SiteBrand {businessName:String!,font:String!,accent:String!,logoId:ID}
+ input SiteTheme {commandId:ID!,releaseId:ID!,expectedVersion:Int!,theme:SiteBrand!,chatEnabled:Boolean!}
+ input SiteImage {commandId:ID!,releaseId:ID!,alt:String!,base64:String!}
+ input SiteHostname {commandId:ID!,siteId:ID!,hostname:String!,method:String!,approvePartnerBilling:Boolean}
+ extend type Query {websiteAccess:Boolean!,siteWorkspace:[WebsiteRevision!]!,previewSiteRelease(id:ID!):WebsiteRevision!,websiteEmbedOptions:Answers!,websiteDomains(siteId:ID!):[WebsiteDomain!]!}
+ extend type Mutation {generateBusinessSite(input:SiteGeneration!):WebsiteRevision!,forkSiteRevision(commandId:ID!,releaseId:ID!):WebsiteRevision!,reorderSiteNavigation(input:SiteNavigation!):WebsiteRevision!,editSiteSections(input:SiteSections!):WebsiteRevision!,configureSiteEmbeds(input:SiteSections!):WebsiteRevision!,editPageMetadata(input:SiteMetadata!):WebsiteRevision!,editSiteTheme(input:SiteTheme!):WebsiteRevision!,uploadSiteImage(input:SiteImage!):ID!,submitSiteForPublication(input:SiteRevision!):WebsiteRevision!,connectSiteHostname(input:SiteHostname!):WebsiteDomain!,orderSiteDomain(input:SiteHostname!):WebsiteDomain!,openSiteDomainSetup(id:ID!):Answers!,verifySiteHostname(id:ID!):WebsiteDomain!,simulateSiteDns(id:ID!,dns:Boolean!,certificate:Boolean!):WebsiteDomain!,simulateSitePurchase(id:ID!):Boolean!}
+`;
+async function staff<T>(
+  ctx: ApiContext,
+  write: boolean,
+  fn: (db: PoolClient, p: TrustedPolicyContext) => Promise<T>
+) {
+  try {
+    return await withStaffContext(ctx, write, fn);
+  } catch (e) {
+    if (e instanceof W.SiteError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
+    throw e;
+  }
+}
+function input<I, T>(fn: (db: PoolClient, p: TrustedPolicyContext, i: I) => Promise<T>) {
+  return (_: unknown, a: { input: I }, ctx: ApiContext) => staff(ctx, true, (db, p) => fn(db, p, a.input));
+}
+export const websiteResolvers = {
+  Query: {
+    websiteAccess: (_: unknown, _a: unknown, ctx: ApiContext) =>
+      staff(ctx, false, async (_db, p) => {
+        try {
+          W.siteDecision(p, p.account.id, 'AP-004', false);
+          return true;
+        } catch (e) {
+          if (e instanceof W.SiteError) return false;
+          throw e;
+        }
+      }),
+    siteWorkspace: (_: unknown, _a: unknown, ctx: ApiContext) => staff(ctx, false, W.siteWorkspace),
+    websiteEmbedOptions: (_: unknown, _a: unknown, ctx: ApiContext) => staff(ctx, false, W.siteEmbeds),
+    previewSiteRelease: (_: unknown, a: { id: string }, ctx: ApiContext) =>
+      staff(ctx, false, async (db, p) => {
+        W.siteDecision(p, p.account.id, 'AP-004', false);
+        return W.readSiteRelease(db, p.account.id, a.id);
+      }),
+    websiteDomains: (_: unknown, a: { siteId: string }, ctx: ApiContext) =>
+      staff(ctx, false, async (db, p) => {
+        W.siteDecision(p, p.account.id, 'AP-004', false);
+        return (
+          await db.query(
+            `SELECT id,hostname,state,setup_method method,registrar_order_key AS "orderKey",renewal_at::text AS "renewalDate" FROM site_domains WHERE tenant_id=$1 AND site_id=$2 ORDER BY hostname`,
+            [p.account.id, a.siteId]
+          )
+        ).rows;
+      })
+  },
+  Mutation: {
+    generateBusinessSite: input(W.generateSite),
+    forkSiteRevision: (_: unknown, a: { commandId: string; releaseId: string }, ctx: ApiContext) =>
+      staff(ctx, true, (db, p) => W.forkSite(db, p, a)),
+    reorderSiteNavigation: input(W.siteNavigation),
+    editSiteSections: input(W.editSections),
+    configureSiteEmbeds: input(W.editSections),
+    editPageMetadata: input(W.editMetadata),
+    editSiteTheme: input(W.editTheme),
+    uploadSiteImage: input(W.uploadSiteImage),
+    submitSiteForPublication: input(W.submitPublication),
+    connectSiteHostname: input(D.connectDomain),
+    orderSiteDomain: input((db, p, i: Parameters<typeof D.connectDomain>[2]) =>
+      D.connectDomain(db, p, { ...i, method: 'ionos' })
+    ),
+    openSiteDomainSetup: (_: unknown, a: { id: string }, ctx: ApiContext) =>
+      staff(ctx, true, (db, p) => D.domainSession(db, p, a.id)),
+    verifySiteHostname: (_: unknown, a: { id: string }, ctx: ApiContext) =>
+      staff(ctx, true, (db, p) => D.checkDomain(db, p, a.id)),
+    simulateSiteDns: (_: unknown, a: { id: string; dns: boolean; certificate: boolean }, ctx: ApiContext) =>
+      staff(ctx, true, (db, p) => D.simulateDns(db, p, a.id, a.dns, a.certificate)),
+    simulateSitePurchase: async (_: unknown, a: { id: string }, ctx: ApiContext) => {
+      if (domainMode() !== 'simulator') return false;
+      const { raw, key } = await staff(ctx, true, async (db, p) => {
+        const config = await D.domainSession(db, p, a.id);
+        if (config.action !== 'purchaseDomain')
+          W.rejectSite('CONFLICT', 'This domain has no purchase order.');
+        const year = new Date();
+        year.setUTCFullYear(year.getUTCFullYear() + 1);
+        const raw = JSON.stringify({
+          id: 'sim-order:' + a.id,
+          type: 'domain.purchased',
+          provider: 'ionos.com',
+          domain: config.domain,
+          user_id: a.id,
+          purchased_domains: [config.domain],
+          renewal_date: year.toISOString().slice(0, 10)
+        });
+        return { raw, key: await localKey(db, p.account.id) };
+      });
+      for (const receipt of [
+        raw,
+        JSON.stringify({ ...JSON.parse(raw), type: 'domain.registered', id: 'sim-register:' + a.id })
+      ]) {
+        const stamp = String(Math.floor(Date.now() / 1000));
+        const res = await fetch(
+          new URL('/providers/entri/events', process.env.FSM_API_ORIGIN ?? phoneOrigin()),
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'entri-timestamp': stamp,
+              'entri-signature-v3': domainWebhookSignature(key, receipt, stamp)
+            },
+            body: receipt,
+            signal: AbortSignal.timeout(10000)
+          }
+        );
+        if (!res.ok) throw new GraphQLError('The local registrar callback failed.');
+      }
+      return true;
+    }
+  }
+};
+function safe(rep: FastifyReply, e: unknown) {
+  if (
+    e instanceof W.SiteError ||
+    e instanceof IntakeError ||
+    e instanceof VoiceError ||
+    e instanceof BookingError
+  ) {
+    const code = e.code;
+    return rep
+      .code(
+        code === 'NOT_FOUND'
+          ? 404
+          : code === 'FORBIDDEN'
+            ? 403
+            : code === 'CONFLICT' || code === 'NO_AVAILABILITY'
+              ? 409
+              : 422
+      )
+      .send({ error: e.message, code });
+  }
+  throw e;
+}
+export async function registerWebsites(
+  app: FastifyInstance,
+  pool: Pool,
+  staffSession: (req: FastifyRequest) => Promise<ApiContext>
+) {
+  const budget = async (req: FastifyRequest, rep: FastifyReply) => {
+    const r = await admit(pool, 'login_source', 'sitechat|' + requestSource(req), 1);
+    if (!r.allowed)
+      return rep.code(429).header('Retry-After', r.wait_seconds).send({ error: 'Try again shortly.' });
+  };
+  app.get<{ Params: { host: string; slug: string } }>('/public/sites/:host/pages/:slug', async (req, rep) => {
+    try {
+      return await W.withPublishedSite(pool, req.params.host, (db, t, r) =>
+        W.renderSitePage(db, t, r, req.params.slug)
+      );
+    } catch (e) {
+      return safe(rep, e);
+    }
+  });
+  app.get<{ Params: { host: string; id: string } }>('/public/sites/:host/image/:id', async (req, rep) => {
+    try {
+      const bytes = await W.withPublishedSite(pool, req.params.host, (db, t, r) =>
+        W.releaseImage(db, t, r, req.params.id)
+      );
+      return rep.type('image/webp').header('X-Content-Type-Options', 'nosniff').send(bytes);
+    } catch (e) {
+      return safe(rep, e);
+    }
+  });
+  app.get<{ Params: { release: string; id: string } }>(
+    '/v1/websites/:release/images/:id',
+    async (req, rep) => {
+      try {
+        const ctx = await staffSession(req);
+        const b = await staff(ctx, false, async (db, p) => {
+          W.siteDecision(p, p.account.id, 'AP-004', false);
+          return W.releaseImage(
+            db,
+            p.account.id,
+            await W.readSiteRelease(db, p.account.id, req.params.release),
+            req.params.id
+          );
+        });
+        return rep.type('image/webp').header('Cache-Control', 'no-store').send(b);
+      } catch (e) {
+        return safe(rep, e);
+      }
+    }
+  );
+  app.post<{ Params: { host: string } }>(
+    '/public/sites/:host/chat',
+    { onRequest: budget },
+    async (req, rep) => {
+      try {
+        return await W.withPublishedSite(pool, req.params.host, C.openSiteChat);
+      } catch (e) {
+        return safe(rep, e);
+      }
+    }
+  );
+  const secret = (req: FastifyRequest) => {
+    const token = req.headers.authorization?.replace(/^Bearer /, '');
+    if (!token) W.rejectSite('FORBIDDEN', 'Open a website chat session.');
+    return token;
+  };
+  app.post<{ Params: { host: string }; Body: { commandId: string; text: string } }>(
+    '/public/sites/:host/chat/messages',
+    {
+      onRequest: budget,
+      bodyLimit: 6000,
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['commandId', 'text'],
+          properties: {
+            commandId: { type: 'string', format: 'uuid' },
+            text: { type: 'string', maxLength: 800 }
+          }
+        }
+      }
+    },
+    async (req, rep) => {
+      try {
+        return await W.withPublishedSite(pool, req.params.host, (db, t, r) =>
+          C.askWebsite(db, t, r, secret(req), req.body)
+        );
+      } catch (e) {
+        return safe(rep, e);
+      }
+    }
+  );
+  app.post<{ Params: { host: string; formToken: string }; Body: SubmissionInput }>(
+    '/public/sites/:host/chat/forms/:formToken/requests',
+    {
+      onRequest: budget,
+      preParsing: streamedUploadLimit(),
+      bodyLimit: 150_000_000,
+      schema: { body: submission }
+    },
+    async (req, rep) => {
+      try {
+        return await W.withPublishedSite(pool, req.params.host, (db, t, r) =>
+          C.chatIntake(db, t, r, secret(req), req.params.formToken, req.body, allowPublic)
+        );
+      } catch (e) {
+        return safe(rep, e);
+      }
+    }
+  );
+  await app.register(async (sub) => {
+    sub.removeContentTypeParser('application/json');
+    sub.addContentTypeParser('application/json', { parseAs: 'string', bodyLimit: 64000 }, (_req, raw, done) =>
+      done(null, raw)
+    );
+    sub.post<{ Body: string }>('/providers/entri/events', async (req, rep) => {
+      let event;
+      try {
+        event = JSON.parse(req.body);
+      } catch {
+        return rep.code(400).send({ error: 'Invalid receipt.' });
+      }
+      if (
+        typeof event.user_id !== 'string' ||
+        !/^[a-f0-9-]{36}$/i.test(event.user_id) ||
+        typeof event.domain !== 'string'
+      )
+        return rep.code(400).send({ error: 'Invalid event target.' });
+      const db = await pool.connect();
+      try {
+        await db.query('BEGIN');
+        const t = (
+          await db.query('SELECT fsm.site_domain_event_target($1,$2) AS t', [event.user_id, event.domain])
+        ).rows[0]?.t;
+        if (!t) W.rejectSite('NOT_FOUND', 'Domain unavailable.');
+        await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [t]);
+        const key =
+          domainMode() === 'simulator' ? await localKey(db, t) : process.env.FSM_ENTRI_CLIENT_SECRET;
+        if (
+          !key ||
+          !validDomainSignature(
+            key,
+            req.body,
+            String(req.headers['entri-timestamp'] ?? ''),
+            String(req.headers['entri-signature-v3'] ?? '')
+          )
+        )
+          W.rejectSite('FORBIDDEN', 'Invalid domain receipt.');
+        const applied = await D.receiveDomainEvent(db, t, event.user_id, event);
+        await db.query('COMMIT');
+        return { applied };
+      } catch (e) {
+        await db.query('ROLLBACK');
+        return safe(rep, e);
+      } finally {
+        db.release();
+      }
+    });
+  });
+}

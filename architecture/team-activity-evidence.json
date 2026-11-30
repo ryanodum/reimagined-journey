@@ -1,0 +1,50 @@
+{
+  "OPS125": {
+    "verified": "The account feed returns the latest 100 visible request events after the member\u2019s record permissions and category preferences. The CSV applies the same restrictions, Core access is denied, and unsafe event metadata is omitted.",
+    "entryPoints": [
+      "Query.activityFeed",
+      "Query.exportActivity",
+      "Mutation.setActivityPreference"
+    ],
+    "code": [
+      "db/176-team-audit.sql",
+      "packages/domains/src/team-activity.ts",
+      "services/api/src/team-activity.ts",
+      "services/api/src/staff-context.ts"
+    ],
+    "tests": [
+      "tests/runtime/team-activity.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/team-activity.test.ts",
+        "case": "Account activity and record history apply real record, role, preference and pricing scopes before limiting results",
+        "proves": "The account feed returns the latest 100 visible request events after the member\u2019s record permissions and category preferences. The CSV applies the same restrictions, Core access is denied, and unsafe event metadata is omitted."
+      }
+    ],
+    "surfaces": []
+  },
+  "OPS126": {
+    "verified": "A field member can read changes to an authorized request and is denied another member\u2019s request and another tenant\u2019s record. A real issuance and cash settlement contribute dated invoice changes and state transitions. Pricing denial masks monetary changes, and Core retains authorized invoice history while denying timesheet history.",
+    "entryPoints": [
+      "Query.recordHistory"
+    ],
+    "code": [
+      "db/176-team-audit.sql",
+      "packages/domains/src/team-activity.ts",
+      "services/api/src/team-activity.ts",
+      "services/api/src/staff-context.ts"
+    ],
+    "tests": [
+      "tests/runtime/team-activity.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/team-activity.test.ts",
+        "case": "Account activity and record history apply real record, role, preference and pricing scopes before limiting results",
+        "proves": "A field member can read changes to an authorized request and is denied another member\u2019s request and another tenant\u2019s record. A real issuance and cash settlement contribute dated invoice changes and state transitions. Pricing denial masks monetary changes, and Core retains authorized invoice history while denying timesheet history."
+      }
+    ],
+    "surfaces": []
+  }
+}

@@ -1,0 +1,298 @@
+{
+  "AP-142": {
+    "verified": "Plus books a fourth dedicated appointment with the assigned specialist.",
+    "entryPoints": [
+      "Mutation.scheduleDedicatedOnboarding"
+    ],
+    "code": [
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Plus books a fourth dedicated appointment with the assigned specialist."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-143": {
+    "verified": "An unrecognized import header produces a staged error. The assigned specialist maps it, then the tenant admin approves the atomic CRM import. Exporting the resulting customer through the support case requires its owner.",
+    "entryPoints": [
+      "Mutation.stageAssistedImport",
+      "Mutation.approveAssistedImport",
+      "Mutation.ownerSupportExport"
+    ],
+    "code": [
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql",
+      "packages/domains/src/crm-files.ts"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "An unrecognized import header produces a staged error. The assigned specialist maps it, then the tenant admin approves the atomic CRM import. Exporting the resulting customer through the support case requires its owner."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-144": {
+    "verified": "Plus opens a priority case and the support roster claims it before standard cases. A Connect customer is denied a priority case. Dedicated phone routes use configured service numbers.",
+    "entryPoints": [
+      "Mutation.openPriorityCase",
+      "Query.supportAvailability"
+    ],
+    "code": [
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Plus opens a priority case and the support roster claims it before standard cases. A Connect customer is denied a priority case. Dedicated phone routes use configured service numbers."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-145": {
+    "verified": "An assigned API specialist completes the booked tour before its customer links a real tenant-isolated developer sandbox.",
+    "entryPoints": [
+      "Mutation.bookApiSpecialistTour",
+      "Mutation.connectTourSandbox"
+    ],
+    "code": [
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql",
+      "packages/domains/src/developer-oauth.ts"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "An assigned API specialist completes the booked tour before its customer links a real tenant-isolated developer sandbox."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-146": {
+    "verified": "TLS-required ingress rejects plaintext and untrusted forwarding headers. Enrolled phone factors use tenant-bound authenticated encryption. Independent infrastructure certification and deployment are outside these local checks.",
+    "entryPoints": [
+      "Query.securityStatus"
+    ],
+    "code": [
+      "services/api/src/account-security.ts",
+      "packages/domains/src/account-security.ts",
+      "db/169-support.sql",
+      "services/api/src/server.ts"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "TLS-required ingress rejects plaintext and untrusted forwarding headers. Enrolled phone factors use tenant-bound authenticated encryption. Independent infrastructure certification and deployment are outside these local checks."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-147": {
+    "verified": "Valid and unknown recovery addresses receive the same public acknowledgment. The worker emits a link only for an active account. A successful password reset revokes existing sessions and rejects re-use.",
+    "entryPoints": [
+      "Mutation.resetPassword",
+      "POST /v1/credential/recover",
+      "POST /v1/credential/reset"
+    ],
+    "code": [
+      "services/api/src/account-security.ts",
+      "packages/domains/src/account-security.ts",
+      "db/169-support.sql",
+      "packages/domains/src/identity.ts",
+      "db/169-z-security-recovery.sql"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Valid and unknown recovery addresses receive the same public acknowledgment. The worker emits a link only for an active account. A successful password reset revokes existing sessions and rejects re-use."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-148": {
+    "verified": "An active payments owner enrolls an SMS phone using a fresh password. Payout challenges bind tenant, owner session, purpose, destination and cadence. Unrecognized devices require a single-use code. Remembered-device proof releases only its owner session in the originating tenant.",
+    "entryPoints": [
+      "Mutation.issuePayoutVerification",
+      "Mutation.verifyOwnerChallenge",
+      "POST /v1/security/enroll",
+      "POST /v1/security/confirm-login"
+    ],
+    "code": [
+      "services/api/src/account-security.ts",
+      "packages/domains/src/account-security.ts",
+      "db/169-support.sql",
+      "packages/connectors/src/owner-verification.ts",
+      "services/api/src/central.ts"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts",
+      "tests/runtime/security-rails.test.ts",
+      "tests/browser/support_security.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "An active payments owner enrolls an SMS phone using a fresh password. Payout challenges bind tenant, owner session, purpose, destination and cadence. Unrecognized devices require a single-use code. Remembered-device proof releases only its owner session in the originating tenant."
+      },
+      {
+        "test": "tests/runtime/security-rails.test.ts",
+        "case": "Twilio owner verification requires the selected account and confirmed provider message receipt",
+        "proves": "The production Twilio transport posts to the configured account over HTTPS, validates the returned message and rejects incorrect or declined provider receipts. The test uses simulated HTTP responses."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/settings/security",
+        "test": "tests/browser/support_security.py",
+        "proves": "The owner enrolls an SMS number, completes an SMS challenge, and uses the remembered device at the next login."
+      },
+      {
+        "route": "web:/login",
+        "test": "tests/browser/support_security.py",
+        "proves": "The owner enrolls an SMS number, completes an SMS challenge, and uses the remembered device at the next login."
+      }
+    ]
+  },
+  "AP-151": {
+    "verified": "Staff use chat, email, telephone and self-service channels. Live hours follow America/New_York through daylight saving. Customer and specialist messages persist in the assigned case. Field users cannot authorize access. Guides describe customer records, dispatch, quoting and progress billing.",
+    "entryPoints": [
+      "Query.supportAvailability",
+      "Mutation.openSupportCase",
+      "Mutation.messageSupportCase"
+    ],
+    "code": [
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql",
+      "packages/domains/src/support-guides.ts",
+      "apps/mobile/src/Support.tsx"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts",
+      "apps/mobile/tests/assistant.py",
+      "tests/browser/support_security.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Staff use chat, email, telephone and self-service channels. Live hours follow America/New_York through daylight saving. Customer and specialist messages persist in the assigned case. Field users cannot authorize access. Guides describe customer records, dispatch, quoting and progress billing."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/help",
+        "test": "apps/mobile/tests/assistant.py",
+        "proves": "At 390 px, the Expo user opens the customer directory guide, submits a new case and sees their reply in the persisted conversation."
+      },
+      {
+        "route": "web:/support",
+        "test": "tests/browser/support_security.py",
+        "proves": "Staff find the published help guide, open a support case, exchange messages with an assigned operator and revoke case access."
+      },
+      {
+        "route": "web:/help/:topic",
+        "test": "tests/browser/support_security.py",
+        "proves": "Staff find the published help guide, open a support case, exchange messages with an assigned operator and revoke case access."
+      },
+      {
+        "route": "backoffice:/support",
+        "test": "tests/browser/support_security.py",
+        "proves": "Staff find the published help guide, open a support case, exchange messages with an assigned operator and revoke case access."
+      }
+    ]
+  },
+  "AP-152": {
+    "verified": "A separately authenticated case specialist receives a short-lived, read-only preview only after tenant admin consent. Wrong-case operators, extra sections, expiry, revoked grants and writes are denied. Case history shows specialty identity, action and outcome.",
+    "entryPoints": [
+      "Mutation.approveSupportAccess",
+      "Mutation.revokeSupportAccess",
+      "Query.supportCase"
+    ],
+    "code": [
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts",
+      "tests/browser/support_security.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "A separately authenticated case specialist receives a short-lived, read-only preview only after tenant admin consent. Wrong-case operators, extra sections, expiry, revoked grants and writes are denied. Case history shows specialty identity, action and outcome."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/support",
+        "test": "tests/browser/support_security.py",
+        "proves": "Case-scoped consent exposes the customer-authorized preview to an assigned operator, then revocation removes it."
+      },
+      {
+        "route": "backoffice:/support",
+        "test": "tests/browser/support_security.py",
+        "proves": "Case-scoped consent exposes the customer-authorized preview to an assigned operator, then revocation removes it."
+      }
+    ]
+  },
+  "EXT-011": {
+    "verified": "Connect permits two appointments totaling 120 minutes. Grow permits three totaling 180 minutes. The fourth session can be scheduled on Plus.",
+    "entryPoints": [
+      "Mutation.reserveOnboardingAllowance",
+      "Mutation.scheduleDedicatedOnboarding"
+    ],
+    "code": [
+      "services/api/src/support.ts",
+      "packages/domains/src/support-desk.ts",
+      "db/169-support.sql"
+    ],
+    "tests": [
+      "tests/runtime/support-security.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/support-security.test.ts",
+        "case": "Case-scoped support preview, assisted import, verified owner payout, remembered login and single-use recovery",
+        "proves": "Connect permits two appointments totaling 120 minutes. Grow permits three totaling 180 minutes. The fourth session can be scheduled on Plus."
+      }
+    ],
+    "surfaces": []
+  }
+}

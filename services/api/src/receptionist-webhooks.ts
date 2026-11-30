@@ -1,0 +1,544 @@
+import {yesReply} from '../../../packages/domains/src/service-notices.ts';
+import { registerVoiceRecordings, recordingWriter } from './voice-recordings.ts';
+import { proveCallerPhone } from '../../../packages/domains/src/receptionist-changes.ts';
+import { storeTextImage, bindTextImages } from '../../../packages/domains/src/message-images.ts';
+import { receivePhoneMedia } from '../../../packages/connectors/src/phone-media.ts';
+import { randomUUID } from 'node:crypto';
+import { registerTextImages } from './text-images.ts';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import websocket from '@fastify/websocket';
+import type { Pool, PoolClient } from 'pg';
+import { createHash } from 'node:crypto';
+import { vehicleTransaction } from './vehicle.ts';
+import {
+  escapeXml,
+  localKey,
+  phoneOrigin,
+  providerPath,
+  providerVerified,
+  telephony,
+  telephonyMode
+} from '../../../packages/connectors/src/telephony.ts';
+import { assistantTextRail, type AssistantProvider } from '../../../packages/connectors/src/assistant-llm.ts';
+import { voiceAgent, type RealtimeVoice } from '../../../packages/connectors/src/voice-agent.ts';
+import {
+  agentPolicy,
+  appendTurn,
+  configuration,
+  conv,
+  engage,
+  fail,
+  startCall,
+  verifyStream,
+  VoiceError
+} from '../../../packages/domains/src/receptionist-core.ts';
+import {
+  agentTool,
+  transferResult,
+  type AgentCommand
+} from '../../../packages/domains/src/receptionist-tools.ts';
+import {
+  deliverStatus,
+  finishCall,
+  inboundStop,
+  message,
+  smsConsent
+} from '../../../packages/domains/src/communications.ts';
+const validId = (s: string) => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(s);
+const xml = (r: FastifyReply, s: string) =>
+  r
+    .type('text/xml; charset=utf-8')
+    .header('cache-control', 'no-store')
+    .send('<?xml version="1.0" encoding="UTF-8"?><Response>' + s + '</Response>');
+function sig(h: Record<string, unknown>) {
+  const s = h[telephonyMode() === 'simulator' ? 'x-fsm-telephony-signature' : 'x-twilio-signature'];
+  return typeof s === 'string' ? s : '';
+}
+async function txn<T>(pool: Pool, t: string, fn: (db: PoolClient) => Promise<T>) {
+  if (!validId(t)) fail('NOT_FOUND', 'Unknown endpoint.');
+  return vehicleTransaction(pool, t, async (db) => {
+    await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
+    return fn(db);
+  });
+}
+async function runTool(
+  pool: Pool,
+  t: string,
+  id: string,
+  key: string,
+  kind: AgentCommand,
+  input: Record<string, unknown>
+) {
+  const r = await txn(pool, t, (db) => agentTool(db, t, id, key, kind, input));
+  if (kind === 'escalate' && r.transferRequested) {
+    const pending = await txn(pool, t, async (db) => {
+      const transfer = (
+        await db.query<{ destination: string }>(
+          "UPDATE receptionist_transfers SET state='submitted' WHERE tenant_id=$1 AND conversation_id=$2 AND state='pending' RETURNING destination",
+          [t, id]
+        )
+      ).rows[0];
+      if (!transfer) return null;
+      const c = await conv(db, t, id),
+        s = await configuration(db, t);
+      return {
+        key: telephonyMode() === 'simulator' ? await localKey(db, t) : null,
+        m: {
+          tenant: t,
+          conversation: id,
+          callSid: c.provider_session_id,
+          destination: transfer.destination,
+          from: s.number
+        }
+      };
+    });
+    if (pending) {
+      const state = await telephony().transfer(pending.key, pending.m);
+      if (state === 'failed') await txn(pool, t, (db) => transferResult(db, t, id, false));
+      if (state === 'uncertain')
+        await txn(pool, t, (db) =>
+          db.query(
+            "UPDATE receptionist_transfers SET state='uncertain' WHERE tenant_id=$1 AND conversation_id=$2 AND state='submitted'",
+            [t, id]
+          )
+        );
+    }
+  }
+  return r;
+}
+export function registerReceptionist(
+  app: FastifyInstance,
+  pool: Pool,
+  staffSession?: (req: FastifyRequest) => Promise<import('./staff-context.ts').ApiContext>
+) {
+  if (staffSession) {
+    registerTextImages(app, pool, staffSession);
+    registerVoiceRecordings(app, staffSession);
+  }
+  app.register(async (api) => {
+    await api.register(websocket, { options: { maxPayload: 32 * 1024 } });
+    api.addContentTypeParser(
+      'application/x-www-form-urlencoded',
+      { parseAs: 'string', bodyLimit: 96 * 1024 },
+      (_req, value, done) => done(null, value)
+    );
+    api.setErrorHandler((error, req, rep) => {
+      if (error instanceof VoiceError)
+        return rep
+          .code({ INVALID_INPUT: 422, FORBIDDEN: 403, NOT_FOUND: 404, CONFLICT: 409 }[error.code])
+          .send({ error: error.code });
+      req.log.error(
+        { errorName: error instanceof Error ? error.name : 'Error' },
+        'Telephony operation failed'
+      );
+      return rep.code(500).send({ error: 'Provider unavailable' });
+    });
+    type Path = { tenant: string; kind: string; id?: string };
+    async function webhook(
+      t: string,
+      kind: string,
+      id: string | undefined,
+      reqBody: string,
+      signature: string,
+      rep: FastifyReply
+    ) {
+      if (
+        !['call', 'sms', 'terminal', 'transfer', 'delivery'].includes(kind) ||
+        (id && !validId(id)) ||
+        !validId(t)
+      )
+        return rep.code(404).send();
+      const d = new URLSearchParams(reqBody);
+      const path = providerPath(t, kind as Parameters<typeof providerPath>[1], id);
+      const verified = await vehicleTransaction(pool, t, (db) =>
+        providerVerified(db, t, phoneOrigin() + path, d, signature)
+      );
+      if (!verified) return rep.code(403).send();
+      const param = (name: string) => d.get(name) ?? '';
+      if (kind === 'call') {
+        const routing = await vehicleTransaction(
+          pool,
+          t,
+          async (db) =>
+            (
+              await db.query(
+                "SELECT n.inbound_target,n.forward_to_e164 FROM phone_numbers n JOIN tenants a ON a.id=n.tenant_id WHERE n.tenant_id=$1 AND n.e164=$2 AND n.registration_state='verified' AND a.access_state='open' AND EXISTS(SELECT FROM subscriptions s WHERE s.tenant_id=n.tenant_id AND s.state='paid' AND s.valid_during @> now())",
+                [t, param('To')]
+              )
+            ).rows[0]
+        );
+        if (!routing) fail('NOT_FOUND', 'Unregistered telephone line.');
+        if (routing.inbound_target === 'disabled') return xml(rep, '<Reject reason="busy"/>');
+        if (routing.inbound_target === 'forward' && routing.forward_to_e164)
+          return xml(rep, '<Dial>' + escapeXml(routing.forward_to_e164) + '</Dial>');
+        const c = await txn(pool, t, (db) => startCall(db, t, param('To'), param('From'), param('CallSid')));
+        if (!c.active)
+          return xml(
+            rep,
+            c.forward
+              ? '<Dial>' + escapeXml(c.forward) + '</Dial>'
+              : '<Say>' + escapeXml(c.message) + '</Say><Hangup/>'
+          );
+        const url = phoneOrigin().replace(/^http/, 'ws') + `/v1/voice/stream/${t}/${c.id}`;
+        return xml(
+          rep,
+          (c.delay ? `<Pause length="${Math.min(60, c.delay)}"/>` : '') +
+            `<Say>${escapeXml(c.message)}</Say><Connect><Stream url="${escapeXml(url)}"><Parameter name="ticket" value="${escapeXml(c.token!)}"/></Stream></Connect>`
+        );
+      }
+      if (kind === 'terminal') {
+        if (['completed', 'busy', 'failed', 'no-answer', 'canceled'].includes(param('CallStatus')))
+          await txn(pool, t, (db) => finishCall(db, t, param('CallSid')));
+        return rep.code(204).send();
+      }
+      if (kind === 'transfer' && id) {
+        await txn(pool, t, async (db) => {
+          const c = await conv(db, t, id);
+          if (c.provider_session_id !== param('CallSid')) fail('FORBIDDEN', 'Call mismatch.');
+          await transferResult(db, t, id, param('DialCallStatus') === 'completed');
+        });
+        return xml(rep, '<Say>Thank you for calling.</Say><Hangup/>');
+      }
+      if (kind === 'delivery' && id) {
+        await vehicleTransaction(pool, t, (db) =>
+          deliverStatus(db, t, id, param('MessageSid'), param('MessageStatus'))
+        );
+        return rep.code(204).send();
+      }
+      if (kind === 'sms') {
+        const to = param('To'),
+          from = param('From'),
+          sid = param('MessageSid'),
+          body = param('Body');
+        if (
+          !/^SM[0-9a-f]{32}$/i.test(sid) ||
+          (!body && !Number(param('NumMedia'))) ||
+          [...body].length > 1600
+        )
+          fail('INVALID_INPUT', 'Invalid inbound message.');
+        await txn(pool, t, async (db) => {
+          const prior = await db.query(
+            'SELECT FROM communication_messages WHERE tenant_id=$1 AND provider_message_id=$2',
+            [t, sid]
+          );
+          if (prior.rowCount) return;
+          if (await proveCallerPhone(db, t, to, from, body)) return;
+          if (body && (await inboundStop(db, t, to, from, sid, body))) return;
+          if (body && (await yesReply(db,t,from,sid,body,to))) return;
+          const n = (
+            await db.query(
+              "SELECT id,inbound_target,provisioned_for FROM phone_numbers WHERE tenant_id=$1 AND e164=$2 AND registration_state='verified'",
+              [t, to]
+            )
+          ).rows[0];
+          if (!n) fail('NOT_FOUND', 'Unknown telephone number.');
+          const recipients = (
+            await db.query(
+              "SELECT DISTINCT c.client_id FROM contacts c JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(c.tenant_id,c.id) WHERE m.tenant_id=$1 AND m.kind='phone' AND m.normalized_value=$2 LIMIT 2",
+              [t, from]
+            )
+          ).rows;
+          const client = recipients.length === 1 ? recipients[0].client_id : null;
+          const verification = body.trim().match(/^VERIFY ([0-9A-F]{16})$/i);
+          if (verification) {
+            const row = (
+              await db.query(
+                'UPDATE receptionist_test_challenges SET consumed_at=now() WHERE tenant_id=$1 AND e164=$2 AND code_hash=$3 AND consumed_at IS NULL AND expires_at>now() RETURNING requested_by',
+                [t, from, createHash('sha256').update(verification[1].toUpperCase()).digest()]
+              )
+            ).rows[0];
+            if (row)
+              await db.query(
+                'INSERT INTO receptionist_test_numbers(tenant_id,e164,verified_at,approved_by) VALUES($1,$2,now(),$3) ON CONFLICT DO NOTHING',
+                [t, from, row.requested_by]
+              );
+            return;
+          }
+          const agent = !!(
+            await db.query(
+              'SELECT FROM receptionist_settings WHERE tenant_id=$1 AND number_id=$2 AND sms_enabled',
+              [t, n.id]
+            )
+          ).rowCount;
+          const received = await message(db, t, {
+            number: n.id,
+            remote: from,
+            client,
+            source: agent ? 'receptionist' : 'manual',
+            direction: 'inbound',
+            body,
+            mediaOnly: !!Number(param('NumMedia')),
+            key: 'inbound:' + sid,
+            providerId: sid
+          });
+          const mediaCount = Number(param('NumMedia') || '0');
+          if (!Number.isInteger(mediaCount) || mediaCount < 0 || mediaCount > 10)
+            fail('INVALID_INPUT', 'Invalid MMS image count.');
+          if (mediaCount) {
+            const country = (await db.query('SELECT country FROM tenants WHERE id=$1', [t])).rows[0]?.country;
+            if (country === 'GB') fail('INVALID_INPUT', 'Incoming MMS is unavailable in the UK.');
+            const imageIds: string[] = [];
+            for (let i = 0; i < mediaCount; i++) {
+              const mime = param('MediaContentType' + i);
+              const bytes = await receivePhoneMedia(db, t, sid, param('MediaUrl' + i), mime);
+              imageIds.push(await storeTextImage(db, t, received.threadId, null, randomUUID(), bytes, mime));
+            }
+            await bindTextImages(db, t, received.threadId, received.id, null, imageIds);
+          }
+          if (!agent || !body) return;
+          const previous = (
+            await db.query<{ provider_session_id: string }>(
+              "SELECT provider_session_id FROM receptionist_conversations WHERE tenant_id=$1 AND channel='sms' AND remote_address=$2 AND number_id=$3 AND state='engaged' AND stream_expires>now() ORDER BY started_at DESC LIMIT 1",
+              [t, from, n.id]
+            )
+          ).rows[0];
+          const c = await startCall(db, t, to, from, previous?.provider_session_id ?? sid, 'sms');
+          if (!c.active || !c.id) return;
+          const obj = await conv(db, t, c.id);
+          await engage(db, t, obj);
+          await appendTurn(db, t, obj.id, sid, 'caller', body);
+          const rule = await db.query(
+            'SELECT FROM receptionist_rules WHERE tenant_id=$1 AND position(lower(keyword) in lower($2))>0',
+            [t, body]
+          );
+          let reply: string;
+          if (rule.rowCount) {
+            await agentTool(db, t, obj.id, sid + ':escalate', 'escalate', { reason: body });
+            reply = 'A team member will follow up with you.';
+          } else {
+            const evidence = await agentTool(db, t, obj.id, sid + ':info', 'knowledge', { question: body });
+            const provider =
+              telephonyMode() === 'simulator'
+                ? 'simulator'
+                : (process.env.FSM_RECEPTIONIST_TEXT_PROVIDER ?? 'openai');
+            if (!['openai', 'anthropic', 'gemini', 'simulator'].includes(provider))
+              throw new Error('Invalid receptionist text provider');
+            const facts = Array.isArray(evidence.references)
+              ? evidence.references.map((x) => ({
+                  label: 'Approved company information',
+                  value: String(x).slice(0, 1500)
+                }))
+              : [];
+            reply = facts.length
+              ? (
+                  await assistantTextRail(provider as AssistantProvider).complete({
+                    tenantId: t,
+                    requestId: sid,
+                    purpose: 'receptionist',
+                    instructions:
+                      'Answer concisely using only the approved business reference. Never claim an action, appointment or payment was performed. Offer a callback when details are unavailable.',
+                    prompt: body,
+                    evidence: facts
+                  })
+                ).text.slice(0, 1550)
+              : 'Tell us how we can help, or reply human for a callback.';
+          }
+          const cons = await smsConsent(db, t, from, n.id);
+          if (cons.purposeAllowed && !cons.optedOut)
+            await message(db, t, {
+              number: n.id,
+              remote: from,
+              client,
+              source: 'receptionist',
+              direction: 'outbound',
+              body: reply,
+              key: 'reply:' + sid
+            });
+          await appendTurn(db, t, obj.id, sid + ':reply', 'assistant', reply);
+        });
+        return xml(rep, '');
+      }
+      return rep.code(404).send();
+    }
+    for (const path of ['/webhooks/telephony/:tenant/:kind', '/webhooks/telephony/:tenant/:kind/:id'])
+      api.post<{ Params: Path; Body: string }>(path, (r, rep) =>
+        webhook(r.params.tenant, r.params.kind, r.params.id, r.body, sig(r.headers), rep)
+      );
+    api.get<{ Params: { tenant: string; id: string } }>(
+      '/v1/voice/stream/:tenant/:id',
+      {
+        websocket: true,
+        preValidation: async (req, rep) => {
+          const { tenant: t, id } = req.params;
+          if (!validId(t) || !validId(id)) return rep.code(404).send();
+          const base = phoneOrigin() + `/v1/voice/stream/${t}/${id}`;
+          const signature = sig(req.headers);
+          const ok = await vehicleTransaction(
+            pool,
+            t,
+            async (db) =>
+              (await providerVerified(db, t, base, new URLSearchParams(), signature)) ||
+              (await providerVerified(db, t, base.replace(/^http/, 'ws'), new URLSearchParams(), signature))
+          );
+          if (!ok) return rep.code(403).send();
+        }
+      },
+      (socket, req) => {
+        const { tenant: t, id } = req.params;
+        const recording = recordingWriter(pool, t, id);
+        let agent: RealtimeVoice | undefined,
+          stream = '',
+          call = '',
+          sequence = -1,
+          pending = 0,
+          ended = false,
+          serial = Promise.resolve();
+        const stop = () => {
+          if (ended) return;
+          ended = true;
+          agent?.close();
+          socket.close();
+        };
+        const guard = setTimeout(() => {
+          if (!stream) stop();
+        }, 6000);
+        const expiry = setTimeout(stop, 60 * 60_000);
+        socket.on('close', () => {
+          recording.finish().catch(() => {});
+          clearTimeout(guard);
+          clearTimeout(expiry);
+          ended = true;
+          agent?.close();
+        });
+        socket.on('error', stop);
+        socket.on('message', (raw) => {
+          if (++pending > 1000) {
+            stop();
+            return;
+          }
+          serial = serial
+            .then(async () => {
+              if (ended) return;
+              const event = JSON.parse(raw.toString());
+              if (event.event === 'connected') return;
+              const seq = Number(event.sequenceNumber);
+              if (!Number.isSafeInteger(seq) || seq < 1 || seq <= sequence) return;
+              sequence = seq;
+              if (event.event === 'start' && !stream) {
+                const s = event.start;
+                if (
+                  !/^MZ[0-9a-f]{32}$/i.test(s.streamSid) ||
+                  s.mediaFormat?.encoding !== 'audio/x-mulaw' ||
+                  s.mediaFormat.sampleRate !== 8000 ||
+                  s.mediaFormat.channels !== 1
+                )
+                  fail('INVALID_INPUT', 'Unsupported media stream.');
+                const info = await txn(pool, t, async (db) => {
+                  const c = await verifyStream(
+                    db,
+                    t,
+                    id,
+                    String(s.customParameters?.ticket ?? ''),
+                    s.callSid
+                  );
+                  await agentPolicy(db, t, id, 'AP-066', c.state);
+                  const settings = await configuration(db, t);
+                  const data = (
+                    await db.query(
+                      "SELECT v.definition FROM booking_forms f JOIN booking_form_versions v ON(v.tenant_id,v.form_id,v.version)=(f.tenant_id,f.id,f.version) WHERE f.tenant_id=$1 AND f.id=$2 AND f.status='published'",
+                      [t, settings.form_id]
+                    )
+                  ).rows[0]?.definition;
+                  return {
+                    recording: settings.record_calls,
+                    voice: c.voice_settings.voice,
+                    instructions: `You are the business receptionist. Obtain the caller’s own contact details, street address and postal code. Only use the available tools. Do not disclose historical customer details. Never claim a booking before the tool succeeds. Offer callback if input is missing. Approved intake questions: ${JSON.stringify(data?.pages ?? []).slice(0, 6000)}. Published services: ${JSON.stringify((data?.services ?? []).map((x: { name: string }) => x.name)).slice(0, 3000)}.`
+                  };
+                });
+                stream = s.streamSid;
+                call = s.callSid;
+                agent = await voiceAgent(
+                  {
+                    audio: (payload) => {
+                      recording.push('outbound', Buffer.from(payload, 'base64'));
+                      if (!ended && socket.readyState === 1 && socket.bufferedAmount < 1024 * 1024)
+                        socket.send(
+                          JSON.stringify({ event: 'media', streamSid: stream, media: { payload } })
+                        );
+                    },
+                    transcript: (key, speaker, words) =>
+                      txn(pool, t, async (db) => {
+                        const c = await conv(db, t, id);
+                        if (speaker === 'caller') await engage(db, t, c);
+                        await appendTurn(db, t, id, key, speaker, words);
+                      }),
+                    tool: (key, kind, input) => runTool(pool, t, id, key, kind, input),
+                    error: stop
+                  },
+                  info
+                );
+                return;
+              }
+              if (!agent || event.streamSid !== stream) fail('FORBIDDEN', 'Stream identity mismatch.');
+              if (event.event === 'media') {
+                if (
+                  typeof event.media?.payload !== 'string' ||
+                  event.media.payload.length > 22000 ||
+                  event.media.track !== 'inbound'
+                )
+                  fail('INVALID_INPUT', 'Invalid audio frame.');
+                const bytes = Buffer.from(event.media.payload, 'base64');
+                if (!bytes.length || bytes.toString('base64') !== event.media.payload)
+                  fail('INVALID_INPUT', 'Invalid audio encoding.');
+                recording.push('inbound', bytes);
+                await agent.append(bytes);
+              } else if (event.event === 'dtmf') {
+                const digit = event.dtmf?.digit;
+                if (!/^[0-9*#]$/.test(digit)) fail('INVALID_INPUT', 'Invalid keypad digit.');
+                const option = await txn(pool, t, async (db) => {
+                  const c = await conv(db, t, id);
+                  await engage(db, t, c);
+                  if (digit === '*' && (await configuration(db, t)).record_calls) {
+                    await db.query(
+                      'UPDATE receptionist_conversations SET consent_recorded_at=coalesce(consent_recorded_at,now()) WHERE tenant_id=$1 AND id=$2',
+                      [t, id]
+                    );
+                    await appendTurn(
+                      db,
+                      t,
+                      id,
+                      'recording-consent',
+                      'tool',
+                      'Caller opted in to recording on the keypad.'
+                    );
+                    return 'recording';
+                  }
+                  const o = (
+                    await db.query(
+                      'SELECT action FROM receptionist_ivr_options WHERE tenant_id=$1 AND greeting_id=$2 AND digit=$3',
+                      [t, c.greeting_id, digit]
+                    )
+                  ).rows[0];
+                  await appendTurn(
+                    db,
+                    t,
+                    id,
+                    'ivr:' + seq,
+                    'caller',
+                    o ? `Key ${digit}: ${o.action}` : `Key ${digit}: no option`
+                  );
+                  return o?.action;
+                });
+                if (option === 'recording') await recording.start();
+                if (option === 'callback')
+                  await runTool(pool, t, id, 'ivr-callback:' + seq, 'callback', {
+                    reason: 'Caller selected a callback.'
+                  });
+                else if (option === 'transfer')
+                  await runTool(pool, t, id, 'ivr-transfer:' + seq, 'escalate', { reason: 'human transfer' });
+                await agent.digit(digit);
+              } else if (event.event === 'stop') {
+                await recording.finish();
+                await txn(pool, t, (db) => finishCall(db, t, call));
+                stop();
+              }
+            })
+            .catch(stop)
+            .finally(() => {
+              pending--;
+            });
+        });
+      }
+    );
+  });
+}

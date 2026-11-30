@@ -1,0 +1,23 @@
+{
+  "name": "@fsm/domains",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Transactional domain modules",
+  "dependencies": {
+    "@fsm/contracts": "workspace:*",
+    "@fsm/policy": "workspace:*",
+    "heic-decode": "2.1.0",
+    "libphonenumber-js": "^1.13.17",
+    "pdfkit": "^0.17.2",
+    "pg": "^8",
+    "sharp": "^0.35.6"
+  },
+  "exports": {
+    "./identity": "./src/identity.ts",
+    "./team": "./src/team.ts"
+  },
+  "devDependencies": {
+    "@types/pdfkit": "^0.17.3"
+  }
+}

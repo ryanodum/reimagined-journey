@@ -1,0 +1,111 @@
+'use client';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useRef, useState, type FormEvent } from 'react';
+import { graph, message } from '../lib/staff';
+import { Alert, Icon } from './ui';
+export function NewClient() {
+  const router = useRouter();
+  const [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  const pending = useRef<{ signature: string; id: string } | null>(null);
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    const f = new FormData(event.currentTarget);
+    const text = (key: string) => String(f.get(key) || '').trim();
+    const name = text('name'),
+      email = text('email'),
+      phone = text('phone'),
+      contact = text('contact');
+    const data = {
+      displayName: name,
+      kind: text('kind'),
+      lifecycle: text('lifecycle'),
+      ...(email || phone || contact
+        ? {
+            contact: {
+              displayName: contact || name,
+              methods: [
+                ...(email ? [{ kind: 'email', value: email, primary: true }] : []),
+                ...(phone ? [{ kind: 'phone', value: phone, primary: true }] : []),
+              ],
+            },
+          }
+        : {}),
+    };
+    const signature = JSON.stringify(data);
+    if (pending.current?.signature !== signature) pending.current = { signature, id: crypto.randomUUID() };
+    try {
+      const result = await graph<{ createClient: { id: string } }>(
+        'mutation Create($input:CreateClientInput!){createClient(input:$input){id}}',
+        { input: { ...data, requestId: pending.current.id } }
+      );
+      router.replace('/clients/' + result.createClient.id);
+    } catch (e) {
+      setError(message(e));
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Link className="back" href="/clients">
+        <Icon name="back" />
+        Client directory
+      </Link>
+      <header className="pagehead">
+        <h1>Add client</h1>
+      </header>
+      <form onSubmit={save} className="form panel">
+        <h2>Client details</h2>
+        <label>
+          Name
+          <input required name="name" maxLength={200} autoComplete="off" />
+        </label>
+        <div className="cols">
+          <label>
+            Kind
+            <select name="kind">
+              <option value="person">Person</option>
+              <option value="company">Company</option>
+            </select>
+          </label>
+          <label>
+            Lifecycle
+            <select name="lifecycle">
+              <option value="client">Client</option>
+              <option value="lead">Lead</option>
+            </select>
+          </label>
+        </div>
+        <h2>
+          Primary contact <small>Optional</small>
+        </h2>
+        <label>
+          Contact name
+          <input name="contact" autoComplete="name" />
+        </label>
+        <div className="cols">
+          <label>
+            Email
+            <input name="email" type="email" autoComplete="email" />
+          </label>
+          <label>
+            Phone
+            <input name="phone" type="tel" autoComplete="tel" />
+          </label>
+        </div>
+        <Alert>{error}</Alert>
+        <div className="actions">
+          <button className="primary" disabled={busy}>
+            {busy ? 'Saving…' : 'Create client'}
+          </button>
+          <Link className="secondary" href="/clients">
+            Cancel
+          </Link>
+        </div>
+      </form>
+    </>
+  );
+}

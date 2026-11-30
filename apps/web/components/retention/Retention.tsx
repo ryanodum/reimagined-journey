@@ -1,0 +1,772 @@
+'use client';
+import {CampaignTools} from './CampaignTools';
+import { useState, useEffect, type FormEvent } from 'react';
+import { graph, message, Alert, Feedback, Picker, type Choice } from '../field-records/shared';
+type Stats = {
+  id: string;
+  name: string;
+  state: string;
+  revision: number;
+  recipients: number;
+  delivered: number;
+  opens: number;
+  clicks: number;
+  failures: number;
+  unsubscribes: number;
+};
+type Credit = {
+  id: string;
+  currency: string;
+  referrer: string;
+  referrerId: string;
+  rewardMinor: string | null;
+  basisPoints: number | null;
+  redemptionId: string | null;
+  invoiceId: string | null;
+  appliedMinor: string | null;
+};
+type Attr = {
+  jobId: string;
+  title: string;
+  campaignId: string;
+  revenueMinor: string;
+  currency: string;
+  bookedAt: string;
+  freezeAt: string;
+};
+type Dash = {
+  campaigns: Stats[];
+  credits: Credit[];
+  listings: { id: string; name: string; state: string }[];
+  attributions: Attr[];
+  referredClients: number;
+  referredJobs: number;
+  earnedCredits: number;
+  referralRevenueMinor: string;
+  currency: string;
+};
+type Result = { id: string; revision?: number; count?: number };
+const money = (n: string, ccy: string) =>
+  new Intl.NumberFormat(undefined, { style: 'currency', currency: ccy }).format(Number(n) / 100);
+const fields =
+  'campaigns{id name state revision recipients delivered opens clicks failures unsubscribes} listings{id name state} credits{id currency referrer referrerId rewardMinor basisPoints redemptionId invoiceId appliedMinor} attributions{jobId title campaignId revenueMinor currency bookedAt freezeAt} referredClients referredJobs earnedCredits referralRevenueMinor currency';
+async function mutate(name: string, type: string, input: object) {
+  const r = await graph<Record<string, Result>>(
+    'mutation($i:' + type + '!){' + name + '(input:$i){id revision count}}',
+    { i: { ...input, commandId: crypto.randomUUID() } }
+  );
+  return r[name];
+}
+type Actions = { run: (work: () => Promise<unknown>, msg: string) => Promise<void>; busy: boolean };
+export function Retention() {
+  const [tab, setTab] = useState('Campaigns'),
+    [data, setData] = useState<Dash | null>(null),
+    [error, setError] = useState(''),
+    [info, setInfo] = useState(''),
+    [busy, setBusy] = useState(false),
+    [v, reload] = useState(0);
+  useEffect(() => {
+    let live = true;
+    graph<{ retentionDashboard: Dash }>('query{retentionDashboard{' + fields + '}}')
+      .then((r) => live && setData(r.retentionDashboard))
+      .catch((e) => live && setError(message(e)));
+    return () => {
+      live = false;
+    };
+  }, [v]);
+  async function run(fn: () => Promise<unknown>, msg: string) {
+    setBusy(true);
+    setError('');
+    setInfo('');
+    try {
+      await fn();
+      reload((n) => n + 1);
+      setInfo(msg);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <main className="retention">
+      <header className="pagehead">
+        <h1>Retention marketing</h1>
+        <a href="/marketing">Marketing workspace</a>
+      </header>
+      <nav aria-label="Retention sections" className="actions">
+        {['Campaigns', 'Reviews', 'Referrals', 'Attribution'].map((k) => (
+          <button
+            key={k}
+            aria-pressed={tab === k}
+            className={tab === k ? 'primary' : 'secondary'}
+            onClick={() => {
+              setTab(k);
+              setInfo('');
+              setError('');
+            }}
+          >
+            {k}
+          </button>
+        ))}
+      </nav>
+      <Alert>{error}</Alert>
+      <Feedback>{info}</Feedback>
+      {data ? (
+        tab === 'Campaigns' ? (
+          <Campaigns {...{ run, busy }} rows={data.campaigns} />
+        ) : tab === 'Reviews' ? (
+          <Reviews {...{ run, busy }} listings={data.listings} />
+        ) : tab === 'Referrals' ? (
+          <Rewards {...{ run, busy }} data={data} />
+        ) : (
+          <section>
+            <h2>Campaign attribution</h2>
+            <table>
+              <thead>
+                <tr>
+                  <th>Booked work</th>
+                  <th>Last received campaign</th>
+                  <th>Booked</th>
+                  <th>Revenue</th>
+                  <th>Update window closes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.attributions.map((r) => (
+                  <tr key={r.jobId}>
+                    <td>{r.title}</td>
+                    <td>{data.campaigns.find((c) => c.id === r.campaignId)?.name}</td>
+                    <td>{new Date(r.bookedAt).toLocaleDateString()}</td>
+                    <td>{money(r.revenueMinor, r.currency)}</td>
+                    <td>{new Date(r.freezeAt).toLocaleDateString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!data.attributions.length && <p>No campaign-attributed bookings.</p>}
+          </section>
+        )
+      ) : (
+        !error && <p role="status">Loading marketing workspace…</p>
+      )}
+    </main>
+  );
+}
+type Rule = { field: string; op: string; value: string };
+type Draft = {
+  id?: string;
+  name: string;
+  subject: string;
+  body: string;
+  revision: number;
+  state: string;
+  filters: Rule[];
+  includeIds: string[];
+  excludeIds: string[];
+};
+const initial = (): Draft => ({
+  name: '',
+  subject: '',
+  body: '',
+  revision: 0,
+  state: 'draft',
+  filters: [],
+  includeIds: [],
+  excludeIds: []
+});
+const names: Record<string, string> = {
+  tag: 'Tag',
+  city: 'City',
+  client_status: 'Client or lead status',
+  service: 'Service',
+  work_history: 'Work completed',
+  job_type: 'Job type',
+  upcoming_visit: 'Upcoming visit'
+};
+function Campaigns({ run, busy, rows }: Actions & { rows: Stats[] }) {
+  const [draft, setDraft] = useState<Draft>(initial),
+    [audience, setAudience] = useState<{ name: string; email: string }[] | null>(null),
+    [schedule, setSchedule] = useState(''),
+    [exception, setException] = useState<Choice | null>(null);
+  const change = (values: Partial<Draft>) => {
+    setDraft((d) => ({ ...d, ...values }));
+    setAudience(null);
+  };
+  const save = async () => {
+    const { id, revision, state, ...values } = draft;
+    const r = await mutate('saveRetentionCampaign', 'RetentionCampaignInput', {
+      id,
+      expectedRevision: revision,
+      ...values
+    });
+    setDraft((d) => ({ ...d, id: r.id, revision: r.revision! }));
+    return r;
+  };
+  async function edit(id: string) {
+    const r = await graph<{ retentionCampaign: Draft }>(
+      'query($id:ID!){retentionCampaign(id:$id){id name subject body revision state filters{field op value} includeIds excludeIds}}',
+      { id }
+    );
+    setDraft(r.retentionCampaign);
+    setAudience(null);
+  }
+  const locked = draft.state !== 'draft';
+  return (
+    <section>
+      <h2>Campaigns</h2>
+      <CampaignTools id={draft.id} revision={draft.revision} state={draft.state} {...{run,busy,edit}}/>
+      {rows.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              {[
+                'Campaign',
+                'Status',
+                'Audience',
+                'Delivered',
+                'Opens',
+                'Clicks',
+                'Failures',
+                'Unsubscribes'
+              ].map((h) => (
+                <th key={h}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  <button onClick={() => run(() => edit(r.id), 'Campaign loaded.')}>{r.name}</button>
+                </td>
+                <td>{r.state}</td>
+                {[r.recipients, r.delivered, r.opens, r.clicks, r.failures, r.unsubscribes].map((n, i) => (
+                  <td key={i}>{n}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="pagehead">
+        <h2>{draft.id ? draft.name : 'New email campaign'}</h2>
+        <button
+          onClick={() => {
+            setDraft(initial());
+            setAudience(null);
+          }}
+        >
+          New draft
+        </button>
+      </div>
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void run(save, 'Campaign saved.');
+        }}
+      >
+        <fieldset disabled={busy || locked}>
+          <label>
+            Campaign name
+            <input required value={draft.name} onChange={(e) => change({ name: e.target.value })} />
+          </label>
+          <label>
+            Email subject
+            <input required value={draft.subject} onChange={(e) => change({ subject: e.target.value })} />
+          </label>
+          <label>
+            Email message
+            <textarea
+              required
+              rows={4}
+              value={draft.body}
+              onChange={(e) => change({ body: e.target.value })}
+            />
+          </label>
+          <h3>Audience filters</h3>
+          <p>Recipients must match every filter and have an opted-in primary email.</p>
+          {draft.filters.map((f, index) => (
+            <div key={index} className="actions">
+              <label>
+                Field
+                <select
+                  aria-label={'Filter field ' + (index + 1)}
+                  value={f.field}
+                  onChange={(e) =>
+                    change({
+                      filters: draft.filters.map((v, n) =>
+                        n === index
+                          ? {
+                              field: e.target.value,
+                              op: ['upcoming_visit', 'work_history'].includes(e.target.value)
+                                ? 'after'
+                                : 'is',
+                              value: ''
+                            }
+                          : v
+                      )
+                    })
+                  }
+                >
+                  {Object.entries(names).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Condition
+                <select
+                  aria-label={'Filter condition ' + (index + 1)}
+                  value={f.op}
+                  onChange={(e) =>
+                    change({
+                      filters: draft.filters.map((v, n) => (n === index ? { ...v, op: e.target.value } : v))
+                    })
+                  }
+                >
+                  {(['upcoming_visit', 'work_history'].includes(f.field)
+                    ? ['before', 'after']
+                    : ['is', 'is_not', 'contains']
+                  ).map((k) => (
+                    <option key={k} value={k}>
+                      {k.replace('_', ' ')}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Value
+                <input
+                  aria-label={'Filter value ' + (index + 1)}
+                  required
+                  type={['before', 'after'].includes(f.op) ? 'date' : 'text'}
+                  value={f.value}
+                  onChange={(e) =>
+                    change({
+                      filters: draft.filters.map((v, n) =>
+                        n === index ? { ...v, value: e.target.value } : v
+                      )
+                    })
+                  }
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => change({ filters: draft.filters.filter((_, n) => n !== index) })}
+              >
+                Remove filter
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() => change({ filters: [...draft.filters, { field: 'tag', op: 'is', value: '' }] })}
+          >
+            Add filter
+          </button>
+          <details>
+            <summary>Include or exclude clients</summary>
+            <Picker kinds={['client']} onSelect={setException} />
+            <div className="actions">
+              {(['includeIds', 'excludeIds'] as const).map((key) => (
+                <button
+                  type="button"
+                  key={key}
+                  disabled={!exception}
+                  onClick={() => {
+                    if (exception) {
+                      const other = key === 'includeIds' ? 'excludeIds' : 'includeIds';
+                      change({
+                        [key]: [...new Set([...draft[key], exception.id])],
+                        [other]: draft[other].filter((k) => k !== exception.id)
+                      });
+                    }
+                  }}
+                >
+                  {key === 'includeIds' ? 'Include client' : 'Exclude client'}
+                </button>
+              ))}
+            </div>
+            <p>
+              {draft.includeIds.length} included · {draft.excludeIds.length} excluded
+            </p>
+            <button type="button" onClick={() => change({ includeIds: [], excludeIds: [] })}>
+              Clear exceptions
+            </button>
+          </details>
+          <button>Save draft</button>
+        </fieldset>
+      </form>
+      {draft.id && !locked && (
+        <section>
+          <button
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                const saved = await save();
+                const list = await graph<{ retentionAudience: { name: string; email: string }[] }>(
+                  'query($id:ID!){retentionAudience(campaignId:$id){name email}}',
+                  { id: saved.id }
+                );
+                setAudience(list.retentionAudience);
+              }, 'Audience preview loaded.')
+            }
+          >
+            Preview recipients
+          </button>
+          {audience && (
+            <ul>
+              {audience.map((r) => (
+                <li key={r.email}>
+                  {r.name} · {r.email}
+                </li>
+              ))}
+            </ul>
+          )}
+          <label>
+            Send at
+            <input type="datetime-local" value={schedule} onChange={(e) => setSchedule(e.target.value)} />
+          </label>
+          <div className="actions">
+            <button
+              disabled={busy || !schedule}
+              onClick={() =>
+                run(async () => {
+                  const saved = await save();
+                  await mutate('decideRetentionCampaign', 'RetentionDecisionInput', {
+                    campaignId: saved.id,
+                    expectedRevision: saved.revision,
+                    approve: true,
+                    scheduledAt: new Date(schedule).toISOString()
+                  });
+                  await edit(saved.id);
+                }, 'Campaign approved and scheduled.')
+              }
+            >
+              Approve and schedule
+            </button>
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await mutate('decideRetentionCampaign', 'RetentionDecisionInput', {
+                    campaignId: draft.id,
+                    expectedRevision: draft.revision,
+                    approve: false
+                  });
+                  await edit(draft.id!);
+                }, 'Campaign declined.')
+              }
+            >
+              Decline
+            </button>
+          </div>
+        </section>
+      )}
+      <ContactSetup {...{ run, busy }} />
+    </section>
+  );
+}
+function ContactSetup({ run, busy }: Actions) {
+  const [client, setClient] = useState<Choice | null>(null),
+    [rows, setRows] = useState<{ id: string; displayName: string }[]>([]),
+    [contact, setContact] = useState(''),
+    [evidence, setEvidence] = useState(''),
+    [opted, setOpted] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setContact('');
+    setRows([]);
+    if (client)
+      graph<{ clientDetail: { contacts: typeof rows } }>(
+        'query($id:ID!){clientDetail(clientId:$id){contacts{id displayName}}}',
+        { id: client.id }
+      ).then((r) => live && setRows(r.clientDetail.contacts));
+    return () => {
+      live = false;
+    };
+  }, [client]);
+  return (
+    <details>
+      <summary>Primary marketing contact and consent</summary>
+      <Picker kinds={['client']} onSelect={setClient} />
+      <label>
+        Contact
+        <select aria-label="Marketing contact" value={contact} onChange={(e) => setContact(e.target.value)}>
+          <option value="">Choose a contact</option>
+          {rows.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.displayName}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        <input type="checkbox" checked={opted} onChange={(e) => setOpted(e.target.checked)} /> Client opted in
+        to marketing emails
+      </label>
+      <label>
+        Consent source
+        <input value={evidence} onChange={(e) => setEvidence(e.target.value)} />
+      </label>
+      <button
+        disabled={!client || !contact || !evidence || busy}
+        onClick={() =>
+          run(
+            () =>
+              mutate('saveMarketingContact', 'MarketingContactInput', {
+                clientId: client!.id,
+                contactId: contact,
+                optedIn: opted,
+                consentSource: evidence
+              }),
+            'Contact preferences saved.'
+          )
+        }
+      >
+        Save preference
+      </button>
+    </details>
+  );
+}
+function Reviews({ run, busy, listings }: Actions & { listings: Dash['listings'] }) {
+  const [location, setLocation] = useState(''),
+    [profile, setProfile] = useState(''),
+    [event, setEvent] = useState('job.closed'),
+    [channel, setChannel] = useState('email'),
+    [delay, setDelay] = useState('0'),
+    [follow, setFollow] = useState('2, 5'),
+    [message, setMessage] = useState('How was your service? Please leave a review.'),
+    [reminder, setReminder] = useState('We welcome your review.'),
+    [enabled, setEnabled] = useState(true);
+  return (
+    <section className="form">
+      <h2>Review requests</h2>
+      <label>
+        Google Business location ID
+        <input value={location} onChange={(e) => setLocation(e.target.value)} />
+      </label>
+      <button
+        disabled={busy || !location}
+        onClick={() =>
+          run(async () => {
+            const r = await mutate('connectReviewListing', 'GoogleListingInput', { locationId: location });
+            setProfile(r.id);
+          }, 'Verified listing connected.')
+        }
+      >
+        Connect listing
+      </button>
+      <label>
+        Verified Google listing
+        <select
+          aria-label="Verified Google listing"
+          value={profile}
+          onChange={(e) => setProfile(e.target.value)}
+        >
+          <option value="">Choose a listing</option>
+          {listings.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Request a review after
+        <select aria-label="Review trigger" value={event} onChange={(e) => setEvent(e.target.value)}>
+          {[
+            ['job.closed', 'Job closed'],
+            ['visit.completed', 'Visit completed'],
+            ['invoice.paid', 'Invoice paid']
+          ].map(([key, name]) => (
+            <option value={key} key={key}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Channel
+        <select value={channel} onChange={(e) => setChannel(e.target.value)}>
+          <option value="email">Email</option>
+          <option value="sms">Text message</option>
+        </select>
+      </label>
+      <label>
+        Initial delay in minutes
+        <input type="number" min={0} value={delay} onChange={(e) => setDelay(e.target.value)} />
+      </label>
+      <label>
+        Initial message
+        <textarea value={message} onChange={(e) => setMessage(e.target.value)} />
+      </label>
+      <label>
+        Follow-up days after the request
+        <input value={follow} onChange={(e) => setFollow(e.target.value)} placeholder="2, 5" />
+      </label>
+      <label>
+        Follow-up message
+        <textarea value={reminder} onChange={(e) => setReminder(e.target.value)} />
+      </label>
+      <label>
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Enable
+        reminders for this trigger
+      </label>
+      <button
+        disabled={busy || !profile}
+        onClick={() =>
+          run(
+            () =>
+              mutate('saveReviewRule', 'RetentionReviewInput', {
+                event,
+                profileId: profile,
+                channel,
+                delayMinutes: Number(delay),
+                followupDays: follow.trim() ? follow.split(',').map((n) => Number(n.trim())) : [],
+                message,
+                followupMessage: reminder,
+                enabled
+              }),
+            'Review request rule saved.'
+          )
+        }
+      >
+        Save review rule
+      </button>
+    </section>
+  );
+}
+function Rewards({ run, busy, data }: Actions & { data: Dash }) {
+  const [mode, setMode] = useState('fixed'),
+    [amount, setAmount] = useState('20.00'),
+    [auto, setAuto] = useState(true),
+    [enabled, setEnabled] = useState(true),
+    [lead, setLead] = useState<Choice | null>(null),
+    [referrer, setReferrer] = useState<Choice | null>(null),
+    [invoice, setInvoice] = useState<Choice | null>(null),
+    [credit, setCredit] = useState('');
+  return (
+    <section className="form">
+      <h2>Referral rewards</h2>
+      <p>
+        {data.referredClients} referred clients · {data.referredJobs} jobs · {data.earnedCredits} earned
+        credits · {money(data.referralRevenueMinor, data.currency)} referred revenue
+      </p>
+      <label>
+        Reward type
+        <select value={mode} onChange={(e) => setMode(e.target.value)}>
+          <option value="fixed">Fixed amount</option>
+          <option value="percentage">Percentage</option>
+        </select>
+      </label>
+      <label>
+        {mode === 'fixed' ? 'Reward amount (' + data.currency + ')' : 'Percentage'}
+        <input
+          type="number"
+          min=".01"
+          step=".01"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+        />
+      </label>
+      <label>
+        <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Apply the oldest
+        available credit when issuing an eligible invoice
+      </label>
+      <label>
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Enable
+        referral rewards
+      </label>
+      <button
+        disabled={busy}
+        onClick={() =>
+          run(
+            () =>
+              mutate('configureReferralRewards', 'RetentionRewardInput', {
+                rewardKind: mode,
+                ...(mode === 'fixed'
+                  ? { rewardMinor: String(Math.round(Number(amount) * 100)) }
+                  : { basisPoints: Math.round(Number(amount) * 100) }),
+                autoApply: auto,
+                enabled
+              }),
+            'Referral program saved.'
+          )
+        }
+      >
+        Save rewards
+      </button>
+      <details>
+        <summary>Link an existing client to a referrer</summary>
+        <h3>Referred client</h3>
+        <Picker kinds={['client']} onSelect={setLead} />
+        <h3>Referrer</h3>
+        <Picker kinds={['client']} onSelect={setReferrer} />
+        <button
+          disabled={!lead || !referrer || lead.id === referrer.id || busy}
+          onClick={() =>
+            run(
+              () => mutate('linkReferrer', 'ReferrerInput', { clientId: lead!.id, referrerId: referrer!.id }),
+              'Referral linked.'
+            )
+          }
+        >
+          Link clients
+        </button>
+      </details>
+      <h3>Earned credits</h3>
+      {data.credits.map((c) => (
+        <div key={c.id} className="actions">
+          <strong>{c.referrer}</strong>
+          <span>{c.rewardMinor ? money(c.rewardMinor, c.currency) : c.basisPoints! / 100 + '%'}</span>
+          {c.redemptionId ? (
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(
+                  () =>
+                    mutate('removeReferralCredit', 'RemoveReferralInput', {
+                      invoiceId: c.invoiceId,
+                      redemptionId: c.redemptionId
+                    }),
+                  'Credit restored and ledger reversed.'
+                )
+              }
+            >
+              Remove applied credit
+            </button>
+          ) : (
+            <button aria-pressed={credit === c.id} onClick={() => setCredit(c.id)}>
+              Select credit
+            </button>
+          )}
+        </div>
+      ))}
+      {credit && (
+        <>
+          <h3>Apply to invoice</h3>
+          <Picker kinds={['invoice']} onSelect={setInvoice} />
+          <button
+            disabled={busy || !invoice}
+            onClick={() =>
+              run(async () => {
+                await mutate('applyReferralCredit', 'ApplyReferralInput', {
+                  creditId: credit,
+                  invoiceId: invoice!.id
+                });
+                setCredit('');
+              }, 'Full credit applied.')
+            }
+          >
+            Apply selected credit
+          </button>
+        </>
+      )}
+    </section>
+  );
+}

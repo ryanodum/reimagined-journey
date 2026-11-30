@@ -1,0 +1,17 @@
+# Retention marketing
+
+The staff workspace at `/marketing/retention` manages contact consent, campaigns, review rules and referral rewards. A scheduled campaign freezes its content and approved audience. Preview combines every filter with AND, then applies explicit client exceptions. An explicit exclusion, an unsubscribed address, a disabled email preference or missing marketing consent keeps the client out. Only the designated primary contact's primary address is eligible. A single-contact client can use that contact automatically. Each attempt rechecks the author's grants, the account offer, contact consent and source access.
+
+The worker projects committed service events through a read-only PostgreSQL view owned by a non-login role subject to tenant RLS. A closed job can both earn a referral reward and start a review request. The review clock is shared across triggers for the same client. Rules support an initial delay and up to two ordered follow-ups. An after-hours job or visit selects email. A customer can confirm having left a review to end the sequence. Public preference links display a confirmation form before saving changes.
+
+Campaign delivery callbacks carry the provider's signature and stable event identity. Attribution uses the instant at which a visit first acquired a scheduled date. It assigns a job to the most recent delivered campaign within 30 days. Revenue comes from issued invoice lines attributed to that job. The attribution stops changing 90 days after the corresponding receipt.
+
+A request retains the referrer's opaque Client Hub link as the lead converts to work. The worker awards one credit when qualifying work closes. Applying the credit locks the invoice and credit, checks the available balance after in-flight payments, and posts balanced referral expense and accounts receivable journal lines. Removal restores availability with a journal reversing the original entry. If automatic application is enabled, invoice issuance uses the same whole-credit accounting path.
+
+## Provider configuration
+
+Business Profile lookup uses the Google Business Information and Verifications APIs. Configure `FSM_GOOGLE_BUSINESS_MODE=production` and set `FSM_GOOGLE_BUSINESS_ACCOUNTS` in a deployment secret to a JSON object keyed by tenant UUID with `clientId`, `clientSecret` and `refreshToken`. The preauthorized refresh token must grant `business.manage` for the target location. The connector refreshes the token and checks merchant authority before accepting a listing.
+
+Outbound messages use the existing Resend and Twilio connector's `FSM_QUOTE_MESSAGING_ACCOUNTS` configuration. Select production with `FSM_QUOTE_MESSAGES_MODE=production`, set `FSM_RETENTION_PUBLIC_ORIGIN` to the HTTPS origin for public preference pages, and set `FSM_QUOTE_WEBHOOK_ORIGIN` to the callback API origin. Register the Resend event endpoint at `/webhooks/retention/resend/:tenant` with delivered, bounced, failed, opened, clicked and complained events. Twilio receives the delivery-specific callback in the message request.
+
+Local workspaces provide the verified fixture location `local-main`. The separate mailbox stores message bodies and the worker issues a signed HTTP delivery callback to the loopback API. The integration scenario advances a tenant-local clock so follow-ups, attribution windows and retries can be reproduced without altering account sessions. Simulator and production callback handlers validate their respective credentials.

@@ -1,0 +1,277 @@
+'use client';
+import { useState } from 'react';
+type Case = { id: string; summary: string; queue: string; status: string; business: string };
+type Detail = Case & {
+  messages: { body: string; author: string; at: string }[];
+  access: { id: string; expiresAt: string; revokedAt: string | null; actions: string[] }[];
+  training: { id: string; status: string; service: string; startsAt: string }[];
+  files: { id: string; format: string; staged: number; rejected: number }[];
+  audit: { outcome: string; action: string; at: string }[];
+};
+async function api(path: string, input?: unknown) {
+  const res = await fetch('/api/support/' + path, {
+    method: input === undefined ? 'GET' : 'POST',
+    headers: input === undefined ? {} : { 'content-type': 'application/json' },
+    body: input === undefined ? undefined : JSON.stringify(input),
+    cache: 'no-store',
+  });
+  const data = res.status === 204 ? {} : await res.json();
+  if (!res.ok) throw Error(data.error?.message ?? 'Support operation failed.');
+  return data;
+}
+export default function Desk() {
+  const [signed, sign] = useState(false),
+    [email, setEmail] = useState(''),
+    [password, setPass] = useState(''),
+    [rows, setRows] = useState<Case[]>([]),
+    [record, show] = useState<Detail | null>(null),
+    [error, notice] = useState(''),
+    [busy, lock] = useState(false),
+    [body, setBody] = useState(''),
+    [preview, setPreview] = useState<{ token: string; sections: string[]; expiresAt: string } | null>(null),
+    [data, setData] = useState<Record<string, unknown>[] | null>(null),
+    [header, setHeader] = useState(''),
+    [field, setField] = useState('displayName');
+  async function load(id: string) {
+    show(await api('cases/' + id));
+  }
+  async function work(fn: () => Promise<void>, refresh = true) {
+    lock(true);
+    notice('');
+    try {
+      await fn();
+      if (refresh) {
+        setRows(await api('cases'));
+        if (record) await load(record.id);
+      }
+    } catch (e) {
+      notice(e instanceof Error ? e.message : 'Request failed.');
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <main>
+      <h1>Support desk</h1>
+      <p role="status">{error}</p>
+      {!signed ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void work(async () => {
+              await api('login', { email, password });
+              sign(true);
+              setPass('');
+              setRows(await api('cases'));
+            }, false);
+          }}
+        >
+          <label>
+            Operator email
+            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          </label>
+          <label>
+            Password
+            <input type="password" required value={password} onChange={(e) => setPass(e.target.value)} />
+          </label>
+          <button disabled={busy}>Sign in to support</button>
+        </form>
+      ) : (
+        <>
+          <button
+            onClick={() =>
+              void work(async () => {
+                await api('logout', {});
+                sign(false);
+                show(null);
+                setData(null);
+                setPreview(null);
+              }, false)
+            }
+          >
+            Sign out
+          </button>
+          <h2>Assigned cases</h2>
+          <button
+            disabled={busy}
+            onClick={() =>
+              void work(async () => {
+                const r = await api('claim', {});
+                if (r.id) {
+                  await load(r.id);
+                  setRows(await api('cases'));
+                } else notice('No waiting case matches your assignment.');
+              }, false)
+            }
+          >
+            Claim next case
+          </button>
+          <button onClick={() => void work(async () => {})}>Refresh cases</button>
+          {rows.map((r) => (
+            <p key={r.id}>
+              <button
+                onClick={() =>
+                  void work(async () => {
+                    setPreview(null);
+                    setData(null);
+                    await load(r.id);
+                  }, false)
+                }
+              >
+                {r.business} · {r.summary}
+              </button>{' '}
+              {r.queue} · {r.status}
+            </p>
+          ))}
+          {record && (
+            <section>
+              <h2>{record.summary}</h2>
+              <p>
+                {record.queue} · {record.status}
+              </p>
+              {record.messages.map((m) => (
+                <p key={m.at}>
+                  {m.author} · {m.body}
+                </p>
+              ))}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void work(async () => {
+                    await api('cases/' + record.id + '/message', { body });
+                    setBody('');
+                  });
+                }}
+              >
+                <label>
+                  Reply
+                  <textarea required value={body} onChange={(e) => setBody(e.target.value)} />
+                </label>
+                <button disabled={busy}>Send reply</button>
+              </form>
+              <h3>Customer-approved preview</h3>
+              {record.access
+                .filter((g) => !g.revokedAt && new Date(g.expiresAt) > new Date())
+                .map((g) => (
+                  <p key={g.id}>
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        void work(async () => {
+                          setData(null);
+                          setPreview(await api('cases/' + record.id + '/preview/start', { grantId: g.id }));
+                        })
+                      }
+                    >
+                      Open read-only preview
+                    </button>{' '}
+                    {g.actions.join(', ')}
+                  </p>
+                ))}
+              {preview && (
+                <>
+                  <p>Expires {new Date(preview.expiresAt).toLocaleTimeString()}</p>
+                  {preview.sections.map((action) => (
+                    <button
+                      key={action}
+                      onClick={() =>
+                        void work(async () => {
+                          setData(null);
+                          setData(
+                            (
+                              await api('cases/' + record.id + '/preview/read', {
+                                previewToken: preview.token,
+                                section: action,
+                              })
+                            ).records,
+                          );
+                        })
+                      }
+                    >
+                      {action}
+                    </button>
+                  ))}
+                  {data?.map((r, i) => (
+                    <p key={i}>
+                      {Object.entries(r)
+                        .map(([k, v]) => k + ' ' + String(v))
+                        .join(' · ')}
+                    </p>
+                  ))}
+                </>
+              )}
+              {record.training.map((tr) => (
+                <p key={tr.id}>
+                  {tr.service} · {new Date(tr.startsAt).toLocaleString()} · {tr.status}{' '}
+                  {tr.status === 'scheduled' &&
+                    ['completed', 'canceled'].map((s) => (
+                      <button
+                        key={s}
+                        disabled={busy}
+                        onClick={() =>
+                          void work(async () => {
+                            await api('cases/' + record.id + '/training', { sessionId: tr.id, status: s });
+                          })
+                        }
+                      >
+                        {s === 'completed' ? 'Complete session' : 'Cancel session'}
+                      </button>
+                    ))}
+                </p>
+              ))}
+              {record.files.map((f) => (
+                <fieldset key={f.id}>
+                  <legend>
+                    {f.format} import · {f.rejected} rejected
+                  </legend>
+                  <label>
+                    Source column
+                    <input value={header} onChange={(e) => setHeader(e.target.value)} />
+                  </label>
+                  <label>
+                    Customer field
+                    <select value={field} onChange={(e) => setField(e.target.value)}>
+                      {['displayName', 'email', 'phone', 'city', 'addressLine'].map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    disabled={!header || busy}
+                    onClick={() =>
+                      void work(async () => {
+                        await api('cases/' + record.id + '/map-import', {
+                          importId: f.id,
+                          mapping: [{ header, field }],
+                        });
+                      })
+                    }
+                  >
+                    Validate mapping
+                  </button>
+                </fieldset>
+              ))}
+              {record.audit.map((a, i) => (
+                <p key={i}>
+                  {a.outcome} · {a.action} · {new Date(a.at).toLocaleString()}
+                </p>
+              ))}
+              <button
+                disabled={busy || record.status === 'closed'}
+                onClick={() =>
+                  void work(async () => {
+                    await api('cases/' + record.id + '/close', {});
+                    setPreview(null);
+                    setData(null);
+                  })
+                }
+              >
+                Close case
+              </button>
+            </section>
+          )}
+        </>
+      )}
+    </main>
+  );
+}

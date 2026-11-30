@@ -1,0 +1,1 @@
+export function GET(req:Request){const value=new URL(req.url).searchParams.get('path')??'';if(!/^\/showcase\/[a-f0-9-]{36}\/[a-f0-9-]{36}$/i.test(value))return new Response(null,{status:404});return Response.redirect(new URL(value,process.env.FSM_SITES_ORIGIN??'http://127.0.0.1:3101'),303);}

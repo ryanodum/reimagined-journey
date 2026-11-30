@@ -1,0 +1,2 @@
+import {notFound} from 'next/navigation';import {JobRecord} from '../../../../../components/jobs/JobRecord';
+export default async function Page({params}:{params:Promise<{id:string;section:string}>}){const {id,section}=await params;if(!['visits','billing','schedule','automatic-payments'].includes(section))notFound();return <JobRecord id={id} section={section==='automatic-payments'?'billing':section}/>}

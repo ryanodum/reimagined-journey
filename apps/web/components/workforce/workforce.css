@@ -1,0 +1,129 @@
+.wf-page {
+  max-width: 1280px;
+  margin: auto;
+  padding: 24px clamp(14px, 3vw, 42px);
+  color: var(--ink, #213d32);
+}
+.wf-page h1 {
+  font-size: clamp(1.8rem, 4vw, 2.6rem);
+  margin: 0;
+}
+.wf-page header p,
+.wf-page p,
+.wf-page small {
+  color: #54665e;
+}
+.wf-tabs,
+.wf-actions,
+.wf-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+}
+.wf-tabs {
+  border-bottom: 1px solid #cbd7ce;
+  margin: 20px 0;
+}
+.wf-tabs button {
+  border: 0;
+  background: none;
+  padding: 14px 16px;
+}
+.wf-tabs button[aria-current='page'] {
+  box-shadow: inset 0 -3px #246749;
+  font-weight: bold;
+}
+.wf-body {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.wf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.wf-card {
+  background: var(--surface, #fff);
+  border: 1px solid #d5dfd8;
+  border-radius: 12px;
+  padding: 18px 22px;
+  margin-bottom: 16px;
+  min-width: 0;
+}
+.wf-card h2 {
+  font-size: 1.15rem;
+  margin: 0 0 14px;
+}
+.wf-card label {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 12px;
+  font-weight: 550;
+  color: #41554b;
+  font-size: 0.89rem;
+}
+.wf-card label:has(input[type='checkbox']) {
+  display: flex;
+  align-items: center;
+}
+.wf-card select,
+.wf-card input:not([type='checkbox']) {
+  min-height: 38px;
+  border: 1px solid #adbeb3;
+  border-radius: 6px;
+  background: #fff;
+  color: #19372b;
+  font: inherit;
+  padding: 6px 9px;
+  min-width: 0;
+  width: 100%;
+}
+.wf-card button {
+  color: #20563b;
+  background: #edf5ee;
+  border: 1px solid #bed1c3;
+  border-radius: 6px;
+  padding: 8px 11px;
+  cursor: pointer;
+  margin: 3px;
+}
+.wf-card button:hover {
+  background: #deeee2;
+}
+.wf-page button:disabled {
+  opacity: 0.55;
+}
+.wf-card table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.wf-scroll {
+  overflow-x: auto;
+}
+.wf-card th,
+.wf-card td {
+  text-align: left;
+  border-bottom: 1px solid #dbe2dd;
+  padding: 9px 6px;
+  font-size: 0.9rem;
+}
+.wf-card small {
+  display: block;
+}
+.wf-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+}
+.wf-kpis dt {
+  font-size: 0.8rem;
+  color: #57675d;
+}
+.wf-kpis dd {
+  margin: 3px 0;
+  font-size: 1.45rem;
+  font-weight: 650;
+}

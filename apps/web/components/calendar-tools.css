@@ -1,0 +1,98 @@
+.calendar-tools {
+  margin: 1.25rem 0;
+  border-top: 1px solid var(--line);
+  padding-top: 0.9rem;
+  color: var(--ink);
+}
+.calendar-tools nav,
+.ct-row,
+.ct-checks,
+.ct-feed {
+  display: flex;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.calendar-tools nav button,
+.calendar-tools button,
+.calendar-tools select,
+.calendar-tools input:not([type='checkbox']) {
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: white;
+  color: var(--ink);
+  padding: 0.4rem 0.65rem;
+}
+.calendar-tools nav button[aria-expanded='true'] {
+  background: #e8f0e5;
+  border-color: #608565;
+}
+.calendar-tools form,
+.ct-panel {
+  display: grid;
+  gap: 0.8rem;
+  max-width: 54rem;
+  margin: 0.8rem 0;
+}
+.calendar-tools h2 {
+  margin: 0;
+  font-size: 1.14rem;
+}
+.calendar-tools label {
+  display: grid;
+  font-size: 0.875rem;
+  gap: 0.25rem;
+}
+.ct-row {
+  align-items: end;
+}
+.ct-checks {
+  margin: 0;
+  padding: 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.ct-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+.ct-checks input {
+  accent-color: var(--deep);
+}
+.ct-panel p,
+.ct-panel small {
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.4;
+  margin: 0;
+}
+.ct-feed {
+  justify-content: space-between;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+}
+.ct-feed small {
+  display: block;
+}
+.calendar-tools .ct-primary {
+  justify-self: start;
+  background: var(--deep);
+  color: white;
+  border: 0;
+  padding: 0.5rem 0.8rem;
+  border-radius: 5px;
+  text-decoration: none;
+}
+.calendar-tools button:disabled {
+  opacity: 0.55;
+}
+.calendar-tools input[type='color'] {
+  height: 32px;
+  width: 4rem;
+}
+.calendar-tools [readonly] {
+  width: 100%;
+  box-sizing: border-box;
+}

@@ -1,0 +1,30 @@
+{
+  "scope": "Production contract verification for gated partners",
+  "liveSandboxVerified": false,
+  "providers": [
+    {
+      "provider": "Wisetack",
+      "capability": "Consumer financing, completion and funding",
+      "directProductionContract": "unverified",
+      "requiredEvidence": ["Merchant onboarding specification", "Application and funding event schemas", "Authenticated sandbox round trip"]
+    },
+    {
+      "provider": "Deep Lawn",
+      "capability": "Property measurement and priced service estimates",
+      "directProductionContract": "unverified",
+      "requiredEvidence": ["Vendor measurement API contract", "Authorized service account", "Measurement response from vendor sandbox"]
+    },
+    {
+      "provider": "Home Depot",
+      "capability": "Store-specific catalog, availability and material purchasing",
+      "directProductionContract": "unverified",
+      "requiredEvidence": ["Partner catalog and store inventory contract", "Supported purchase and fulfillment events", "Authorized sandbox"]
+    },
+    {
+      "provider": "Ply",
+      "capability": "Material reservation, release and receipt",
+      "directProductionContract": "unverified",
+      "requiredEvidence": ["Partner authorization and inventory contract", "Reservation and receipt event schemas", "Authorized sandbox"]
+    }
+  ]
+}

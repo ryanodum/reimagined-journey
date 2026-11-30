@@ -1,0 +1,64 @@
+import { GraphQLError } from 'graphql';
+import type { Pool, PoolClient } from 'pg';
+import type { TrustedPolicyContext } from '../../../packages/policy/src/types.ts';
+import type { IdentityPrincipal } from '../../../packages/domains/src/identity.ts';
+import { TeamError } from '../../../packages/domains/src/team.ts';
+
+export interface ApiContext {
+  appPool: Pool;
+  actor: IdentityPrincipal;
+  transport: TrustedPolicyContext['transport'];
+}
+export {memberPolicyColumns,policyFromMemberRow,type LiveRow} from '../../../packages/domains/src/member-policy.ts';
+import {memberPolicyColumns,policyFromMemberRow,type LiveRow} from '../../../packages/domains/src/member-policy.ts';
+
+async function liveConfiguration(db: PoolClient, actor: IdentityPrincipal, write: boolean): Promise<LiveRow> {
+  // Serialize a command with policy changes before loading the snapshot used for its decision.
+  if (write) await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [actor.tenantId]);
+  const result = await db.query<LiveRow>(
+    `
+    SELECT statement_timestamp() AS "asOf", sess.expires_at AS "expiresAt", ${memberPolicyColumns}
+    FROM tenants t JOIN members m ON m.tenant_id=t.id JOIN access_sessions sess ON (sess.tenant_id,sess.member_id)=(t.id,m.id)
+    WHERE t.id=$1 AND m.id=$2 AND sess.id=$3 AND m.state='active' AND sess.revoked_at IS NULL
+      AND sess.expires_at > clock_timestamp()`,
+    [actor.tenantId, actor.memberId, actor.sessionId],
+  );
+  if (!result.rowCount) throw new TeamError('FORBIDDEN', 'The session is no longer active.');
+  return result.rows[0];
+}
+
+export async function currentPolicy(
+  db: PoolClient,
+  ctx: ApiContext,
+  write: boolean,
+): Promise<TrustedPolicyContext> {
+  const live = await liveConfiguration(db, ctx.actor, write);
+  return policyFromMemberRow(live, ctx.actor.tenantId, ctx.actor.memberId, ctx.transport, write);
+}
+
+export async function withStaffContext<T>(
+  ctx: ApiContext,
+  write: boolean,
+  work: (db: PoolClient, policy: TrustedPolicyContext) => Promise<T>,
+): Promise<T> {
+  const db = await ctx.appPool.connect();
+  let discard = false;
+  try {
+    await db.query('BEGIN');
+    await db.query("SELECT set_config('fsm.tenant_id',$1,true),set_config('fsm.audit_session',$2,true)", [ctx.actor.tenantId,ctx.actor.sessionId]);
+    const policy = await currentPolicy(db, ctx, write);
+    const data = await work(db, policy);
+    await db.query('COMMIT');
+    return data;
+  } catch (err) {
+    try {
+      await db.query('ROLLBACK');
+    } catch {
+      discard = true;
+    }
+    if (err instanceof TeamError) throw new GraphQLError(err.message, { extensions: { code: err.code } });
+    throw err;
+  } finally {
+    db.release(discard);
+  }
+}

@@ -1,0 +1,65 @@
+import {requestSource} from './source.ts';
+import type { FastifyInstance,FastifyRequest } from 'fastify';
+import type {Pool} from 'pg';
+import * as hub from '../../../packages/domains/src/client-hub.ts';
+import {admit} from './budget.ts';
+import { streamedUploadLimit } from './upload-limit.ts';
+import { PublicLimit } from './public-forms.ts';
+const text={type:'string',minLength:1,maxLength:1024};
+const id={type:'string',format:'uuid'};
+const object=(properties:Record<string,unknown>,required:string[])=>({type:'object',additionalProperties:false,properties,required});
+function bearer(request:FastifyRequest) {
+  const token=/^Bearer ([A-Za-z0-9_.-]{1,512})$/i.exec(request.headers.authorization??'')?.[1];
+  if(!token) throw new hub.HubError('UNAUTHORIZED','Open a current Client Hub sign-in link.');
+  return token;
+}
+export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
+  const throttle=async(ip:string)=>{
+    const result=await admit(pool,'login_source','hub-login|'+ip,1);
+    if(!result.allowed) throw new PublicLimit(result.wait_seconds);
+  };
+  app.post<{Body:{tenantId:string;email:string}}>('/hub/access/request',{
+    schema:{body:object({tenantId:id,email:{...text,maxLength:320}},['tenantId','email'])}
+  },async(req,reply)=>{await throttle(requestSource(req));await hub.requestHubLogin(pool,req.body);return reply.code(202).send({accepted:true});});
+  app.post<{Body:{token:string}}>('/hub/access/exchange',{schema:{body:object({token:text},['token'])}},
+    async req=>{await throttle(requestSource(req));return hub.exchangeHubLink(pool,req.body.token);});
+  app.post('/hub/access/reverify',async(req,reply)=>{
+    await throttle(requestSource(req));await hub.requestHubReverification(pool,bearer(req));return reply.code(202).send({accepted:true});
+  });
+  app.post('/hub/access/logout',async(req,reply)=>{await hub.revokeHubSession(pool,bearer(req));return reply.code(204).send();});
+  app.get<{Querystring:{pastOffset?:string}}>('/hub/overview',{
+    schema:{querystring:object({pastOffset:{type:'string',pattern:'^(0|[1-9][0-9]{0,6})$'}},[])}
+  },async req=>hub.hubOverview(pool,bearer(req),{pastOffset:Number(req.query.pastOffset??0)}));
+  app.get<{Params:{kind:'quote'|'invoice'|'receipt';id:string}}>('/hub/documents/:kind/:id',{
+    schema:{params:object({kind:{type:'string',enum:['quote','invoice','receipt']},id},['kind','id'])}
+  },async req=>hub.hubDocument(pool,bearer(req),req.params.kind,req.params.id));
+  app.get<{Params:{appointment:string;asset:string}}>('/hub/appointments/:appointment/photos/:asset',{
+    schema:{params:object({appointment:id,asset:id},['appointment','asset'])}
+  },async(req,reply)=>reply.type('image/png').send(await hub.readHubPortrait(pool,bearer(req),req.params.appointment,req.params.asset)));
+  app.get<{Params:{quote:string}}>('/hub/quotes/:quote/logo',{schema:{params:object({quote:id},['quote'])}},
+    async(req,reply)=>reply.type('image/png').send(await hub.readHubQuoteLogo(pool,bearer(req),req.params.quote)));
+  app.get('/hub/logo',async(req,reply)=>{
+    const png=await hub.readHubLogo(pool,bearer(req));return reply.type('image/png').send(png);
+  });
+  app.get<{Params:{kind:'quote'|'invoice'|'receipt';id:string}}>('/hub/documents/:kind/:id/pdf',{
+    schema:{params:object({kind:{type:'string',enum:['quote','invoice','receipt']},id},['kind','id'])}
+  },async(req,reply)=>{
+    const pdf=await hub.readHubPdf(pool,bearer(req),req.params.kind,req.params.id);
+    return reply.header('content-disposition','inline; filename="'+req.params.kind+'-'+req.params.id+'.pdf"').type('application/pdf').send(pdf);
+  });
+  app.post<{Body:{id:string;revision:number}}>('/hub/appointments/confirm',{schema:{body:object({
+    id,revision:{type:'integer',minimum:1}},['id','revision'])}},async req=>hub.confirmHubAppointment(pool,bearer(req),req.body));
+  app.post<{Body:Parameters<typeof hub.hubBookingSlots>[2]}>('/hub/appointments/slots',{
+    schema:{body:object({formId:id,propertyId:id,fromDay:text,days:{type:'integer',minimum:1,maximum:31},
+      services:{type:'array',maxItems:100,items:object({serviceId:id,quantity:{type:'integer',minimum:1}},['serviceId','quantity'])}},
+      ['formId','propertyId','fromDay','days','services'])}
+  },async req=>({slots:await hub.hubBookingSlots(pool,bearer(req),req.body)}));
+  app.post<{Body:Parameters<typeof hub.submitHubRequest>[2]}>('/hub/requests',{
+    bodyLimit:140000000,preParsing:streamedUploadLimit(),schema:{body:object({formId:id,propertyId:id,submissionKey:id,version:{type:'integer',minimum:1},summary:{...text,maxLength:5000},
+      answers:{type:'object'},photos:{type:'array',maxItems:10,items:object({questionId:id,name:text,mimeType:text,base64:{...text,maxLength:13333336}},
+        ['questionId','name','mimeType','base64'])},services:{type:'array',maxItems:100,items:object({serviceId:id,quantity:{type:'integer',minimum:1}},['serviceId','quantity'])},
+      booking:object({startsAt:text,memberId:id},['startsAt'])
+    },['formId','propertyId','submissionKey','version','summary','answers'])},
+    onRequest:async req=>{await hub.authorizeHubSubmission(pool,bearer(req));}
+  },async(req,reply)=>reply.code(201).send(await hub.submitHubRequest(pool,bearer(req),req.body)));
+}

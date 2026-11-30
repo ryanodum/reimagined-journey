@@ -1,0 +1,265 @@
+import { staffQuoteContext, requireFeature } from '../../../packages/domains/src/quotes-access.ts';
+import { streamedUploadLimit } from './upload-limit.ts';
+import { GraphQLError } from 'graphql';
+import { authorize, authorizeNamed, commercialFacts } from '../../../packages/policy/src/index.ts';
+import type { TrustedPolicyContext, PolicyRequest } from '../../../packages/policy/src/types.ts';
+import {
+  catalogItems,
+  pricingAdmin,
+  quoteUuid,
+  savePricebookItem,
+  saveQuoteItemToCatalog,
+  type SaveItem
+} from '../../../packages/domains/src/pricebook.ts';
+import {
+  cancelQuoteCsv,
+  commitQuoteCsv,
+  parseQuoteCsv,
+  quoteImportHistory,
+  revertQuoteCsv,
+  stageQuoteCsv
+} from '../../../packages/domains/src/quote-csv.ts';
+import { QuotePricingError } from '../../../packages/domains/src/quote-pricing.ts';
+import { clientPolicyTarget, CrmError } from '../../../packages/domains/src/crm.ts';
+import { withStaffContext, type ApiContext } from './staff-context.ts';
+export const pricebookSchema = `
+ type PricebookComponent{itemId:ID!,name:String!,kind:String!,quantity:String!,unitCostMinor:String!,markupBps:Int!}
+ type PricebookItem{id:ID!,revision:Int!,kind:String!,sku:String,name:String!,description:String,currency:String!,unitPriceMinor:String,unitCostMinor:String,markupBps:Int,imageAssetId:ID,components:[PricebookComponent!]!}
+ type QuoteImportResult{transferId:ID!,status:String!,rowCount:Int!,quoteCount:Int!}
+ input PricebookComponentInput{itemId:ID!,quantity:String!,markupBps:Int}
+ input SavePricebookItemInput{commandId:ID!,id:ID,expectedRevision:Int,kind:String!,sku:String,name:String!,description:String,currency:String!,unitCostMinor:String,unitPriceMinor:String,markupBps:Int,components:[PricebookComponentInput!]}
+ input SaveQuoteCatalogInput{commandId:ID!,quoteId:ID!,lineId:ID!,sku:String}
+ input StageQuoteCsvInput{commandId:ID!,csv:String!}
+ input QuoteImportActionInput{transferId:ID!}
+ type PricebookCapabilities{currency:String!,catalog:Boolean!,services:Boolean!,assemblies:Boolean!,imports:Boolean!}
+ extend type Query{pricebookCapabilities:PricebookCapabilities!,pricebookCatalog:[PricebookItem!]!,quoteCatalogChoices(clientId:ID!):[PricebookItem!]!,quoteImportHistory:[QuoteImportResult!]!}
+ extend type Mutation{
+   savePricebookItem(input:SavePricebookItemInput!):PricebookItem!
+   saveQuoteItemToCatalog(input:SaveQuoteCatalogInput!):PricebookItem!
+   stageQuoteCsv(input:StageQuoteCsvInput!):QuoteImportResult!
+   commitQuoteCsv(input:QuoteImportActionInput!):QuoteImportResult!
+   cancelQuoteCsv(input:QuoteImportActionInput!):QuoteImportResult!
+   revertQuoteCsv(input:QuoteImportActionInput!):QuoteImportResult!
+ }
+`;
+function ensure(decision: { allowed: boolean }) {
+  if (!decision.allowed)
+    throw new QuotePricingError('FORBIDDEN', 'This Pricebook or import action is unavailable.');
+}
+const allowedInputs = {
+  'FIN-020': [
+    'commandId',
+    'id',
+    'expectedRevision',
+    'kind',
+    'name',
+    'description',
+    'sku',
+    'currency',
+    'unitCostMinor',
+    'unitPriceMinor',
+    'markupBps',
+    'quoteId',
+    'lineId'
+  ],
+  'GAP-001': [
+    'commandId',
+    'id',
+    'expectedRevision',
+    'kind',
+    'name',
+    'description',
+    'sku',
+    'currency',
+    'unitCostMinor',
+    'unitPriceMinor',
+    'markupBps',
+    'components'
+  ],
+  'FIN-027': ['commandId', 'csv', 'transferId']
+};
+function req(
+  ctx: ApiContext,
+  featureId: string,
+  write = false,
+  inputFields: string[] = [],
+  allowed?: string[]
+): PolicyRequest {
+  return {
+    featureId,
+    surface: 'api',
+    operation: write ? 'write' : 'read',
+    target: { tenantId: ctx.actor.tenantId, id: ctx.actor.tenantId, allowedInputs: allowed },
+    inputFields
+  };
+}
+async function safe<T>(run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof QuotePricingError || e instanceof CrmError)
+      throw new GraphQLError(e.message, { extensions: { code: e.code } });
+    throw e;
+  }
+}
+function command<T extends object, R>(
+  feature: keyof typeof allowedInputs | ((input: T) => keyof typeof allowedInputs),
+  fn: (db: import('pg').PoolClient, actor: ApiContext['actor'], input: T) => Promise<R>,
+  reviewCostsAtCommit = false
+) {
+  return (_: unknown, { input }: { input: T }, ctx: ApiContext) =>
+    safe(() =>
+      withStaffContext(ctx, true, async (db, p) => {
+        const f = typeof feature === 'string' ? feature : feature(input);
+        ensure(authorize(p, req(ctx, f, true, Object.keys(input), allowedInputs[f])));
+        if (f === 'FIN-020' && 'quoteId' in input) {
+          const access = await staffQuoteContext(
+            db,
+            { actor: ctx.actor, policy: p },
+            quoteUuid(input.quoteId)
+          );
+          requireFeature(access, 'FIN-013', 'read');
+          requireFeature(access, 'FIN-019', 'read');
+        }
+        // CSV costs are internal quote financial data, even when the account may import selling prices.
+        if (f === 'FIN-027' && 'csv' in input && Object.hasOwn(parseQuoteCsv(input.csv)[0], 'unitCostMinor'))
+          ensure(authorize(p, req(ctx, 'FIN-019')));
+        if (reviewCostsAtCommit && 'transferId' in input) {
+          const costColumn = await db.query(
+            "SELECT FROM data_transfer_rows WHERE tenant_id=$1 AND transfer_id=$2 AND raw_values ? 'unitCostMinor' LIMIT 1",
+            [ctx.actor.tenantId, quoteUuid(input.transferId)]
+          );
+          if (costColumn.rowCount) ensure(authorize(p, req(ctx, 'FIN-019')));
+        }
+        return fn(db, ctx.actor, input);
+      })
+    );
+}
+const canMargin = (policy: TrustedPolicyContext, ctx: ApiContext) =>
+  authorize(policy, req(ctx, 'FIN-019')).allowed;
+export const pricebookResolvers = {
+  Query: {
+    pricebookCapabilities: (_: unknown, __: unknown, ctx: ApiContext) =>
+      withStaffContext(ctx, false, async (db, p) => ({
+        currency: (await db.query('SELECT currency FROM tenants WHERE id=$1', [ctx.actor.tenantId])).rows[0]
+          .currency as string,
+        catalog: authorizeNamed(p, 'pricebookCatalog', req(ctx, 'GAP-001')).allowed,
+        services: authorizeNamed(p, 'pricebookServiceEditAccess', req(ctx, 'FIN-020')).allowed,
+        assemblies: authorizeNamed(p, 'pricebookAssemblyEditAccess', req(ctx, 'GAP-001')).allowed,
+        imports: authorizeNamed(p, 'quoteImportHistory', req(ctx, 'FIN-027')).allowed
+      })),
+    pricebookCatalog: (_: unknown, __: unknown, ctx: ApiContext) =>
+      safe(() =>
+        withStaffContext(ctx, false, async (db, p) => {
+          ensure(authorizeNamed(p, 'pricebookCatalog', req(ctx, 'GAP-001')));
+          await pricingAdmin(db, ctx.actor, false);
+          const rows = await catalogItems(db, ctx.actor.tenantId),
+            margin = canMargin(p, ctx);
+          return rows.map((i) =>
+            i.kind === 'service' && !margin ? { ...i, unitCostMinor: null, markupBps: null } : i
+          );
+        })
+      ),
+    quoteCatalogChoices: (_: unknown, { clientId }: { clientId: string }, ctx: ApiContext) =>
+      safe(() =>
+        withStaffContext(ctx, false, async (db, p) => {
+          const scope = await clientPolicyTarget(db, ctx.actor, quoteUuid(clientId)),
+            r = req(ctx, 'FIN-001');
+          r.target = { id: clientId, tenantId: ctx.actor.tenantId, ...scope };
+          ensure(authorizeNamed(p, 'quoteCatalogChoices', r));
+          const showPrice = commercialFacts(p, r).has('actor.pricing'),
+            margin = canMargin(p, ctx);
+          return (await catalogItems(db, ctx.actor.tenantId)).map((i) => ({
+            ...i,
+            unitPriceMinor: showPrice ? i.unitPriceMinor : null,
+            unitCostMinor: margin ? i.unitCostMinor : null,
+            markupBps: margin ? i.markupBps : null,
+            components: margin ? i.components : []
+          }));
+        })
+      ),
+    quoteImportHistory: (_: unknown, __: unknown, ctx: ApiContext) =>
+      safe(() =>
+        withStaffContext(ctx, false, async (db, p) => {
+          ensure(authorizeNamed(p, 'quoteImportHistory', req(ctx, 'FIN-027')));
+          return quoteImportHistory(db, ctx.actor);
+        })
+      )
+  },
+  Mutation: {
+    savePricebookItem: command(
+      (i: SaveItem) => (i.kind === 'service' ? 'FIN-020' : 'GAP-001'),
+      savePricebookItem
+    ),
+    saveQuoteItemToCatalog: command('FIN-020', saveQuoteItemToCatalog),
+    stageQuoteCsv: command('FIN-027', stageQuoteCsv),
+    commitQuoteCsv: command('FIN-027', commitQuoteCsv, true),
+    cancelQuoteCsv: command('FIN-027', cancelQuoteCsv),
+    revertQuoteCsv: command('FIN-027', revertQuoteCsv)
+  }
+};
+
+/** Raw UTF-8 transport for files larger than a GraphQL command. Authentication and entitlement
+ * are checked before accepting the body, then re-evaluated when the staged batch is committed. */
+export function registerQuoteCsvUpload(
+  app: import('fastify').FastifyInstance,
+  session: (req: import('fastify').FastifyRequest) => Promise<ApiContext>
+) {
+  const contexts = new WeakMap<object, ApiContext>();
+  app.register(async (child) => {
+    child.addContentTypeParser(
+      'text/csv',
+      { parseAs: 'buffer', bodyLimit: 160 * 1024 * 1024 },
+      (_req, body, done) => done(null, body)
+    );
+    child.post<{ Params: { commandId: string }; Body: Buffer }>(
+      '/v1/quote-imports/:commandId/file',
+      {
+        schema: {
+          params: {
+            type: 'object',
+            properties: { commandId: { type: 'string', format: 'uuid' } },
+            required: ['commandId']
+          }
+        },
+        bodyLimit: 160 * 1024 * 1024,
+        preParsing: streamedUploadLimit(),
+        onRequest: async (request, reply) => {
+          const ctx = await session(request);
+          const ok = await withStaffContext(
+            ctx,
+            false,
+            async (_db, p) => authorizeNamed(p, 'quoteImportHistory', req(ctx, 'FIN-027')).allowed
+          );
+          if (!ok)
+            return reply
+              .code(403)
+              .send({ error: { message: 'Quote import requires administrator access.' } });
+          contexts.set(request, ctx);
+        }
+      },
+      async (request, reply) => {
+        if (!Buffer.isBuffer(request.body))
+          return reply.code(415).send({ error: { message: 'Upload a UTF-8 CSV.' } });
+        let csv: string;
+        try {
+          csv = new TextDecoder('utf-8', { fatal: true }).decode(request.body);
+        } catch {
+          return reply.code(400).send({ error: { message: 'Use a UTF-8 encoded CSV.' } });
+        }
+        try {
+          return await pricebookResolvers.Mutation.stageQuoteCsv(
+            null,
+            { input: { commandId: request.params.commandId, csv } },
+            contexts.get(request)!
+          );
+        } catch (e) {
+          if (!(e instanceof GraphQLError)) throw e;
+          const code = String(e.extensions.code),
+            status = code === 'FORBIDDEN' ? 403 : code === 'CONFLICT' ? 409 : 400;
+          return reply.code(status).send({ error: { code, message: e.message } });
+        }
+      }
+    );
+  });
+}

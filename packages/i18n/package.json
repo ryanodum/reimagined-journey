@@ -1,0 +1,7 @@
+{
+  "name": "@fsm/i18n",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Locale dictionaries and display formatting"
+}
