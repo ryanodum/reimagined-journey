@@ -40,6 +40,12 @@ export interface InvoicePaymentRail {
   ): Promise<ChargeResult>;
   retrieveIntent(db: PoolClient, order: InvoiceOrder, intentRef: string): Promise<ChargeResult>;
 }
+export interface SavedInvoiceRail extends InvoicePaymentRail {
+  chargeSaved(
+    db: PoolClient, order: InvoiceOrder,
+    method: {customerRef:string;methodRef:string;type:'card'|'us_bank_account'}, origin:string
+  ):Promise<ChargeResult & {actionUrl:string|null}>;
+}
 export class InvoiceRailError extends Error {}
 const meta = (o: InvoiceOrder) => ({
   fsm_tenant: o.merchant.tenantId,
@@ -53,6 +59,7 @@ function tagged(body: URLSearchParams, o: InvoiceOrder, prefix: string) {
   for (const [k, v] of Object.entries(meta(o))) body.set(prefix + '[' + k + ']', v);
 }
 type Intent = {
+  customer?:string;payment_method?:string;next_action?:{type:string;redirect_to_url?:{url:string}};
   id: string;
   amount: number;
   amount_received: number;
@@ -107,7 +114,7 @@ type Session = {
   client_reference_id: string;
   metadata: Record<string, string>;
 };
-export class StripeInvoicePayments implements InvoicePaymentRail {
+export class StripeInvoicePayments implements SavedInvoiceRail {
   private readonly call: StripeTransport;
   constructor(fetcher: typeof fetch = fetch) {
     this.call = connectedStripe(fetcher);
@@ -216,6 +223,21 @@ export class StripeInvoicePayments implements InvoicePaymentRail {
       o
     );
   }
+  async chargeSaved(_db:PoolClient,o:InvoiceOrder,method:{customerRef:string;methodRef:string;type:'card'|'us_bank_account'},origin:string){
+    if(!/^cus_[A-Za-z0-9]+$/.test(method.customerRef)||!/^pm_[A-Za-z0-9]+$/.test(method.methodRef))throw new InvoiceRailError('The saved payment method is unavailable.');
+    const back=new URL('/',origin);
+    if(back.protocol!=='https:') throw new InvoiceRailError('A secure customer return URL is required.');
+    back.searchParams.set('kind','invoice');back.searchParams.set('document',o.invoiceId);back.searchParams.set('savedPayment',o.attemptId);
+    const body=new URLSearchParams({customer:method.customerRef,payment_method:method.methodRef,amount:(BigInt(o.principalMinor)+BigInt(o.tipMinor)).toString(),currency:o.currency.toLowerCase(),confirm:'true',return_url:back.href,
+      'payment_method_types[]':method.type,'expand[]':'latest_charge'});
+    tagged(body,o,'metadata');
+    const intent=await this.send<Intent>(o,'POST','payment_intents',body,o.attemptId+'/saved',true);
+    if(intent.customer!==method.customerRef || intent.payment_method!==method.methodRef)
+      throw new InvoiceRailError('The processor returned a different saved payment method.');
+    const next=intent.next_action?.type==='redirect_to_url'?intent.next_action.redirect_to_url?.url:null;
+    if(next&&(new URL(next).protocol!=='https:'||new URL(next).username||new URL(next).password)) throw new InvoiceRailError('Invalid authentication redirect.');
+    return {...checked(intent,o),actionUrl:next??null};
+  }
   async retrieveIntent(_db: PoolClient, o: InvoiceOrder, ref: string) {
     if (!/^pi_[A-Za-z0-9_]+$/.test(ref)) throw new InvoiceRailError('Invalid processor intent.');
     const intent = await this.send<Intent>(o, 'GET', 'payment_intents/' + ref + '?expand[]=latest_charge');
@@ -223,7 +245,7 @@ export class StripeInvoicePayments implements InvoicePaymentRail {
     return checked(intent, o);
   }
 }
-export class LocalInvoicePayments implements InvoicePaymentRail {
+export class LocalInvoicePayments implements SavedInvoiceRail {
   private async create(db: PoolClient, o: InvoiceOrder, checkout: boolean) {
     const short = o.attemptId.replaceAll('-', ''),
       intent = 'pi_local_' + short,
@@ -304,6 +326,12 @@ export class LocalInvoicePayments implements InvoicePaymentRail {
     const refs = await this.create(db, o, false);
     return this.retrieveIntent(db, o, refs.intent);
   }
+  async chargeSaved(db:PoolClient,o:InvoiceOrder,method:{customerRef:string;methodRef:string;type:'card'|'us_bank_account'},_origin:string){
+    const refs=await this.create(db,o,false);
+    if(method.type==='us_bank_account') await db.query(`UPDATE invoice_sim_intents s SET settles_at=now()+interval '5 seconds'
+      WHERE s.tenant_id=$1 AND s.attempt_id=$2 AND s.outcome='approve' AND NOT EXISTS(SELECT FROM invoice_sim_outcomes r WHERE r.tenant_id=$1 AND r.gateway_id=$3 AND r.client_id=$4)`,[o.merchant.tenantId,o.attemptId,o.merchant.id,o.clientId]);
+    return {...await this.retrieveIntent(db,o,refs.intent),actionUrl:null};
+  }
   async retrieveIntent(db: PoolClient, o: InvoiceOrder, ref: string): Promise<ChargeResult> {
     const row = await this.row(db, o);
     if (row.intent_ref !== ref) throw new InvoiceRailError('Incorrect local payment intent.');
@@ -329,4 +357,12 @@ export function invoicePaymentRail(merchant: Merchant): InvoicePaymentRail {
   if (!['stripe_connect','stripe','square','paypal_express','authorize_net'].includes(merchant.provider)) throw new InvoiceRailError('Unsupported invoice processor.');
   if(merchant.credentialRef.startsWith('simulator:') && process.env.NODE_ENV!=='production')return new LocalInvoicePayments();
   return ['stripe_connect','stripe'].includes(merchant.provider)?new StripeInvoicePayments():new AlternativeHostedPayments();
+}
+
+export function savedInvoiceRail(merchant: Merchant): SavedInvoiceRail {
+  if (!['stripe_connect', 'stripe'].includes(merchant.provider))
+    throw new InvoiceRailError('The active processor does not support this saved method.');
+  if (!merchant.credentialRef.startsWith('simulator:')) return new StripeInvoicePayments();
+  if (process.env.NODE_ENV === 'production') throw new InvoiceRailError('Configure the production payment processor.');
+  return new LocalInvoicePayments();
 }

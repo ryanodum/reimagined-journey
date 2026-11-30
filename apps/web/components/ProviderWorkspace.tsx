@@ -1,6 +1,12 @@
 'use client';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import Link from 'next/link';
+import {CameraWorkspace} from './CameraWorkspace';
+import {ZapierWorkspace} from './ZapierWorkspace';
+import {CommunicationsPartner} from './CommunicationsPartners';
+import {CustomerPartnerPanel} from './CustomerPartnerPanel';
+import {PartnerMarketingPanel} from './PartnerMarketingPanel';
+import {PropertyBidsPanel} from './PropertyBids';
 import {MaterialWorkspace} from './MaterialWorkspace';
 import { graph, message } from '../lib/staff';
 type Choice = { id: string; name: string; kind?: string; revision?: number; propertyId?: string };
@@ -46,6 +52,11 @@ type View = {
 };
 type Data = Record<string, unknown>;
 const tips: Record<string, string> = {
+  companycam:'Sync dated inspection photos and annotations with the active work at each service property.',zapier:'Subscribe to work changes and create follow-up records from your Zaps.',
+  hatch:'Keep contacts synchronized and add Hatch communication history to client notes.',loyalas:'Turn LoyalAs referrals and verified notifications into linked service requests.',broadly:'Request reviews from clients after qualifying completed visits.',
+  sendjim:'Sync eligible US contacts and trigger physical mail using your connected SendJim Zap.',nicejob:'Enroll a closed job’s contact in the chosen NiceJob review campaign.',nicejob_sites:'Send inquiries from your NiceJob website form to Requests.',
+  mailchimp:'Sync consenting contacts and tags into a Mailchimp audience.',quo:'Match calls to service requests and keep signed call summaries and transcripts with the customer.',
+  eagleview:'Order roof measurements against a service address.',responsibid:'Bring quoted packages, contacts and CrewCal appointments into jobs.',
   home_depot:'Look up store pricing and product specifications for US quotes.',ply:'Reserve warehouse and truck materials and receive stock against purchase orders.',
   deep_lawn: 'Measure service properties and add the estimated square footage to a draft quote.',
   google_local_services: 'Publish merchant booking links for eligible Google Local Services Ads.',
@@ -292,6 +303,8 @@ export function ProviderWorkspace({ provider }: { provider: string }) {
                     <input type="checkbox" name="pro" /> Simulate a Business Pro account
                   </label>
                 )}
+                {consent.mode==='production'&&provider==='eagleview'&&<label>EagleView billing currency<select required name="account" defaultValue=""><option value="">Confirm currency with EagleView</option><option>USD</option><option>CAD</option></select></label>}
+                {consent.mode==='production'&&provider==='responsibid'&&<><Text name="account" title="Company account label"/><Text type="password" name="secret" title="ResponsiBid API token"/></>}
                 {consent.mode === 'production' && provider === 'docusign' && (
                   <Text name="secret" title="DocuSign Connect HMAC key" type="password" />
                 )}
@@ -323,6 +336,10 @@ export function ProviderWorkspace({ provider }: { provider: string }) {
                 {consent.mode === 'production' && provider === 'google_local_services' && (
                   <Text name="account" title="Google-approved merchant identifier" />
                 )}
+                {consent.mode==='production'&&provider==='companycam'&&<><Text name="account" title="CompanyCam organization ID"/><Text name="password" title="CompanyCam access token" type="password"/><Text name="secret" title="CompanyCam webhook signing token" type="password"/></>}
+                {consent.mode==='production'&&provider==='quo'&&<><Text name="account" title="Quo phone number ID"/><Text name="password" title="Quo API key" type="password"/><Text name="secret" title="Webhook signing secret" type="password"/></>}
+                {consent.mode==='production'&&['hatch','broadly','loyalas'].includes(provider)&&<><Text name='account' title='Licensed partner account label'/>{provider!=='loyalas'&&<Text name='secret' title='Zapier catch-hook URL' type='password'/>}</>}
+                {consent.mode==='production'&&provider==='sendjim'&&<><p>Connect a Zapier catch hook to the SendJim Create Contact, Send Mailing and Send Neighbor Mailing actions. Route by event and deduplicate event_id before dispatch.</p><Text name='account' title='SendJim account label'/><Text name='secret' title='Zapier catch-hook URL' type='password'/></>}
                 {consent.mode==='production'&&['home_depot','ply'].includes(provider)&&<><Text name="account" title="Licensed vendor account"/><Text name="secret" title="Vendor API credential" type="password"/></>}
                 {consent.mode==='production'&&['fleetsharp','force'].includes(provider)&&<><Text name="account" title="Fleet provider account"/><Text name="secret" title="Fleet API credential" type="password"/></>}
 {consent.mode === 'production' && provider === 'azuga' && (
@@ -344,7 +361,7 @@ export function ProviderWorkspace({ provider }: { provider: string }) {
               {local ? 'Local simulator' : 'Live provider'} · Authorized by {v.connection.authorizedBy}
             </p>
             <p>{v.connection.account}</p>
-            {!local && v.callbackUrl && ['docusign', 'thumbtack', 'callrail', 'angi'].includes(provider) && (
+            {!local && v.callbackUrl && ['docusign', 'thumbtack', 'callrail', 'angi','quo','companycam'].includes(provider) && (
               <label>
                 Callback URL
                 <input readOnly value={v.callbackUrl} />
@@ -363,6 +380,12 @@ export function ProviderWorkspace({ provider }: { provider: string }) {
               Disconnect
             </button>
           </Panel>
+          {provider==='companycam'&&<CameraWorkspace simulator={local}/>}
+          {provider==='zapier'&&<ZapierWorkspace/>}
+          {(provider==='mailchimp'||provider==='quo')&&<CommunicationsPartner provider={provider} simulator={local}/>}
+          {['hatch','loyalas','broadly'].includes(provider)&&<CustomerPartnerPanel provider={provider} local={local}/>}
+          {['sendjim','nicejob','nicejob_sites'].includes(provider)&&<PartnerMarketingPanel provider={provider}/>}
+          {['eagleview','responsibid'].includes(provider)&&<PropertyBidsPanel provider={provider} properties={v.choices.properties} local={local}/>}
           {(provider==='home_depot'||provider==='ply')&&<MaterialWorkspace provider={provider}/>}
           {provider === 'docusign' && (
             <>

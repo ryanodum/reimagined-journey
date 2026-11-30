@@ -27,7 +27,7 @@ import {
 } from '../../connectors/src/partner-rails.ts';
 import { PartnerSimulator } from '../../connectors/src/partner-simulator.ts';
 import { digest } from './intake-validation.ts';
-const operations = {home_depot:[],ply:[],
+const operations = {eagleview:[],responsibid:[],companycam:['camera.sync'],hatch:[],broadly:[],loyalas:[],zapier:[],mailchimp:['audience.sync'],quo:[],sendjim:[],nicejob:[],nicejob_sites:[],home_depot:[],ply:[],
   docusign: ['agreement.draft', 'agreement.send'],
   gusto: ['payroll.sync'],
   azuga: ['fleet.refresh'],fleetsharp:['fleet.refresh'],force:['fleet.refresh'],
@@ -38,7 +38,7 @@ const operations = {home_depot:[],ply:[],
   deep_lawn: ['property.measure'],
   google_local_services: ['booking.publish'],
 } as const;
-const scopeOf = {home_depot:'materials:read',ply:'stock:reserve',
+const scopeOf = {eagleview:'roof:order',responsibid:'bid:import',companycam:'photos:sync',hatch:"contact:sync",broadly:"reviews:request",loyalas:"lead:ingest",zapier:'events:read',mailchimp:'audience:write',quo:'lead:ingest',sendjim:"mail:send",nicejob:"reviews:enroll",nicejob_sites:"lead:ingest",home_depot:'materials:read',ply:'stock:reserve',
   docusign: 'agreement:write',
   gusto: 'payroll:export',
   azuga: 'fleet:read',fleetsharp:'fleet:read',force:'fleet:read',
@@ -131,9 +131,12 @@ function normalize(key: Partner, operation: string, data: Wire): Wire {
       templateId: id(data.templateId),
       signerRole: label(data.signerRole),
       includeWorkDetails: data.includeWorkDetails === true,
+      ...(data.scopeMessage?{scopeMessage:label(data.scopeMessage,2000)}:{}),
       contactId: data.contactId ? id(data.contactId) : null,
     };
   }
+  if(operation==='camera.sync')return {propertyId:id(data.propertyId)};
+  if(operation==='audience.sync')return {audience:label(data.audience)};
   if (operation === 'property.measure') {
     if (!Number.isInteger(data.revision) || Number(data.revision) < 1)
       return bad('Supply the current property revision.');
@@ -246,7 +249,8 @@ async function execute(
   const i = work.inputs,
     t = c.actor.tenantId,
     sandbox = x.mode === 'simulator' ? new PartnerSimulator(db, t, x.id) : null;
-  const sourceResource = x.provider_key==='ply'?'jobs':work.operation.startsWith('agreement')
+  if(work.operation==='zap.deliver')return (await import('./marketplace-zaps.ts')).deliverZap(db,c,x,i);
+  const sourceResource = (x.provider_key==='mailchimp'||x.provider_key==='companycam')?'clients':x.provider_key==='ply'?'jobs':work.operation.startsWith('agreement')
     ? i.sourceKind
       ? source(i.sourceKind)
       : 'clients'
@@ -268,6 +272,8 @@ async function execute(
     action: 'read',
     id: str(i.sourceId) || x.id,
   });
+  if(work.operation==='camera.sync')return (await import('./marketplace-camera.ts')).syncCamera(db,c,x,i,work.id);
+  if(work.operation==='audience.sync')return (await import('./marketplace-audiences.ts')).audienceBatch(db,c,x,i,work.id);
   if(work.operation==='ply.reserve')return (await import('./supplier-materials.ts')).bookedReservation(db,c,x,id(i.reservationId));
   if (work.operation === 'agreement.draft') {
     const isQuote = i.sourceKind === 'quote';
@@ -282,13 +288,14 @@ async function execute(
       return conflict('Source revision changed. Create a draft for the current scope.');
     if (i.includeWorkDetails && x.configuration.businessPro !== true)
       return forbidden('Extended work fields require DocuSign Business Pro.');
+    if(i.documentKind==='service_contract'||i.documentKind==='change_order')capability(db,c,x,'agreement:write',undefined,{feature:i.documentKind==='service_contract'?'GAP-003':'GAP-004'});
     const existing = (
       await db.query(
-        'SELECT id FROM partner_envelopes WHERE tenant_id=$1 AND connection_id=$2 AND coalesce(quote_id,job_id)=$3 AND scope_revision=$4 AND document_kind=$5',
+        'SELECT id,snapshot FROM partner_envelopes WHERE tenant_id=$1 AND connection_id=$2 AND coalesce(quote_id,job_id)=$3 AND scope_revision=$4 AND document_kind=$5',
         [t, x.id, subject.id, subject.revision, i.documentKind],
       )
     ).rows[0];
-    if (existing) return existing;
+    if(existing){if(i.scopeMessage && existing.snapshot.message!==i.scopeMessage)return conflict('This job revision already has a different change order. Update the job scope to start a new revision.');return {id:existing.id};}
     const contact = (
       await db.query(
         `SELECT c.display_name,m.normalized_value AS email FROM contacts c JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(c.tenant_id,c.id) AND m.kind='email' WHERE c.tenant_id=$1 AND c.client_id=$2 AND ($3::uuid IS NULL OR c.id=$3) ORDER BY c.billing_contact DESC,m.is_primary DESC,c.id,m.id LIMIT 1`,
@@ -314,6 +321,7 @@ async function execute(
       name: contact.display_name,
       email: contact.email,
       fields,
+      ...(i.scopeMessage?{message:label(i.scopeMessage,2000)}:{}),
     };
     const port = sandbox ?? new DocuSign(await credentials(db, t, x));
     const remote = await port.draft(snapshot);
@@ -338,12 +346,14 @@ async function execute(
   if (work.operation === 'agreement.send') {
     const e = (
       await db.query(
-        'SELECT id,external_envelope_id,state FROM partner_envelopes WHERE tenant_id=$1 AND connection_id=$2 AND id=$3 FOR UPDATE',
+        `SELECT e.id,e.external_envelope_id,e.document_kind,e.state,e.scope_revision,coalesce(j.version,q.revision) AS current_revision FROM partner_envelopes e LEFT JOIN jobs j ON(j.tenant_id,j.id)=(e.tenant_id,e.job_id) LEFT JOIN quotes q ON(q.tenant_id,q.id)=(e.tenant_id,e.quote_id) WHERE e.tenant_id=$1 AND e.connection_id=$2 AND e.id=$3 FOR UPDATE OF e`,
         [t, x.id, id(i.envelopeId)],
       )
     ).rows[0];
     if (!e) return lost('Agreement unavailable.');
+    if(e.document_kind==='service_contract'||e.document_kind==='change_order')capability(db,c,x,'agreement:write',undefined,{feature:e.document_kind==='service_contract'?'GAP-003':'GAP-004'});
     if (e.state === 'draft') {
+      if(Number(e.scope_revision)!==Number(e.current_revision))return conflict('The source scope changed after drafting. Create an envelope for the current revision.');
       const port = sandbox ?? new DocuSign(await credentials(db, t, x));
       await port.send(e.external_envelope_id);
       await db.query("UPDATE partner_envelopes SET state='sent' WHERE tenant_id=$1 AND id=$2", [t, e.id]);

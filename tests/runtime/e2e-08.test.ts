@@ -143,6 +143,8 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
     const importDirectory = 'mutation($c:ID!){importQuickBooksDirectory(connectionId:$c)}',
       backfill = 'mutation($c:ID!){backfillQuickBooks(connectionId:$c,from:"2025-01-01")}';
     if (provider === 'qbo') {
+      const migrate = 'mutation($id:ID!){migrateLegacyQuickBooks(connectionId:$id)}';
+      await graph(migrate, {id:conn}, /existing legacy/);
       await seedRemote('legacy-maple', 'Maple Services');
       assert.equal((await graph(importDirectory, { c: conn })).count, 1);
       const candidate = (await view()).candidates[0];
@@ -156,7 +158,21 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
       );
       assert.equal(await graph(backfill, { c: conn }), 1);
       assert.equal(await graph(backfill, { c: conn }), 0);
+      // Simulate an installed pre-cutover connection from an older database.
+      await q("UPDATE accounting_connections SET profile='legacy' WHERE tenant_id=$1 AND id=$2",[tid,conn]);
       await pump();
+      const before = (await q('SELECT entity_type,local_id,external_id FROM accounting_mappings WHERE tenant_id=$1 AND connection_id=$2 ORDER BY entity_type,local_id',[tid,conn])).rows;
+      assert.ok(before.some(row=>row.entity_type==='invoice'), 'legacy worker published the historical invoice');
+      await q('UPDATE accounting_mappings SET last_sequence=0 WHERE tenant_id=$1 AND connection_id=$2',[tid,conn]);
+      await q("UPDATE accounting_connections SET country='GB' WHERE tenant_id=$1 AND id=$2",[tid,conn]);
+      await graph(migrate,{id:conn},/United States and Canada/);
+      await q("UPDATE accounting_connections SET country='US' WHERE tenant_id=$1 AND id=$2",[tid,conn]);
+      assert.deepEqual(await Promise.all([graph(migrate,{id:conn}),graph(migrate,{id:conn})]),[true,true]);
+      const cutover = (await view()).connections.filter((row:any)=>row.id===conn);
+      assert.equal(cutover.length,1); assert.equal(cutover[0].profile,'current'); assert.ok(cutover[0].legacyMigratedAt);
+      assert.deepEqual((await q('SELECT entity_type,local_id,external_id FROM accounting_mappings WHERE tenant_id=$1 AND connection_id=$2 ORDER BY entity_type,local_id',[tid,conn])).rows,before);
+      assert.ok((await q("SELECT FROM accounting_mappings WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='invoice' AND last_sequence>0",[tid,conn])).rowCount);
+
     } else {
       await graph(importDirectory, { c: conn }, /does not support initial import/);
       await graph(backfill, { c: conn }, /does not support historical backfill/);

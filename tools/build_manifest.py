@@ -120,9 +120,14 @@ def assemble():
             require((ROOT / test["browserRegression"]).is_file(), f"Missing browser regression for {key}")
     runtime = json.loads((ARCH / "runtime-evidence.json").read_text())
     require(set(runtime) <= EXPECTED, "Unknown feature in runtime evidence")
-    for proof in runtime.values():
-        require(proof["verified"] and proof["entryPoints"], "Runtime evidence lacks a description or entry point")
-        require(all((ROOT / path).is_file() for path in proof["code"] + proof["tests"]), "Missing runtime evidence file")
+    for key, proof in runtime.items():
+        require(all(proof.get(field) for field in ("verified", "entryPoints", "code", "tests")),
+                f"{key} needs a behavior, an entry point, an implementation file and a test")
+        for path in proof["code"] + proof["tests"]:
+            require((ROOT / path).is_file(), f"{key} references absent evidence file {path}")
+        for claim in proof.get("assertions", []) + proof.get("surfaces", []):
+            if isinstance(claim, dict) and "test" in claim:
+                require(claim["test"] in proof["tests"], f"{key} cites unregistered test {claim['test']}")
     for key, feature in features.items():
         row = mapped[key]
         feature.update({
@@ -141,6 +146,17 @@ def assemble():
         })
     return {"schemaVersion": 1, "benchmarkDate": "2026-11-29", "stage": "implementation" if runtime else "architecture",
             "sources": sources, "featureCount": len(features),
+            "mappingGuide": {
+                "tables": "Database relations associated with the feature in the schema blueprint.",
+                "api": "API operations named in the design contract. The shipped implementation can use a different resolver or HTTP endpoint.",
+                "routes": "Web, portal or mobile destinations in the design contract. The running application can expose the workflow on a shared screen.",
+                "tests": "Blueprint check, intended behavior and associated benchmark scenario IDs.",
+                "coverage": "The value specified records a reconciled design contract.",
+                "verifiedRuntimeSubset.verified": "The portion of the benchmark exercised by the cited tests.",
+                "verifiedRuntimeSubset.entryPoints": "Implemented operations used to exercise that portion.",
+                "verifiedRuntimeSubset.tests": "Test files that exercise the recorded behavior.",
+                "verifiedRuntimeSubset.surfaces": "When supplied, each record identifies the tested screen, its test file and the interaction observed."
+            },
             "executableScenarios": scenario_tests,
             "runtimeSummary": {"featuresWithTestedBehavior": len(runtime),
                                "featuresWithDesignOnly": len(features) - len(runtime),

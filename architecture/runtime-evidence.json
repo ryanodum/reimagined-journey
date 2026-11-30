@@ -4405,7 +4405,7 @@
     ]
   },
   "EXT-010": {
-    "verified": "A worker can receive a Spanish invitation, verify a new or existing password, activate only the invited membership, and enter that workspace. The mobile app opens in the invitation language or device language, supports an independently persisted override, and preserves authored text. Browser coverage exercises the quote editor, field day, acceptance page and membership's first mobile sign-in.",
+    "verified": "A worker can receive a Spanish invitation, verify a new or existing password, activate only the invited membership, and enter that workspace. The mobile app opens in the invitation language or device language, supports an independently persisted override, and preserves authored text. Browser coverage exercises the quote editor, field day, acceptance page and membership's first mobile sign-in. Expo applies the device language or saved member choice. All 407 catalog keys extracted from mobile t() literal controls and offline errors across 48 TS/TSX modules passed, with 598 mobile dictionary entries overall at this revision. The real signed-in field-day browser opened the Spanish activity feed, followed an authorized record, retained its English title, showed the Spanish event, then opened the same-day visit and its Spanish note and timer controls. The test also reloads Spanish and switches back to English. Exact locale-aware monetary output covers negative cents, high values and currencies with zero, two or three fraction digits.",
     "entryPoints": [
       "POST /v1/team/invitations",
       "POST /v1/team/invitations/list",
@@ -4424,13 +4424,29 @@
       "apps/web/components/TeamInvitations.tsx",
       "apps/mobile/src/locale.ts",
       "apps/mobile/src/es.json",
-      "apps/mobile/src/LanguageMenu.tsx"
+      "apps/mobile/src/LanguageMenu.tsx",
+      "apps/mobile/src/locale-text.ts",
+      "apps/mobile/src/transport.ts",
+      "apps/mobile/src/quotes.ts",
+      "apps/mobile/src/field/WorkspaceSearch.tsx",
+      "apps/mobile/src/TeamHistory.tsx",
+      "apps/mobile/src/SignInvoice.tsx",
+      "apps/mobile/src/Money.tsx"
     ],
     "tests": [
       "tests/runtime/staff-invitations.test.ts",
       "apps/mobile/tests/staff-invite.py",
       "apps/mobile/tests/field-day.py",
-      "apps/mobile/tests/quote-mobile.py"
+      "apps/mobile/tests/quote-mobile.py",
+      "tests/runtime/language-coverage.test.ts"
+    ],
+    "limits": [
+      "The 407-key source audit checks literal controls, accessibility labels and offline errors across 48 mobile TypeScript modules, with 598 total Spanish catalog entries. Dynamic provider or operating-system dialogs and every server-generated error were outside its coverage. The end-to-end field test used an exported Expo web build. Physical iOS and Android verification is pending."
+    ],
+    "assertions": [
+      "Spanish signed-in record history, field controls, retained authored content and Spanish-device sign-in on an exported Expo web build.",
+      "Spanish mobile catalog covers literal controls, accessible names and offline field errors",
+      "Spanish currency formatting preserves exact minor units, currency exponents and negative cents"
     ]
   },
   "FIN-051": {
@@ -5874,7 +5890,7 @@
     ]
   },
   "AP-019": {
-    "verified": "The simulator delivered signed HTTP callbacks. An invalid signature was rejected, repeated open was counted once and click independently appeared in the staff dashboard. A suppressed contact was excluded. The simulator delivered signed HTTP callbacks. An invalid signature was rejected, repeated open was counted once and click independently appeared in the staff dashboard. A suppressed contact was excluded. Opening the unsubscribe page preserved consent. Confirming it suppressed future delivery, and the previously approved campaign completed with no message to the opted-out address.",
+    "verified": "The simulator delivered signed HTTP callbacks. An invalid signature was rejected, repeated open was counted once and click independently appeared in the staff dashboard. A suppressed contact was excluded. Opening the unsubscribe page preserved consent. Confirming it suppressed future delivery, and the previously approved campaign completed with no message to the opted-out address.",
     "entryPoints": [
       "POST /webhooks/retention/simulator/:tenant/:id/:event",
       "Query.retentionDashboard"
@@ -6015,7 +6031,7 @@
     ]
   },
   "AP-050": {
-    "verified": "A business connected an existing verified listing in the local directory. The production adapter refreshed Google OAuth credentials and requested business details and merchant verification using a mocked remote endpoint. This proof does not cover listing creation or live Google credentials. Existing verified Google listings used the OAuth consent flow. Creating a new business address, service category and phone yielded a pending record. Review access required provider confirmation. The local verification endpoint exercised the provider transition. Existing verified Google listings used the OAuth consent flow. Creating a new business address, service category and phone yielded a pending record. Review access required provider confirmation. The local verification endpoint and staff browser exercised the provider transition.",
+    "verified": "An account connected an existing verified Google Business Profile. Staff used the browser to create a new local listing with a business address, service category and phone. Review access required confirmation before the pending listing became verified. Controlled HTTP responses exercised production OAuth refresh, business details and merchant verification. Live Google credentials remain unverified.",
     "entryPoints": [
       "Mutation.connectReviewListing",
       "Mutation.createMerchantProfile",
@@ -6754,7 +6770,7 @@
     "surfaces": []
   },
   "FR-01": {
-    "verified": "Two active memberships in the same linked-account contract allow switching without re-entering a password. The destination bearer hides the original location’s clients; a third location cannot be selected. Two active memberships in the same linked-account contract allow switching without re-entering a password. The destination bearer hides the original location’s clients; a third location cannot be selected. The independent staff and Expo clients switched to the branch and back. The destination’s admin role and independent customer directory were verified.",
+    "verified": "Two active memberships in the same linked-account contract allow switching without re-entering a password. The destination bearer hides the original location’s clients; a third location cannot be selected. The independent staff and Expo clients switched to the branch and back. The destination’s admin role and independent customer directory were verified.",
     "entryPoints": [
       "Query.linkedBusinessAccounts",
       "Mutation.switchBusinessAccount"
@@ -6935,7 +6951,7 @@
     "limits": []
   },
   "JC-02": {
-    "verified": "A head office sends a time-limited invitation to each operating location. The independently authenticated local owner approves; the cross-location report expands only after that approval. A head office sends a time-limited invitation to each operating location. The independently authenticated local owner approves; the cross-location report expands only after that approval. A head-office administrator can revoke an accepted unit; existing sessions then lose its reporting visibility.",
+    "verified": "A head office sends a time-limited invitation to each operating location. The independently authenticated local owner approves; the cross-location report expands only after that approval. A head-office administrator can revoke an accepted unit; existing sessions then lose its reporting visibility.",
     "entryPoints": [
       "Mutation.inviteOperatingUnit",
       "Mutation.acceptOperatingUnit"
@@ -7004,7 +7020,7 @@
     ]
   },
   "JC-13": {
-    "verified": "A $100 net invoice with $10 tax and a $55 payment produces $100 issued, $50 paid-principal and zero fully-paid basis. After the second $55 payment, all three bases are $100. Statements remain distinct versioned calculations. A $100 net invoice with $10 tax and a $55 payment produces $100 issued, $50 paid-principal and zero fully-paid basis. After the second $55 payment, all three bases are $100. Statements remain distinct versioned calculations. A real settled $55 principal refund of a fully paid $110 taxable invoice reverses $50 of payment basis and $100 of fully-paid basis. Tip adjustments stay outside royalties. Recalculation is idempotent.",
+    "verified": "A $100 net invoice with $10 tax and a $55 payment produces $100 issued, $50 paid-principal and zero fully-paid basis. After the second $55 payment, all three bases are $100. Statements remain distinct versioned calculations. A real settled $55 principal refund of a fully paid $110 taxable invoice reverses $50 of payment basis and $100 of fully-paid basis. Tip adjustments stay outside royalties. Recalculation is idempotent.",
     "entryPoints": [
       "Mutation.calculateRoyaltyStatement"
     ],
@@ -7042,7 +7058,7 @@
     ]
   },
   "JC-14": {
-    "verified": "Concurrent 5% rules are independently assigned by basis. Adding a 2% issued-invoice rule for a later $200 net invoice changes royalties from $15 to $29 and applies no part of the added rule to the earlier invoice. Concurrent 5% rules are independently assigned by basis. Adding a 2% issued-invoice rule for a later $200 net invoice changes royalties from $15 to $29 and applies no part of the added rule to the earlier invoice. Voiding a $200 net invoice under overlapping 5% and 2% rules reduces the new statement by $14. Original $29 remains immutable. A later revision with the same rule name is accepted.",
+    "verified": "Concurrent 5% rules are independently assigned by basis. Adding a 2% issued-invoice rule for a later $200 net invoice changes royalties from $15 to $29 and applies no part of the added rule to the earlier invoice. Voiding a $200 net invoice under overlapping 5% and 2% rules reduces the new statement by $14. Original $29 remains immutable. A later revision with the same rule name is accepted.",
     "entryPoints": [
       "Mutation.assignRoyaltyRule",
       "Mutation.calculateRoyaltyStatement"
@@ -8680,7 +8696,7 @@
     ]
   },
   "AP-014": {
-    "verified": "A staff user generated a campaign with a subject, body, selected tone, copy length and CTA, reused the draft and sent edited content. Production generation delegates to the selected text provider. A staff user generated a campaign with a subject, body, selected tone, copy length and CTA, reused the draft and sent edited content. The browser also generated a draft from the campaign editor. Production generation delegates to the selected text provider.",
+    "verified": "A staff user generated a campaign with a subject, body, selected tone, copy length and CTA, reused the draft and sent edited content. Production generation delegates to the selected text provider. The browser also generated a draft from the campaign editor.",
     "entryPoints": [
       "Mutation.generateCampaign"
     ],
@@ -8842,7 +8858,7 @@
       },
       {
         "test": "apps/mobile/tests/field-day.py",
-        "case": "def run():",
+        "case": "def main():",
         "proves": "The Expo web field application searches for Field day work and opens the matching record with operational instructions."
       }
     ],
@@ -8880,7 +8896,7 @@
       },
       {
         "test": "apps/mobile/tests/field-day.py",
-        "case": "def run():",
+        "case": "def main():",
         "proves": "An assigned mobile itinerary opens an external maps handoff using the adjusted pin (44.478, -73.211); tomorrow’s visit remains outside today’s result."
       }
     ],
@@ -10187,8 +10203,42 @@
     ]
   },
   "OPS125": {
-    "verified": "The account feed returns the latest 100 visible request events after the member’s record permissions and category preferences. The CSV applies the same restrictions, Core access is denied, and unsafe event metadata is omitted.",
+    "verified": "The account feed returns the latest 100 visible request events after the member’s record permissions and category preferences. The CSV applies the same restrictions, Core access is denied, and unsafe event metadata is omitted. A signed-in staff user filtered account activity to requests, downloaded a CSV with a newly authored Unicode request label, hid and restored request events using personal preferences, and opened the correct record history.",
     "entryPoints": [
+      "Query.activityFeed",
+      "Query.exportActivity",
+      "Mutation.setActivityPreference",
+      "web:/activity",
+      "web:/history/request/:id",
+      "Query.recordHistory"
+    ],
+    "code": [
+      "db/176-team-audit.sql",
+      "packages/domains/src/team-activity.ts",
+      "services/api/src/team-activity.ts",
+      "services/api/src/staff-context.ts",
+      "apps/web/components/TeamActivity.tsx"
+    ],
+    "tests": [
+      "tests/runtime/team-activity.test.ts",
+      "tests/browser/team_history.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/team-activity.test.ts",
+        "case": "Account activity and record history apply real record, role, preference and pricing scopes before limiting results",
+        "proves": "The account feed returns the latest 100 visible request events after the member’s record permissions and category preferences. The CSV applies the same restrictions, Core access is denied, and unsafe event metadata is omitted."
+      },
+      "The downloaded CSV retained the authored request label; turning off its event type removed the link, and restoring the preference reopened its correctly scoped history."
+    ],
+    "surfaces": []
+  },
+  "OPS126": {
+    "verified": "A field member can read changes to an authorized request and is denied another member’s request and another tenant’s record. A real issuance and cash settlement contribute dated invoice changes and state transitions. Pricing denial masks monetary changes, and Core retains authorized invoice history while denying timesheet history. A signed-in staff user filtered account activity to requests, downloaded a CSV with a newly authored Unicode request label, hid and restored request events using personal preferences, and opened the correct record history.",
+    "entryPoints": [
+      "Query.recordHistory",
+      "web:/activity",
+      "web:/history/request/:id",
       "Query.activityFeed",
       "Query.exportActivity",
       "Mutation.setActivityPreference"
@@ -10197,49 +10247,31 @@
       "db/176-team-audit.sql",
       "packages/domains/src/team-activity.ts",
       "services/api/src/team-activity.ts",
-      "services/api/src/staff-context.ts"
+      "services/api/src/staff-context.ts",
+      "apps/web/components/TeamActivity.tsx"
     ],
     "tests": [
-      "tests/runtime/team-activity.test.ts"
-    ],
-    "assertions": [
-      {
-        "test": "tests/runtime/team-activity.test.ts",
-        "case": "Account activity and record history apply real record, role, preference and pricing scopes before limiting results",
-        "proves": "The account feed returns the latest 100 visible request events after the member’s record permissions and category preferences. The CSV applies the same restrictions, Core access is denied, and unsafe event metadata is omitted."
-      }
-    ],
-    "surfaces": []
-  },
-  "OPS126": {
-    "verified": "A field member can read changes to an authorized request and is denied another member’s request and another tenant’s record. A real issuance and cash settlement contribute dated invoice changes and state transitions. Pricing denial masks monetary changes, and Core retains authorized invoice history while denying timesheet history.",
-    "entryPoints": [
-      "Query.recordHistory"
-    ],
-    "code": [
-      "db/176-team-audit.sql",
-      "packages/domains/src/team-activity.ts",
-      "services/api/src/team-activity.ts",
-      "services/api/src/staff-context.ts"
-    ],
-    "tests": [
-      "tests/runtime/team-activity.test.ts"
+      "tests/runtime/team-activity.test.ts",
+      "tests/browser/team_history.py"
     ],
     "assertions": [
       {
         "test": "tests/runtime/team-activity.test.ts",
         "case": "Account activity and record history apply real record, role, preference and pricing scopes before limiting results",
         "proves": "A field member can read changes to an authorized request and is denied another member’s request and another tenant’s record. A real issuance and cash settlement contribute dated invoice changes and state transitions. Pricing denial masks monetary changes, and Core retains authorized invoice history while denying timesheet history."
-      }
+      },
+      "The downloaded CSV retained the authored request label; turning off its event type removed the link, and restoring the preference reopened its correctly scoped history."
     ],
     "surfaces": []
   },
   "OPS-SUP10": {
-    "verified": "Owner uploaded labeled file bytes to an issued Plus invoice. A duplicate upload preserved its original ID. A verified Hub contact downloaded identical bytes on that invoice. Unrelated invoice access returned 404 and the rendered signed PDF contains the named attachment URL. Existing library selection, Grow/Core-with-add-on and browser paths remain unverified.",
+    "verified": "Owner uploaded labeled file bytes to an issued Plus invoice. A duplicate upload preserved its original ID. A verified Hub contact downloaded identical bytes on that invoice. Unrelated invoice access returned 404 and the rendered signed PDF contains the named attachment URL. Staff can upload customer-visible invoice files and select authorized customer/property library sources. Core and Connect require Marketing Suite; Grow and Plus include publication. Published files remain gated by the recipient’s live invoice access.",
     "entryPoints": [
       "POST /v1/invoices/:invoice/files",
       "GET /hub/invoices/:invoice/files",
-      "GET /hub/invoices/:invoice/files/:file"
+      "GET /hub/invoices/:invoice/files/:file",
+      "Query.invoiceAttachmentChoices",
+      "Mutation.publishInvoiceAttachment"
     ],
     "code": [
       "db/177-invoice-content.sql",
@@ -10247,21 +10279,59 @@
       "packages/domains/src/invoice-pdf-content.ts",
       "services/api/src/invoice-content.ts",
       "apps/portal/components/InvoiceFiles.tsx",
-      "apps/web/components/billing/InvoiceContent.tsx"
+      "apps/web/components/billing/InvoiceContent.tsx",
+      "packages/domains/src/media-library.ts",
+      "packages/policy/src/index.ts",
+      "apps/portal/components/InvoiceFileLanding.tsx",
+      "apps/portal/app/invoice/[invoice]/file/[file]/page.tsx",
+      "apps/portal/components/Hub.tsx"
     ],
     "tests": [
-      "tests/runtime/invoice-content.test.ts"
+      "tests/runtime/invoice-content.test.ts",
+      "tests/browser/invoice_attachments.py"
     ],
     "assertions": [
       {
         "test": "tests/runtime/invoice-content.test.ts",
         "case": "Invoice content | published bytes, Hub authorization, signed PDF note and replay",
-        "proves": "Owner uploaded labeled file bytes to an issued Plus invoice. A duplicate upload preserved its original ID. A verified Hub contact downloaded identical bytes on that invoice. Unrelated invoice access returned 404 and the rendered signed PDF contains the named attachment URL. Existing library selection, Grow/Core-with-add-on and browser paths remain unverified."
+        "proves": "Owner uploaded labeled file bytes to an issued Plus invoice. A duplicate upload preserved its original ID. A verified Hub contact downloaded identical bytes on that invoice. Unrelated invoice access returned 404 and the rendered signed PDF contains the named attachment URL."
+      },
+      {
+        "test": "tests/runtime/invoice-content.test.ts",
+        "case": "Invoice content | published bytes, Hub authorization, signed PDF note and replay",
+        "proves": "A staff upload on a Plus invoice retained its publication ID on retry. A verified billing contact read the exact original bytes; an unrelated invoice/publication pair returned 404. The printable signed PDF contains the named attachment link."
+      },
+      {
+        "test": "tests/runtime/invoice-content.test.ts",
+        "case": "Invoice content | published bytes, Hub authorization, signed PDF note and replay",
+        "proves": "The eight plan/add-on combinations verify the upload and file-choice gates. Core with Marketing and Grow without Marketing publish a readable client note and the Hub downloads identical bytes. Grow cannot use the standalone Marketing library via this grant. A forged different-client source and cross-invoice download are rejected."
+      },
+      {
+        "test": "tests/browser/invoice_attachments.py",
+        "case": "def main():",
+        "proves": "Staff publish labeled text and PNG files and search for an authorized job note. The phone-size Hub shows the image preview and downloads the original bytes. The named attachment link in the printed PDF opens the selected file for a signed-in contact. A fresh browser receives an email sign-in link, verifies in a separate tab and downloads the same original."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/invoice-content",
+        "test": "tests/browser/invoice_attachments.py",
+        "proves": "Upload labeled files and search authorized job-note files from the destination invoice."
+      },
+      {
+        "route": "portal:/?kind=invoice&document=:id",
+        "test": "tests/browser/invoice_attachments.py",
+        "proves": "View labeled documents, preview images, and download originals after invoice access is checked."
+      },
+      {
+        "route": "portal:/invoice/:invoice/file/:file",
+        "test": "tests/browser/invoice_attachments.py",
+        "proves": "Follow a named attachment PDF link directly or verify an email link in a new tab to resume the exact publication."
       }
     ]
   },
   "FIN-036": {
-    "verified": "Drawn, consented on-site signature binds the issuing revision and signer to one signed PDF and one invoice note. Replaying the same command returns the original note. The stored PDF contains the invoice attachment URL. The Expo capture UI compiled, and a handset capture was unavailable.",
+    "verified": "Drawn, consented on-site signature binds the issuing revision and signer to one signed PDF and one invoice note. Replaying the same command returns the original note. The stored PDF contains the invoice attachment URL. A staff member captures a drawn customer signature and explicit consent through Expo. The revision-bound signed invoice PDF and evidence are stored on an internal invoice note.",
     "entryPoints": [
       "Mutation.signInvoiceOnDevice"
     ],
@@ -10270,21 +10340,43 @@
       "packages/domains/src/invoice-content.ts",
       "packages/domains/src/invoice-pdf-content.ts",
       "services/api/src/invoice-content.ts",
-      "apps/mobile/src/SignInvoice.tsx"
+      "apps/mobile/src/SignInvoice.tsx",
+      "apps/mobile/src/Signature.tsx"
     ],
     "tests": [
-      "tests/runtime/invoice-content.test.ts"
+      "tests/runtime/invoice-content.test.ts",
+      "apps/mobile/tests/invoice-signature.py"
     ],
     "assertions": [
       {
         "test": "tests/runtime/invoice-content.test.ts",
         "case": "Invoice content | published bytes, Hub authorization, signed PDF note and replay",
-        "proves": "Drawn, consented on-site signature binds the issuing revision and signer to one signed PDF and one invoice note. Replaying the same command returns the original note. The stored PDF contains the invoice attachment URL. The Expo capture UI compiled, and a handset capture was unavailable."
+        "proves": "Drawn, consented on-site signature binds the issuing revision and signer to one signed PDF and one invoice note. Replaying the same command returns the original note. The stored PDF contains the invoice attachment URL."
+      },
+      {
+        "test": "tests/runtime/invoice-content.test.ts",
+        "case": "Invoice content | published bytes, Hub authorization, signed PDF note and replay",
+        "proves": "The revision-bound capture rejects missing consent, an empty stroke and a stale document revision. Replaying a successful draw returns the original note. A protected PDF contains the signed invoice and its named attachment URL."
+      },
+      {
+        "test": "apps/mobile/tests/invoice-signature.py",
+        "case": "def main():",
+        "proves": "In the Expo web field application at phone size, the signer draws with pointer input, save stays disabled until explicit consent, and the ordinary staff notes endpoint retrieves the signed PDF with the customer, invoice number, consent and correct amount."
       }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/invoices/:id/sign",
+        "test": "apps/mobile/tests/invoice-signature.py",
+        "proves": "Draw on the signature surface, acknowledge electronic signing, and save the signed PDF to the selected invoice note."
+      }
+    ],
+    "limits": [
+      "The Expo web build was exercised at a mobile viewport with pointer input. Physical iOS and Android hardware was not exercised in this check."
     ]
   },
   "EXT-009": {
-    "verified": "Owners, administrators and field crew can choose English or Spanish independently through their authenticated member profile. A new login retains Spanish, a second member can stay in English, and unsupported locales, cross-member input, stale changes and role-denied edits are rejected.",
+    "verified": "Owners, administrators and field crew can choose English or Spanish independently through their authenticated member profile. A new login retains Spanish, a second member can stay in English, and unsupported locales, cross-member input, stale changes and role-denied edits are rejected. Authenticated owners, admins and field crew independently persist English or Spanish. Ten staff jobs and invoicing components resolve all 262 literal system labels found by the TypeScript JSX/catalog check. View state and input wire values remain independent of Spanish display text. Coverage includes recurring work, visit details, service rounds, billing setup, progress billing, statements and invoice history/imports. Chromium selected Spanish through the member setting, created a recurring job with preserved English instructions and title, selected the Spanish weekly recurrence, opened progress billing and reloaded invoice imports in Spanish.",
     "entryPoints": [
       "Query.webLanguage",
       "Mutation.setWebLanguage",
@@ -10295,11 +10387,25 @@
       "services/api/src/web-language.ts",
       "packages/domains/src/identity.ts",
       "apps/web/components/WebLocale.tsx",
-      "apps/web/components/LanguageSettings.tsx"
+      "apps/web/components/LanguageSettings.tsx",
+      "apps/web/lib/es-operations.json",
+      "apps/web/lib/es.ts",
+      "apps/web/components/jobs/JobRecord.tsx",
+      "apps/web/components/jobs/NewJob.tsx",
+      "apps/web/components/jobs/Rounds.tsx",
+      "apps/web/components/jobs/RecurringCollections.tsx",
+      "apps/web/components/jobs/Import.tsx",
+      "apps/web/components/billing/Billing.tsx",
+      "apps/web/components/billing/ProgressBilling.tsx",
+      "apps/web/components/billing/InvoiceHistory.tsx",
+      "apps/web/components/billing/InvoiceImports.tsx",
+      "apps/web/components/billing/StatementExport.tsx"
     ],
     "tests": [
       "tests/runtime/web-language.test.ts",
-      "apps/mobile/tests/location-switch.py"
+      "apps/mobile/tests/location-switch.py",
+      "tests/runtime/language-coverage.test.ts",
+      "tests/browser/spanish_operations.py"
     ],
     "assertions": [
       {
@@ -10336,8 +10442,1409 @@
       }
     ],
     "limits": [
-      "Spanish localization is implemented for the shared staff navigation, language settings, customer directory and job directory. The full staff workspace translation is incomplete. Browser confirmation of these localized screens is pending.",
-      "Verified Spanish surfaces cover the shared navigation, language settings, customer directory and job directory. Other staff screens still contain English."
+      "Verified Spanish surfaces cover the shared navigation, language settings, customer directory and job directory. Other staff screens still contain English.",
+      "The catalog audit checks 262 literal labels in ten named staff job and billing components. A separate scan found raw JSX text in 110 of 128 staff components, including marketing, workforce, integrations and specialist finance. The 2,179 candidates include proper names and units. Complete staff-wide Spanish support remains unverified."
+    ]
+  },
+  "FIN-053": {
+    "verified": "A verified UK Core customer saved a card and paid a subsequent GBP invoice. A US customer paid with the selected saved method through the invoice screen. A second verified billing contact on the same invoice could neither enumerate nor spend the first contact’s saved methods. Duplicate submission posted one receipt. Existing wallet and recurring tests also passed. Production connected-account contracts use mocked Stripe responses.",
+    "entryPoints": [
+      "POST /hub/wallet/setup",
+      "POST /hub/wallet/complete",
+      "GET /hub/invoices/:invoice/saved-methods",
+      "POST /hub/invoices/:invoice/pay-saved",
+      "POST /hub/invoices/:invoice/saved-status"
+    ],
+    "code": [
+      "db/187-customer-bank.sql",
+      "services/api/src/customer-bank.ts",
+      "packages/domains/src/saved-invoice.ts",
+      "packages/domains/src/financial-payments.ts",
+      "packages/domains/src/wallet.ts",
+      "packages/domains/src/client-hub.ts",
+      "packages/connectors/src/invoice-payments.ts",
+      "packages/connectors/src/wallet.ts",
+      "apps/portal/components/InvoicePayment.tsx"
+    ],
+    "tests": [
+      "tests/runtime/customer-bank.test.ts",
+      "tests/runtime/customer-bank-rails.test.ts",
+      "tests/browser/customer_bank.py",
+      "tests/runtime/wallet.test.ts",
+      "tests/runtime/e2e-04.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/customer-bank.test.ts",
+        "case": "Verified customers save cards and US bank mandates, review transient check OCR, pay invoices and revoke subsequent use",
+        "proves": "A real verification link unlocks the UK customer wallet and a subsequent GBP debit. A second invoice contact cannot charge the originating card."
+      },
+      {
+        "test": "tests/browser/customer_bank.py",
+        "case": "def main():",
+        "proves": "Chromium saves a card and uses it on the normal invoice screen."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "portal:/?tab=Wallet",
+        "test": "tests/browser/customer_bank.py",
+        "proves": "The verified customer agreed to save a card and selected the simulator’s successful card result. The wallet displayed its last four digits."
+      },
+      {
+        "route": "portal:/?kind=invoice&document=:invoiceId",
+        "test": "tests/browser/customer_bank.py",
+        "proves": "The customer selected the saved card, authorized a partial invoice payment and saw the reduced outstanding balance."
+      }
+    ]
+  },
+  "FIN-057": {
+    "verified": "US customers connect through scoped Plaid Link or enter checking or savings details and confirm the processor mandate. Tests rejected another Link session’s result and locked out three incorrect microdeposit attempts. A verified US bank paid a delivered USD invoice with delayed signed settlement, separate merchant fee, protected invoice balance and revocation. An unenrolled merchant could not enable ACH. The production Plaid and Stripe wire paths were verified against local request/response fixtures.",
+    "entryPoints": [
+      "POST /hub/wallet/banks",
+      "POST /hub/wallet/banks/:setup/authorize",
+      "POST /hub/wallet/banks/:setup/verify",
+      "POST /hub/invoices/:invoice/pay-saved",
+      "GET /hub/wallet/banks"
+    ],
+    "code": [
+      "db/187-customer-bank.sql",
+      "services/api/src/customer-bank.ts",
+      "packages/domains/src/customer-bank.ts",
+      "packages/domains/src/saved-invoice.ts",
+      "packages/domains/src/invoice-checkout.ts",
+      "packages/connectors/src/customer-bank.ts",
+      "packages/connectors/src/invoice-payments.ts",
+      "apps/portal/components/BankMethods.tsx",
+      "apps/portal/components/InvoicePayment.tsx"
+    ],
+    "tests": [
+      "tests/runtime/customer-bank.test.ts",
+      "tests/runtime/customer-bank-rails.test.ts",
+      "tests/browser/customer_bank.py",
+      "tests/runtime/invoice-checkout.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/customer-bank-rails.test.ts",
+        "case": "Plaid item and selected account bind to the issued Link token and Stripe verifies the mandate before saved debit",
+        "proves": "The Link token and selected account must match; the exchange uses only the selected account, removes the Plaid Item, and verifies the connected-account SetupIntent and PaymentIntent."
+      },
+      {
+        "test": "tests/runtime/customer-bank.test.ts",
+        "case": "Verified customers save cards and US bank mandates, review transient check OCR, pay invoices and revoke subsequent use",
+        "proves": "Verified bank authorization, lockouts, manual entry, selected Link account, delayed settlement, fee and revocation are checked via HTTP."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "portal:/?tab=Wallet",
+        "test": "tests/browser/customer_bank.py",
+        "proves": "The customer selected a savings account in the local bank login, authorized the account and reached microdeposit verification. The runtime test separately verifies manual bank entry."
+      },
+      {
+        "route": "portal:/?kind=invoice&document=:invoiceId",
+        "test": "tests/browser/customer_bank.py",
+        "proves": "The customer selected a verified US bank account on the invoice, authorized the debit and saw the balance after settlement."
+      }
+    ]
+  },
+  "FIN-058": {
+    "verified": "A paid US ACH merchant with separate operator enrollment accepted a generated check image through the camera-capable Client Hub control. Actual OCR supplied digits for customer review. Merchant enrollment, subscription, consent and microdeposit checks preceded debit. No raw numbers or images persisted in the stored payment records. The simulator charged the merchant 1% through the settlement ledger. A scan authorization remained revocable after leaving the Lab. Camera hardware, paper checks and live provider fees were not tested.",
+    "entryPoints": [
+      "POST /hub/wallet/banks",
+      "POST /hub/wallet/banks/:setup/scan",
+      "POST /hub/wallet/banks/:setup/authorize",
+      "POST /hub/wallet/banks/:setup/verify",
+      "POST /hub/invoices/:invoice/pay-saved"
+    ],
+    "code": [
+      "db/187-customer-bank.sql",
+      "services/api/src/customer-bank.ts",
+      "packages/domains/src/customer-bank.ts",
+      "packages/domains/src/check-scan.ts",
+      "packages/domains/src/invoice-checkout.ts",
+      "packages/connectors/src/customer-bank.ts",
+      "apps/portal/components/BankMethods.tsx",
+      "tools/check-scan-enrollment.ts"
+    ],
+    "tests": [
+      "tests/runtime/customer-bank.test.ts",
+      "tests/browser/customer_bank.py",
+      "tests/runtime/customer-bank-rails.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/customer-bank.test.ts",
+        "case": "Verified customers save cards and US bank mandates, review transient check OCR, pay invoices and revoke subsequent use",
+        "proves": "A generated check goes through real OCR; paid-US eligibility, provider limits, enrollment, manual consent, microdeposits, fee posting and absence of retained raw values are verified."
+      },
+      {
+        "test": "tests/browser/customer_bank.py",
+        "case": "def main():",
+        "proves": "Chromium selects a synthetic check photograph, reviews OCR values, verifies microdeposits and pays using the bank mandate."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "portal:/?tab=Wallet",
+        "test": "tests/browser/customer_bank.py",
+        "proves": "The camera-capable file control received a synthetic check photograph. The customer reviewed the extracted routing and account numbers, consented to future debit and verified the two deposit amounts."
+      },
+      {
+        "route": "portal:/?kind=invoice&document=:invoiceId",
+        "test": "tests/browser/customer_bank.py",
+        "proves": "The customer explicitly selected the account obtained from the check and submitted a payment against the delivered invoice."
+      }
+    ]
+  },
+  "AP-128": {
+    "verified": "A real staff installation syncs a contact and authenticated callbacks add exactly one linked, carry-forward client note for each inbound SMS or outbound email. Replays, changed bodies, an invalid credential and disconnected grants are tested. Shared email addresses require a staff choice among matched clients.",
+    "entryPoints": [
+      "Mutation.syncHatchContacts",
+      "Mutation.logHatchCommunication",
+      "Mutation.matchCustomerPartnerEvent",
+      "POST /v1/customer-partners/:tenant/:connection/hatch/events"
+    ],
+    "code": [
+      "db/188-customer-partners.sql",
+      "packages/connectors/src/customer-partner-rails.ts",
+      "packages/domains/src/customer-partners.ts",
+      "services/api/src/customer-partners.ts",
+      "services/worker/src/main.ts"
+    ],
+    "tests": [
+      "tests/runtime/customer-partners.test.ts",
+      "tests/runtime/customer-partner-rails.test.ts",
+      "tests/browser/customer_partners.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/customer-partners.test.ts",
+        "case": "Hatch communication history, LoyalAs referrals and hourly Broadly review requests honor active grants, source identity and idempotency",
+        "proves": "A real staff installation syncs a contact and authenticated callbacks add exactly one linked, carry-forward client note for each inbound SMS or outbound email. Replays, changed bodies, an invalid credential and disconnected grants are tested. Shared email addresses require a staff choice among matched clients."
+      },
+      {
+        "test": "tests/browser/customer_partners.py",
+        "case": "Hatch sync, authenticated SMS callback, linked LoyalAs referral and Broadly scheduling settings",
+        "proves": "An owner installs the Hatch simulator, requests a contact sync, and delivers a dated inbound SMS over the authenticated callback; the resulting activity is shown as applied."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/integrations/hatch",
+        "test": "tests/browser/customer_partners.py",
+        "proves": "An owner installs the Hatch simulator, requests a contact sync, and delivers a dated inbound SMS over the authenticated callback; the resulting activity is shown as applied."
+      }
+    ]
+  },
+  "AP-129": {
+    "verified": "Authenticated Postmark-format referral mail is held for review. Staff match the original customer and the referred client, create a LoyalAs-attributed request and carry the partner-stated credit into a request note. Repeated bridge deliveries resolve the same participants, request and note. This verifies the notification and authorized bridge workflows; a native LoyalAs API is undocumented.",
+    "entryPoints": [
+      "Mutation.importLoyalAsReferral",
+      "Mutation.matchCustomerPartnerEvent",
+      "POST /v1/customer-partners/:tenant/:connection/loyalas/events",
+      "POST /v1/customer-partners/:tenant/:connection/loyalas/mail"
+    ],
+    "code": [
+      "db/188-customer-partners.sql",
+      "packages/connectors/src/customer-partner-rails.ts",
+      "packages/domains/src/customer-partners.ts",
+      "services/api/src/customer-partners.ts",
+      "services/worker/src/main.ts"
+    ],
+    "tests": [
+      "tests/runtime/customer-partners.test.ts",
+      "tests/runtime/customer-partner-rails.test.ts",
+      "tests/browser/customer_partners.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/customer-partners.test.ts",
+        "case": "Hatch communication history, LoyalAs referrals and hourly Broadly review requests honor active grants, source identity and idempotency",
+        "proves": "Authenticated Postmark-format referral mail is held for review. Staff match the original customer and the referred client, create a LoyalAs-attributed request and carry the partner-stated credit into a request note. Repeated bridge deliveries resolve the same participants, request and note. This verifies the notification and authorized bridge workflows; a native LoyalAs API is undocumented. A referral whose guest uses another email but the referrer’s registered phone is blocked before a request is created."
+      },
+      {
+        "test": "tests/browser/customer_partners.py",
+        "case": "Hatch sync, authenticated SMS callback, linked LoyalAs referral and Broadly scheduling settings",
+        "proves": "An owner submits the partner referral ID and both participants, follows the linked service request and reads the submitted work description."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/integrations/loyalas",
+        "test": "tests/browser/customer_partners.py",
+        "proves": "An owner submits the partner referral ID and both participants, follows the linked service request and reads the submitted work description."
+      },
+      {
+        "route": "web:/requests/:id",
+        "test": "tests/browser/customer_partners.py",
+        "proves": "An owner submits the partner referral ID and both participants, follows the linked service request and reads the submitted work description."
+      }
+    ]
+  },
+  "AP-130": {
+    "verified": "Completing two real visits for one customer queues hourly checks. An early poll sends nothing, a qualifying visit produces one review-eligible transaction, and the second is suppressed inside the two-calendar-month window. Retrying the manual command returns the same activity. The production contract verifies Zapier receipt, not customer invitation delivery.",
+    "entryPoints": [
+      "Mutation.sendBroadlyReviewRequest",
+      "Mutation.setCustomerPartner",
+      "Query.customerPartnerWorkspace"
+    ],
+    "code": [
+      "db/188-customer-partners.sql",
+      "packages/connectors/src/customer-partner-rails.ts",
+      "packages/domains/src/customer-partners.ts",
+      "services/api/src/customer-partners.ts",
+      "services/worker/src/main.ts"
+    ],
+    "tests": [
+      "tests/runtime/customer-partners.test.ts",
+      "tests/runtime/customer-partner-rails.test.ts",
+      "tests/browser/customer_partners.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/customer-partners.test.ts",
+        "case": "Hatch communication history, LoyalAs referrals and hourly Broadly review requests honor active grants, source identity and idempotency",
+        "proves": "Completing two real visits for one customer queues hourly checks. An early poll sends nothing, a qualifying visit produces one review-eligible transaction, and the second is suppressed inside the two-calendar-month window. Retrying the manual command returns the same activity. The production contract verifies Zapier receipt, not customer invitation delivery."
+      },
+      {
+        "test": "tests/browser/customer_partners.py",
+        "case": "Hatch sync, authenticated SMS callback, linked LoyalAs referral and Broadly scheduling settings",
+        "proves": "An owner installs Broadly, enables the documented hourly review rule and pauses further dispatch."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/integrations/broadly",
+        "test": "tests/browser/customer_partners.py",
+        "proves": "An owner installs Broadly, enables the documented hourly review rule and pauses further dispatch."
+      }
+    ]
+  },
+  "AP-139": {
+    "verified": "A developer opens an isolated sandbox. Its credential reads a synthetic customer, writes only inside the sandbox, and loses access when the authorizer is deactivated. The dated schema endpoint supplies the typed partner API. Chromium opens the dated GraphiQL sandbox, loads its introspected schema and executes SampleCustomers against the isolated sample workspace.",
+    "entryPoints": [
+      "Mutation.createDeveloperSandbox",
+      "Mutation.openDeveloperSandbox",
+      "GET /api/developer/schema/2026-11-01",
+      "POST /api/developer/graphql/2026-11-01"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "db/155-zz-developer-sandbox.sql",
+      "apps/web/components/SandboxConsole.tsx",
+      "apps/web/components/SandboxIDE.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/browser/developer_console.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "A developer opens an isolated sandbox. Its credential reads a synthetic customer, writes only inside the sandbox, and loses access when the authorizer is deactivated. The dated schema endpoint supplies the typed partner API."
+      },
+      {
+        "test": "tests/browser/developer_console.py",
+        "case": "Private app invitation, independent marketplace review and isolated GraphiQL execution",
+        "proves": "Chromium opens the dated GraphiQL sandbox, loads its introspected schema and executes SampleCustomers against the isolated sample workspace."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/developers/graphiql",
+        "test": "tests/browser/developer_console.py",
+        "proves": "Chromium opens the dated GraphiQL sandbox, loads its introspected schema and executes SampleCustomers against the isolated sample workspace."
+      }
+    ]
+  },
+  "AP-140": {
+    "verified": "A private app invites a sixth paid account but refuses installation until an independent, rostered reviewer publishes the submitted application. Current installations and their work remain intact. An owner registers a private app, invites another workspace and submits for review. A separately authenticated marketplace reviewer sees the submission and publishes it. The original owner sees the published status.",
+    "entryPoints": [
+      "Mutation.registerDeveloperApp",
+      "Mutation.invitePrivateApp",
+      "Mutation.submitMarketplaceListing",
+      "Mutation.reviewMarketplaceApp",
+      "Query.pendingMarketplaceReviews"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "db/155-zzz-developer-catalog.sql",
+      "apps/web/components/DeveloperReview.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/browser/developer_console.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "A private app invites a sixth paid account but refuses installation until an independent, rostered reviewer publishes the submitted application. Current installations and their work remain intact."
+      },
+      {
+        "test": "tests/browser/developer_console.py",
+        "case": "Private app invitation, independent marketplace review and isolated GraphiQL execution",
+        "proves": "An owner registers a private app, invites another workspace and submits for review. A separately authenticated marketplace reviewer sees the submission and publishes it. The original owner sees the published status."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/developers",
+        "test": "tests/browser/developer_console.py",
+        "proves": "An owner registers a private app, invites another workspace and submits for review. A separately authenticated marketplace reviewer sees the submission and publishes it. The original owner sees the published status."
+      }
+    ]
+  },
+  "AP-131": {
+    "verified": "A posted payment queues one customer postcard. Closing a job queues mail to four neighbors with its template. An edited client syncs both contacts independently, the accepted send retains the intended US address, a revoked grant blocks queued work and Canada cannot connect. The production transport test verifies only the configured Zapier handoff, not physical mailing.",
+    "entryPoints": [
+      "Mutation.beginProviderConsent",
+      "Mutation.configureMarketingPartner",
+      "Mutation.scheduleSendJimMail",
+      "Query.marketingPartnerWorkspace"
+    ],
+    "code": [
+      "db/186-partner-marketing.sql",
+      "packages/connectors/src/partner-marketing-rails.ts",
+      "packages/domains/src/partner-marketing.ts",
+      "services/api/src/partner-marketing.ts",
+      "services/worker/src/main.ts"
+    ],
+    "tests": [
+      "tests/runtime/partner-marketing.test.ts",
+      "tests/runtime/partner-marketing-rails.test.ts",
+      "tests/browser/partner_marketing.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/partner-marketing.test.ts",
+        "case": "SendJim and NiceJob install, respect source permissions and publish single partner effects for real customer work",
+        "proves": "A posted payment queues one customer postcard. Closing a job queues mail to four neighbors with its template. An edited client syncs both contacts independently, the accepted send retains the intended US address, a revoked grant blocks queued work and Canada cannot connect."
+      },
+      {
+        "test": "tests/browser/partner_marketing.py",
+        "case": "Three partner installations, saved mail/review rules and embedded website request",
+        "proves": "The owner installs the local SendJim rail from the marketplace and saves a three-neighbor postcard rule."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/integrations/sendjim",
+        "test": "tests/browser/partner_marketing.py",
+        "proves": "The owner installs the local SendJim rail from the marketplace and saves a three-neighbor postcard rule."
+      }
+    ]
+  },
+  "AP-132": {
+    "verified": "A real job closure queues one enrollment for the intended client in the chosen campaign. A repeated manual command reuses that delivery. Transport contract tests cover OAuth company binding, the NiceJob person mapping and campaign_enrollments, provider errors and token renewal.",
+    "entryPoints": [
+      "Mutation.configureMarketingPartner",
+      "Mutation.enrollNiceJobReview",
+      "Query.marketingPartnerWorkspace"
+    ],
+    "code": [
+      "db/186-partner-marketing.sql",
+      "packages/connectors/src/partner-marketing-rails.ts",
+      "packages/domains/src/partner-marketing.ts",
+      "services/api/src/partner-marketing.ts",
+      "services/worker/src/main.ts"
+    ],
+    "tests": [
+      "tests/runtime/partner-marketing.test.ts",
+      "tests/runtime/partner-marketing-rails.test.ts",
+      "tests/browser/partner_marketing.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/partner-marketing.test.ts",
+        "case": "SendJim and NiceJob install, respect source permissions and publish single partner effects for real customer work",
+        "proves": "A real job closure queues one enrollment for the intended client in the chosen campaign. A repeated manual command reuses that delivery."
+      },
+      {
+        "test": "tests/browser/partner_marketing.py",
+        "case": "Three partner installations, saved mail/review rules and embedded website request",
+        "proves": "The owner installs the NiceJob review integration and saves the chosen campaign."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/integrations/nicejob",
+        "test": "tests/browser/partner_marketing.py",
+        "proves": "The owner installs the NiceJob review integration and saves the chosen campaign."
+      }
+    ]
+  },
+  "AP-133": {
+    "verified": "The scoped NiceJob Sites form creates one attributed request, rejects another origin or a changed replay and returns an opaque public receipt. A staff replay returns the original request. Disconnect invalidates the embed.",
+    "entryPoints": [
+      "Mutation.configureNiceJobSite",
+      "Mutation.importNiceJobSubmission",
+      "GET /v1/nicejob/forms/:token/embed.js",
+      "POST /v1/nicejob/forms/:token/submissions"
+    ],
+    "code": [
+      "db/186-partner-marketing.sql",
+      "packages/connectors/src/partner-marketing-rails.ts",
+      "packages/domains/src/partner-marketing.ts",
+      "services/api/src/partner-marketing.ts",
+      "services/worker/src/main.ts"
+    ],
+    "tests": [
+      "tests/runtime/partner-marketing.test.ts",
+      "tests/browser/partner_marketing.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/partner-marketing.test.ts",
+        "case": "SendJim and NiceJob install, respect source permissions and publish single partner effects for real customer work",
+        "proves": "The scoped NiceJob Sites form creates one attributed request, rejects another origin or a changed replay and returns an opaque public receipt. A staff replay returns the original request. Disconnect invalidates the embed."
+      },
+      {
+        "test": "tests/browser/partner_marketing.py",
+        "case": "Three partner installations, saved mail/review rules and embedded website request",
+        "proves": "On a separate HTTP origin the installed script sends an actual browser form, receives an opaque 202 response and creates an inquiry visible in the staff Requests list."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/integrations/nicejob_sites",
+        "test": "tests/browser/partner_marketing.py",
+        "proves": "On a separate HTTP origin the installed script sends an actual browser form, receives an opaque 202 response and creates an inquiry visible in the staff Requests list."
+      },
+      {
+        "route": "web:/requests",
+        "test": "tests/browser/partner_marketing.py",
+        "proves": "On a separate HTTP origin the installed script sends an actual browser form, receives an opaque 202 response and creates an inquiry visible in the staff Requests list."
+      }
+    ]
+  },
+  "AP-082": {
+    "verified": "Administrator coaching returned practical quote follow-up advice and an editable seasonal marketing email; field-user requests were denied and neither response invoked business tools. Chromium generated the email through staff chat and edited the returned copy.",
+    "entryPoints": [
+      "Mutation.requestBusinessCoaching"
+    ],
+    "code": [
+      "packages/domains/src/staff-assistant.ts",
+      "packages/connectors/src/assistant-llm.ts",
+      "services/api/src/ai.ts",
+      "apps/web/components/AssistantPanel.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/browser/assistant_insights.py"
+    ],
+    "assertions": [
+      "Administrator coaching returned practical quote follow-up advice and an editable seasonal marketing email; field-user requests were denied and neither response invoked business tools. Chromium generated the email through staff chat and edited the returned copy."
+    ]
+  },
+  "AP-084": {
+    "verified": "Insights intersect list selections with current source permissions. The runtime test included an out-of-tenant ID, narrowed the same session to an empty selection, verified exact source IDs and denied field crew. Chromium opened insights on a filtered client directory and confirmed the result cleared when the filter returned no records.",
+    "entryPoints": [
+      "Query.contextualBusinessInsights"
+    ],
+    "code": [
+      "packages/domains/src/staff-assistant.ts",
+      "packages/domains/src/assistant-tools.ts",
+      "apps/web/components/ListInsights.tsx",
+      "apps/web/components/Directory.tsx",
+      "apps/web/components/jobs/Directory.tsx",
+      "apps/web/components/quotes/QuoteDirectory.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/browser/assistant_insights.py"
+    ],
+    "assertions": [
+      "Insights intersect list selections with current source permissions. The runtime test included an out-of-tenant ID, narrowed the same session to an empty selection, verified exact source IDs and denied field crew. Chromium opened insights on a filtered client directory and confirmed the result cleared when the filter returned no records."
+    ]
+  },
+  "AP-086": {
+    "verified": "A Plus field worker dictated a product-support question in the exported Expo app, received help through a verified device session and heard the response through Expo Speech. Browser speech recognition and synthesis used deterministic device callbacks. Runtime tests denied voice for the lower plan and limited field support to product-help evidence.",
+    "entryPoints": [
+      "Mutation.openSupportVoice"
+    ],
+    "code": [
+      "apps/mobile/src/Assistant.tsx",
+      "services/api/src/ai.ts",
+      "packages/domains/src/staff-assistant.ts",
+      "packages/connectors/src/assistant-llm.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "apps/mobile/tests/support-voice.py"
+    ],
+    "assertions": [
+      "A Plus field worker dictated a product-support question in the exported Expo app, received help through a verified device session and heard the response through Expo Speech. Browser speech recognition and synthesis used deterministic device callbacks. Runtime tests denied voice for the lower plan and limited field support to product-help evidence."
+    ]
+  },
+  "AP-136": {
+    "verified": "An account owner scheduled the exact selected customer and two CSV columns for staff and a named external accountant. Concurrent workers delivered once across a daylight-saving gap, then suppressed queued mail after recipient revocation and schedule pause. All four supported reports generated under the worker role, and production transport contract checks verified their CSV attachments and provider idempotency keys. A staff Chromium flow connected the scheduler, authorized the accountant, saved a report delivery and observed the standing worker deliver the actual CSV to the mailbox, then paused and revoked it.",
+    "entryPoints": [
+      "Mutation.scheduleReportDelivery",
+      "Mutation.permitExternalReportRecipient",
+      "Mutation.revokeExternalReportRecipient",
+      "Query.scheduledReportWorkspace",
+      "Mutation.pauseReportDelivery",
+      "Worker.drainReportSchedule"
+    ],
+    "code": [
+      "db/183-report-scheduler.sql",
+      "packages/domains/src/report-export-scope.ts",
+      "packages/domains/src/report-schedule-scope.ts",
+      "packages/domains/src/report-schedules.ts",
+      "packages/domains/src/report-exports.ts",
+      "services/api/src/report-schedules.ts",
+      "services/worker/src/main.ts",
+      "apps/web/components/ReportSchedules.tsx"
+    ],
+    "tests": [
+      "tests/runtime/report-schedules.test.ts",
+      "tests/runtime/reports.test.ts",
+      "tests/browser/report_schedules.py"
+    ],
+    "assertions": [
+      "An account owner scheduled the exact selected customer and two CSV columns for staff and a named external accountant. Concurrent workers delivered once across a daylight-saving gap, then suppressed queued mail after recipient revocation and schedule pause. All four supported reports generated under the worker role, and production transport contract checks verified their CSV attachments and provider idempotency keys. A staff Chromium flow connected the scheduler, authorized the accountant, saved a report delivery and observed the standing worker deliver the actual CSV to the mailbox, then paused and revoked it."
+    ]
+  },
+  "OPS-SUP11": {
+    "verified": "Only Plus enables invoice suggestions from the same client’s related work. The first three distinct editor views with suggestions open the related section; retries do not consume a view. Later visits keep suggestions available for explicit publication. Plus suggests permission-checked quote images, job-note attachments and a published file from another invoice for the same job. Three distinct views auto-open; replay does not advance the count. The fourth keeps suggestions collapsed. Explicit publication copies verified bytes; unrelated destination and Grow-only suggestions are denied.",
+    "entryPoints": [
+      "Mutation.openInvoiceMediaEditor",
+      "Mutation.publishInvoiceAttachment",
+      "GET /hub/invoices/:invoice/files/:file"
+    ],
+    "code": [
+      "db/177-invoice-content.sql",
+      "packages/domains/src/invoice-content.ts",
+      "services/api/src/invoice-content.ts",
+      "apps/web/components/billing/InvoiceContent.tsx",
+      "packages/domains/src/media-library.ts",
+      "packages/policy/src/index.ts",
+      "apps/portal/components/InvoiceFiles.tsx",
+      "apps/portal/components/InvoiceFileLanding.tsx",
+      "apps/portal/app/invoice/[invoice]/file/[file]/page.tsx",
+      "apps/portal/components/Hub.tsx",
+      "packages/domains/src/invoice-pdf-content.ts"
+    ],
+    "tests": [
+      "tests/runtime/invoice-notices.test.ts",
+      "tests/runtime/invoice-content.test.ts",
+      "tests/browser/invoice_attachments.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/invoice-notices.test.ts",
+        "case": "Invoice delivery | defaults, regional original delivery, overdue worker, contact suppression and related work",
+        "proves": "Plus suggests permission-checked quote images, job-note attachments and a published file from another invoice for the same job. Three distinct views auto-open; replay does not advance the count. The fourth keeps suggestions collapsed. Explicit publication copies verified bytes; unrelated destination and Grow-only suggestions are denied."
+      },
+      {
+        "test": "tests/runtime/invoice-content.test.ts",
+        "case": "Invoice content | published bytes, Hub authorization, signed PDF note and replay",
+        "proves": "Only Plus returns canSuggest across all eight plan/add-on combinations. Lower tiers with attachment rights cannot publish a forged Plus-only invoice suggestion."
+      },
+      {
+        "test": "tests/browser/invoice_attachments.py",
+        "case": "def main():",
+        "proves": "The first three eligible editor views expand related work automatically. The fourth leaves it collapsed. The staff user manually selects the warranty from the source invoice for a second invoice. Its billing contact downloads the same bytes, while the unselected photo is absent."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/invoice-content",
+        "test": "tests/browser/invoice_attachments.py",
+        "proves": "Review suggestions across four editor openings and publish only the selected original."
+      },
+      {
+        "route": "portal:/?kind=invoice&document=:id",
+        "test": "tests/browser/invoice_attachments.py",
+        "proves": "On the recipient invoice download the published related file and see that the unselected file is absent."
+      }
+    ]
+  },
+  "FIN-030": {
+    "verified": "Residential/commercial account defaults, a client override and restoration to inheritance, a document term/date override and leap-year month end resolve through invoice creation. Updating defaults preserves historical due dates and labels.",
+    "entryPoints": [
+      "Mutation.setBillingTerms",
+      "Query.previewInvoiceTerms",
+      "Mutation.issueFinancialInvoice"
+    ],
+    "code": [
+      "db/181-invoice-defaults.sql",
+      "packages/domains/src/invoice-terms.ts",
+      "packages/domains/src/financial-invoices.ts",
+      "apps/web/components/billing/InvoiceDelivery.tsx"
+    ],
+    "tests": [
+      "tests/runtime/invoice-notices.test.ts",
+      "tests/browser/invoice_delivery.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/invoice-notices.test.ts",
+        "case": "Invoice delivery | defaults, regional original delivery, overdue worker, contact suppression and related work",
+        "proves": "Residential/commercial account defaults, a client override and restoration to inheritance, a document term/date override and leap-year month end resolve through invoice creation. Updating defaults preserves historical due dates and labels."
+      },
+      {
+        "test": "tests/browser/invoice_delivery.py",
+        "case": "Owner configured terms, issued a standalone invoice, queued a customized PDF delivery and set two reminders.",
+        "proves": "An owner saves residential Net 15 and issues an invoice in the staff browser."
+      }
+    ]
+  },
+  "FIN-035": {
+    "verified": "Original email contains a custom body, real PDF and authenticated Client Hub document link. SMS reaches a consenting domestic billing contact. Cross-country SMS is rejected. Replayed commands deliver once, ambiguous SMS settles through a verified Twilio status callback, and a withdrawal between enqueue and email transmission suppresses the encrypted message.",
+    "entryPoints": [
+      "Mutation.deliverInvoice",
+      "Query.invoiceDeliveryWorkspace",
+      "GET /hub/documents/invoice/:id",
+      "POST /webhooks/invoice-notices/twilio/:tenant/:delivery"
+    ],
+    "code": [
+      "db/181-invoice-defaults.sql",
+      "packages/domains/src/invoice-notices.ts",
+      "services/api/src/invoice-delivery.ts",
+      "services/worker/src/invoice-notices.ts",
+      "packages/domains/src/client-hub-mail.ts",
+      "packages/connectors/src/quote-messenger.ts",
+      "apps/web/components/billing/InvoiceDelivery.tsx"
+    ],
+    "tests": [
+      "tests/runtime/invoice-notices.test.ts",
+      "tests/browser/invoice_delivery.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/invoice-notices.test.ts",
+        "case": "Invoice delivery | defaults, regional original delivery, overdue worker, contact suppression and related work",
+        "proves": "Original email contains a custom body, real PDF and authenticated Client Hub document link. SMS reaches a consenting domestic billing contact. Cross-country SMS is rejected. Replayed commands deliver once, ambiguous SMS settles through a verified Twilio status callback, and a withdrawal between enqueue and email transmission suppresses the encrypted message."
+      },
+      {
+        "test": "tests/browser/invoice_delivery.py",
+        "case": "Owner configured terms, issued a standalone invoice, queued a customized PDF delivery and set two reminders.",
+        "proves": "An owner chooses a real billing recipient and sends a customized invoice with its PDF from the staff delivery screen. Delivery history displays that same recipient."
+      }
+    ]
+  },
+  "FIN-049": {
+    "verified": "The regional worker emits no reminders at 07:59, sends the first due email and SMS at the 08:00 local threshold, suppresses the opted-out contact on the second pass and stops on payment. A 91-day delay is denied. Original contact, exact destination, delivery channel and unique stage identity are retained.",
+    "entryPoints": [
+      "Mutation.scheduleOverdueReminders",
+      "Mutation.deliverInvoice",
+      "drainInvoiceNotices"
+    ],
+    "code": [
+      "db/181-invoice-defaults.sql",
+      "services/worker/src/invoice-notices.ts",
+      "packages/domains/src/invoice-notices.ts",
+      "apps/web/components/billing/InvoiceDelivery.tsx"
+    ],
+    "tests": [
+      "tests/runtime/invoice-notices.test.ts",
+      "tests/browser/invoice_delivery.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/invoice-notices.test.ts",
+        "case": "Invoice delivery | defaults, regional original delivery, overdue worker, contact suppression and related work",
+        "proves": "The regional worker emits no reminders at 07:59, sends the first due email and SMS at the 08:00 local threshold, suppresses the opted-out contact on the second pass and stops on payment. A 91-day delay is denied. Original contact, exact destination, delivery channel and unique stage identity are retained."
+      },
+      {
+        "test": "tests/browser/invoice_delivery.py",
+        "case": "Owner configured terms, issued a standalone invoice, queued a customized PDF delivery and set two reminders.",
+        "proves": "An owner configures both reminder intervals and confirms the saved rules in the staff browser."
+      }
+    ]
+  },
+  "GAP-003": {
+    "verified": "Draft actual DocuSign template service agreements at a verified job revision with contact selection, scoped history and optional Business Pro fields. Existing milestone rules can draft approved quotes, created jobs and edited jobs.",
+    "entryPoints": [
+      "web:/jobs/:id/agreements",
+      "Mutation.draftRecurringAgreement",
+      "Query.jobPartnerAgreements"
+    ],
+    "code": [
+      "packages/domains/src/job-agreements.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "apps/web/components/JobAgreements.tsx"
+    ],
+    "tests": [
+      "tests/runtime/continued-marketplace.test.ts"
+    ],
+    "limitations": [
+      "Verified against stateful DocuSign simulator. Production OAuth credentials and partner account unavailable."
+    ],
+    "assertions": [
+      "Draft actual DocuSign template service agreements at a verified job revision with contact selection, scoped history and optional Business Pro fields. Existing milestone rules can draft approved quotes, created jobs and edited jobs."
+    ]
+  },
+  "GAP-004": {
+    "verified": "Scope text and source revision bind a change order. Send through the durable worker, process signed callback and serve its retained PDF from the job. Reject unauthorized staff and prevent delivery of stale drafts.",
+    "entryPoints": [
+      "web:/jobs/:id/change-orders",
+      "Mutation.requestChangeOrderSignature",
+      "Query.jobPartnerAgreements"
+    ],
+    "code": [
+      "packages/domains/src/job-agreements.ts",
+      "packages/domains/src/partner-work.ts",
+      "packages/connectors/src/partner-rails.ts",
+      "apps/web/components/JobAgreements.tsx"
+    ],
+    "tests": [
+      "tests/runtime/continued-marketplace.test.ts"
+    ],
+    "limitations": [
+      "Verified against stateful DocuSign simulator. Production OAuth credentials and partner account unavailable."
+    ],
+    "assertions": [
+      "Scope text and source revision bind a change order. Send through the durable worker, process signed callback and serve its retained PDF from the job. Reject unauthorized staff and prevent delivery of stale drafts."
+    ]
+  },
+  "AP-116": {
+    "verified": "Signed Quo callbacks received real out-of-order summaries and transcripts. Unknown callers get a new matching CRM client/request; existing open requests are reused, archived requests are replaced, duplicate deliveries retain one internal note on customer and request. Sync remains available on Core.",
+    "entryPoints": [
+      "Mutation.syncQuoCall",
+      "web:/marketplace/quo/calls"
+    ],
+    "code": [
+      "packages/domains/src/marketplace-calls.ts",
+      "packages/connectors/src/quo-calls.ts",
+      "services/api/src/continued-marketplace.ts",
+      "apps/web/components/CommunicationsPartners.tsx",
+      "db/185-marketplace.sql"
+    ],
+    "tests": [
+      "tests/runtime/continued-marketplace.test.ts"
+    ],
+    "limitations": [
+      "Live external credentials and vendor-account acceptance were unavailable."
+    ],
+    "assertions": [
+      "Signed Quo callbacks received real out-of-order summaries and transcripts. Unknown callers get a new matching CRM client/request; existing open requests are reused, archived requests are replaced, duplicate deliveries retain one internal note on customer and request. Sync remains available on Core."
+    ]
+  },
+  "AP-117": {
+    "verified": "A Connect+ verified, source-authorized customer phone produces the operating system dialer URI. Local confirmed outbound calls persist to the simulator, and a downgrade to Core independently denies click-to-call.",
+    "entryPoints": [
+      "web:/clients/:id/call",
+      "Mutation.startQuoCall"
+    ],
+    "code": [
+      "packages/domains/src/marketplace-calls.ts",
+      "packages/connectors/src/quo-calls.ts",
+      "services/api/src/continued-marketplace.ts",
+      "apps/web/components/CommunicationsPartners.tsx",
+      "db/185-marketplace.sql"
+    ],
+    "tests": [
+      "tests/runtime/continued-marketplace.test.ts"
+    ],
+    "limitations": [
+      "Live external credentials and vendor-account acceptance were unavailable."
+    ],
+    "assertions": [
+      "A Connect+ verified, source-authorized customer phone produces the operating system dialer URI. Local confirmed outbound calls persist to the simulator, and a downgrade to Core independently denies click-to-call."
+    ]
+  },
+  "AP-123": {
+    "verified": "Grow+ Mailchimp OAuth audience integration uses durable paginated and recurring sync. Restricted-role worker added an explicitly consenting address and tag, removed the tag, unsubscribed after suppression and denied access on downgrade. Chromium queued a sync to a simulator Mailchimp audience from its staff workspace.",
+    "entryPoints": [
+      "Mutation.syncMailchimpAudience",
+      "web:/marketplace/mailchimp/audiences"
+    ],
+    "code": [
+      "packages/domains/src/marketplace-audiences.ts",
+      "packages/connectors/src/mailchimp-audience.ts",
+      "services/api/src/continued-marketplace.ts",
+      "apps/web/components/CommunicationsPartners.tsx",
+      "db/185-marketplace.sql"
+    ],
+    "tests": [
+      "tests/runtime/continued-marketplace.test.ts",
+      "tests/browser/marketplace_continued.py"
+    ],
+    "limitations": [
+      "Live external credentials and vendor-account acceptance were unavailable."
+    ],
+    "assertions": [
+      "Grow+ Mailchimp OAuth audience integration uses durable paginated and recurring sync. Restricted-role worker added an explicitly consenting address and tag, removed the tag, unsubscribed after suppression and denied access on downgrade. Chromium queued a sync to a simulator Mailchimp audience from its staff workspace."
+    ]
+  },
+  "AP-112": {
+    "verified": "Authenticated private Zapier app exposes 11 REST Hook triggers, client search, six domain-backed writes. Verified scoped REST subscriptions, worker delivery, credential rotation/revocation, replay, source-ordered first property for create Request/Quote/Job, customer tagging and note creation. Zapier Platform Core 19.3.0 validated the installable app definition containing 11 REST-hook triggers, 6 creates and 1 search. Chromium verified issuing a masked key and searching actual client records in the staff workspace.",
+    "entryPoints": [
+      "web:/marketplace/zapier",
+      "Mutation.runZapierAction",
+      "POST /v1/partners/zapier/actions/:action",
+      "POST /v1/partners/zapier/hooks",
+      "GET /v1/partners/zapier/events/:topic"
+    ],
+    "code": [
+      "integrations/zapier/index.cjs",
+      "packages/domains/src/marketplace-zaps.ts",
+      "services/api/src/zapier.ts",
+      "db/185-zapier.sql",
+      "apps/web/components/ZapierWorkspace.tsx"
+    ],
+    "tests": [
+      "tests/runtime/continued-marketplace.test.ts",
+      "tests/browser/marketplace_continued.py",
+      "integrations/zapier/validate.cjs"
+    ],
+    "limitations": [
+      "No vendor account or published Zapier listing. Native platform integration descriptor is checked in; private deployment and vendor publishing require a Zapier developer account. For legacy service properties without creation audit history, the migration preserves available import/storage order."
+    ],
+    "assertions": [
+      "Authenticated private Zapier app exposes 11 REST Hook triggers, client search, six domain-backed writes. Verified scoped REST subscriptions, worker delivery, credential rotation/revocation, replay, source-ordered first property for create Request/Quote/Job, customer tagging and note creation. Zapier Platform Core 19.3.0 validated the installable app definition containing 11 REST-hook triggers, 6 creates and 1 search. Chromium verified issuing a masked key and searching actual client records in the staff workspace."
+    ]
+  },
+  "AP-118": {
+    "verified": "The restricted HTTP and worker suite verified project matching, signed event ingestion, original and annotated photo assets, geo/timestamp metadata, per-day notes, duplicate replay, archive pause and automatic reconciliation after reopening. Chromium confirmed the rendered preview and downloaded distinct original and marked-up JPEGs from the staff project gallery and navigated to the source job’s photo page.",
+    "entryPoints": [
+      "web:/integrations/companycam",
+      "web:/jobs/:id/photos",
+      "Query.companyCamera",
+      "Mutation.syncCompanyCamPhoto",
+      "POST /v1/partner-callbacks/:tenant/companycam/:connection"
+    ],
+    "code": [
+      "packages/connectors/src/company-camera.ts",
+      "packages/domains/src/marketplace-camera.ts",
+      "db/185-zz-companycam.sql",
+      "apps/web/components/CameraWorkspace.tsx"
+    ],
+    "tests": [
+      "tests/runtime/continued-marketplace.test.ts",
+      "tests/browser/marketplace_continued.py"
+    ],
+    "limitations": [
+      "Production CompanyCam bearer credentials and organization webhook signing token were unavailable. The suite exercised local signed callbacks and real file contents."
+    ],
+    "assertions": [
+      "The restricted HTTP and worker suite verified project matching, signed event ingestion, original and annotated photo assets, geo/timestamp metadata, per-day notes, duplicate replay, archive pause and automatic reconciliation after reopening. Chromium confirmed the rendered preview and downloaded distinct original and marked-up JPEGs from the staff project gallery and navigated to the source job’s photo page."
+    ]
+  },
+  "FIN-066": {
+    "verified": "Staff can record an external collection against an issued invoice. Eight distinct methods preserve the payment date, amount and reference and issue a receipt.",
+    "entryPoints": [
+      "Mutation.recordExternalPayment"
+    ],
+    "code": [
+      "packages/contracts/src/recorded-payments.ts",
+      "packages/domains/src/financial-payments.ts",
+      "packages/domains/src/financial-staff.ts",
+      "services/api/src/financial.ts",
+      "apps/mobile/src/RecordedPayment.tsx",
+      "apps/web/components/billing/Billing.tsx"
+    ],
+    "tests": [
+      "tests/runtime/payment-servicing.test.ts",
+      "apps/mobile/tests/recorded-payments.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/payment-servicing.test.ts",
+        "case": "Recorded external payments settle once without a processor, and configured and manual receipts deliver the original PDF",
+        "proves": "Each of cash, check, bank transfer, external card, Venmo, Zelle, PayPal and other reduces the invoice balance exactly once on repeated normal API calls. Eight immutable receipts and zero processor attempts are created."
+      },
+      {
+        "test": "apps/mobile/tests/recorded-payments.py",
+        "case": "def main():",
+        "proves": "In the Expo field app a staff member records $20 collected with Venmo. In the web workspace the same user records the remaining $60 collected with Zelle. The invoice closes paid with zero outstanding and two receipts."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/payments/record",
+        "test": "apps/mobile/tests/recorded-payments.py",
+        "proves": "Expo Invoices records the Venmo collection at phone viewport size."
+      },
+      {
+        "route": "web:/billing",
+        "test": "apps/mobile/tests/recorded-payments.py",
+        "proves": "The selected invoice records Zelle from the rendered payment form."
+      }
+    ],
+    "limits": [
+      "Mobile browser verification runs the Expo web build. No physical iOS or Android device was exercised. Methods labelled Venmo, Zelle and PayPal record money the merchant already received."
+    ]
+  },
+  "FIN-067": {
+    "verified": "Collected payments produce a stored PDF. A configured billing contact can receive that PDF automatically or staff can send it on demand. Refund receipts require an explicit send.",
+    "entryPoints": [
+      "Query.invoiceReceipts",
+      "Mutation.deliverPaymentReceipt"
+    ],
+    "code": [
+      "db/182-payment-servicing.sql",
+      "packages/domains/src/financial-receipts.ts",
+      "packages/domains/src/receipt-deliveries.ts",
+      "services/worker/src/service-notices.ts",
+      "apps/web/components/billing/PaymentReceipts.tsx",
+      "packages/domains/src/client-hub.ts"
+    ],
+    "tests": [
+      "tests/runtime/payment-servicing.test.ts",
+      "apps/mobile/tests/recorded-payments.py",
+      "tests/browser/invoice_checkout.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/payment-servicing.test.ts",
+        "case": "Recorded external payments settle once without a processor, and configured and manual receipts deliver the original PDF",
+        "proves": "Each collection creates its PDF, only the enabled collection sends automatically, manual retries send once, and the mailbox attachment is byte-identical to the original. The wrong contact is denied. A later opt-out suppresses a queued send. A settled refund queues no automatic email and an explicit send delivers its receipt. PDF text preserves the external method name Venmo. A refund of one allocation lists only the refunded invoice and the actual $50 principal."
+      },
+      {
+        "test": "apps/mobile/tests/recorded-payments.py",
+        "case": "def main():",
+        "proves": "Both paid receipt entries appear on the staff invoice. Selecting Email receipt produces a successful delivery-queue acknowledgement."
+      },
+      {
+        "test": "tests/browser/invoice_checkout.py",
+        "case": "def main():",
+        "proves": "In a 420px passwordless Client Hub, the intended billing contact pays the invoice, opens its numbered receipt, follows the printable PDF link and sees the original customer, invoice number, $20 payment, $2.50 tip and $22.50 total."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/billing",
+        "test": "apps/mobile/tests/recorded-payments.py",
+        "proves": "The chosen invoice shows both collected-payment receipts and queues the selected original for email."
+      },
+      {
+        "route": "portal:/payments/:id",
+        "test": "tests/browser/invoice_checkout.py",
+        "proves": "The phone-width Documents receipt detail opens the stored PDF under the signed customer session. The document fits the viewport."
+      }
+    ],
+    "limits": [
+      "Email delivery was verified in the stateful local mail adapter, without a live mailbox.",
+      "Issued PDFs preserve the English document text. The benchmark specifies no customer receipt-language setting; French and Spanish PDFs were not exercised."
+    ]
+  },
+  "FIN-069": {
+    "verified": "Staff can refund the selected constituent of a multi-invoice payment. ACH refunds wait for an actual paid bank payout, and prospective refunds crossing the gateway balance floor pause.",
+    "entryPoints": [
+      "Mutation.refundInvoiceAllocation",
+      "Query.paymentReconciliation"
+    ],
+    "code": [
+      "packages/domains/src/processor-settlement.ts",
+      "packages/connectors/src/settlements.ts",
+      "apps/web/components/AccountingResolution.tsx",
+      "packages/domains/src/processor-funds.ts"
+    ],
+    "tests": [
+      "tests/runtime/payment-servicing.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/payment-servicing.test.ts",
+        "case": "Recorded external payments settle once without a processor, and configured and manual receipts deliver the original PDF",
+        "proves": "One paid capture linked to two invoices is seeded as normalized historical data. A $1,400 refund pauses at the configured -$1,000 floor, a $50 refund for its sibling succeeds, and only the second receivable reopens. A bank payment pauses before disbursement and can be refunded after a signed bank payout identifies the original capture. An already reserved instant payout reduces the funds available for refunds, and a submitted refund reduces the balance shown for an instant payout."
+      }
+    ],
+    "surfaces": [],
+    "limits": [
+      "The multi-invoice capture fixture represents a preexisting settled capture. The test exercises the ordinary staff refund endpoint and webhook; real cardholder posting delays are provider-controlled."
+    ]
+  },
+  "FIN-070": {
+    "verified": "Staff can see pending processor collections, estimated card dates, and bank-confirmed payouts with their components.",
+    "entryPoints": [
+      "Query.payoutWorkspace",
+      "Query.payoutTimeline"
+    ],
+    "code": [
+      "packages/domains/src/payment-payouts.ts",
+      "packages/domains/src/processor-settlement.ts",
+      "services/api/src/accounting.ts",
+      "apps/web/components/billing/Payouts.tsx",
+      "packages/domains/src/settlement-calendar.ts"
+    ],
+    "tests": [
+      "tests/runtime/payment-servicing.test.ts",
+      "tests/runtime/e2e-08.test.ts",
+      "apps/mobile/tests/recorded-payments.py",
+      "tests/runtime/instant-payout-wire.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/payment-servicing.test.ts",
+        "case": "Recorded external payments settle once without a processor, and configured and manual receipts deliver the original PDF",
+        "proves": "The initial card forecast follows the five-day window or four days for a preactivated merchant. After a settled standard disbursement later eligible card payments use two clearing days. A verified US card capture on 24 December 2026 estimates 29 December. Signed standard payout callbacks identify the original bank collection."
+      },
+      {
+        "test": "tests/runtime/e2e-08.test.ts",
+        "case": "E2E-08 | Two independent one-way accounting books reconcile a deposit, sale, tip, fee, partial refund and final payout",
+        "proves": "Signed simulator settlements reconcile an original capture, fees, tip, partial refund and bank deposit across two accounting books."
+      },
+      {
+        "test": "apps/mobile/tests/recorded-payments.py",
+        "case": "def main():",
+        "proves": "After the local worker processes the signed payout callback, refreshing Payouts shows its paid status, amount, fee and processor reference."
+      },
+      {
+        "test": "tests/runtime/instant-payout-wire.test.ts",
+        "case": "National payout estimates follow the published clearing calendars across observed holidays",
+        "proves": "US Federal Reserve and Payments Canada published weekday closures differ over Christmas, Good Friday, and an observed July 4. Coverage boundaries and unsupported countries yield no date."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/billing/payouts",
+        "test": "apps/mobile/tests/recorded-payments.py",
+        "proves": "The rendered workspace shows the confirmed payment to a connected debit card after refresh."
+      }
+    ],
+    "limits": [
+      "National clearing calendars cover US 2026–2030 and Canada 2026–2027. Unsupported dates and unconfirmed UK/ACH windows show Awaiting processor date; regional bank-specific holds and local closures can affect arrival. Bank-confirmed payouts retain their actual dates. No external bank was contacted."
+    ]
+  },
+  "FIN-071": {
+    "verified": "Eligible US/Canadian connected accounts can reserve funds for a linked debit card, see the additional 1% fee, submit idempotently and reconcile the confirmed transfer and fee.",
+    "entryPoints": [
+      "Query.payoutWorkspace",
+      "Mutation.requestInstantPayout"
+    ],
+    "code": [
+      "db/182-payouts.sql",
+      "db/182-zz-payout-submissions.sql",
+      "packages/connectors/src/instant-payouts.ts",
+      "packages/domains/src/payment-payouts.ts",
+      "services/worker/src/instant-payouts.ts",
+      "apps/web/components/billing/Payouts.tsx"
+    ],
+    "tests": [
+      "tests/runtime/payment-servicing.test.ts",
+      "tests/runtime/instant-payout-wire.test.ts",
+      "apps/mobile/tests/recorded-payments.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/payment-servicing.test.ts",
+        "case": "Recorded external payments settle once without a processor, and configured and manual receipts deliver the original PDF",
+        "proves": "The $100 local connected-debit payout reserves funds, posts its confirmed $1 fee exactly once after duplicate requests and signed callbacks, and a queued request left before transmission recovers through the restricted worker."
+      },
+      {
+        "test": "tests/runtime/instant-payout-wire.test.ts",
+        "case": "Stripe instant payouts verify the connected debit card, net limit and idempotent processor command",
+        "proves": "Against an injected Stripe HTTP transport the Canadian production adapter reads the connected net-available balances, admits the eligible debit card, rejects a credit card and bank account, and POSTs the exact amount, destination and stable idempotency key."
+      },
+      {
+        "test": "apps/mobile/tests/recorded-payments.py",
+        "case": "def main():",
+        "proves": "An owner sees the linked debit card, exact $1 fee and $101 total for a $100 transfer, submits once and sees the bank-confirmed paid result."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/billing/payouts",
+        "test": "apps/mobile/tests/recorded-payments.py",
+        "proves": "Choosing the debit card, entering the amount, accepting the $1 fee and refreshing shows the settled $100 payout."
+      }
+    ],
+    "limits": [
+      "Stripe was verified against a deterministic HTTP contract and the signed local simulator. A live connected account, eligible debit card and Stripe platform pricing configuration are required to verify external settlement and fee collection."
+    ]
+  },
+  "AP-119": {
+    "verified": "A Connect account authorizes a bounded roof report from a US or Canadian property, with an eligible product, delivery format and address revision. The worker polls the locally persisted report and stores its roof area and measured edges exactly once. Core, invalid charge confirmation, unsupported property country, stale addresses and restricted field access are rejected. A missing provider acknowledgement goes to reconciliation; a mismatched report is refused and the bound report restores it without charging again. An authorized staff member retrieves its PDF.",
+    "entryPoints": [
+      "Query.eagleviewProperty",
+      "Mutation.estimateRoofReport",
+      "Mutation.orderEagleviewReport",
+      "Mutation.reconcileEagleviewOrder",
+      "drainRoofOrders",
+      "web:/properties/:id/measurements",
+      "Query.eagleviewReportFile"
+    ],
+    "code": [
+      "db/189-property-bids.sql",
+      "packages/connectors/src/roof-orders.ts",
+      "packages/domains/src/roof-orders.ts",
+      "services/api/src/property-bids.ts",
+      "apps/web/components/PropertyBids.tsx"
+    ],
+    "tests": [
+      "tests/runtime/property-bids.test.ts",
+      "tests/runtime/property-bid-contracts.test.ts",
+      "tests/browser/property_bids.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/property-bids.test.ts",
+        "case": "AP119 and AP124 | roof order consent, measured property revision, bid transfer, CrewCal and bidirectional contact sync",
+        "proves": "A Connect account authorizes a bounded roof report from a US or Canadian property, with an eligible product, delivery format and address revision. The worker polls the locally persisted report and stores its roof area and measured edges exactly once. Core, invalid charge confirmation, unsupported property country, stale addresses and restricted field access are rejected. A missing provider acknowledgement goes to reconciliation; a mismatched report is refused and the bound report restores it without charging again. An authorized staff member retrieves its PDF."
+      },
+      {
+        "test": "tests/runtime/property-bid-contracts.test.ts",
+        "case": "EagleView HTTP transport prices selected products, charges a single reference and parses measured report totals",
+        "proves": "HTTP contract verification built the published list, price, order and status requests and decoded a completed response. No vendor-issued production or sandbox credentials, network report order or billable charges were used."
+      },
+      {
+        "test": "tests/browser/property_bids.py",
+        "case": "Owner downloaded the completed EagleView roof PDF and transferred selected ResponsiBid service packages to a job.",
+        "proves": "In Chromium the owner accepted the displayed charge cap, refreshed the normal property page while the worker completed the order, and downloaded the PDF. Extracted PDF text identified the same street address, roof area and ridge length."
+      }
+    ],
+    "externalVerification": "HTTP contract verification built the published list, price, order and status requests and decoded a completed response. No vendor-issued production or sandbox credentials, network report order or billable charges were used."
+  },
+  "AP-124": {
+    "verified": "The authenticated follow-up webhook ingests a real provider-shaped bid, deduplicates delivery, and links an explicitly matched contact and property. One staff-approved transfer preserves selected line prices and creates one assigned CrewCal visit with its duration. Schedule collisions are rejected. Verified remote edits update the local linked contact and subsequent local edits reach the stateful contact simulator. A rotated feed rejects the old credential.",
+    "entryPoints": [
+      "POST /v1/responsibid/bids/:tenant/:connection/:token",
+      "Query.responsibidWorkspace",
+      "Mutation.importResponsiBidProposal",
+      "Mutation.syncResponsibidContact",
+      "drainResponsibidContacts",
+      "web:/marketplace/responsibid"
+    ],
+    "code": [
+      "db/189-property-bids.sql",
+      "packages/connectors/src/responsibid.ts",
+      "packages/domains/src/responsibid.ts",
+      "services/api/src/property-bids.ts",
+      "apps/web/components/PropertyBids.tsx"
+    ],
+    "tests": [
+      "tests/runtime/property-bids.test.ts",
+      "tests/runtime/property-bid-contracts.test.ts",
+      "tests/browser/property_bids.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/property-bids.test.ts",
+        "case": "AP119 and AP124 | roof order consent, measured property revision, bid transfer, CrewCal and bidirectional contact sync",
+        "proves": "The authenticated follow-up webhook ingests a real provider-shaped bid, deduplicates delivery, and links an explicitly matched contact and property. One staff-approved transfer preserves selected line prices and creates one assigned CrewCal visit with its duration. Schedule collisions are rejected. Verified remote edits update the local linked contact and subsequent local edits reach the stateful contact simulator. A rotated feed rejects the old credential."
+      },
+      {
+        "test": "tests/runtime/property-bid-contracts.test.ts",
+        "case": "ResponsiBid refuses unpriced or unreconciled selected lines and restricts the deployment-supplied update contract to the official vendor host",
+        "proves": "Published inbound webhook fields were verified locally. The outbound adapter tested configured HTTP serialization and secret boundaries, using a fixture contract. A vendor-confirmed PUT/PATCH schema and account token are required for the live update operation; a live contact mutation was not verified."
+      },
+      {
+        "test": "tests/browser/property_bids.py",
+        "case": "Owner downloaded the completed EagleView roof PDF and transferred selected ResponsiBid service packages to a job.",
+        "proves": "The owner received a simulator proposal and transferred its selected service packages to an actual job from the staff UI."
+      }
+    ],
+    "externalVerification": "Published inbound webhook fields were verified locally. The outbound adapter tested configured HTTP serialization and secret boundaries, using a fixture contract. A vendor-confirmed PUT/PATCH schema and account token are required for the live update operation; a live contact mutation was not verified."
+  },
+  "AP-105": {
+    "verified": "A Grow owner verifies the business telephone through an outbound spoken challenge and selects it for live carrier calls. Unverified, looping and downgraded routes are refused. Agent routing requires its own active entitlement and enabled line. Chromium connected the human number and selected the Receptionist route.",
+    "entryPoints": [
+      "Mutation.configureInboundCallRoute"
+    ],
+    "code": [
+      "db/184-receptionist-operations.sql",
+      "packages/domains/src/receptionist-operations.ts",
+      "services/api/src/receptionist.ts",
+      "apps/web/components/ReceptionistOperations.tsx",
+      "services/api/src/receptionist-webhooks.ts",
+      "packages/connectors/src/telephony.ts",
+      "apps/web/app/(workspace)/settings/phone/routing/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/receptionist-operations.test.ts",
+      "tests/browser/receptionist_operations.py"
+    ],
+    "assertions": [
+      "AP105/AP071 verified business routing and AP067/068/070 answering across signed calls, texts, scopes and actual PCMU streams",
+      "Exercise the staff UI to select a voice, publish knowledge, read a signed SMS reply, prove a telephone and select a live carrier route.",
+      "Twilio verification call submits a private spoken code to the verified-line challenge destination"
+    ]
+  },
+  "AP-067": {
+    "verified": "Core plus Receptionist receives signed inbound SMS, answers using context and its approved reference, and delivers via the simulator worker. Replays are deduplicated, follow-ups consume one conversation, STOP suppresses further replies, and staff access to the human message center remains denied. Chromium initiated a signed test message and read its answer.",
+    "entryPoints": [
+      "Mutation.receiveReceptionistText"
+    ],
+    "code": [
+      "db/184-receptionist-operations.sql",
+      "packages/domains/src/receptionist-operations.ts",
+      "services/api/src/receptionist.ts",
+      "apps/web/components/ReceptionistOperations.tsx",
+      "services/api/src/receptionist-webhooks.ts",
+      "packages/domains/src/receptionist-core.ts",
+      "packages/domains/src/receptionist-tools.ts",
+      "services/worker/src/communications.ts",
+      "apps/web/app/(workspace)/receptionist/conversations/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/receptionist-operations.test.ts",
+      "tests/browser/receptionist_operations.py"
+    ],
+    "assertions": [
+      "AP105/AP071 verified business routing and AP067/068/070 answering across signed calls, texts, scopes and actual PCMU streams",
+      "Exercise the staff UI to select a voice, publish knowledge, read a signed SMS reply, prove a telephone and select a live carrier route."
+    ]
+  },
+  "AP-068": {
+    "verified": "Tenant administrators can save, revise, publish and unpublish company, policy, service and FAQ entries. A published-site FAQ import yields drafts. Approved revision IDs freeze per conversation. The signed SMS test checks approval, withdrawal, existing conversations and isolation from a foreign tenant. Semantic FAQ and FAQPage JSON-LD extraction also have direct tests; Chromium exercised draft, approval and answer retrieval.",
+    "entryPoints": [
+      "Mutation.publishReceptionistKnowledge"
+    ],
+    "code": [
+      "db/184-receptionist-operations.sql",
+      "packages/domains/src/receptionist-operations.ts",
+      "services/api/src/receptionist.ts",
+      "apps/web/components/ReceptionistOperations.tsx",
+      "packages/connectors/src/receptionist-faq.ts",
+      "packages/domains/src/receptionist-tools.ts",
+      "apps/web/app/(workspace)/receptionist/knowledge/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/receptionist-operations.test.ts",
+      "tests/browser/receptionist_operations.py"
+    ],
+    "assertions": [
+      "AP105/AP071 verified business routing and AP067/068/070 answering across signed calls, texts, scopes and actual PCMU streams",
+      "Exercise the staff UI to select a voice, publish knowledge, read a signed SMS reply, prove a telephone and select a live carrier route.",
+      "Public FAQ scraper extracts semantic accordions and FAQPage JSON-LD, excluding script content"
+    ]
+  },
+  "AP-070": {
+    "verified": "Chromium selected the voice, background and delay and reloaded the persisted choices. Provider calls apply the delay and stream rendered G.711 audio through the saved voice and ambient mixer. A reconnect after a configuration change yielded the original audio digest and delay. A fresh call used the new audio settings.",
+    "entryPoints": [
+      "Mutation.configureAgentVoice"
+    ],
+    "code": [
+      "db/184-receptionist-operations.sql",
+      "packages/domains/src/receptionist-operations.ts",
+      "services/api/src/receptionist.ts",
+      "apps/web/components/ReceptionistOperations.tsx",
+      "packages/connectors/src/receptionist-audio.ts",
+      "packages/connectors/src/voice-agent.ts",
+      "packages/connectors/src/voice-sandbox.ts",
+      "services/api/src/receptionist-webhooks.ts",
+      "apps/web/app/(workspace)/receptionist/voice/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/receptionist-operations.test.ts",
+      "tests/browser/receptionist_operations.py"
+    ],
+    "assertions": [
+      "AP105/AP071 verified business routing and AP067/068/070 answering across signed calls, texts, scopes and actual PCMU streams",
+      "Exercise the staff UI to select a voice, publish knowledge, read a signed SMS reply, prove a telephone and select a live carrier route."
+    ]
+  },
+  "AP-071": {
+    "verified": "The business number receives a possession call. Signed forwarded calls with a verified external source are admitted to its own dedicated number. Unverified and looping paths are rejected. The console tracks the last observed carrier forwarding path and explains carrier-side setup. Chromium used the spoken local mailbox to verify a number. The Twilio Calls REST submission is transport-contract tested.",
+    "entryPoints": [
+      "Mutation.verifyForwardedLine"
+    ],
+    "code": [
+      "db/184-receptionist-operations.sql",
+      "packages/domains/src/receptionist-operations.ts",
+      "services/api/src/receptionist.ts",
+      "apps/web/components/ReceptionistOperations.tsx",
+      "packages/connectors/src/telephony.ts",
+      "services/api/src/receptionist-webhooks.ts",
+      "apps/web/app/(workspace)/receptionist/forwarding/page.tsx"
+    ],
+    "tests": [
+      "tests/runtime/receptionist-operations.test.ts",
+      "tests/browser/receptionist_operations.py"
+    ],
+    "assertions": [
+      "AP105/AP071 verified business routing and AP067/068/070 answering across signed calls, texts, scopes and actual PCMU streams",
+      "Exercise the staff UI to select a voice, publish knowledge, read a signed SMS reply, prove a telephone and select a live carrier route.",
+      "Twilio verification call submits a private spoken code to the verified-line challenge destination"
+    ]
+  },
+  "OPS100": {
+    "verified": "The staff expense detail report filters by client, job, worker, posting account code and date and applies the same filters before aggregation and CSV creation. It projects the worker and job names, expense category code and posting account code through the report source permissions.",
+    "entryPoints": [
+      "Query.expenseDetailReport",
+      "Query.expenseFilterChoices",
+      "Mutation.exportReportOrDocument",
+      "GET /v1/reports/exports/:id",
+      "web:/reports/expenses"
+    ],
+    "code": [
+      "packages/domains/src/report-datasets.ts",
+      "packages/domains/src/reporting.ts",
+      "packages/domains/src/report-exports.ts",
+      "services/api/src/reporting.ts",
+      "apps/web/components/ReportExpenseFields.tsx",
+      "apps/web/components/Reports.tsx"
+    ],
+    "tests": [
+      "tests/runtime/reports.test.ts",
+      "tests/browser/tax_expenses.py"
+    ],
+    "assertions": [
+      "An October valve expense includes the matching worker, client, job and account in the exact CSV row. September and a different worker are excluded.",
+      "Chromium selected the named worker, job and posting account and downloaded the resulting one-row CSV.",
+      "A paid Core owner without Bookkeeping was denied the expense report. Purchasing Bookkeeping enabled the same filter and export data."
+    ]
+  },
+  "FIN-087": {
+    "verified": "An existing legacy QuickBooks connection processes authorized outgoing work locally. An explicit, serialized cutover on an eligible account preserves its connection ID, external object mappings and outbound queue, and restores missing sequence watermarks from acknowledged records. Concurrent retries converge on one migration. A current connection and an ineligible legacy region cannot initiate a new migration.",
+    "entryPoints": [
+      "Mutation.migrateLegacyQuickBooks",
+      "Query.accountingWorkspace",
+      "worker:drainAccounting",
+      "web:/settings/accounting/quickbooks/migration"
+    ],
+    "code": [
+      "db/180-quickbooks-cutover.sql",
+      "packages/domains/src/accounting-sync.ts",
+      "packages/domains/src/accounting-access.ts",
+      "packages/policy/src/index.ts",
+      "services/api/src/accounting.ts",
+      "apps/web/components/QuickBooksMigration.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-08.test.ts",
+      "tests/browser/quickbooks_migration.py"
+    ],
+    "assertions": [
+      "The worker sent the pre-cutover historical invoice. Two migration calls preserved the original remote invoice mapping and produced one active current connection with its acknowledged sequence restored.",
+      "A GB legacy connection cannot cut over, and a newly connected current account cannot opt into legacy migration.",
+      "A signed-in staff user followed the accounting settings link, accepted migration and saw the retained account on the current profile."
+    ]
+  },
+  "GAP-006": {
+    "verified": "Staff can create named effective-dated component rates, combine them into profiles, select an account default, and apply property, quote and job overrides. Quotes, jobs and posted invoices retain their applicable snapshot after a default changes. The receivables engine rounds each jurisdiction and preserves its name, taxable base, rate and amount on the invoice.",
+    "entryPoints": [
+      "Query.taxSettings",
+      "Query.invoiceTaxDetail",
+      "Mutation.createTaxRate",
+      "Mutation.createTaxGroup",
+      "Mutation.setDefaultTax",
+      "Mutation.setDocumentTaxes",
+      "Mutation.issueFinancialInvoice",
+      "web:/settings/taxes",
+      "web:/invoices/:id/tax"
+    ],
+    "code": [
+      "db/180-tax-selection.sql",
+      "packages/domains/src/tax-settings.ts",
+      "packages/domains/src/quote-pricing.ts",
+      "packages/domains/src/quotes-read.ts",
+      "packages/domains/src/financial-invoices.ts",
+      "services/api/src/financial.ts",
+      "apps/web/components/TaxSettings.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-03.test.ts",
+      "tests/browser/tax_expenses.py"
+    ],
+    "assertions": [
+      "Two fractional component rates produced 613 and 199 minor units on a 10000-minor-unit line. Changing the default preserved the issued tax of 812. Tax edits on issued invoices were denied.",
+      "A property change applied to future work. An existing job required an explicit revision before it could join a consolidated invoice with matching tax.",
+      "Staff created two rates, grouped and selected the default, and opened the issued invoice showing both rates and the 6.75 USD tax total.",
+      "Draft invoice repricing preserves an explicit zero-rate line. The draft pipeline value and quote match before and after a group change."
     ]
   }
 }

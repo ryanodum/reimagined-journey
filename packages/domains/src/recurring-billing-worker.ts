@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import {resolveInvoiceTerms} from './invoice-terms.ts';
 import type { Pool, PoolClient } from 'pg';
 import { issueInvoiceDocument } from './financial-invoices.ts';
 import { financeTenant } from './financial-ledger.ts';
@@ -81,6 +82,7 @@ async function issueDue(db: PoolClient, t: string, asOf: string): Promise<Status
     )
   ).rows[0];
   if (!prior) {
+    const terms=await resolveInvoiceTerms(db,t,s.client_id,s.due);
     const invoice = await issueInvoiceDocument(db, {
       tenantId: t,
       clientId: s.client_id,
@@ -90,7 +92,7 @@ async function issueDue(db: PoolClient, t: string, asOf: string): Promise<Status
       visitId: s.visit_id,
       sourceKey: 'recurring/' + s.job_id + '/' + source,
       issuedOn: s.due,
-      dueOn: s.due,
+      dueOn: terms.dueOn,appliedTerm:{id:terms.termId,label:terms.label},
       currency: s.currency,
       lines: [{ description: s.title, quantity: '1', unitPriceMinor: amount, taxable: true }],
       allowPartial: false,

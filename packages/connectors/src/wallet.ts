@@ -285,6 +285,13 @@ export class SimulatedWallet implements WalletRail {
     };
   }
   async detach(token: string, customerRef: string) {
+    if (token.startsWith('pm_simbank')) {
+      await this.db.query(`UPDATE bank_link_simulations b SET detached=true FROM customer_bank_setups s
+        WHERE b.tenant_id=$1 AND s.gateway_id=$2 AND s.customer_ref=$3 AND b.provider_method=$4
+        AND (s.tenant_id,s.id)=(b.tenant_id,b.setup_id)`,[this.merchant.tenantId,this.merchant.id,customerRef,token]);
+      return;
+    }
+
     await this.db.query(
       `UPDATE wallet_sim_setups SET detached=true WHERE tenant_id=$1 AND gateway_id=$2
       AND customer_ref=$3 AND 'pm_sim'||replace(id::text,'-','')=$4`,
@@ -295,7 +302,8 @@ export class SimulatedWallet implements WalletRail {
 
 export function walletRail(db: PoolClient, merchant: Merchant): WalletRail {
   if (!['stripe', 'stripe_connect'].includes(merchant.provider)) throw paused();
-  return merchant.credentialRef === 'simulator:wallet'
+  if (merchant.credentialRef.startsWith('simulator:') && process.env.NODE_ENV==='production') throw paused();
+  return merchant.credentialRef.startsWith('simulator:')
     ? new SimulatedWallet(db, merchant)
     : new StripeWallet(merchant);
 }

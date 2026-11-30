@@ -1,0 +1,19 @@
+# Hatch, LoyalAs and Broadly
+
+Install each service in the staff App Marketplace, then enable its workflow. Deactivation, disconnect, credential rotation and a disabled configuration invalidate incoming callbacks. The local simulator uses the same business operations and callback routes as a configured live account.
+
+## Hatch
+
+The live outbound connection uses a Zapier catch hook with Hatch’s **Create Contact** action. Connect the licensed Hatch board in Zapier. Map the source contact ID, first and last name, email and phone. Use the event ID for deduplication in the Zap. The Sync current contacts button queues existing contacts. New and changed clients automatically queue their contacts. The installation is available for US and Canadian accounts. [Hatch actions on Zapier](https://zapier.com/apps/hatch/integrations)
+
+Use Hatch’s **New Communication Inbound** and **New Communication Outbound** triggers to forward eligible SMS and email events to the displayed event callback. Send HTTPS JSON with the credential in the Authorization Bearer header. Map the stable message ID to `eventId`, the CRM contact’s external ID to `contactId` or its verified record email to `email`, the event time to `occurredAt` and the message content to `body`. Set `channel` to `sms` or `email` and `direction` to `inbound` or `outbound`. The event creates one linked, carry-forward client note. Staff can resolve ambiguous email matches. [Hatch integration behavior](https://help.getjobber.com/en/articles/jobber-and-hatch-integration/)
+
+## LoyalAs
+
+LoyalAs uses personalized referral forms and notifies the program administrator about new referrals. Forward those notifications to an organization-owned Postmark inbound stream. Configure its HTTPS webhook using the endpoint displayed in the integration and HTTP Basic authentication with username `fieldwork` and the single-display callback credential. Set `FSM_PARTNER_MAIL_DOMAIN` to the inbound domain. The original recipient must equal the installation-specific mailbox. The incoming message is retained for staff review. [LoyalAs integration behavior](https://help.getjobber.com/en/articles/jobber-and-loyalas-integration/) [Postmark inbound webhook](https://postmarkapp.com/developer/webhooks/inbound-webhook)
+
+Staff review the report in the integration and enter the partner referral ID, referrer email, referred contact, work description and any stated credit. An enterprise integration that holds the tenant-issued credential can also POST these fields as `referralId`, `referrerEmail`, `name`, `email`, optional `phone`, `description` and optional `credit` to the event callback. Raw forwarded mail always requires review. The workflow matches both participants, adds the referred contact when needed, creates a source-attributed request and records the partner-reported credit on a carry-forward note. The service has no public LoyalAs API contract for direct account authentication or referral retrieval. Automated live ingress uses a customer-authorized bridge or the configured Postmark workflow.
+
+## Broadly
+
+Connect a Zapier catch hook to Broadly’s **Legacy Create Customer & Transaction** action for the selected licensed business ID. Map the customer identity, contact information, event ID and completed visit timestamp. For each client, the first eligible visit is due at the next hour. A later visit can qualify once two calendar months have elapsed. Replay, concurrent polling and overlapping eligible visits preserve one delivery. A handoff accepted by Zapier is recorded as **accepted**. The licensed Broadly account controls customer review invitations and provides final delivery history. [Broadly actions on Zapier](https://zapier.com/apps/broadly/integrations) [Visit timing and review eligibility](https://help.getjobber.com/en/articles/jobber-and-broadly-integration/)

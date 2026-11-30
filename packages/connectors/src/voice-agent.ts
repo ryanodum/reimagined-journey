@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { ambientAudio, voiceProfiles, voices } from './receptionist-audio.ts';
 import WebSocket from 'ws';
 import { telephonyMode } from './telephony.ts';
 export type ReceptionTool =
@@ -135,7 +136,7 @@ export async function fixtureAudio(name: keyof typeof localVoicePhrases) {
   return readFile(new URL(name + '.ulaw', fixtureRoot));
 }
 const render = promisify(execFile);
-async function localSpeech(text: string) {
+async function localSpeech(text: string, voice: string) {
   const dir = await mkdtemp(join(tmpdir(), 'fsm-voice-'));
   try {
     const path = join(dir, 'prompt.txt');
@@ -149,7 +150,9 @@ async function localSpeech(text: string) {
         '-f',
         'lavfi',
         '-i',
-        'flite=textfile=' + path + ':voice=slt',
+        'flite=textfile=' + path + ':voice=' + (voiceProfiles[voice]?.flite ?? 'slt'),
+        '-af',
+        'aresample=16000,asetrate=' + Math.round(16000 * (voiceProfiles[voice]?.rate ?? 1)),
         '-ar',
         '8000',
         '-ac',
@@ -166,21 +169,26 @@ async function localSpeech(text: string) {
   }
 }
 const digest = (b: Buffer) => createHash('sha256').update(b).digest('hex');
-export async function simulatorVoice(sink: RealtimeSink): Promise<RealtimeVoice> {
+export async function simulatorVoice(
+  sink: RealtimeSink,
+  voice = 'marin',
+  stream = 'local'
+): Promise<RealtimeVoice> {
   const samples = await Promise.all(
     (Object.keys(localVoicePhrases) as (keyof typeof localVoicePhrases)[]).map(async (name) => {
       const bytes = await fixtureAudio(name);
       return { name, length: bytes.length, hash: digest(bytes) };
     })
   );
-  let pendingAppointment: { visitId: string; revision: number } | undefined, replacement: string | undefined;
+  let pendingAppointment: { visitId: string; revision: number } | undefined,
+    replacement: string | undefined;
   let chunks: Buffer[] = [],
     size = 0,
     counter = 0,
     closed = false;
   async function speak(key: string, text: string) {
     await sink.transcript(key, 'assistant', text);
-    const audio = await localSpeech(text);
+    const audio = await localSpeech(text, voice);
     for (let i = 0; i < audio.length && !closed; i += 160)
       sink.audio(audio.subarray(i, i + 160).toString('base64'));
   }
@@ -194,7 +202,7 @@ export async function simulatorVoice(sink: RealtimeSink): Promise<RealtimeVoice>
         if (size > Math.max(...samples.map((s) => s.length)) + 8000) {
           chunks = [];
           size = 0;
-          await speak('local:' + ++counter, 'Please repeat your service request.');
+          await speak(stream + ':' + ++counter, 'Please repeat your service request.');
         }
         return;
       }
@@ -202,7 +210,7 @@ export async function simulatorVoice(sink: RealtimeSink): Promise<RealtimeVoice>
       if (!sample) return;
       chunks = [];
       size = 0;
-      const id = 'local:' + ++counter;
+      const id = stream + ':' + ++counter;
       const words = localVoicePhrases[sample.name];
       await sink.transcript(id + ':caller', 'caller', words);
       if (sample.name === 'request') {
@@ -260,7 +268,10 @@ export async function simulatorVoice(sink: RealtimeSink): Promise<RealtimeVoice>
         replacement = undefined;
         await speak(id + ':reply', 'Your appointment has been rescheduled.');
       } else if (sample.name === 'cancel' && pendingAppointment) {
-        await sink.tool(id + ':cancel', 'change_appointment', { ...pendingAppointment, action: 'cancel' });
+        await sink.tool(id + ':cancel', 'change_appointment', {
+          ...pendingAppointment,
+          action: 'cancel'
+        });
         await speak(id + ':reply', 'Your visit is now unscheduled.');
       } else if (sample.name === 'human') {
         await sink.tool(id + ':transfer', 'escalate', { reason: words });
@@ -294,7 +305,6 @@ export async function openAiVoice(
   const send = (event: unknown) => {
     if (remote.readyState === WebSocket.OPEN) remote.send(JSON.stringify(event));
   };
-  const voices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse', 'marin', 'cedar'];
   send({
     type: 'session.update',
     session: {
@@ -309,7 +319,7 @@ export async function openAiVoice(
         },
         output: {
           format: { type: 'audio/pcmu' },
-          voice: voices.includes(context.voice) ? context.voice : 'marin'
+          voice: voices.some((v) => v === context.voice) ? context.voice : 'marin'
         }
       },
       tools: toolSchemas.map(({ name, description, properties, required }) => ({
@@ -384,6 +394,12 @@ export async function openAiVoice(
     }
   };
 }
-export function voiceAgent(sink: RealtimeSink, context: { instructions: string; voice: string }) {
-  return telephonyMode() === 'simulator' ? simulatorVoice(sink) : openAiVoice(sink, context);
+export function voiceAgent(
+  sink: RealtimeSink,
+  context: { instructions: string; voice: string; ambient?: string | null; stream?: string }
+) {
+  const output = { ...sink, audio: ambientAudio(context.ambient, sink.audio) };
+  return telephonyMode() === 'simulator'
+    ? simulatorVoice(output, context.voice, context.stream)
+    : openAiVoice(output, context);
 }

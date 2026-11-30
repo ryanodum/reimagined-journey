@@ -1,3 +1,4 @@
+import {confirmInstantPricing,reserveInstantPayout,submitReservedPayout,payoutWorkspace} from '../../../packages/domains/src/payment-payouts.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { GraphQLError } from 'graphql';
@@ -10,6 +11,10 @@ import * as s from '../../../packages/domains/src/accounting-sync.ts';
 import * as f from '../../../packages/domains/src/processor-settlement.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 export const accountingSchema = `
+ input InstantPayoutPricing{commandId:ID!,acknowledge:Boolean!}
+ input InstantPayoutInput{commandId:ID!,amountMinor:String!,currency:String!,destination:String!}
+ extend type Query{payoutWorkspace:Answers!}
+ extend type Mutation{confirmInstantPricing(input:InstantPayoutPricing!):Boolean!,requestInstantPayout(input:InstantPayoutInput!):Answers!}
  input AccountingFinishInput {state:String!,code:String!,accountRef:String,syncOn:String}
  input BookAccountInput {name:String!,reference:String!}
  input ConfigureBooksInput {connectionId:ID!,syncOn:String!,accounts:[BookAccountInput!]!,payrollEnabled:Boolean}
@@ -39,6 +44,7 @@ function input<I, T>(fn: (db: PoolClient, p: TrustedPolicyContext, i: I) => Prom
 }
 export const accountingResolvers = {
   Query: {
+    payoutWorkspace:(_:unknown,_v:unknown,c:ApiContext)=>tx(c,false,payoutWorkspace),
     accountingWorkspace: (_: unknown, _v: unknown, c: ApiContext) => tx(c, false, s.accountingDashboard),
     xeroSyncStatus: (_: unknown, _v: unknown, c: ApiContext) =>
       tx(c, false, (db, p) => s.providerStatus(db, p, 'xero')),
@@ -54,6 +60,12 @@ export const accountingResolvers = {
       })),
   },
   Mutation: {
+    confirmInstantPricing:input(confirmInstantPricing),
+    requestInstantPayout:async(_:unknown,args:{input:Parameters<typeof reserveInstantPayout>[2]},c:ApiContext)=>{
+      const order=await tx(c,true,(db,p)=>reserveInstantPayout(db,p,args.input));
+      if(order.state!=='queued')return order;
+      return tx(c,true,(db,p)=>submitReservedPayout(db,p,order.id));
+    },
     connectQuickBooks: (_: unknown, { mode }: { mode: 'simulator' | 'production' }, c: ApiContext) =>
       tx(c, true, (db, p) => a.beginConnect(db, p, 'qbo', mode)),
     connectXero: (_: unknown, { mode }: { mode: 'simulator' | 'production' }, c: ApiContext) =>

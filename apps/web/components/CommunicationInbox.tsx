@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { graph, message } from '../lib/staff';
 import { Alert } from './ui';
 import './receptionist.css';
@@ -14,6 +15,12 @@ export function CommunicationInbox({ human }: { human: boolean }) {
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [files, setFiles] = useState<File[]>([]);
+  const [routeAccess, setRouteAccess] = useState(false);
+  useEffect(() => {
+    graph<{ telephoneRoutingAvailable: boolean }>('{telephoneRoutingAvailable}')
+      .then((d) => setRouteAccess(d.telephoneRoutingAvailable))
+      .catch(() => setRouteAccess(false));
+  }, []);
   const list = useCallback(async () => {
     const field = human ? 'searchMessageThreads' : 'communicationInbox';
     const r = await graph<Record<string, Thread[]>>(
@@ -70,6 +77,7 @@ export function CommunicationInbox({ human }: { human: boolean }) {
     <main className="voice-page">
       <p className="voice-crumb">Customer communications</p>
       <h1>{human ? 'Message center' : 'Communication history'}</h1>
+      {routeAccess && <Link href="/settings/phone/routing">Manage inbound call routing</Link>}
       {error && <Alert>{error}</Alert>}
       <div className="voice-inbox">
         <section className="voice-panel">
@@ -112,7 +120,9 @@ export function CommunicationInbox({ human }: { human: boolean }) {
                       {m.images.map((img, i) => (
                         <a
                           key={img}
-                          href={'/api/staff/messages/' + id + '/media/' + img + (human ? '' : '?history=1')}
+                          href={
+                            '/api/staff/messages/' + id + '/media/' + img + (human ? '' : '?history=1')
+                          }
                           target="_blank"
                           rel="noreferrer"
                         >

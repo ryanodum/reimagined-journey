@@ -440,6 +440,7 @@ async function livePolicy(
 type Feature =
   | 'FIN-075'
   | 'FIN-076'
+  | 'FIN-053' | 'FIN-057' | 'FIN-058'
   | 'FIN-056'
   | 'FIN-051'
   | 'FIN-060'
@@ -462,7 +463,7 @@ async function checkPolicy(
   write: boolean,
   transition?: { expected: string; current: string; permitted: boolean },
   targetId = c.clientId,
-  invoice?: {progress:boolean;partialEnabled:boolean}
+  invoice?: {progress:boolean;partialEnabled:boolean}, paymentGatewayId?: string
 ) {
   if (c.quoteScope && !['CC-001', 'CC-003', 'FIN-009', 'FIN-010', 'FIN-016'].includes(feature))
     throw new HubError('FORBIDDEN', 'This link is limited to the shared quote');
@@ -477,12 +478,12 @@ async function checkPolicy(
     evidence: {
       providerApprovals: ['FIN-075','FIN-076'].includes(feature) && (await db.query("SELECT FROM financial_service_agreements WHERE tenant_id=$1 AND product='wisetack' AND effective_at<=now() AND (expires_at IS NULL OR expires_at>now())",[c.tenantId])).rowCount ? ['wisetack'] : [],
       processor:
-        ['CC-006','FIN-051','FIN-060'].includes(feature)
-          ? { active: feature==='CC-006' ? !!(await eligibleWalletMerchant(db,c.tenantId)) : !!(await db.query("SELECT FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.country=t.country AND enabled AND provider IN('stripe_connect','stripe','square','authorize_net','paypal_express')",[c.tenantId])).rowCount, capabilities:['online'] }
-          : feature==='FIN-056' ? {active: !!(await db.query(
-              "SELECT FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.enabled AND g.country='US' AND t.country='US' AND g.ach_transaction_limit_minor IS NOT NULL",[c.tenantId])).rowCount, capabilities:['ach']} : undefined,
+        ['CC-006','FIN-053','FIN-051','FIN-060'].includes(feature)
+          ? { active: ['CC-006','FIN-053'].includes(feature) ? !!(await eligibleWalletMerchant(db,c.tenantId)) : !!(await db.query("SELECT FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.country=t.country AND enabled AND provider IN('stripe_connect','stripe','square','authorize_net','paypal_express')",[c.tenantId])).rowCount, capabilities:['online'] }
+          : ['FIN-056','FIN-057','FIN-058'].includes(feature) ? {active: !!(await db.query(
+              "SELECT FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.enabled AND g.country='US' AND t.country='US' AND g.ach_transaction_limit_minor IS NOT NULL AND ($2::uuid IS NULL OR g.id=$2)",[c.tenantId,paymentGatewayId??null])).rowCount, capabilities:['ach',...((feature==='FIN-058' && (await db.query("SELECT FROM check_scan_enrollments e JOIN payment_gateways g ON(g.tenant_id,g.id)=(e.tenant_id,e.gateway_id) WHERE e.tenant_id=$1 AND g.enabled AND ($2::uuid IS NULL OR g.id=$2) AND e.approved_at<=now() AND(e.expires_at IS NULL OR e.expires_at>now())",[c.tenantId,paymentGatewayId??null])).rowCount)?(['scan_enabled'] as const):[])]} : undefined,
       invoice,
-      payment: transition && ['FIN-051','FIN-056','FIN-060','FIN-075','FIN-076'].includes(feature) ? {transitionAllowed:transition.permitted,postedImmutable:true}:undefined,
+      payment: transition && ['FIN-051','FIN-053','FIN-056','FIN-057','FIN-058','FIN-060','FIN-075','FIN-076'].includes(feature) ? {transitionAllowed:transition.permitted,postedImmutable:true}:undefined,
       transition,
       sharedForm: feature === 'CC-019' ? true : undefined
     },
@@ -506,7 +507,7 @@ async function checkPolicy(
             'OPS028',
             'OPS030',
             'FIN-075','FIN-076',
-            'FIN-051','FIN-056',
+            'FIN-051','FIN-053','FIN-056','FIN-057','FIN-058',
             'FIN-060',
             'FIN-009',
             'FIN-010',
@@ -678,9 +679,10 @@ async function documents(
        AND (d.recipient_ref=$3::text OR lower(d.recipient_ref)=$4)
      ORDER BY d.document_revision DESC,d.due_at DESC LIMIT 1) last_send ON true
     WHERE i.tenant_id=$1 AND i.client_id=$2 AND i.state IN('issued','paid') AND fsm.invoice_property_scope(i.tenant_id,i.id,$3::uuid) ORDER BY i.issued_on DESC NULLS LAST,i.id`,
-    receipt: `SELECT r.id,r.id::text AS number,CASE WHEN r.refund_id IS NULL THEN 'received' ELSE 'refunded' END AS status,
+    receipt: `SELECT r.id,coalesce(copy.customer_copy->>'receiptNumber',r.id::text) AS number,CASE WHEN r.refund_id IS NULL THEN 'received' ELSE 'refunded' END AS status,
     p.currency,CASE WHEN r.refund_id IS NULL THEN (p.principal_minor+p.tip_minor)::text ELSE (f.principal_minor+f.tip_minor)::text END AS "totalMinor"
     FROM payment_receipts r JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id)
+    LEFT JOIN financial_receipt_files copy ON(copy.tenant_id,copy.receipt_id)=(r.tenant_id,r.id)
     LEFT JOIN refunds f ON(f.tenant_id,f.payment_id,f.id)=(r.tenant_id,r.payment_id,r.refund_id)
     WHERE (r.refund_id IS NULL OR f.state='settled') AND r.tenant_id=$1 AND p.client_id=$2 AND ((r.sent_at IS NOT NULL AND lower(r.email_to)=$3) OR EXISTS(SELECT FROM financial_receipt_recipients d WHERE(d.tenant_id,d.receipt_id,d.contact_id)=(r.tenant_id,r.id,$4)))
     AND (NOT EXISTS(SELECT FROM financial_receipt_files fr WHERE(fr.tenant_id,fr.receipt_id)=(r.tenant_id,r.id)) OR fsm.receipt_contact_scope(r.tenant_id,r.payment_id,$4))
@@ -1226,7 +1228,7 @@ async function eligibleWalletMerchant(db: PoolClient, tenantId: string) {
     await db.query<{ id: string }>(
       `SELECT g.id FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id
     WHERE g.tenant_id=$1 AND g.enabled AND g.provider IN ('stripe','stripe_connect')
-      AND g.country=t.country AND g.country IN ('US','CA','GB')`,
+      AND g.country=t.country AND g.country IN ('US','CA','GB') ORDER BY (g.provider='stripe_connect') DESC,g.id`,
       [tenantId]
     )
   ).rows[0];
@@ -1239,6 +1241,7 @@ export async function withWalletSession<T>(
 ) {
   const session = parts('hs1', token);
   return tx(pool, session.tenant, async (db) => {
+    if(write) await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE',[session.tenant]);
     const c = await principal(db, token);
     if (c.preview) throw new HubError('FORBIDDEN', 'Wallet management is unavailable in preview.');
     const merchant = await eligibleWalletMerchant(db, c.tenantId);
@@ -1248,6 +1251,11 @@ export async function withWalletSession<T>(
       current: c.sessionId,
       permitted: true
     });
+    if(write)await checkPolicy(db,c,'FIN-053',true,{expected:c.sessionId,current:c.sessionId,permitted:true});
     return work(db, c, merchant.id);
   });
+}
+
+export function verifyBankAccess(db:PoolClient,c:Principal,feature:'FIN-053'|'FIN-057'|'FIN-058',gatewayId?:string){
+ return checkPolicy(db,c,feature,true,{expected:c.sessionId,current:c.sessionId,permitted:true},c.clientId,undefined,gatewayId);
 }

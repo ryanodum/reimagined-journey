@@ -46,7 +46,7 @@ export function assistantTextRail(provider: AssistantProvider): TextRail {
         if (process.env.NODE_ENV === 'production')
           throw new AssistantProviderError('Select a configured text provider.');
         const facts = i.evidence.map((e) => e.label + ' — ' + e.value);
-        const text = facts.length
+        let text = facts.length
           ? facts.join('\n')
           : i.purpose === 'coaching'
             ? 'Review unaccepted quotes, compare response times and follow up with the assigned salesperson.'
@@ -55,6 +55,17 @@ export function assistantTextRail(provider: AssistantProvider): TextRail {
               : i.purpose === 'support'
                 ? 'Describe the screen and the action you need help with.'
                 : 'There are no matching records in this authorized selection.';
+        if(i.purpose==='summary' && facts.length){
+          const states=new Map<string,number>();
+          for(const fact of i.evidence){const status=fact.value.split(' · ')[0];states.set(status,(states.get(status)??0)+1);}
+          const [state,count]=[...states].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0];
+          const followups:Record<string,string>={awaiting_response:'Check the last delivery before following up with the customer.',draft:'Review scope and pricing on drafts that are ready to send.',lead:'Check which leads have requested an assessment or a quote.',active:'Review the next scheduled visit and assigned staff.',completed:'Check whether the completed work has been invoiced.'};
+          text=`${count} of ${facts.length} selected records have status ${state}. ${followups[state]??'Review the next action for records in this status.'}\n${facts.join('\n')}`;
+        }
+        if(i.purpose==='coaching' && /campaign|newsletter|marketing|subject line|email copy|social post/i.test(i.prompt)){
+          const subject=/maintenance|season/i.test(i.prompt)?'Plan your next maintenance visit':'Book your next service visit';
+          text=`Subject: ${subject}\n\nHi [first name],\nIs there work you would like us to take care of? Reply with a description or choose a time using [booking link]. We can confirm the scope and provide a quote before scheduling.\n\n[Business name]`;
+        }
         return { text, model: 'fieldwork-local-text-v1' };
       }
       const providers = {

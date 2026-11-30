@@ -1,5 +1,10 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useWebLocale } from '../WebLocale';
+import { InvoiceTaxSelect } from '../TaxSettings';
+import Link from 'next/link';
+import { PaymentReceipts } from './PaymentReceipts';
+import { recordedPaymentMethods } from '../../../../packages/contracts/src/recorded-payments';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
 import '../workforce/workforce.css';
@@ -9,6 +14,7 @@ import InvoiceHistory from './InvoiceHistory';
 import InvoiceBatches from './InvoiceBatches';
 import { amount, minor, mutate, val, type Home, type Run, type Statement } from './model';
 export default function Billing() {
+  const { t } = useWebLocale();
   const [home, setHome] = useState<Home>(),
     [section, setSection] = useState('Invoices'),
     [busy, setBusy] = useState(false),
@@ -16,7 +22,8 @@ export default function Billing() {
     [ok, setOk] = useState(''),
     [rev, setRev] = useState(0);
   const reload = useCallback(
-    async () => setHome((await graph<{ financialWorkspace: Home }>('{financialWorkspace}')).financialWorkspace),
+    async () =>
+      setHome((await graph<{ financialWorkspace: Home }>('{financialWorkspace}')).financialWorkspace),
     []
   );
   useEffect(() => {
@@ -40,20 +47,26 @@ export default function Billing() {
   return (
     <section className="wf-page">
       <header>
-        <h1>Billing</h1>
-        <p>Invoices, progress schedules and customer statements</p>
+        <h1>{t('Billing')}</h1>
+        <p>{t('Invoices, progress schedules and customer statements')}</p>
       </header>
       <Alert>{error}</Alert>
       <Feedback>{ok}</Feedback>
-      {!home && !error && <p role="status">Loading billing…</p>}
+      {!home && !error && <p role="status">{t('Loading billing…')}</p>}
       {home && (
         <>
-          <nav className="wf-tabs" aria-label="Billing sections">
-            <a href="/financial-services">Financial services</a>
-            <a href="/invoice-content">Invoice attachments</a>
+          <nav className="wf-tabs" aria-label={t('Billing sections')}>
+            <a href="/financial-services">{t('Financial services')}</a>
+            <a href="/billing/payouts">{t('Payouts')}</a>
+            <a href="/invoice-content">{t('Invoice attachments')}</a>
+            <a href="/invoice-delivery">{t('Delivery and payment terms')}</a>
             {['Invoices', 'Progress billing', 'Statements', 'Batches'].map((s) => (
-              <button key={s} aria-current={section === s ? 'page' : undefined} onClick={() => setSection(s)}>
-                {s}
+              <button
+                key={s}
+                aria-current={section === s ? 'page' : undefined}
+                onClick={() => setSection(s)}
+              >
+                {t(s)}
               </button>
             ))}
           </nav>
@@ -61,7 +74,7 @@ export default function Billing() {
             {section === 'Batches' ? (
               <InvoiceBatches h={home} />
             ) : section === 'Invoices' ? (
-              <Invoices h={home} run={run} />
+              <Invoices h={home} run={run} revision={rev} />
             ) : section === 'Progress billing' ? (
               <ProgressBilling h={home} run={run} revision={rev} />
             ) : (
@@ -73,7 +86,9 @@ export default function Billing() {
     </section>
   );
 }
-function Invoices({ h, run }: { h: Home; run: Run }) {
+function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number }) {
+  const { t, systemValue } = useWebLocale();
+  const paymentRequest = useRef<{ id: string; fingerprint: string } | null>(null);
   const [source, setSource] = useState('manual'),
     [client, setClient] = useState(h.clients.find((x) => x.canCreate)?.id ?? ''),
     [job, setJob] = useState(''),
@@ -85,22 +100,22 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
   return (
     <>
       <section className="wf-card">
-        <h2>Issued invoices</h2>
+        <h2>{t('Issued invoices')}</h2>
         <div className="wf-fields">
           <label>
-            Find invoice
+            {t('Find invoice')}
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Invoice number or customer"
+              placeholder={t('Invoice number or customer')}
             />
           </label>
           <label>
-            Status
+            {t('Status')}
             <select value={filter} onChange={(e) => setFilter(e.target.value)}>
               {['all', 'issued', 'past due', 'paid', 'written_off', 'void'].map((x) => (
                 <option value={x} key={x}>
-                  {x.replace('_', ' ')}
+                  {systemValue(x.replace('_', ' '))}
                 </option>
               ))}
             </select>
@@ -111,11 +126,11 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
             <table>
               <thead>
                 <tr>
-                  <th>Invoice</th>
-                  <th>Customer</th>
-                  <th>Amount</th>
-                  <th>Outstanding</th>
-                  <th>Status</th>
+                  <th>{t('Invoice')}</th>
+                  <th>{t('Customer')}</th>
+                  <th>{t('Amount')}</th>
+                  <th>{t('Outstanding')}</th>
+                  <th>{t('Status')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -137,7 +152,7 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                       <td>{amount(i.outstandingMinor, i.currency)}</td>
                       <td>
                         {i.state}
-                        {i.isProgress ? ' · Progress' : ''}
+                        {i.isProgress ? t(' · Progress') : ''}
                       </td>
                     </tr>
                   ))}
@@ -145,59 +160,73 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
             </table>
           </div>
         ) : (
-          <p>No issued invoices are visible.</p>
+          <p>{t('No issued invoices are visible.')}</p>
         )}
       </section>
+      <Link href="/settings/taxes">{t('Tax settings')}</Link>
+      {invoice && <Link href={'/invoices/' + invoice.id + '/tax'}>{t('Invoice tax details')}</Link>}
       {invoice && <InvoiceHistory invoice={invoice} today={h.today} run={run} />}
+      {invoice && <PaymentReceipts invoice={invoice.id} refresh={revision} />}
       {invoice?.state === 'issued' && invoice.canRecord && (
         <form
           className="wf-card"
           onSubmit={(e) => {
             e.preventDefault();
             const f = new FormData(e.currentTarget);
-            void run(
-              () =>
-                mutate('recordFinancialPayment', 'FinancialRecordPayment', {
-                  invoiceId: invoice.id,
-                  amountMinor: minor(val(f, 'amount'), invoice.currency),
-                  tipMinor: val(f, 'tip') ? minor(val(f, 'tip'), invoice.currency) : '0',
-                  method: val(f, 'method'),
-                  receivedOn: val(f, 'day'),
-                  reference: val(f, 'reference'),
-                }),
-              'Payment recorded.'
-            );
+            void run(async () => {
+              const input = {
+                invoiceId: invoice.id,
+                amountMinor: minor(val(f, 'amount'), invoice.currency),
+                tipMinor: val(f, 'tip') ? minor(val(f, 'tip'), invoice.currency) : '0',
+                method: val(f, 'method'),
+                receivedOn: val(f, 'day'),
+                reference: val(f, 'reference')
+              };
+              const fingerprint = JSON.stringify(input);
+              if (paymentRequest.current?.fingerprint !== fingerprint)
+                paymentRequest.current = { id: crypto.randomUUID(), fingerprint };
+              const result = await mutate('recordExternalPayment', 'FinancialRecordPayment', {
+                ...input,
+                commandId: paymentRequest.current.id
+              });
+              paymentRequest.current = null;
+              return result;
+            }, t('Payment recorded.'));
           }}
         >
-          <h2>Record a received payment · {invoice.number}</h2>
+          <h2>
+            {t('Record a received payment · ')}
+            {invoice.number}
+          </h2>
           <div className="wf-fields">
             <label>
-              Amount received
+              {t('Amount received')}
               <input required type="number" step="any" min="0" name="amount" />
             </label>
             <label>
-              Tip
+              {t('Tip')}
               <input type="number" step="any" min="0" name="tip" />
             </label>
             <label>
-              Payment method
+              {t('Payment method')}
               <select name="method">
-                <option value="cash">Cash</option>
-                <option value="check">Check</option>
-                <option value="bank_transfer">Bank transfer</option>
-                <option value="other">Other</option>
+                {Object.entries(recordedPaymentMethods).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
               </select>
             </label>
             <label>
-              Received on
+              {t('Received on')}
               <input name="day" type="date" required defaultValue={h.today} />
             </label>
             <label>
-              Reference
+              {t('Reference')}
               <input name="reference" />
             </label>
           </div>
-          <button>Record payment</button>
+          <button>{t('Record payment')}</button>
         </form>
       )}
       {invoice?.state === 'issued' &&
@@ -214,16 +243,19 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                     invoiceId: invoice.id,
                     creditId: val(f, 'credit'),
                     amountMinor: minor(val(f, 'amount'), invoice.currency),
-                    appliedOn: val(f, 'day'),
+                    appliedOn: val(f, 'day')
                   }),
-                'Customer credit applied.'
+                t('Customer credit applied.')
               );
             }}
           >
-            <h2>Apply customer credit · {invoice.number}</h2>
+            <h2>
+              {t('Apply customer credit · ')}
+              {invoice.number}
+            </h2>
             <div className="wf-fields">
               <label>
-                Credit
+                {t('Credit')}
                 <select name="credit">
                   {h.credits
                     .filter((c) => c.clientId === invoice.clientId && c.currency === invoice.currency)
@@ -235,15 +267,15 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                 </select>
               </label>
               <label>
-                Credit amount
+                {t('Credit amount')}
                 <input required name="amount" type="number" min=".01" step="any" />
               </label>
               <label>
-                Applied on
+                {t('Applied on')}
                 <input required name="day" type="date" defaultValue={h.today} />
               </label>
             </div>
-            <button>Apply credit</button>
+            <button>{t('Apply credit')}</button>
           </form>
         )}
       {h.clients.some((c) => c.canCreate) && (
@@ -257,7 +289,14 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                 clientId: client,
                 jobId: source === 'job' ? job : undefined,
                 issuedOn: val(f, 'issued'),
-                dueOn: val(f, 'due'),
+                dueOn: val(f, 'due') || undefined,
+                taxProfileId: val(f, 'taxProfile') || undefined,
+                term:
+                  val(f, 'term') === 'month_end'
+                    ? { mode: 'month_end' }
+                    : val(f, 'term')
+                      ? { mode: 'net', days: Number(val(f, 'term')) }
+                      : undefined,
                 currency: h.currency,
                 allowPartial: f.has('partial'),
                 allowCard: f.has('card'),
@@ -269,18 +308,18 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                         description: l.description,
                         quantity: l.quantity,
                         unitPriceMinor: minor(l.price, h.currency),
-                        taxable: l.taxable,
+                        taxable: l.taxable
                       }))
-                    : undefined,
+                    : undefined
               });
               setLines([{ description: '', quantity: '1', price: '', taxable: false }]);
-            }, 'Invoice issued.');
+            }, t('Invoice issued.'));
           }}
         >
-          <h2>New invoice</h2>
+          <h2>{t('New invoice')}</h2>
           <div className="wf-fields">
             <label>
-              Customer
+              {t('Customer')}
               <select
                 required
                 value={client}
@@ -298,18 +337,19 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                   ))}
               </select>
             </label>
+            <InvoiceTaxSelect />
             <label>
-              Invoice source
+              {t('Invoice source')}
               <select value={source} onChange={(e) => setSource(e.target.value)}>
-                <option value="manual">Standalone invoice</option>
-                <option value="job">Current job line items</option>
+                <option value="manual">{t('Standalone invoice')}</option>
+                <option value="job">{t('Current job line items')}</option>
               </select>
             </label>
             {source === 'job' && (
               <label>
-                Job
+                {t('Job')}
                 <select value={job} onChange={(e) => setJob(e.target.value)} required>
-                  <option value="">Choose a job</option>
+                  <option value="">{t('Choose a job')}</option>
                   {h.jobs
                     .filter((j) => j.canCreate && j.clientId === client)
                     .map((j) => (
@@ -326,17 +366,19 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
               {lines.map((l, n) => (
                 <div className="wf-fields" key={n}>
                   <label>
-                    Item description
+                    {t('Item description')}
                     <input
                       required
                       value={l.description}
                       onChange={(e) =>
-                        setLines(lines.map((x, k) => (k === n ? { ...x, description: e.target.value } : x)))
+                        setLines(
+                          lines.map((x, k) => (k === n ? { ...x, description: e.target.value } : x))
+                        )
                       }
                     />
                   </label>
                   <label>
-                    Quantity
+                    {t('Quantity')}
                     <input
                       required
                       type="number"
@@ -349,7 +391,8 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                     />
                   </label>
                   <label>
-                    Unit price ({h.currency})
+                    {t('Unit price (')}
+                    {h.currency})
                     <input
                       required
                       type="number"
@@ -366,14 +409,16 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                       type="checkbox"
                       checked={l.taxable}
                       onChange={(e) =>
-                        setLines(lines.map((x, k) => (k === n ? { ...x, taxable: e.target.checked } : x)))
+                        setLines(
+                          lines.map((x, k) => (k === n ? { ...x, taxable: e.target.checked } : x))
+                        )
                       }
                     />{' '}
-                    Taxable
+                    {t('Taxable')}
                   </label>
                   {lines.length > 1 && (
                     <button type="button" onClick={() => setLines(lines.filter((_, k) => k !== n))}>
-                      Remove item
+                      {t('Remove item')}
                     </button>
                   )}
                 </div>
@@ -384,35 +429,56 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                   setLines([...lines, { description: '', quantity: '1', price: '', taxable: false }])
                 }
               >
-                Add line
+                {t('Add line')}
               </button>
             </>
           )}
           <div className="wf-fields">
             <label>
-              Issue date
+              {t('Issue date')}
               <input name="issued" defaultValue={h.today} type="date" required />
             </label>
             <label>
-              Due date
-              <input name="due" defaultValue={h.today} type="date" required />
+              {t('Payment term')}
+              <select name="term" defaultValue="">
+                <option value="">{t('Use client default')}</option>
+                <option value="0">{t('Due on receipt')}</option>
+                {[7, 15, 30, 45, 60].map((days) => (
+                  <option key={days} value={days}>
+                    {t('Net ')}
+                    {days}
+                  </option>
+                ))}
+                <option value="month_end">{t('End of month')}</option>
+              </select>
             </label>
             <label>
-              Invoice discount ({h.currency})<input name="discount" type="number" step="any" min="0" />
+              {t('Due date')}
+              <input name="due" type="date" aria-describedby="invoice-term-hint" />
+              <small id="invoice-term-hint">
+                {t('Leave blank to apply the customer’s payment terms.')}
+              </small>
+            </label>
+            <label>
+              {t('Invoice discount (')}
+              {h.currency})<input name="discount" type="number" step="any" min="0" />
             </label>
           </div>
           <div className="wf-fields">
             <label>
-              <input name="card" type="checkbox" defaultChecked /> Allow card payment
+              <input name="card" type="checkbox" defaultChecked />
+              {t(' Allow card payment')}
             </label>
             <label>
-              <input name="ach" type="checkbox" /> Allow ACH
+              <input name="ach" type="checkbox" />
+              {t(' Allow ACH')}
             </label>
             <label>
-              <input name="partial" type="checkbox" /> Allow customer partial payments
+              <input name="partial" type="checkbox" />
+              {t(' Allow customer partial payments')}
             </label>
           </div>
-          <button>Issue invoice</button>
+          <button>{t('Issue invoice')}</button>
         </form>
       )}
       {h.clients.some((c) => c.canDeposit) && (
@@ -429,16 +495,16 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                   currency: h.currency,
                   receivedOn: val(f, 'day'),
                   amountMinor: minor(val(f, 'amount'), h.currency),
-                  reference: val(f, 'reference'),
+                  reference: val(f, 'reference')
                 }),
-              'Deposit recorded.'
+              t('Deposit recorded.')
             );
           }}
         >
-          <h2>Customer deposit</h2>
+          <h2>{t('Customer deposit')}</h2>
           <div className="wf-fields">
             <label>
-              Billing customer
+              {t('Billing customer')}
               <select name="client">
                 {h.clients
                   .filter((c) => c.canDeposit)
@@ -450,33 +516,34 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
               </select>
             </label>
             <label>
-              Amount received
+              {t('Amount received')}
               <input required type="number" min=".01" step="any" name="amount" />
             </label>
             <label>
-              Received on
+              {t('Received on')}
               <input type="date" required name="day" defaultValue={h.today} />
             </label>
             <label>
-              Receipt method
+              {t('Receipt method')}
               <select name="method">
-                <option value="cash">Cash</option>
-                <option value="check">Check</option>
-                <option value="bank_transfer">Bank transfer</option>
+                <option value="cash">{t('Cash')}</option>
+                <option value="check">{t('Check')}</option>
+                <option value="bank_transfer">{t('Bank transfer')}</option>
               </select>
             </label>
             <label>
-              Reference
+              {t('Reference')}
               <input name="reference" />
             </label>
           </div>
-          <button>Record customer deposit</button>
+          <button>{t('Record customer deposit')}</button>
         </form>
       )}
     </>
   );
 }
 function Statements({ h, revision }: { h: Home; revision: number }) {
+  const { t } = useWebLocale();
   const [key, setKey] = useState(h.clients.find((c) => c.canStatement)?.id ?? ''),
     [statement, setStatement] = useState<Statement>(),
     [trial, setTrial] = useState<{ currency: string; debitsMinor: string; creditsMinor: string }[]>(),
@@ -503,10 +570,10 @@ function Statements({ h, revision }: { h: Home; revision: number }) {
   return (
     <>
       <section className="wf-card">
-        <h2>Customer statement</h2>
+        <h2>{t('Customer statement')}</h2>
         <label>
-          Customer
-          <select aria-label="Customer" value={key} onChange={(e) => setKey(e.target.value)}>
+          {t('Customer')}
+          <select aria-label={t('Customer')} value={key} onChange={(e) => setKey(e.target.value)}>
             {h.clients
               .filter((c) => c.canStatement)
               .map((c) => (
@@ -519,16 +586,19 @@ function Statements({ h, revision }: { h: Home; revision: number }) {
         <Alert>{err}</Alert>
         {statement && (
           <>
-            <h3>Balance {amount(statement.balanceMinor, statement.currency)}</h3>
+            <h3>
+              {t('Balance ')}
+              {amount(statement.balanceMinor, statement.currency)}
+            </h3>
             <StatementExport key={key} clientId={key} today={h.today} currency={statement.currency} />
             <div className="wf-scroll">
               <table>
                 <thead>
                   <tr>
-                    <th>Date</th>
-                    <th>Activity</th>
-                    <th>Change</th>
-                    <th>Balance</th>
+                    <th>{t('Date')}</th>
+                    <th>{t('Activity')}</th>
+                    <th>{t('Change')}</th>
+                    <th>{t('Balance')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -547,7 +617,7 @@ function Statements({ h, revision }: { h: Home; revision: number }) {
         )}
       </section>
       <section className="wf-card">
-        <h2>Ledger reconciliation</h2>
+        <h2>{t('Ledger reconciliation')}</h2>
         <button
           onClick={() =>
             graph<{ receivablesTrialBalance: NonNullable<typeof trial> }>('{receivablesTrialBalance}')
@@ -555,12 +625,14 @@ function Statements({ h, revision }: { h: Home; revision: number }) {
               .catch((e) => setErr(message(e)))
           }
         >
-          Check trial balance
+          {t('Check trial balance')}
         </button>
         {trial?.map((c) => (
           <p key={c.currency}>
-            {c.currency} · Debits {amount(c.debitsMinor, c.currency)} · Credits{' '}
-            {amount(c.creditsMinor, c.currency)}
+            {c.currency}
+            {t(' · Debits ')}
+            {amount(c.debitsMinor, c.currency)}
+            {t(' · Credits')} {amount(c.creditsMinor, c.currency)}
           </p>
         ))}
       </section>

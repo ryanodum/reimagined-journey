@@ -1,5 +1,8 @@
 """Issue and revise a staged project through the staff billing workspace."""
+from staff_transport import staff_graph
+
 import os
+import re
 from uuid import uuid4
 from playwright.sync_api import sync_playwright, expect
 
@@ -16,10 +19,8 @@ with sync_playwright() as p:
     page.get_by_role("button",name="Sign in").click()
     page.wait_for_url("**/clients")
     def create(name, kind, values):
-        response=page.request.post(origin+"/api/staff/graphql",headers={"Origin":origin},data={"query":"mutation($i:"+kind+"!){"+name+"(input:$i){id}}","variables":{"i":{"requestId":uid(),**values}}})
-        data=response.json()
-        assert "errors" not in data, data
-        return data["data"][name]["id"]
+        result=staff_graph(page,"mutation($i:"+kind+"!){"+name+"(input:$i){id}}",{"i":{"requestId":uid(),**values}})
+        return result[name]["id"]
     customer=create("createClient","CreateClientInput",{"displayName":"Billing project "+uid()[:6],"kind":"person"})
     prop=create("createProperty","CreatePropertyInput",{"clientId":customer,"addressLine":"10 Brook Way","city":"Portland","countryCode":"US","label":"Main office"})
     job=create("createJob","CreateJobInput",{"clientId":customer,"propertyId":prop,"kind":"one_off","title":"Warehouse repair "+uid()[:8],"lines":[{"description":"Scope","quantity":"1","unitPriceMinor":"100000","unitCostMinor":"0"}]})
@@ -47,7 +48,7 @@ with sync_playwright() as p:
     completion=page.get_by_role("row").filter(has_text="Completion")
     expect(completion.get_by_role("cell",name="$700.00",exact=True)).to_be_visible()
     completion.get_by_role("button",name="Issue installment").click()
-    expect(completion.get_by_role("cell",name="issued",exact=True)).to_be_visible()
+    expect(completion.get_by_role("cell",name=re.compile(r"^issued$",re.I))).to_be_visible()
     page.get_by_role("button",name="Statements").click()
     page.get_by_label("Customer",exact=True).select_option(customer)
     expect(page.get_by_role("heading",name="Balance $1,000.00")).to_be_visible()

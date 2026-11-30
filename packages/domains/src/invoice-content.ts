@@ -7,7 +7,7 @@ import type { IdentityPrincipal } from './identity.ts';
 import type { TrustedPolicyContext } from '../../policy/src/index.ts';
 import { financialCommand, id, bad, lost, conflict } from './financial-ledger.ts';
 import { financialInvoiceTarget, financialPermission } from './financial-staff.ts';
-import { clientFileDetails, libraryChunk } from './media-library.ts';
+import { clientFileDetails, invoicePickerOrigin, libraryChunk } from './media-library.ts';
 import { WorkError } from './workforce-access.ts';
 import { CrmError } from './crm.ts';
 import { renderFinancialInvoicePdf } from './financial-batches.ts';
@@ -180,6 +180,19 @@ export async function publishInvoiceUpload(
     stream: createReadStream(path),
   });
 }
+async function relatedPublishedFiles(db:PoolClient,c:InvoiceActor,destination:string,publicationId?:string){
+ const t=c.actor.tenantId;
+ const candidates=(await db.query(`SELECT DISTINCT p.id,p.asset_id,p.invoice_id,p.filename,p.mime_type,p.byte_length::int AS size,p.digest
+ FROM invoice_sources a JOIN invoice_sources b ON(b.tenant_id,b.job_id)=(a.tenant_id,a.job_id)
+ JOIN invoices original ON(original.tenant_id,original.id)=(b.tenant_id,b.invoice_id)
+ JOIN invoices target ON(target.tenant_id,target.id)=(a.tenant_id,a.invoice_id)
+ JOIN invoice_publications p ON(p.tenant_id,p.invoice_id)=(original.tenant_id,original.id)
+ WHERE a.tenant_id=$1 AND a.invoice_id=$2 AND original.id<>target.id AND original.state NOT IN('void','reverted')
+ AND original.client_id=target.client_id AND (original.property_id IS NULL OR target.property_id IS NULL OR original.property_id=target.property_id)
+ AND ($3::uuid IS NULL OR p.id=$3) ORDER BY p.filename,p.id`,[t,destination,publicationId??null])).rows;
+ const allowed=[];for(const file of candidates){try{financialPermission(c,'FIN-037',await financialInvoiceTarget(db,c,file.invoice_id),false);allowed.push(file);}catch(e){if(!(e instanceof WorkError))throw e;}}
+ return allowed;
+}
 export async function publishLibraryInvoiceFile(
   db: PoolClient,
   c: InvoiceActor,
@@ -188,7 +201,14 @@ export async function publishLibraryInvoiceFile(
   await contentPermission(db, c, i.invoiceId, 'OPS-SUP10');
   const t = c.actor.tenantId,
     inv = await invoiceRow(db, t, i.invoiceId);
-  const row = await clientFileDetails(db, c, i);
+  if(i.originKey.startsWith('invoice:')){
+    await contentPermission(db,c,i.invoiceId,'OPS-SUP11');
+    const row=(await relatedPublishedFiles(db,c,inv.id,id(i.originKey.slice(8))))[0];
+    if(!row||row.asset_id!==id(i.assetId))return lost('Related invoice attachment unavailable.');
+    async function* approvedBytes(){for(let part=0;;part++){const item=(await db.query('SELECT content FROM field_asset_chunks WHERE tenant_id=$1 AND asset_id=$2 AND position=$3',[t,row.asset_id,part])).rows[0];if(!item)break;yield item.content as Buffer;}}
+    return publication(db,c,i,{name:row.filename,mimeType:row.mime_type,size:row.size,sha:row.digest,stream:approvedBytes()});
+  }
+  const row = await invoicePickerOrigin(db,c,i.assetId,i.originKey);
   if (
     row.clientId !== inv.client_id ||
     (row.propertyId && inv.property_id && inv.property_id !== row.propertyId)
@@ -210,6 +230,68 @@ export async function publishLibraryInvoiceFile(
     sha: expected.sha256,
     stream: content(),
   });
+}
+export async function invoiceFileChoices(
+  db: PoolClient,
+  c: InvoiceActor,
+  input: { invoiceId: string; after?: string | null; search?: string | null; kind?: string | null }
+) {
+  await contentPermission(db, c, input.invoiceId, 'OPS-SUP10');
+  const invoice = await invoiceRow(db, c.actor.tenantId, input.invoiceId);
+  const needle = (input.search ?? '').trim(),
+    kind = input.kind ?? 'all';
+  if (needle.length > 128 || !['all', 'image', 'document'].includes(kind))
+    return bad('Choose a valid file search.');
+  let cursor = ['', '00000000-0000-0000-0000-000000000000'];
+  if (input.after) {
+    try {
+      if (input.after.length > 700) throw Error();
+      const value: unknown = JSON.parse(Buffer.from(input.after, 'base64url').toString());
+      if (
+        !Array.isArray(value) ||
+        value.length !== 2 ||
+        typeof value[0] !== 'string' ||
+        value[0].length > 160 ||
+        typeof value[1] !== 'string'
+      )
+        throw Error();
+      cursor = [value[0], id(value[1])];
+    } catch {
+      return bad('Invalid attachment page.');
+    }
+  }
+  const items: { id: string; originKey: string; name: string; source: string }[] = [];
+  let lastVisible = '';
+  while (true) {
+    const rows = (
+      await db.query<{ asset_id: string; origin_key: string }>(
+        `SELECT o.asset_id,o.origin_key FROM fsm.library_origins o
+      JOIN media_assets m ON(m.tenant_id,m.id)=(o.tenant_id,o.asset_id)
+      WHERE o.tenant_id=$1 AND o.client_id=$2 AND ($3::uuid IS NULL OR o.property_id IS NULL OR o.property_id=$3)
+      AND m.scan_state='ready' AND ($4='all' OR (m.mime_type LIKE 'image/%')=($4='image'))
+      AND ($5='' OR strpos(lower(m.display_name||' '||coalesce(o.title,'')),lower($5))>0)
+      AND (o.origin_key,o.asset_id)>($6,$7::uuid) ORDER BY o.origin_key,o.asset_id LIMIT 64`,
+        [c.actor.tenantId, invoice.client_id, invoice.property_id, kind, needle, ...cursor]
+      )
+    ).rows;
+    for (const row of rows) {
+      cursor = [row.origin_key, row.asset_id];
+      try {
+        const origin = await invoicePickerOrigin(db, c, row.asset_id, row.origin_key);
+        if (items.length === 40) return { items, nextCursor: lastVisible };
+        items.push({
+          id: origin.id,
+          originKey: origin.originKey,
+          name: origin.name,
+          source: origin.parentKind,
+        });
+        lastVisible = Buffer.from(JSON.stringify(cursor)).toString('base64url');
+      } catch (e) {
+        if (!(e instanceof CrmError) || !['FORBIDDEN', 'NOT_FOUND'].includes(e.code)) throw e;
+      }
+    }
+    if (rows.length < 64) return { items, nextCursor: null };
+  }
 }
 export async function listInvoicePublications(db: PoolClient, t: string, k: string) {
   return (
@@ -268,6 +350,7 @@ export async function openInvoiceEditor(
       if (!(e instanceof CrmError)) throw e;
     }
   }
+  for(const file of await relatedPublishedFiles(db,c,inv.id))suggestions.push({id:file.asset_id,originKey:'invoice:'+file.id,name:file.filename,source:'invoice'});
   const view = await financialCommand(db, c, 'invoice.mediaView', i, async () => {
     const row = (
       await db.query(

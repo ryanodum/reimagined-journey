@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import { useCallback, useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
@@ -21,6 +22,7 @@ type Status = {
   }[];
 };
 export function RecurringCollections({ jobId, version }: { jobId: string; version: number }) {
+  const { t } = useWebLocale();
   const [data, setData] = useState<Status | null>(null),
     [err, setErr] = useState(''),
     [notice, setNotice] = useState(''),
@@ -28,7 +30,7 @@ export function RecurringCollections({ jobId, version }: { jobId: string; versio
   const reload = useCallback(async () => {
     const r = await graph<{ recurringBillingStatus: Status }>(
       'query($id:ID!){recurringBillingStatus(jobId:$id){mandateState deliveryState error contacts{id name} cycles{id number invoiceId cycleOn currency totalMinor outstandingMinor needsRecovery recoveryReason attempts{id state lastFour error}}}}',
-      { id: jobId },
+      { id: jobId }
     );
     setData(r.recurringBillingStatus);
   }, [jobId]);
@@ -42,14 +44,18 @@ export function RecurringCollections({ jobId, version }: { jobId: string; versio
     try {
       await graph(
         'mutation($input:' +
-          (op === 'requestPaymentMandate' ? 'RecurringMandateRequestInput' : 'RetryRecurringChargeInput') +
+          (op === 'requestPaymentMandate'
+            ? 'RecurringMandateRequestInput'
+            : 'RetryRecurringChargeInput') +
           '!){' +
           op +
           '(input:$input){id state}}',
-        { input: { commandId: crypto.randomUUID(), ...input } },
+        { input: { commandId: crypto.randomUUID(), ...input } }
       );
       await reload();
-      setNotice(op === 'requestPaymentMandate' ? 'Authorization request sent.' : 'Collection retry queued.');
+      setNotice(
+        op === 'requestPaymentMandate' ? t('Authorization request sent.') : t('Collection retry queued.')
+      );
     } catch (e) {
       setErr(message(e));
     } finally {
@@ -58,13 +64,22 @@ export function RecurringCollections({ jobId, version }: { jobId: string; versio
   }
   return (
     <section className="job-card">
-      <h2>Recurring collections</h2>
+      <h2>{t('Recurring collections')}</h2>
       <Alert>{err}</Alert>
       <Feedback>{notice}</Feedback>
       {data && (
         <>
-          <p>Payment authorization {data.mandateState ? titleCase(data.mandateState) : 'needed'}</p>
-          {data.error && <p role="alert">Billing is paused. {titleCase(data.error)} needs attention.</p>}
+          <p>
+            {t('Payment authorization ')}
+            {data.mandateState ? t(titleCase(data.mandateState)) : t('needed')}
+          </p>
+          {data.error && (
+            <p role="alert">
+              {t('Billing is paused. ')}
+              {t(titleCase(data.error))}
+              {t(' needs attention.')}
+            </p>
+          )}
           <form
             className="form"
             onSubmit={(e) => {
@@ -72,14 +87,14 @@ export function RecurringCollections({ jobId, version }: { jobId: string; versio
               void command('requestPaymentMandate', {
                 jobId,
                 contactId: new FormData(e.currentTarget).get('contact'),
-                channel: new FormData(e.currentTarget).get('channel'),
+                channel: new FormData(e.currentTarget).get('channel')
               });
             }}
           >
             <label>
-              Billing contact
-              <select aria-label="Billing contact" name="contact" required defaultValue="">
-                <option value="">Choose contact</option>
+              {t('Billing contact')}
+              <select aria-label={t('Billing contact')} name="contact" required defaultValue="">
+                <option value="">{t('Choose contact')}</option>
                 {data.contacts.map((c) => (
                   <option value={c.id} key={c.id}>
                     {c.name}
@@ -88,50 +103,64 @@ export function RecurringCollections({ jobId, version }: { jobId: string; versio
               </select>
             </label>
             <label>
-              Send request by
+              {t('Send request by')}
               <select name="channel" defaultValue="email">
-                <option value="email">Email</option>
-                <option value="sms">Text message</option>
+                <option value="email">{t('Email')}</option>
+                <option value="sms">{t('Text message')}</option>
               </select>
             </label>
-            {data.deliveryState && <p>Text message {titleCase(data.deliveryState)}</p>}
-            <button disabled={busy || !data.contacts.length}>Request payment authorization</button>
+            {data.deliveryState && (
+              <p>
+                {t('Text message ')}
+                {t(titleCase(data.deliveryState))}
+              </p>
+            )}
+            <button disabled={busy || !data.contacts.length}>
+              {t('Request payment authorization')}
+            </button>
             {!data.contacts.length && (
-              <p>Enable Client Hub and email on a billing contact for this property.</p>
+              <p>{t('Enable Client Hub and email on a billing contact for this property.')}</p>
             )}
           </form>
           {data.cycles.map((c) => (
             <article key={c.id}>
-              <h3>Invoice {c.number}</h3>
+              <h3>
+                {t('Invoice ')}
+                {c.number}
+              </h3>
               <p>
-                {c.cycleOn} · Outstanding{' '}
+                {c.cycleOn}
+                {t(' · Outstanding')}{' '}
                 {new Intl.NumberFormat(undefined, { style: 'currency', currency: c.currency }).format(
-                  Number(c.outstandingMinor) / 100,
+                  Number(c.outstandingMinor) / 100
                 )}
               </p>
               <ul>
                 {c.attempts.map((a) => (
                   <li key={a.id}>
-                    {titleCase(a.state)}
-                    {a.lastFour && ' · ending in ' + a.lastFour}
+                    {t(titleCase(a.state))}
+                    {a.lastFour && t(' · ending in ') + a.lastFour}
                   </li>
                 ))}
               </ul>
               {c.needsRecovery && (
                 <>
-                  <p>Payment recovery · {titleCase(c.recoveryReason ?? 'Declined')}</p>
+                  <p>
+                    {t('Payment recovery · ')}
+                    {t(titleCase(c.recoveryReason ?? 'Declined'))}
+                  </p>
                   <button
                     disabled={busy || c.attempts.at(-1)?.state !== 'failed'}
                     onClick={() => void command('retryRecurringCharge', { cycleId: c.id })}
                   >
-                    Retry collection
+                    {t('Retry collection')}
                   </button>
                 </>
               )}
             </article>
           ))}
           <button className="secondary" onClick={() => void reload().catch((e) => setErr(message(e)))}>
-            Refresh collections
+            {t('Refresh collections')}
           </button>
         </>
       )}

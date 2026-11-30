@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../../lib/staff';
@@ -6,6 +7,7 @@ import { Alert, Feedback } from '../ui';
 import { summary, today, type Summary } from './model';
 import './jobs.css';
 export function ServiceRounds({ selected }: { selected?: string }) {
+  const { t } = useWebLocale();
   const [rows, setRows] = useState<Summary[]>([]),
     [offset, setOffset] = useState(0),
     [search, setSearch] = useState(''),
@@ -17,7 +19,7 @@ export function ServiceRounds({ selected }: { selected?: string }) {
     let live = true;
     graph<{ jobs: Summary[] }>(
       'query($off:Int!,$s:String!){jobs(offset:$off,limit:51,search:$s){' + summary + '}}',
-      { off: offset, s: search },
+      { off: offset, s: search }
     )
       .then((r) => {
         if (live) setRows(r.jobs);
@@ -31,9 +33,9 @@ export function ServiceRounds({ selected }: { selected?: string }) {
   }, [search, offset]);
   return (
     <section className="jobs">
-      <Link href="/jobs">← Jobs</Link>
+      <Link href="/jobs">{t('← Jobs')}</Link>
       <header className="pagehead">
-        <h1>Service rounds</h1>
+        <h1>{t('Service rounds')}</h1>
       </header>
       <Alert>{error}</Alert>
       <Feedback>{feedback}</Feedback>
@@ -56,14 +58,16 @@ export function ServiceRounds({ selected }: { selected?: string }) {
                   visit: {
                     day: f.get('date'),
                     localTime: f.get('time') || null,
-                    durationMinutes: Number(f.get('duration')),
-                  },
-                },
-              },
+                    durationMinutes: Number(f.get('duration'))
+                  }
+                }
+              }
             );
             setFeedback(
               r.dispatchServiceRound.visitIds.length +
-                (r.dispatchServiceRound.visitIds.length === 1 ? ' visit dispatched.' : ' visits dispatched.'),
+                (r.dispatchServiceRound.visitIds.length === 1
+                  ? ' visit dispatched.'
+                  : ' visits dispatched.')
             );
             setIds(new Set());
           } catch (ex) {
@@ -74,27 +78,31 @@ export function ServiceRounds({ selected }: { selected?: string }) {
         }}
       >
         <label>
-          Round name
-          <input name="name" required placeholder="Snow removal" />
+          {t('Round name')}
+          <input name="name" required placeholder={t('Snow removal')} />
         </label>
         <div className="job-fields">
           <label>
-            Service date
+            {t('Service date')}
             <input type="date" name="date" defaultValue={today()} required />
           </label>
           <label>
-            Start time
+            {t('Start time')}
             <input type="time" name="time" />
           </label>
           <label>
-            Duration (minutes)
+            {t('Duration (minutes)')}
             <input type="number" name="duration" defaultValue="60" min="1" max="1440" required />
           </label>
         </div>
         <fieldset>
-          <legend>Contracts ({ids.size} selected)</legend>
+          <legend>
+            {t('Contracts (')}
+            {ids.size}
+            {t(' selected)')}
+          </legend>
           <label>
-            Search contracts
+            {t('Search contracts')}
             <input
               value={search}
               onChange={(e) => {
@@ -118,7 +126,7 @@ export function ServiceRounds({ selected }: { selected?: string }) {
                     setIds(copy);
                   }}
                 />
-                #{j.number} {j.title} · {j.clientName} · {titleCase(j.kind)}
+                #{j.number} {j.title} · {j.clientName} · {t(titleCase(j.kind))}
               </label>
             ))}
           <div className="actions">
@@ -128,7 +136,7 @@ export function ServiceRounds({ selected }: { selected?: string }) {
               disabled={offset === 0}
               onClick={() => setOffset(offset - 50)}
             >
-              Previous
+              {t('Previous')}
             </button>
             <button
               type="button"
@@ -136,12 +144,12 @@ export function ServiceRounds({ selected }: { selected?: string }) {
               disabled={rows.length < 51}
               onClick={() => setOffset(offset + 50)}
             >
-              Next
+              {t('Next')}
             </button>
           </div>
         </fieldset>
         <button className="primary" disabled={busy || !ids.size}>
-          Dispatch selected jobs
+          {t('Dispatch selected jobs')}
         </button>
       </form>
     </section>

@@ -373,7 +373,7 @@ function methods(
     return { kind: m.kind, value, primary: m.primary ?? false, label: opt(m.label) };
   });
 }
-async function replaceMethods(db: Db, tenantId: string, contactId: string, input: readonly MethodInput[]) {
+export async function replaceMethods(db: Db, tenantId: string, contactId: string, input: readonly MethodInput[]) {
   const rows = methods(input);
   // Keep verified_at for unchanged normalized addresses. Removing then re-adding a method requires fresh verification.
   await db.query(

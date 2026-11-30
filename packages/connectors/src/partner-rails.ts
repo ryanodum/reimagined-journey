@@ -1,3 +1,7 @@
+import {measurementPartners} from './property-bid-catalog.ts';
+import {customerPartners} from './customer-partner-catalog.ts';
+import {marketingPartners} from './partner-marketing-catalog.ts';
+import {marketingConsent,exchangeMarketing,niceRefresh} from './partner-marketing-rails.ts';
 import {
   createCipheriv,
   createDecipheriv,
@@ -8,6 +12,11 @@ import {
 } from 'node:crypto';
 
 export const partners = {
+  companycam:{name:'CompanyCam',feature:'AP-118',scopes:['project:sync','photos:sync'],countries:[],connect:false},
+  ...measurementPartners,
+  zapier:{name:'Zapier',feature:'AP-112',scopes:['zaps:execute','events:read'],countries:[],connect:true},
+  mailchimp:{name:'Mailchimp',feature:'AP-123',scopes:['audience:write'],countries:[],connect:true},quo:{name:'Quo',feature:'AP-116',scopes:['lead:ingest','phone:dial'],countries:[],connect:false},
+  ...marketingPartners,...customerPartners,
   home_depot:{name:'The Home Depot',feature:'AP-134',scopes:['materials:read','quote:write'],countries:['US'],connect:false},
   ply:{name:'Ply',feature:'GAP-002',scopes:['materials:read','quote:write','stock:reserve','stock:receive'],countries:[],connect:false},
   docusign: {
@@ -73,12 +82,14 @@ export type Credential = {
   secret?: string;
   userName?: string;
   businessPro?: boolean;
+  billingCurrency?: 'USD'|'CAD';
   expiresAt: number;
   account: string;
   base: string;
 };
 export type EnvelopeInput = {
   key: string;
+  message?: string;
   templateId: string;
   role: string;
   name: string;
@@ -174,6 +185,10 @@ export const redirectUri = (key: Partner) => {
 };
 export function consentUrl(key: Partner, state: string, verifier?: string) {
   const uri = redirectUri(key);
+  if(key==='eagleview')return new URL((inDemo()?'https://sandbox.apicenter.eagleview.com':'https://apicenter.eagleview.com')+'/oauth2/v1/authorize?'+new URLSearchParams({response_type:'code',client_id:env('EAGLEVIEW_CLIENT_ID'),redirect_uri:uri,scope:'openid Order Download_Report offline_access',state})).href;
+  if(key==='responsibid')return null;
+  if(key==="sendjim"||key==="nicejob"||key==="nicejob_sites")return marketingConsent(key,uri,state);
+  if(key==='mailchimp')return new URL('https://login.mailchimp.com/oauth2/authorize?'+new URLSearchParams({response_type:'code',client_id:env('MAILCHIMP_CLIENT_ID'),redirect_uri:uri,state})).href;
   if (key === 'yelp') {
     const url = new URL('https://biz.yelp.com/oauth2/authorize');
     url.search = new URLSearchParams({
@@ -264,6 +279,15 @@ export async function exchange(
     verifier?: string;
   },
 ): Promise<Credential> {
+  if(key==='hatch'||key==='broadly'||key==='loyalas')return (await import('./customer-partner-rails.ts')).customerCredential(key,input);
+  if(key==='eagleview'){const currency=str(input.account);if(currency!=='USD'&&currency!=='CAD')return fail('Confirm the currency of the connected EagleView billing account.');
+    return {...await (await import('./roof-orders.ts')).eagleToken(input.code??fail('An EagleView authorization code is required.'),redirectUri(key)),billingCurrency:currency};}
+  if(key==='responsibid'){const account=str(input.account);if(!account||account.length>160||!input.secret||input.secret.length<12)return fail('Enter the linked company account label and administrator-issued API token.');return{access:input.secret,base:'https://api-connect.bids.responsibid.com',expiresAt:0,account};}
+  if(key==="sendjim"||key==="nicejob"||key==="nicejob_sites")return exchangeMarketing(key,input,redirectUri(key));
+  if(key==='companycam'){if(!input.account||!input.secret||input.secret.length<20||!input.password)return fail('Supply the CompanyCam organization ID, access token and webhook signing token.');await json('https://api.companycam.com/v2/projects?per_page=1',{headers:{Authorization:'Bearer '+input.password}});return {access:input.password,secret:input.secret,account:input.account,expiresAt:0,base:'https://api.companycam.com/v2'};}
+  if(key==='zapier')return {access:'',account:input.account||'Zapier',expiresAt:0,base:''};
+  if(key==='mailchimp')return (await import('./mailchimp-audience.ts')).mailToken(input.code??fail('Mailchimp code is required.'),redirectUri(key));
+  if(key==='quo'){if(!input.account||!input.secret||input.secret.length<20||!input.password)return fail('Provide the Quo phone number ID, API key and webhook signing secret.');return {access:input.password,secret:input.secret,account:input.account,expiresAt:0,base:'https://api.openphone.com/v1'};}
   if (key === 'yelp') {
     const api = await import('./yelp-leads.ts');
     const t = await api.yelpToken(
@@ -364,6 +388,8 @@ async function callOAuth(
 }
 export async function refresh(key: Partner, c: Credential) {
   if (!c.expiresAt || c.expiresAt > Date.now() + 60_000) return c;
+  if (c.refresh&&(key==='nicejob'||key==='nicejob_sites'))return {...c,...await niceRefresh(c.refresh)};
+  if(c.refresh&&key==='eagleview')return (await import('./roof-orders.ts')).eagleToken(c.refresh,redirectUri(key),c);
   if (!c.refresh) throw new ProviderError('authorization', 'Reconnect the provider account.');
   if (key === 'yelp') {
     const token = await (await import('./yelp-leads.ts')).yelpToken(c.refresh);
@@ -435,6 +461,7 @@ export class DocuSign implements AgreementPort {
       body: JSON.stringify({
         transactionId: i.key,
         status: 'created',
+        ...(i.message?{emailBlurb:i.message}:{}),
         templateId: i.templateId,
         templateRoles: [
           {

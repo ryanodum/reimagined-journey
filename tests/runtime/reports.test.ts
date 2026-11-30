@@ -251,6 +251,41 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
   assert.equal(csv.trim().split('\r\n').length, 3);
   assert.ok(csv.includes('"clientName"'));
   assert.ok(!csv.includes('Anna'));
+  const partCategory = await gql('mutation($i:WorkExpenseCategory!){saveExpenseCategory(input:$i)}', {
+    i: {commandId:randomUUID(), code:'parts', name:'Replacement parts'}
+  });
+  assert.ok(partCategory.data?.saveExpenseCategory.id, JSON.stringify(partCategory.errors));
+  for (const [date, title] of [['2026-10-24','Valve'],['2026-09-24','Prior month valve']]) {
+    const cost = await gql('mutation($i:WorkExpenseInput!){recordJobExpense(input:$i)}', {i:{
+      commandId:randomUUID(), jobId:item.job_id, workerId:member, categoryId:partCategory.data.saveExpenseCategory.id,
+      expenseOn:date, amountMinor:'850', title, reimbursable:false
+    }});
+    assert.ok(cost.data?.recordJobExpense, JSON.stringify(cost.errors));
+  }
+  const expenseFilters = { from:'2026-10-01',to:'2026-10-31',clientId:b,jobId:item.job_id,workerId:member,
+    accountingCode:'WF-E-parts', columns:['label','clientName','jobName','workerName','accountingCode','amountMinor'] };
+  const costs = await gql('query($f:ReportFilters!){expenseDetailReport(input:$f) expenseFilterChoices}',{f:expenseFilters});
+  assert.deepEqual(costs.data?.expenseDetailReport.rows,[{label:'Valve',clientName:'Bill',jobName:'Install pump',
+    workerName:'Owner',accountingCode:'WF-E-parts',amountMinor:'850'}], JSON.stringify(costs.errors));
+  assert.ok(costs.data.expenseFilterChoices.some((x:{value:string})=>x.value==='WF-E-parts'));
+  assert.equal((await view({dataset:'expenses',...expenseFilters,workerId:randomUUID()})).totalRows,0);
+  const fileRequest=await gql('mutation($i:ReportSelection!){exportReportOrDocument(input:$i)}',{
+    i:{dataset:'expenses',...expenseFilters}
+  });
+  assert.equal(fileRequest.data?.exportReportOrDocument.rows,1, JSON.stringify(fileRequest.errors));
+  assert.ok(await drainReportExport(worker,tenant));
+  const expenseCsv=await fetch(origin+'/v1/reports/exports/'+fileRequest.data.exportReportOrDocument.id,
+    {headers:{authorization:'Bearer '+token}});
+  assert.equal(expenseCsv.status,200);
+  assert.match(await expenseCsv.text(),/"Valve","Bill","Install pump","Owner","WF-E-parts","850"\r?\n?$/);
+  await fixture.query("UPDATE subscriptions SET plan='Core',included_seats=1,extra_seats=1,extra_seat_unit_amount=2900 WHERE tenant_id=$1",[tenant]);
+  const expenseQuery='query($f:ReportFilters!){expenseDetailReport(input:$f)}';
+  const baseCore=await gql(expenseQuery,{f:expenseFilters});
+  assert.ok(baseCore.errors?.length,'Core without a bookkeeping subscription cannot expose expense reports');
+  await fixture.query("INSERT INTO addon_subscriptions(tenant_id,addon,effective_during,monthly_amount,quote_ref) VALUES($1,'bookkeeping',tstzrange(now(),NULL,'[)'),9900,'books-expense-report')",[tenant]);
+  const withBooks=await gql(expenseQuery,{f:expenseFilters});
+  assert.equal(withBooks.data?.expenseDetailReport.totalRows,1,JSON.stringify(withBooks.errors));
+  await fixture.query("UPDATE subscriptions SET plan='Plus',included_seats=5,extra_seats=0 WHERE tenant_id=$1",[tenant]);
   // Assignment changes do not change a staff account's grants. Revalidate each original
   // row before delivering or reopening a stored field report, including a CSV without IDs.
   await fixture.query("INSERT INTO member_permissions(tenant_id,member_id,capability,action,effect,scope,changed_by) VALUES($1,$2,'schedule','read','allow','assigned',$2)", [tenant,member]);

@@ -49,6 +49,7 @@ function draftLines(q: StaffQuote): Line[] {
     catalogItemId: l.catalogItemId,
     sectionId: l.sectionId,
     taxBps: l.taxBps,
+    useDocumentTax: l.useDocumentTax,
     discountBps: l.discountBps,
   }));
 }
@@ -163,12 +164,12 @@ export function Draft({
             Number(l.quantity) <= 0
           )
             throw new Error(t('Each item needs a name and a positive quantity.'));
-          const { key: _, cost, price, markupRate, taxBps, discountBps, ...rest } = l;
+          const { key: _, cost, price, markupRate, taxBps, useDocumentTax, discountBps, ...rest } = l;
           return {
             ...rest,
             name: rest.name?.trim(),
             ...(q.canEditPrices
-              ? { unitPriceMinor: fromMoney(price, q.currency), taxBps, discountBps }
+              ? { unitPriceMinor: fromMoney(price, q.currency), taxBps, useDocumentTax, discountBps }
               : {}),
             ...(q.canEditCosts
               ? { unitCostMinor: fromMoney(cost || '0', q.currency), markupRate }

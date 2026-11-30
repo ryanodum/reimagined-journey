@@ -13,6 +13,7 @@
     "@fsm/ui": "workspace:*",
     "graphiql": "^6.0.1",
     "graphql": "^16.15.0",
+    "graphql-ws": "^6.4.3",
     "next": "^16.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

@@ -13,6 +13,7 @@ import {marketingSchema,marketingResolvers,registerMarketingRoutes} from './mark
 import {bookSchema,bookResolvers,registerBookkeeperRoutes} from './bookkeeping.ts';
 import {registerCustomReports,customReportSchema,customReportResolvers} from './custom-reports.ts';
 import {centralSchema,centralResolvers,registerCentralRoutes} from './central.ts';
+import {scheduleSchema,scheduleResolvers} from './report-schedules.ts';
 import {reportingSchema,reportingResolvers,registerReportDownloads} from './reporting.ts';
 import {retentionSchema,retentionResolvers,registerRetentionRoutes} from './retention.ts';
 import {aiSchema,aiResolvers} from './ai.ts';
@@ -54,6 +55,7 @@ import { customerResolvers,registerStaffAttachmentsAndNotices } from './customer
 import { crmTransferSchema,crmTransferResolvers } from './crm-transfer.ts';
 import { registerQuoteMedia } from './quote-media.ts';
 import { MediaError } from '../../../packages/domains/src/quote-media.ts';
+import {registerCustomerBanks} from './customer-bank.ts';
 import { registerWalletRoutes } from './wallet-routes.ts';
 import { quoteSchema,quoteResolvers } from './quote-api.ts';
 import { customFieldSchema,customFieldResolvers } from './custom-fields.ts';
@@ -121,7 +123,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const app = Fastify({bodyLimit:65536,requestTimeout:15000,connectionTimeout:15000,
     ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger:false});
   const yoga = createYoga<ApiContext>({
-    schema:createSchema({typeDefs:[typeDefs,webLanguageSchema,invoiceContentSchema,teamActivitySchema,serviceNoticeSchema,partnerSchema,moneyServicesSchema,securitySchema,supportSchema,websiteSchema,customReportSchema,marketingSchema,requestAiSchema,bookSchema,centralSchema,reportingSchema,retentionSchema,aiSchema,developerSchema,automationSchema,receptionistSchema,mediaLibrarySchema,invoiceImportSchema,accountingSchema,recurringBillingSchema,financialSchema,terminalEnrollmentSchema,fieldRecordsSchema,workforceSchema,dispatchExportsSchema,dispatchSchema,jobsSchema,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,webLanguageResolvers,invoiceContentResolvers,teamActivityResolvers,serviceNoticeResolvers,partnerResolvers,moneyServicesResolvers(identityPool),securityResolvers,supportResolvers,websiteResolvers,customReportResolvers,marketingResolvers,requestAiResolvers,bookResolvers,centralResolvers(identityPool),reportingResolvers,retentionResolvers,aiResolvers,developerResolvers,automationResolvers,receptionistResolvers,mediaLibraryResolvers,invoiceImportResolvers,accountingResolvers,recurringBillingResolvers,financialResolvers,terminalEnrollmentResolvers,fieldRecordsResolvers,workforceResolvers,dispatchExportsResolvers,dispatchResolvers,jobsResolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
+    schema:createSchema({typeDefs:[typeDefs,webLanguageSchema,invoiceContentSchema,teamActivitySchema,serviceNoticeSchema,partnerSchema,moneyServicesSchema,securitySchema,supportSchema,websiteSchema,customReportSchema,marketingSchema,requestAiSchema,bookSchema,centralSchema,scheduleSchema,reportingSchema,retentionSchema,aiSchema,developerSchema,automationSchema,receptionistSchema,mediaLibrarySchema,invoiceImportSchema,accountingSchema,recurringBillingSchema,financialSchema,terminalEnrollmentSchema,fieldRecordsSchema,workforceSchema,dispatchExportsSchema,dispatchSchema,jobsSchema,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,webLanguageResolvers,invoiceContentResolvers,teamActivityResolvers,serviceNoticeResolvers,partnerResolvers,moneyServicesResolvers(identityPool),securityResolvers,supportResolvers,websiteResolvers,customReportResolvers,marketingResolvers,requestAiResolvers,bookResolvers,centralResolvers(identityPool),scheduleResolvers,reportingResolvers,retentionResolvers,aiResolvers,developerResolvers,automationResolvers,receptionistResolvers,mediaLibraryResolvers,invoiceImportResolvers,accountingResolvers,recurringBillingResolvers,financialResolvers,terminalEnrollmentResolvers,fieldRecordsResolvers,workforceResolvers,dispatchExportsResolvers,dispatchResolvers,jobsResolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
     logging:false,cors:false,maskedErrors:true,landingPage:false,batching:false
   });
   const secureProxy = (request: FastifyRequest) => options.trustLoopbackTlsProxy === true &&
@@ -164,6 +166,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   registerHubRoutes(app,appPool);
   registerHubQuotes(app,appPool);
   registerWalletRoutes(app,appPool);
+  registerCustomerBanks(app,appPool);
   registerInvoiceCheckout(app,appPool);
   registerRecurringHubRoutes(app,appPool);
   const staffSession=async(request:FastifyRequest):Promise<ApiContext>=>({actor:await authenticate(identityPool,bearer(request)),appPool,transport:tls(request)?'tls':'authenticated_service'});

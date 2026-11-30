@@ -5,7 +5,7 @@ export interface Envelope {
   tenantId: string;
   id: string;
   channel: Channel;
-  callbackKind?: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' | 'service-notices';
+  callbackKind?: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' | 'service-notices' | 'invoice-notices';
   recipient: string;
   subject: string;
   body: string;
@@ -80,6 +80,11 @@ export class SandboxQuoteMessenger implements QuoteMessenger {
   async send(db: PoolClient, m: Envelope): Promise<DeliveryResult> {
     const failure=await simulatedMessagingFailure(db,m);
     if(failure)return failure;
+    if(m.callbackKind==='invoice-notices'){
+      if(m.channel!=='sms')return{state:'rejected',code:'unsupported_invoice_channel'};
+      await db.query('INSERT INTO invoice_sms_mailbox(tenant_id,id,recipient,message) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',[m.tenantId,m.id,m.recipient,m.body]);
+      return {state:'sent',providerRef:'sim-'+m.id};
+    }
     if (m.callbackKind === 'service-notices') {
       const files=m.files.map(f=>({name:f.name,mime:f.mime,content:f.bytes.toString('base64')}));
       await db.query('INSERT INTO service_notice_sim_mailbox(tenant_id,id,channel,recipient,subject,body,html,files,cc,bcc,reply_to) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING',[m.tenantId,m.id,m.channel,m.recipient,m.subject,m.body,m.html??null,JSON.stringify(files),m.cc??[],m.bcc??[],m.replyTo??null]);
@@ -201,7 +206,7 @@ function equal(a: string, b: string) {
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
 }
-export function verifyTwilioDelivery(t: string, id: string, values: URLSearchParams, signature: string, kind: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' | 'service-notices' = 'quotes') {
+export function verifyTwilioDelivery(t: string, id: string, values: URLSearchParams, signature: string, kind: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' | 'service-notices' | 'invoice-notices' = 'quotes') {
   if (!production()) return false;
   const account = config(t);
   if (!account?.twilioAuthToken || account.twilioAccountSid !== values.get('AccountSid')) return false;

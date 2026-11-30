@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert } from '../ui';
@@ -6,7 +7,7 @@ import { amount, minor, mutate, val, type Home, type Progress, type Run, type St
 type Draft = { label: string; kind: string; value: string; due: string };
 const initial = (): Draft[] => [
   { label: 'Milestone', kind: 'fixed', value: '', due: '' },
-  { label: 'Completion', kind: 'remainder', value: '', due: '' },
+  { label: 'Completion', kind: 'remainder', value: '', due: '' }
 ];
 const decode = (v: Draft[], c: string) =>
   v.map((x) => ({
@@ -14,12 +15,12 @@ const decode = (v: Draft[], c: string) =>
     kind: x.kind,
     amountMinor: x.kind === 'fixed' ? minor(x.value, c) : undefined,
     basisPoints: x.kind === 'percentage' ? Math.round(Number(x.value) * 100) : undefined,
-    dueOn: x.due || undefined,
+    dueOn: x.due || undefined
   }));
 function editorValue(s: Stage, c: string) {
   const digits =
-      new Intl.NumberFormat('en', { style: 'currency', currency: c }).resolvedOptions().maximumFractionDigits ??
-      2,
+      new Intl.NumberFormat('en', { style: 'currency', currency: c }).resolvedOptions()
+        .maximumFractionDigits ?? 2,
     n = BigInt(s.amountMinor),
     k = 10n ** BigInt(digits);
   return {
@@ -31,10 +32,19 @@ function editorValue(s: Stage, c: string) {
         : s.kind === 'percentage'
           ? String((s.basisPoints ?? 0) / 100)
           : '',
-    due: s.dueOn ?? '',
+    due: s.dueOn ?? ''
   };
 }
-function Stages({ rows, set, currency }: { rows: Draft[]; set: (r: Draft[]) => void; currency: string }) {
+function Stages({
+  rows,
+  set,
+  currency
+}: {
+  rows: Draft[];
+  set: (r: Draft[]) => void;
+  currency: string;
+}) {
+  const { t, locale } = useWebLocale();
   const change = (n: number, key: keyof Draft, value: string) =>
     set(rows.map((x, k) => (k === n ? { ...x, [key]: value } : x)));
   return (
@@ -42,20 +52,20 @@ function Stages({ rows, set, currency }: { rows: Draft[]; set: (r: Draft[]) => v
       {rows.map((r, n) => (
         <div className="wf-fields" key={n}>
           <label>
-            Stage name
+            {t('Stage name')}
             <input required value={r.label} onChange={(e) => change(n, 'label', e.target.value)} />
           </label>
           <label>
-            Calculation
+            {t('Calculation')}
             <select value={r.kind} onChange={(e) => change(n, 'kind', e.target.value)}>
-              <option value="fixed">Fixed amount</option>
-              <option value="percentage">Percent of approved scope</option>
-              <option value="remainder">Remaining balance</option>
+              <option value="fixed">{t('Fixed amount')}</option>
+              <option value="percentage">{t('Percent of approved scope')}</option>
+              <option value="remainder">{t('Remaining balance')}</option>
             </select>
           </label>
           {r.kind !== 'remainder' && (
             <label>
-              {r.kind === 'fixed' ? 'Amount (' + currency + ')' : 'Percent'}
+              {r.kind === 'fixed' ? t('Amount (') + currency + ')' : t('Percent')}
               <input
                 required
                 type="number"
@@ -67,11 +77,11 @@ function Stages({ rows, set, currency }: { rows: Draft[]; set: (r: Draft[]) => v
             </label>
           )}
           <label>
-            Due date
+            {t('Due date')}
             <input type="date" value={r.due} onChange={(e) => change(n, 'due', e.target.value)} />
           </label>
           <button type="button" onClick={() => set(rows.filter((_, k) => k !== n))}>
-            Remove stage
+            {t('Remove stage')}
           </button>
         </div>
       ))}
@@ -79,15 +89,20 @@ function Stages({ rows, set, currency }: { rows: Draft[]; set: (r: Draft[]) => v
         type="button"
         onClick={() => {
           const row = { label: '', kind: 'fixed', value: '', due: '' };
-          set(rows.at(-1)?.kind === 'remainder' ? [...rows.slice(0, -1), row, rows.at(-1)!] : [...rows, row]);
+          set(
+            rows.at(-1)?.kind === 'remainder'
+              ? [...rows.slice(0, -1), row, rows.at(-1)!]
+              : [...rows, row]
+          );
         }}
       >
-        Add stage
+        {t('Add stage')}
       </button>
     </>
   );
 }
 export default function ProgressBilling({ h, run, revision }: { h: Home; run: Run; revision: number }) {
+  const { t, locale, systemValue } = useWebLocale();
   const jobs = h.jobs.filter((x) => x.kind === 'one_off'),
     [key, setKey] = useState(jobs[0]?.id ?? ''),
     job = jobs.find((j) => j.id === key);
@@ -105,7 +120,9 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
           if (live) {
             setSnap(v.financialProgress);
             const p = v.financialProgress.schedule;
-            setRows(p ? p.stages.filter((s) => !s.issuedAt).map((s) => editorValue(s, p.currency)) : initial());
+            setRows(
+              p ? p.stages.filter((s) => !s.issuedAt).map((s) => editorValue(s, p.currency)) : initial()
+            );
             setEditStages(false);
           }
         })
@@ -120,9 +137,9 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
   return (
     <>
       <section className="wf-card">
-        <h2>Project installments</h2>
+        <h2>{t('Project installments')}</h2>
         <label>
-          One-off job
+          {t('One-off job')}
           <select value={key} onChange={(e) => setKey(e.target.value)}>
             {jobs.map((j) => (
               <option key={j.id} value={j.id}>
@@ -131,20 +148,23 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
             ))}
           </select>
         </label>
-        {!jobs.length && <p>No one-off jobs are visible.</p>}
+        {!jobs.length && <p>{t('No one-off jobs are visible.')}</p>}
         <Alert>{err}</Alert>
         {plan && (
           <>
-            <h3>Approved scope {amount(plan.totalMinor, plan.currency)}</h3>
+            <h3>
+              {t('Approved scope ')}
+              {amount(plan.totalMinor, plan.currency)}
+            </h3>
             <div className="wf-scroll">
               <table>
                 <thead>
                   <tr>
-                    <th>Installment</th>
-                    <th>Amount</th>
-                    <th>Due</th>
-                    <th>Status</th>
-                    <th>Invoice</th>
+                    <th>{t('Installment')}</th>
+                    <th>{t('Amount')}</th>
+                    <th>{t('Due')}</th>
+                    <th>{t('Status')}</th>
+                    <th>{t('Invoice')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -152,8 +172,8 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                     <tr key={s.id}>
                       <td>{s.label}</td>
                       <td>{amount(s.amountMinor, plan.currency)}</td>
-                      <td>{s.dueOn ?? 'On issue'}</td>
-                      <td>{s.status}</td>
+                      <td>{s.dueOn ?? t('On issue')}</td>
+                      <td>{systemValue(s.status)}</td>
                       <td>
                         {s.issuedAt ? (
                           s.number
@@ -165,13 +185,13 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                                   mutate('issueFinancialStage', 'FinancialIssueStage', {
                                     jobId: key,
                                     stageId: s.id,
-                                    issuedOn: h.today,
+                                    issuedOn: h.today
                                   }),
-                                'Installment issued.'
+                                t('Installment issued.')
                               )
                             }
                           >
-                            Issue installment
+                            {t('Issue installment')}
                           </button>
                         ) : null}
                       </td>
@@ -180,12 +200,12 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                 </tbody>
               </table>
             </div>
-            <h3>Scope history</h3>
+            <h3>{t('Scope history')}</h3>
             <ul>
               {plan.history.map((x) => (
                 <li key={x.version}>
                   {x.reason} · {amount(x.totalMinor, plan.currency)} ·{' '}
-                  {new Date(x.approvedAt).toLocaleDateString()}
+                  {new Date(x.approvedAt).toLocaleDateString(locale)}
                 </li>
               ))}
             </ul>
@@ -207,36 +227,37 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                   receivedOn: val(f, 'received'),
                   amountMinor: minor(val(f, 'amount'), h.currency),
                   method: val(f, 'method'),
-                  reference: val(f, 'reference'),
+                  reference: val(f, 'reference')
                 }),
-              'Deposit recorded.'
+              t('Deposit recorded.')
             );
           }}
         >
-          <h2>Record a collected deposit</h2>
+          <h2>{t('Record a collected deposit')}</h2>
           <div className="wf-fields">
             <label>
-              Amount ({h.currency})<input name="amount" required type="number" step="any" min=".01" />
+              {t('Amount (')}
+              {h.currency})<input name="amount" required type="number" step="any" min=".01" />
             </label>
             <label>
-              Received on
+              {t('Received on')}
               <input name="received" type="date" defaultValue={h.today} required />
             </label>
             <label>
-              How it was paid
+              {t('How it was paid')}
               <select name="method">
-                <option value="cash">Cash</option>
-                <option value="check">Check</option>
-                <option value="bank_transfer">Bank transfer</option>
-                <option value="other">Other</option>
+                <option value="cash">{t('Cash')}</option>
+                <option value="check">{t('Check')}</option>
+                <option value="bank_transfer">{t('Bank transfer')}</option>
+                <option value="other">{t('Other')}</option>
               </select>
             </label>
             <label>
-              Receipt reference
+              {t('Receipt reference')}
               <input name="reference" />
             </label>
           </div>
-          <button>Record deposit</button>
+          <button>{t('Record deposit')}</button>
         </form>
       )}
       {job?.canSchedule && snap && !plan && (
@@ -251,22 +272,22 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                   jobId: key,
                   issuedOn: val(f, 'issued'),
                   depositCreditId: val(f, 'credit') || undefined,
-                  stages: decode(rows, h.currency),
+                  stages: decode(rows, h.currency)
                 }),
-              'Progress schedule created.'
+              t('Progress schedule created.')
             );
           }}
         >
-          <h2>Create a payment schedule</h2>
+          <h2>{t('Create a payment schedule')}</h2>
           <div className="wf-fields">
             <label>
-              Opening date
+              {t('Opening date')}
               <input type="date" name="issued" required defaultValue={h.today} />
             </label>
             <label>
-              Apply a collected deposit
+              {t('Apply a collected deposit')}
               <select name="credit">
-                <option value="">No deposit</option>
+                <option value="">{t('No deposit')}</option>
                 {snap.credits.map((c) => (
                   <option key={c.id} value={c.id}>
                     {amount(c.remainingMinor, c.currency)} · {c.id.slice(-6)}
@@ -276,7 +297,7 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
             </label>
           </div>
           <Stages rows={rows} set={setRows} currency={h.currency} />
-          <button>Create schedule</button>
+          <button>{t('Create schedule')}</button>
         </form>
       )}
       {plan && job?.canSchedule && plan.stages.some((s) => !s.issuedAt) && (
@@ -294,36 +315,42 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                   reason: val(f, 'reason'),
                   taxable: f.has('taxable'),
                   approvedOn: val(f, 'approved'),
-                  futureStages: editStages ? decode(rows, h.currency) : undefined,
+                  futureStages: editStages ? decode(rows, h.currency) : undefined
                 }),
-              'Approved scope revised.'
+              t('Approved scope revised.')
             );
           }}
         >
-          <h2>Revise approved scope</h2>
+          <h2>{t('Revise approved scope')}</h2>
           <div className="wf-fields">
             <label>
-              Price change before tax ({h.currency})
+              {t('Price change before tax (')}
+              {h.currency})
               <input name="change" defaultValue="0" type="number" step="any" required />
             </label>
             <label>
-              Approved on
+              {t('Approved on')}
               <input name="approved" type="date" defaultValue={h.today} required />
             </label>
             <label>
-              Reason
+              {t('Reason')}
               <input name="reason" maxLength={400} required />
             </label>
           </div>
           <label>
-            <input type="checkbox" name="taxable" /> Taxable scope change
+            <input type="checkbox" name="taxable" />
+            {t(' Taxable scope change')}
           </label>
           <label>
-            <input type="checkbox" checked={editStages} onChange={(e) => setEditStages(e.target.checked)} />{' '}
-            Edit upcoming installments
+            <input
+              type="checkbox"
+              checked={editStages}
+              onChange={(e) => setEditStages(e.target.checked)}
+            />{' '}
+            {t('Edit upcoming installments')}
           </label>
           {editStages && <Stages rows={rows} set={setRows} currency={h.currency} />}
-          <button>Apply scope revision</button>
+          <button>{t('Apply scope revision')}</button>
         </form>
       )}
     </>

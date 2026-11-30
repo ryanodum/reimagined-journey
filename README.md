@@ -9,7 +9,7 @@ The [verification handoff](HANDOFF.md) lists the checks that passed and the work
 | Artifact | Use |
 | --- | --- |
 | [System architecture](architecture/system.md) | Six client applications, three backend services, package boundaries, deployment, identity, scheduling and storage. |
-| [Parity manifest](parity-manifest.json) | Look up a feature ID to find its area, source locations, table names, resolver, UI routes, policy, contract test and behavioral acceptance criterion. |
+| [Parity manifest](parity-manifest.json) | Look up a feature ID for its source requirements, design contract, policy rule and verified runtime evidence. |
 | [PostgreSQL schema](db/) and [physical ERD](architecture/relations.mmd) | Ordered, transactional DDL and the foreign keys read from an installed database. Tables use tenant-isolated keys, PostGIS geometry/geography and pgvector where applicable. |
 | [Policy specification](architecture/policy.md), [authorization bindings](architecture/authorization.json) and [commercial predicates](architecture/entitlements.json) | Plans, billing terms, seats, add-ons, role grants, record scope, field visibility, preview, worker and AI authorization. |
 | [Resolution register](architecture/resolutions.json) | Source discrepancy, evidence, affected IDs and the behavior selected for this platform. |
@@ -89,7 +89,7 @@ The [API guide](services/api/README.md) documents the supported routes, headers 
 
 Run `pnpm test:scenarios` for the numbered benchmark integration tests on disposable PostgreSQL. Run one case with `pnpm test:scenarios E2E-04`. The cases use local adapters, signed callbacks and separate application, identity and worker roles. The full runtime, policy and worker suites run with `pnpm check:core`. Browser and native checks exercise additional surfaces.
 
-The manifest indexes all 448 benchmark IDs across 29 areas. Its `runtimeSummary` gives the number of IDs with tested behavior and the number with design coverage alone. For each tested ID, `verifiedRuntimeSubset` lists the exact behavior, executable entry points and evidence files. Each scenario in `executableScenarios` identifies the tested boundary. Private partner access, live settlement, device entitlements and physical hardware need separate deployment validation.
+The manifest indexes all 448 benchmark IDs across 29 areas. Its `mappingGuide` explains each feature field. Use `tables`, `api`, `routes` and `tests` to read the blueprint. A design operation can ship as an HTTP endpoint or appear on a shared screen. For the implemented path, look up `verifiedRuntimeSubset.entryPoints` and its cited tests. Where available, `verifiedRuntimeSubset.surfaces` identifies the tested screen and interaction. The `runtimeSummary` counts IDs with at least one tested behavior. Each scenario in `executableScenarios` identifies the tested boundary. Private partner access, live settlement, device entitlements and physical hardware need separate deployment validation.
 
 Open `/reports` for the 25 built-in datasets and `/reports/custom` for report generation and saved snapshots. Details, KPI cards and CSV exports use the same source predicates. The account benchmark keeps the selected dates and access rules. Each currency has its own total.
 

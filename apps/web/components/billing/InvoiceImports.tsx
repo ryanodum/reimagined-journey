@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Feedback } from '../ui';
 import { graph, message } from '../../lib/staff';
@@ -13,6 +14,7 @@ type Batch = {
 };
 const fields = 'id filename state rowCount documentCount createdAt';
 export function InvoiceImports() {
+  const { t, systemValue } = useWebLocale();
   const [batches, setBatches] = useState<Batch[]>([]),
     [file, setFile] = useState<File | null>(null),
     [error, setError] = useState(''),
@@ -53,23 +55,24 @@ export function InvoiceImports() {
     });
     const output = await result.json();
     if (!result.ok) throw new Error(output.error?.message ?? 'Import failed.');
-    setNotice(output.documentCount + ' invoices imported.');
+    setNotice(output.documentCount + t(' invoices imported.'));
     setFile(null);
     key.current = '';
   }
   return (
     <section>
-      <h1>Invoice imports</h1>
+      <h1>{t('Invoice imports')}</h1>
       <Alert>{error}</Alert>
       <Feedback>{notice}</Feedback>
       {authorized.current && (
         <>
           <p>
-            Import historical invoices as UTF-8 CSV. Group line items by invoice number and identify each
-            customer by ID, email or exact name. Enter each complete line price in currency minor units.
+            {t(
+              'Import historical invoices as UTF-8 CSV. Group line items by invoice number and identify each customer by ID, email or exact name. Enter each complete line price in currency minor units.'
+            )}
           </p>
           <a href="/invoice-import-template.csv" download>
-            Download CSV template
+            {t('Download CSV template')}
           </a>
           <form
             onSubmit={(e) => {
@@ -78,7 +81,7 @@ export function InvoiceImports() {
             }}
           >
             <label>
-              Invoice CSV
+              {t('Invoice CSV')}
               <input
                 type="file"
                 accept=".csv,text/csv"
@@ -89,41 +92,48 @@ export function InvoiceImports() {
               />
             </label>
             <button className="primary" disabled={!file || busy}>
-              Import invoices
+              {t('Import invoices')}
             </button>
           </form>
-          <h2>Import history</h2>
+          <h2>{t('Import history')}</h2>
           {!batches.length ? (
-            <p>No invoice files have been imported.</p>
+            <p>{t('No invoice files have been imported.')}</p>
           ) : (
             <ul>
               {batches.map((b) => (
                 <li key={b.id}>
-                  <strong>{b.filename}</strong> · {b.documentCount} invoices · {b.rowCount} rows · {b.state}
+                  <strong>{b.filename}</strong> · {b.documentCount}
+                  {t(' invoices · ')}
+                  {b.rowCount}
+                  {t(' rows · ')}
+                  {systemValue(b.state)}
                   {b.state === 'committed' &&
                     (confirm === b.id ? (
                       <div>
-                        <p>Reverse every unchanged invoice in this batch?</p>
+                        <p>{t('Reverse every unchanged invoice in this batch?')}</p>
                         <button
                           className="secondary"
                           disabled={busy}
                           onClick={() =>
                             run(async () => {
-                              await graph('mutation($b:ID!){revertInvoiceImport(batchId:$b){id state}}', {
-                                b: b.id
-                              });
-                              setNotice('Import reversed.');
+                              await graph(
+                                'mutation($b:ID!){revertInvoiceImport(batchId:$b){id state}}',
+                                {
+                                  b: b.id
+                                }
+                              );
+                              setNotice(t('Import reversed.'));
                               setConfirm('');
                             })
                           }
                         >
-                          Confirm reversal
+                          {t('Confirm reversal')}
                         </button>
-                        <button onClick={() => setConfirm('')}>Cancel</button>
+                        <button onClick={() => setConfirm('')}>{t('Cancel')}</button>
                       </div>
                     ) : (
                       <button className="secondary" onClick={() => setConfirm(b.id)}>
-                        Reverse import
+                        {t('Reverse import')}
                       </button>
                     ))}
                 </li>

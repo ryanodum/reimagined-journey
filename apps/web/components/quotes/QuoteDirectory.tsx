@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import ListInsights from '../ListInsights';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { graph, message, titleCase } from '../../lib/staff';
@@ -69,6 +70,7 @@ export function QuoteDirectory() {
           </Link>
         </div>
       </header>
+      {!loading&&!error&&<ListInsights kind="quotes" ids={rows.slice(0,25).map(q=>q.id)}/>}
       {!!notices.length && (
         <section className="quote-panel">
           <h2>Customer responses</h2>

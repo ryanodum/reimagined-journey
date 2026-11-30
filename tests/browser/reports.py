@@ -1,3 +1,5 @@
+
+from staff_transport import staff_bytes
 import os
 from playwright.sync_api import expect, sync_playwright
 
@@ -25,8 +27,8 @@ def main():
         download = page.get_by_role('link', name='Download CSV')
         expect(download).to_be_visible()
         href = download.get_attribute('href')
-        response = page.request.get(origin + href)
-        assert response.ok and '"label"' in response.body().decode('utf-8-sig').splitlines()[0]
+        report = staff_bytes(page,href)
+        assert '"label"' in report.decode('utf-8-sig').splitlines()[0]
         page.get_by_role('link', name='Business insights', exact=True).click()
         page.get_by_label('Year', exact=True).fill('2027')
         page.get_by_label('Target amount').fill('75400')

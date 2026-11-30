@@ -27,7 +27,7 @@ function id(value: string) {
     throw new HubError('INVALID_INPUT', 'A valid operation ID is required.');
   return value.toLowerCase();
 }
-async function gateway(db: PoolClient, tenant: string, key: string, active = true): Promise<Merchant> {
+export async function walletGateway(db: PoolClient, tenant: string, key: string, active = true): Promise<Merchant> {
   const row = (
     await db.query<Merchant>(
       `SELECT tenant_id AS "tenantId",id,provider,country,credential_ref AS "credentialRef",merchant_ref AS "merchantRef"
@@ -89,7 +89,7 @@ async function existingSetup(
 
 export function listHubWallet(pool: Pool, token: string) {
   return withWalletSession(pool, token, false, async (db, c, gid) => {
-    const merchant = await gateway(db, c.tenantId, gid);
+    const merchant = await walletGateway(db, c.tenantId, gid);
     const methods = await db.query(
       `SELECT p.id,p.brand,p.last_four AS "lastFour",p.expiry_month AS "expiryMonth",p.expiry_year AS "expiryYear",
       COALESCE(w.default_method_id=p.id,false) AS "isDefault",
@@ -104,7 +104,7 @@ export function listHubWallet(pool: Pool, token: string) {
 }
 // Older charge workflows may already have vaulted card tokens. Resolve their processor customer
 // through the tenant-bound gateway before provisioning another customer or modifying a legacy card.
-async function ensureWalletCustomer(db: PoolClient, c: Customer, gid: string, rail: WalletRail) {
+export async function ensureWalletCustomer(db: PoolClient, c: Customer, gid: string, rail: WalletRail) {
   const keys = [c.tenantId, c.clientId, gid];
   const known = (
     await db.query<{ customer_ref: string }>(
@@ -144,7 +144,7 @@ export function startHubWalletSetup(
       throw new HubError('INVALID_INPUT', 'Confirm that the business may save this card.');
     const setupId = id(input.commandId);
     await lockClient(db, c);
-    const merchant = await gateway(db, c.tenantId, gid),
+    const merchant = await walletGateway(db, c.tenantId, gid),
       rail = walletRail(db, merchant);
     const prior = await db.query('SELECT 1 FROM wallet_setups WHERE tenant_id=$1 AND id=$2', [
       c.tenantId,
@@ -184,7 +184,7 @@ export function simulateHubWalletSetup(
   input: { setupId: string; outcome: SimulationChoice }
 ) {
   return withWalletSession(pool, token, true, async (db, c, gid) => {
-    const rail = walletRail(db, await gateway(db, c.tenantId, gid));
+    const rail = walletRail(db, await walletGateway(db, c.tenantId, gid));
     if (!(rail instanceof SimulatedWallet))
       throw new HubError('NOT_FOUND', 'Payment simulation is unavailable.');
     if (!['visa', 'mastercard', 'decline', 'cancel'].includes(input.outcome))
@@ -202,7 +202,7 @@ export function completeHubWalletSetup(pool: Pool, token: string, input: { setup
     await lockClient(db, c);
     const s = await existingSetup(db, c, gid, input.setupId);
     if (s.method_id) return { methodId: s.method_id };
-    const rail = walletRail(db, await gateway(db, c.tenantId, gid));
+    const rail = walletRail(db, await walletGateway(db, c.tenantId, gid));
     try {
       const verified = await rail.verifiedCard(s.id, s.customer_ref, s.session_ref);
       const method = randomUUID();
@@ -287,7 +287,7 @@ async function activeMethod(db: PoolClient, c: Customer, gid: string, method: st
     )
   ).rows[0];
   if (!card) throw new HubError('NOT_FOUND', 'Card unavailable.');
-  const rail = walletRail(db, await gateway(db, c.tenantId, gid));
+  const rail = walletRail(db, await walletGateway(db, c.tenantId, gid));
   let customer = await ensureWalletCustomer(db, c, gid, rail);
   if (!card.from_wallet) {
     try {
@@ -397,7 +397,7 @@ export async function drainWalletDetachment(pool: Pool, tenant: string): Promise
       )
     ).rows[0];
     if (task) {
-      const rail = walletRail(db, await gateway(db, tenant, task.gateway_id, false));
+      const rail = walletRail(db, await walletGateway(db, tenant, task.gateway_id, false));
       try {
         await rail.detach(task.provider_token, task.customer_ref, task.id);
         await db.query(

@@ -48,7 +48,10 @@ test('Invoice content | published bytes, Hub authorization, signed PDF note and 
     const http = (path: string, body: unknown, auth?: string) =>
         fetch(origin + path, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', ...(auth ? { authorization: 'Bearer ' + auth } : {}) },
+          headers: {
+            'content-type': 'application/json',
+            ...(auth ? { authorization: 'Bearer ' + auth } : {}),
+          },
           body: JSON.stringify(body),
         }),
       login = await (await http('/v1/session/login', { tenantId: t, email: mail, password: pass })).json();
@@ -119,6 +122,130 @@ test('Invoice content | published bytes, Hub authorization, signed PDF note and 
         headers,
         body: content,
       });
+    const mediaBytes = Buffer.from('Source note with confirmation of service.');
+    const noteAssetResponse = await fetch(origin + '/v1/field-records/client/' + client + '/assets', {
+      method: 'POST',
+      headers: { ...headers, 'x-command-id': uuid(), 'x-field-filename': 'service-proof.txt' },
+      body: mediaBytes,
+    });
+    assert.equal(noteAssetResponse.status, 201, await noteAssetResponse.clone().text());
+    const noteAsset = await noteAssetResponse.json();
+    await graph('mutation($i:WorkNoteInput!){appendFieldNote(input:$i){id}}', {
+      i: {
+        commandId: uuid(),
+        parent: { kind: 'client', id: client },
+        assetIds: [noteAsset.id],
+        body: 'Inspector site note',
+      },
+    });
+    const mediaQuery =
+      'query($id:ID!,$q:String,$kind:String){invoiceAttachmentChoices(invoiceId:$id,search:$q,kind:$kind)}';
+    for (const plan of ['Core', 'Connect', 'Grow', 'Plus']) {
+      await q('UPDATE subscriptions SET plan=$2,included_seats=$3 WHERE tenant_id=$1', [
+        t,
+        plan,
+        plan === 'Plus' ? 5 : 1,
+      ]);
+      for (const marketing of [false, true]) {
+        await q("DELETE FROM addon_subscriptions WHERE tenant_id=$1 AND addon='marketing_suite'", [t]);
+        if (marketing)
+          await q(
+            "INSERT INTO addon_subscriptions(tenant_id,addon,effective_during,monthly_amount) VALUES($1,'marketing_suite',tstzrange(now()-interval '1 day',NULL),9900)",
+            [t]
+          );
+        const entitled = marketing || plan === 'Grow' || plan === 'Plus';
+        const editor = await mutation(
+          'openInvoiceMediaEditor',
+          'InvoiceEditViewInput',
+          { invoiceId: invoice.id },
+          !entitled
+        );
+        if (entitled) {
+          const choices = await graph(mediaQuery, { id: invoice.id, q: 'service-proof', kind: 'document' });
+          const proof = choices.items.find((r: { id: string }) => r.id === noteAsset.id);
+          assert.ok(proof, plan + ' with marketing=' + marketing);
+          assert.deepEqual(
+            (await graph(mediaQuery, { id: invoice.id, q: 'service-proof', kind: 'image' })).items,
+            []
+          );
+          if (plan === 'Grow' && !marketing)
+            await graph('query($c:ID!){clientMedia(clientId:$c){items{id}}}', { c: client }, true);
+          if ((plan === 'Grow' && !marketing) || (plan === 'Core' && marketing)) {
+            const copied = await mutation('publishInvoiceAttachment', 'InvoicePublishFileInput', {
+              invoiceId: invoice.id,
+              assetId: proof.id,
+              originKey: proof.originKey,
+              caption: 'Library ' + plan,
+            });
+            const file = await fetch(origin + '/hub/invoices/' + invoice.id + '/files/' + copied.id, {
+              headers: { authorization: 'Bearer ' + hub },
+            });
+            assert.deepEqual(Buffer.from(await file.arrayBuffer()), mediaBytes);
+          }
+          assert.equal(editor.canSuggest, plan === 'Plus', plan + ' with marketing=' + marketing);
+          if (plan !== 'Plus') assert.deepEqual(editor.suggestions, []);
+        }
+        const testWrite = await fetch(
+          origin + '/v1/invoices/' + invoice.id + '/files?caption=' + plan + '-' + marketing,
+          {
+            method: 'POST',
+            headers: { ...headers, 'x-command-id': uuid() },
+            body: content,
+          }
+        );
+        assert.equal(
+          testWrite.status,
+          entitled ? 201 : 403,
+          plan + ' with marketing=' + marketing + ': ' + (await testWrite.clone().text())
+        );
+        if (!entitled)
+          await graph(mediaQuery, { id: invoice.id, q: 'service-proof', kind: 'document' }, true);
+        if (entitled && plan !== 'Plus') {
+          await mutation(
+            'publishInvoiceAttachment',
+            'InvoicePublishFileInput',
+            { invoiceId: invoice.id, assetId: uuid(), originKey: 'invoice:' + uuid() },
+            true
+          );
+        }
+      }
+    }
+    const neighboringClient = uuid();
+    await q(
+      "INSERT INTO clients(tenant_id,id,kind,display_name,created_by) VALUES($1,$2,'person','Other customer',$3)",
+      [t, neighboringClient, member]
+    );
+    const otherAssetResponse = await fetch(
+      origin + '/v1/field-records/client/' + neighboringClient + '/assets',
+      {
+        method: 'POST',
+        headers: { ...headers, 'x-command-id': uuid(), 'x-field-filename': 'other-customer.txt' },
+        body: mediaBytes,
+      }
+    );
+    assert.equal(otherAssetResponse.status, 201);
+    const otherAsset = (await otherAssetResponse.json()).id;
+    await graph('mutation($i:WorkNoteInput!){appendFieldNote(input:$i){id}}', {
+      i: {
+        commandId: uuid(),
+        parent: { kind: 'client', id: neighboringClient },
+        assetIds: [otherAsset],
+        body: 'Other property warranty',
+      },
+    });
+    const originKey = (
+      await q('SELECT origin_key FROM fsm.library_origins WHERE tenant_id=$1 AND asset_id=$2', [
+        t,
+        otherAsset,
+      ])
+    ).rows[0].origin_key;
+    assert.deepEqual((await graph(mediaQuery, { id: invoice.id, q: 'other-customer' })).items, []);
+    await mutation(
+      'publishInvoiceAttachment',
+      'InvoicePublishFileInput',
+      { invoiceId: invoice.id, assetId: otherAsset, originKey },
+      true
+    );
     const first = await put();
     assert.equal(first.status, 201, await first.clone().text());
     const file = await first.json();
@@ -126,7 +253,20 @@ test('Invoice content | published bytes, Hub authorization, signed PDF note and 
     const hubGet = (path: string) => fetch(origin + path, { headers: { authorization: 'Bearer ' + hub } });
     const list = await hubGet('/hub/invoices/' + invoice.id + '/files');
     assert.equal(list.status, 200);
-    assert.equal((await list.json())[0].caption, 'Inspection report');
+    assert.deepEqual(
+      (await list.json()).map((row: { caption: string }) => row.caption).sort(),
+      [
+        'Core-true',
+        'Connect-true',
+        'Grow-false',
+        'Grow-true',
+        'Plus-false',
+        'Plus-true',
+        'Inspection report',
+        'Library Grow',
+        'Library Core',
+      ].sort()
+    );
     const download = await hubGet('/hub/invoices/' + invoice.id + '/files/' + file.id);
     assert.equal(download.status, 200);
     assert.deepEqual(Buffer.from(await download.arrayBuffer()), content);
@@ -145,14 +285,40 @@ test('Invoice content | published bytes, Hub authorization, signed PDF note and 
       ],
       consented: true,
     };
+    await q("UPDATE subscriptions SET plan='Core',included_seats=1 WHERE tenant_id=$1", [t]);
+    await q("DELETE FROM addon_subscriptions WHERE tenant_id=$1 AND addon='marketing_suite'", [t]);
+    await mutation('signInvoiceOnDevice', 'InvoiceSignInput', { ...signature, consented: false }, true);
+    await mutation(
+      'signInvoiceOnDevice',
+      'InvoiceSignInput',
+      {
+        ...signature,
+        strokes: [
+          [
+            { x: 0.5, y: 0.5 },
+            { x: 0.5, y: 0.5 },
+          ],
+        ],
+      },
+      true
+    );
+    await mutation(
+      'signInvoiceOnDevice',
+      'InvoiceSignInput',
+      { ...signature, expectedRevision: invoice.revision + 1 },
+      true
+    );
     const signed = await mutation('signInvoiceOnDevice', 'InvoiceSignInput', signature);
-    assert.equal((await mutation('signInvoiceOnDevice', 'InvoiceSignInput', signature)).noteId, signed.noteId);
+    assert.equal(
+      (await mutation('signInvoiceOnDevice', 'InvoiceSignInput', signature)).noteId,
+      signed.noteId
+    );
     const bytes = Buffer.concat(
       (
-        await q('SELECT content FROM field_asset_chunks WHERE tenant_id=$1 AND asset_id=$2 ORDER BY position', [
-          t,
-          signed.assetId,
-        ])
+        await q(
+          'SELECT content FROM field_asset_chunks WHERE tenant_id=$1 AND asset_id=$2 ORDER BY position',
+          [t, signed.assetId]
+        )
       ).rows.map((r) => r.content)
     );
     assert(bytes.subarray(0, 5).equals(Buffer.from('%PDF-')));

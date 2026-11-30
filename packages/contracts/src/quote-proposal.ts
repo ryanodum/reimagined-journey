@@ -49,6 +49,8 @@ export interface PublicLine {
   selected: boolean;
   imageId: string | null;
   taxBps: number;
+  useDocumentTax?: boolean;
+  componentRateUnits?: number[];
   discountBps: number;
 }
 

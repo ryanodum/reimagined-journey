@@ -73,7 +73,7 @@ export function AssistantPanel() {
             <p>
               <b>{item.prompt}</b>
             </p>
-            <p style={{ whiteSpace: 'pre-line' }}>{item.text}</p>
+             {mode==='Business coaching'? <label>Editable coaching response<textarea rows={5} value={item.text} onChange={e=>setHistory(previous=>previous.map((response,i)=>i===n?{...response,text:e.target.value}:response))}/></label> : <p style={{ whiteSpace: 'pre-line' }}>{item.text}</p>}
           </div>
         ))}
         <Alert>{error}</Alert>

@@ -1,3 +1,4 @@
+import {resolveInvoiceTerms,type Term} from './invoice-terms.ts';
 import type { PoolClient } from 'pg';
 import { authorize, authorizeNamed, type Target } from '../../policy/src/index.ts';
 import { grantedScope } from '../../policy/src/facts.ts';
@@ -36,7 +37,7 @@ export async function financialViewer<C extends Viewer>(db: PoolClient, c: C): P
   };
 }
 export function financialPermission(
-  c: Viewer,
+  c: Pick<Viewer,'policy'>,
   featureId: string,
   target: Target,
   write: boolean,
@@ -62,7 +63,8 @@ const can = (fn: () => unknown) => {
     throw e;
   }
 };
-export async function financialClientTarget(db: PoolClient, c: Viewer, k: string) {
+type FinancialTargetContext={actor:Pick<Viewer['actor'],'tenantId'>;policy:Viewer['policy']};
+export async function financialClientTarget(db: PoolClient, c: FinancialTargetContext, k: string) {
   return {
     tenantId: c.actor.tenantId,
     id: id(k),
@@ -70,7 +72,7 @@ export async function financialClientTarget(db: PoolClient, c: Viewer, k: string
     ...(await clientPolicyTarget(db, c.actor, k)),
   };
 }
-export async function financialInvoiceTarget(db: PoolClient, c: Viewer, k: string) {
+export async function financialInvoiceTarget(db: PoolClient, c: FinancialTargetContext, k: string) {
   const row = (
     await db.query('SELECT client_id,created_by FROM invoices WHERE tenant_id=$1 AND id=$2', [
       c.actor.tenantId,
@@ -176,7 +178,7 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
       continue;
     invoices.push({
       ...(await readInvoiceMoney(db, t, r.id)),
-      canRecord: can(() => financialPermission(preview, 'FIN-061', a, true)),
+      canRecord: can(() => financialPermission(preview, 'FIN-066', a, true)),
       canCredit: can(() => financialPermission(preview, 'FIN-047', a, true)),
       canVoid: can(() => financialPermission(preview, 'FIN-038', a, true)),
       canWriteOff: can(() => financialPermission(preview, 'FIN-039', a, true)),
@@ -200,7 +202,8 @@ export async function staffIssueInvoice(
     clientId: string;
     jobId?: string;
     issuedOn: string;
-    dueOn: string;
+    dueOn?: string;
+    term?: Term;
     currency: string;
     lines?: InvoiceLine[];
     propertyId?: string;
@@ -228,6 +231,7 @@ export async function staffIssueInvoice(
       (await db.query('SELECT FROM progress_contracts WHERE tenant_id=$1 AND job_id=$2', [t, i.jobId])).rowCount
     )
       return conflict('Issue this project through its progress schedule.');
+    const terms=await resolveInvoiceTerms(db,t,i.clientId,i.issuedOn,i.term,i.dueOn);
     return issueInvoiceDocument(db, {
       tenantId: t,
       clientId: i.clientId,
@@ -236,7 +240,7 @@ export async function staffIssueInvoice(
       propertyId: j?.property_id ?? i.propertyId,
       currency: i.currency,
       issuedOn: i.issuedOn,
-      dueOn: i.dueOn,
+      dueOn: terms.dueOn, appliedTerm:{id:terms.termId,label:terms.label},
       lines: i.lines ?? (i.jobId ? await projectLines(db, t, i.jobId) : []),
       sourceKey: 'staff/' + i.commandId,
       discountMinor: i.discountMinor,
@@ -364,7 +368,7 @@ export async function staffPayment(
   i: Omit<Parameters<typeof recordInvoicePayment>[1], 'memberId' | 'tenantId'>
 ) {
   const a = await financialInvoiceTarget(db, c, id(i.invoiceId));
-  financialPermission(c, 'FIN-061', a, true);
+  financialPermission(c, 'FIN-066', a, true);
   return financialCommand(db, c, 'payment.record', i, () =>
     recordInvoicePayment(db, { ...i, tenantId: c.actor.tenantId, memberId: c.actor.memberId })
   );

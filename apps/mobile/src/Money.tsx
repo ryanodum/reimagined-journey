@@ -3,6 +3,7 @@ import { View, Text, TextInput, Switch } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { Button, Heading, s } from './ui';
 import { graph, describe } from './transport';
+import {formatMinorMoney} from './locale-text';
 import { useLanguage } from './locale';
 
 interface Card {
@@ -128,10 +129,10 @@ export function MoneyScreen() {
             <View key={a.id}>
               <Heading small>{tr('Business account', 'Cuenta comercial')}</Heading>
               <Text>
-                {tr('Balance', 'Saldo')} ${dollar(a.balanceMinor)} USD
+                {tr('Balance', 'Saldo')} {formatMinorMoney(a.balanceMinor,'USD',language)}
               </Text>
               <Text>
-                {tr('Available', 'Disponible')} ${dollar(a.availableMinor)} USD
+                {tr('Available', 'Disponible')} {formatMinorMoney(a.availableMinor,'USD',language)}
               </Text>
             </View>
           ))}
@@ -301,7 +302,7 @@ export function MoneyScreen() {
           {!!home.transfers.length && <Heading small>{tr('Transfers', 'Transferencias')}</Heading>}
           {home.transfers.map((x) => (
             <Text key={x.id}>
-              ${dollar(x.amountMinor)} USD ·{' '}
+              {formatMinorMoney(x.amountMinor,'USD',language)} ·{' '}
               {language === 'es'
                 ? ((
                     {

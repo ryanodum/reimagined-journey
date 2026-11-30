@@ -234,7 +234,7 @@ export async function stageQuoteCsv(db: PoolClient, a: TeamActor, input: { comma
   return lookup(db, a.tenantId, id);
 }
 const fingerprint = `encode(sha256(convert_to(jsonb_build_array(to_jsonb(q),
- (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.position) FROM quote_lines l WHERE l.tenant_id=q.tenant_id AND l.quote_id=q.id))::text,'UTF8')),'hex')`;
+ (SELECT jsonb_agg(CASE WHEN l.uses_document_tax THEN to_jsonb(l) ELSE to_jsonb(l)-'uses_document_tax' END ORDER BY l.position) FROM quote_lines l WHERE l.tenant_id=q.tenant_id AND l.quote_id=q.id))::text,'UTF8')),'hex')`;
 export async function commitQuoteCsv(db: PoolClient, a: TeamActor, { transferId }: { transferId: string }) {
   await pricingAdmin(db, a, true);
   const t = a.tenantId,
@@ -262,8 +262,8 @@ export async function commitQuoteCsv(db: PoolClient, a: TeamActor, { transferId 
     [t, transferId, JSON.stringify(data)]
   );
   await db.query(
-    `INSERT INTO quote_lines(tenant_id,quote_id,position,name,description,quantity,unit_price_minor,unit_cost_minor,tax_bps,discount_bps)
- SELECT $1,v.id,l.position,l.name,l.description,l.quantity,l."unitPriceMinor",l."unitCostMinor",l."taxBps",l."discountBps"
+    `INSERT INTO quote_lines(tenant_id,quote_id,position,name,description,quantity,unit_price_minor,unit_cost_minor,tax_bps,discount_bps,uses_document_tax)
+ SELECT $1,v.id,l.position,l.name,l.description,l.quantity,l."unitPriceMinor",l."unitCostMinor",l."taxBps",l."discountBps",false
  FROM jsonb_to_recordset($2) v(id uuid,lines jsonb) CROSS JOIN LATERAL jsonb_to_recordset(v.lines)
  l(position integer,name text,description text,quantity numeric,"unitPriceMinor" bigint,"unitCostMinor" bigint,"taxBps" integer,"discountBps" int)`,
     [t, JSON.stringify(data)]
@@ -322,7 +322,7 @@ export async function revertQuoteCsv(db: PoolClient, a: TeamActor, { transferId 
  OR EXISTS(SELECT FROM custom_field_copies r WHERE r.tenant_id=$1 AND r.quote_id=f.id)
  OR EXISTS(SELECT FROM progress_contracts r WHERE r.tenant_id=$1 AND r.quote_id=f.id)
  OR EXISTS(SELECT FROM client_credits r WHERE r.tenant_id=$1 AND r.quote_id=f.id)
- OR EXISTS(SELECT FROM document_tax_overrides r WHERE r.tenant_id=$1 AND r.quote_id=f.id)
+ OR EXISTS(SELECT FROM document_tax_overrides r WHERE r.tenant_id=$1 AND r.quote_id=f.id AND r.explicit_choice)
  OR EXISTS(SELECT FROM communication_messages r WHERE r.tenant_id=$1 AND r.quote_id=f.id)
  OR EXISTS(SELECT FROM automation_executions r WHERE r.tenant_id=$1 AND r.quote_id=f.id)
  OR EXISTS(SELECT FROM ai_draft_proposals r WHERE r.tenant_id=$1 AND r.quote_id=f.id)

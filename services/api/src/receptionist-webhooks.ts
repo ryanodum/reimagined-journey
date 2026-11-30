@@ -1,4 +1,6 @@
-import {yesReply} from '../../../packages/domains/src/service-notices.ts';
+import { voiceProfiles } from '../../../packages/connectors/src/receptionist-audio.ts';
+import { routeIncoming } from '../../../packages/domains/src/receptionist-operations.ts';
+import { yesReply } from '../../../packages/domains/src/service-notices.ts';
 import { registerVoiceRecordings, recordingWriter } from './voice-recordings.ts';
 import { proveCallerPhone } from '../../../packages/domains/src/receptionist-changes.ts';
 import { storeTextImage, bindTextImages } from '../../../packages/domains/src/message-images.ts';
@@ -19,7 +21,10 @@ import {
   telephony,
   telephonyMode
 } from '../../../packages/connectors/src/telephony.ts';
-import { assistantTextRail, type AssistantProvider } from '../../../packages/connectors/src/assistant-llm.ts';
+import {
+  assistantTextRail,
+  type AssistantProvider
+} from '../../../packages/connectors/src/assistant-llm.ts';
 import { voiceAgent, type RealtimeVoice } from '../../../packages/connectors/src/voice-agent.ts';
 import {
   agentPolicy,
@@ -27,6 +32,7 @@ import {
   configuration,
   conv,
   engage,
+  reveal,
   fail,
   startCall,
   verifyStream,
@@ -156,22 +162,18 @@ export function registerReceptionist(
       if (!verified) return rep.code(403).send();
       const param = (name: string) => d.get(name) ?? '';
       if (kind === 'call') {
-        const routing = await vehicleTransaction(
-          pool,
-          t,
-          async (db) =>
-            (
-              await db.query(
-                "SELECT n.inbound_target,n.forward_to_e164 FROM phone_numbers n JOIN tenants a ON a.id=n.tenant_id WHERE n.tenant_id=$1 AND n.e164=$2 AND n.registration_state='verified' AND a.access_state='open' AND EXISTS(SELECT FROM subscriptions s WHERE s.tenant_id=n.tenant_id AND s.state='paid' AND s.valid_during @> now())",
-                [t, param('To')]
-              )
-            ).rows[0]
+        const routing = await txn(pool, t, (db) =>
+          routeIncoming(db, t, param('To'), param('From'), param('ForwardedFrom'))
         );
-        if (!routing) fail('NOT_FOUND', 'Unregistered telephone line.');
-        if (routing.inbound_target === 'disabled') return xml(rep, '<Reject reason="busy"/>');
-        if (routing.inbound_target === 'forward' && routing.forward_to_e164)
-          return xml(rep, '<Dial>' + escapeXml(routing.forward_to_e164) + '</Dial>');
-        const c = await txn(pool, t, (db) => startCall(db, t, param('To'), param('From'), param('CallSid')));
+        if (routing.route === 'disabled') return xml(rep, '<Reject reason="busy"/>');
+        if (routing.route === 'forward' && routing.number)
+          return xml(
+            rep,
+            '<Dial timeout="25" answerOnBridge="true">' + escapeXml(routing.number) + '</Dial>'
+          );
+        const c = await txn(pool, t, (db) =>
+          startCall(db, t, param('To'), param('From'), param('CallSid'))
+        );
         if (!c.active)
           return xml(
             rep,
@@ -183,7 +185,7 @@ export function registerReceptionist(
         return xml(
           rep,
           (c.delay ? `<Pause length="${Math.min(60, c.delay)}"/>` : '') +
-            `<Say>${escapeXml(c.message)}</Say><Connect><Stream url="${escapeXml(url)}"><Parameter name="ticket" value="${escapeXml(c.token!)}"/></Stream></Connect>`
+            `<Say voice="${voiceProfiles[c.voice]?.carrier ?? 'Polly.Joanna'}">${escapeXml(c.message)}</Say><Connect><Stream url="${escapeXml(url)}"><Parameter name="ticket" value="${escapeXml(c.token!)}"/></Stream></Connect>`
         );
       }
       if (kind === 'terminal') {
@@ -224,7 +226,7 @@ export function registerReceptionist(
           if (prior.rowCount) return;
           if (await proveCallerPhone(db, t, to, from, body)) return;
           if (body && (await inboundStop(db, t, to, from, sid, body))) return;
-          if (body && (await yesReply(db,t,from,sid,body,to))) return;
+          if (body && (await yesReply(db, t, from, sid, body, to))) return;
           const n = (
             await db.query(
               "SELECT id,inbound_target,provisioned_for FROM phone_numbers WHERE tenant_id=$1 AND e164=$2 AND registration_state='verified'",
@@ -275,17 +277,22 @@ export function registerReceptionist(
           if (!Number.isInteger(mediaCount) || mediaCount < 0 || mediaCount > 10)
             fail('INVALID_INPUT', 'Invalid MMS image count.');
           if (mediaCount) {
-            const country = (await db.query('SELECT country FROM tenants WHERE id=$1', [t])).rows[0]?.country;
+            const country = (await db.query('SELECT country FROM tenants WHERE id=$1', [t])).rows[0]
+              ?.country;
             if (country === 'GB') fail('INVALID_INPUT', 'Incoming MMS is unavailable in the UK.');
             const imageIds: string[] = [];
             for (let i = 0; i < mediaCount; i++) {
               const mime = param('MediaContentType' + i);
               const bytes = await receivePhoneMedia(db, t, sid, param('MediaUrl' + i), mime);
-              imageIds.push(await storeTextImage(db, t, received.threadId, null, randomUUID(), bytes, mime));
+              imageIds.push(
+                await storeTextImage(db, t, received.threadId, null, randomUUID(), bytes, mime)
+              );
             }
             await bindTextImages(db, t, received.threadId, received.id, null, imageIds);
           }
           if (!agent || !body) return;
+          const inboundConsent = await smsConsent(db, t, from, n.id);
+          if (inboundConsent.optedOut || !inboundConsent.purposeAllowed) return;
           const previous = (
             await db.query<{ provider_session_id: string }>(
               "SELECT provider_session_id FROM receptionist_conversations WHERE tenant_id=$1 AND channel='sms' AND remote_address=$2 AND number_id=$3 AND state='engaged' AND stream_expires>now() ORDER BY started_at DESC LIMIT 1",
@@ -306,7 +313,24 @@ export function registerReceptionist(
             await agentTool(db, t, obj.id, sid + ':escalate', 'escalate', { reason: body });
             reply = 'A team member will follow up with you.';
           } else {
-            const evidence = await agentTool(db, t, obj.id, sid + ':info', 'knowledge', { question: body });
+            const recent = await db.query(
+              "SELECT speaker,transcript_ciphertext FROM receptionist_turns WHERE tenant_id=$1 AND conversation_id=$2 AND event_key NOT IN ($3,'greeting') AND speaker IN ('caller','assistant') ORDER BY sequence DESC LIMIT 6",
+              [t, obj.id, sid]
+            );
+            const history: { role: 'user' | 'assistant'; text: string }[] = [];
+            for (const row of recent.rows.reverse())
+              history.push({
+                role: row.speaker === 'caller' ? 'user' : 'assistant',
+                text: (await reveal(db, t, obj.id, row.transcript_ciphertext)).slice(0, 1200)
+              });
+            const lastPrompt = history.filter((r) => r.role === 'user').at(-1)?.text;
+            const question =
+              lastPrompt && /\b(that|those|they|it|them|same)\b/i.test(body)
+                ? body + ' ' + lastPrompt
+                : body;
+            const evidence = await agentTool(db, t, obj.id, sid + ':info', 'knowledge', {
+              question: question.slice(0, 512)
+            });
             const provider =
               telephonyMode() === 'simulator'
                 ? 'simulator'
@@ -328,6 +352,7 @@ export function registerReceptionist(
                     instructions:
                       'Answer concisely using only the approved business reference. Never claim an action, appointment or payment was performed. Offer a callback when details are unavailable.',
                     prompt: body,
+                    history,
                     evidence: facts
                   })
                 ).text.slice(0, 1550)
@@ -345,6 +370,10 @@ export function registerReceptionist(
               key: 'reply:' + sid
             });
           await appendTurn(db, t, obj.id, sid + ':reply', 'assistant', reply);
+          await db.query(
+            "UPDATE receptionist_conversations SET stream_expires=now()+interval '24 hours' WHERE tenant_id=$1 AND id=$2 AND channel='sms'",
+            [t, obj.id]
+          );
         });
         return xml(rep, '');
       }
@@ -368,7 +397,13 @@ export function registerReceptionist(
             t,
             async (db) =>
               (await providerVerified(db, t, base, new URLSearchParams(), signature)) ||
-              (await providerVerified(db, t, base.replace(/^http/, 'ws'), new URLSearchParams(), signature))
+              (await providerVerified(
+                db,
+                t,
+                base.replace(/^http/, 'ws'),
+                new URLSearchParams(),
+                signature
+              ))
           );
           if (!ok) return rep.code(403).send();
         }
@@ -442,6 +477,7 @@ export function registerReceptionist(
                   return {
                     recording: settings.record_calls,
                     voice: c.voice_settings.voice,
+                    ambient: c.voice_settings.ambient,
                     instructions: `You are the business receptionist. Obtain the caller’s own contact details, street address and postal code. Only use the available tools. Do not disclose historical customer details. Never claim a booking before the tool succeeds. Offer callback if input is missing. Approved intake questions: ${JSON.stringify(data?.pages ?? []).slice(0, 6000)}. Published services: ${JSON.stringify((data?.services ?? []).map((x: { name: string }) => x.name)).slice(0, 3000)}.`
                   };
                 });
@@ -465,7 +501,7 @@ export function registerReceptionist(
                     tool: (key, kind, input) => runTool(pool, t, id, key, kind, input),
                     error: stop
                   },
-                  info
+                  { ...info, stream }
                 );
                 return;
               }
@@ -525,7 +561,9 @@ export function registerReceptionist(
                     reason: 'Caller selected a callback.'
                   });
                 else if (option === 'transfer')
-                  await runTool(pool, t, id, 'ivr-transfer:' + seq, 'escalate', { reason: 'human transfer' });
+                  await runTool(pool, t, id, 'ivr-transfer:' + seq, 'escalate', {
+                    reason: 'human transfer'
+                  });
                 await agent.digit(digit);
               } else if (event.event === 'stop') {
                 await recording.finish();

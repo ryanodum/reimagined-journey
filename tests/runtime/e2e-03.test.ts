@@ -518,11 +518,11 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
       (await sql('SELECT completed_at FROM visits WHERE tenant_id=$1 AND id=$2', [t, vs])).rows[0].completed_at,
       null
     );
-    await sql('INSERT INTO property_tax_settings(tenant_id,property_id,tax_profile_id) VALUES($1,$2,$3)', [
-      t,
-      ordinary.property,
-      profile,
-    ]);
+    await graph('setDocumentTaxes','DocumentTaxInput',{kind:'property',recordId:ordinary.property,profileId:profile});
+    // The property change applies to new work. Reprice the existing job explicitly.
+    await graph('prepareInvoiceBatch','InvoiceBatchInput',req,/tax rates differ/i);
+    const originalVersion=(await sql('SELECT version::int FROM jobs WHERE tenant_id=$1 AND id=$2',[t,batchJobs[0]])).rows[0].version;
+    await graph('setDocumentTaxes','DocumentTaxInput',{kind:'job',recordId:batchJobs[0],expectedVersion:originalVersion,profileId:profile});
     const prepared = await graph('prepareInvoiceBatch', 'InvoiceBatchInput', req);
     assert.equal(prepared.invoices.length, 1);
     const merged = prepared.invoices[0];
@@ -691,6 +691,47 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
       ).rows[0].n,
       1
     );
+    // Named tax groups round each jurisdiction independently, including fractional rates.
+    const rateInput={commandId:uuid(),name:'State',jurisdiction:'US-MA',percent:'6.125',effectiveOn:'2025-01-01'};
+    const stateTax=await graph('createTaxRate','TaxRateInput',rateInput);
+    assert.deepEqual(await graph('createTaxRate','TaxRateInput',rateInput),stateTax);
+    const cityTax=await graph('createTaxRate','TaxRateInput',{...rateInput,commandId:uuid(),name:'City',percent:'1.98875'});
+    const group=await graph('createTaxGroup','TaxGroupInput',{name:'State and city',region:'US-MA',
+      rateIds:[stateTax.rateId,cityTax.rateId],discountOrder:'exempt_first'});
+    await graph('setDefaultTax','DefaultTaxInput',{profileId:group.id});
+    const rows=(await read('{taxSettings}')).taxSettings.profiles;
+    assert.equal(rows.filter((r:{isDefault:boolean})=>r.isDefault).length,1);
+    assert.equal(rows.find((r:{id:string})=>r.id===group.id).rates.length,2);
+    await graph('setDocumentTaxes','DocumentTaxInput',{kind:'property',recordId:ordinary.property,profileId:group.id});
+    const proposal=uuid();
+    await sql("INSERT INTO quotes(tenant_id,id,client_id,property_id,quote_number,currency,status,created_by) VALUES($1,$2,$3,$4,'Q-TAX','USD','draft',$5)",[t,proposal,ordinary.id,ordinary.property,owner]);
+    await sql("INSERT INTO quote_lines(tenant_id,quote_id,position,name,quantity,unit_price_minor,unit_cost_minor) VALUES($1,$2,1,'Annual tune-up',1,10000,0)",[t,proposal]);
+    const quoteTotal=async()=>(await read('query($id:ID!){quote(id:$id){totalMinor}}',{id:proposal})).quote.totalMinor;
+    assert.equal(await quoteTotal(),'10812');
+    const pipelineValue=async()=>(await sql('SELECT value_minor::text FROM pipeline_opportunities WHERE tenant_id=$1 AND quote_id=$2',[t,proposal])).rows[0]?.value_minor;
+    assert.equal(await pipelineValue(),'10812');
+    await graph('setDocumentTaxes','DocumentTaxInput',{kind:'quote',recordId:proposal,expectedVersion:1,profileId:cityTax.profileId});
+    assert.equal(await quoteTotal(),'10199');
+    assert.equal(await pipelineValue(),'10199');
+    const inv=await graph('issueFinancialInvoice','FinancialIssue',{clientId:ordinary.id,propertyId:ordinary.property,
+      currency:'USD',issuedOn:when,dueOn:when,lines:[{description:'Install meter',quantity:'1',unitPriceMinor:'10000',taxable:true}]});
+    assert.equal(inv.totalMinor,'10812');
+    await graph('setDefaultTax','DefaultTaxInput',{profileId:cityTax.profileId});
+    await graph('setDocumentTaxes','DocumentTaxInput',{kind:'invoice',recordId:inv.id,expectedVersion:inv.revision,profileId:cityTax.profileId},/draft/);
+    const invoiceTax=(await read('query($id:ID!){invoiceTaxDetail(invoiceId:$id)}',{id:inv.id})).invoiceTaxDetail;
+    assert.equal(invoiceTax.taxMinor,'812');
+    assert.deepEqual(invoiceTax.lines.map((l:{taxMinor:string})=>l.taxMinor).sort(),['199','613']);
+    assert.equal(await quoteTotal(),'10199');
+    const fixedDraft=uuid();
+    await sql(`INSERT INTO invoices(tenant_id,id,number,client_id,property_id,state,currency,issued_on,due_on,subtotal_minor,discount_minor,tax_minor)
+      VALUES($1,$2,'LEGACY-FIXED-DRAFT',$3,$4,'draft','USD',$5,$5,20000,0,0)`,[t,fixedDraft,ordinary.id,ordinary.property,when]);
+    await sql(`INSERT INTO invoice_lines(tenant_id,invoice_id,sequence,description,quantity,unit_price_minor,taxable,net_minor,fixed_tax_bps)
+      VALUES($1,$2,1,'Group-rated',1,10000,true,10000,NULL),($1,$2,2,'Explicit zero',1,10000,true,10000,0)`,[t,fixedDraft]);
+    await graph('setDocumentTaxes','DocumentTaxInput',{kind:'invoice',recordId:fixedDraft,profileId:group.id,expectedVersion:1});
+    const revisedDraft=(await read('query($id:ID!){invoiceTaxDetail(invoiceId:$id)}',{id:fixedDraft})).invoiceTaxDetail;
+    assert.equal(revisedDraft.taxMinor,'812');
+    assert.equal(revisedDraft.lines.find((line:{description:string})=>line.description==='Explicit zero').taxMinor,'0');
+    await graph('setDocumentTaxes','DocumentTaxInput',{kind:'invoice',recordId:fixedDraft,profileId:group.id,expectedVersion:1},/current draft/i);
   } finally {
     await server?.close();
     await Promise.all([admin.end(), app.end(), ident.end(), worker.end()]);

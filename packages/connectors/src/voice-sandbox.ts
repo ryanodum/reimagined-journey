@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import WebSocket from 'ws';
 import { phoneOrigin, providerPath, signPhone, simCallback, telephonyMode } from './telephony.ts';
 import { fixtureAudio, type localVoicePhrases } from './voice-agent.ts';
@@ -16,13 +16,19 @@ export async function offerVoice(t: string, key: Buffer, to: string, from: strin
     ticket = xml.match(/name="ticket" value="([a-f0-9]{64})"/)?.[1];
   return { sid, xml, path, ticket, id: path?.split('/').at(-1) };
 }
-export async function streamSandbox(t: string, key: Buffer, offer: Awaited<ReturnType<typeof offerVoice>>) {
+export async function streamSandbox(
+  t: string,
+  key: Buffer,
+  offer: Awaited<ReturnType<typeof offerVoice>>
+) {
   if (telephonyMode() !== 'simulator' || !offer.path || !offer.ticket)
     throw new Error('No active local provider stream');
   const url = new URL(offer.path);
   const request = phoneOrigin() + url.pathname;
   const socket = new WebSocket(offer.path, {
-    headers: { 'x-fsm-telephony-signature': signPhone(key, request, new URLSearchParams(), 'simulator') },
+    headers: {
+      'x-fsm-telephony-signature': signPhone(key, request, new URLSearchParams(), 'simulator')
+    },
     handshakeTimeout: 6000
   });
   socket.on('error', () => {});
@@ -30,6 +36,7 @@ export async function streamSandbox(t: string, key: Buffer, offer: Awaited<Retur
     socket.once('open', resolve);
     socket.once('error', reject);
   });
+  const audioHash = createHash('sha256');
   let seq = 0,
     bytes = 0;
   const stream = 'MZ' + randomUUID().replaceAll('-', '');
@@ -37,7 +44,11 @@ export async function streamSandbox(t: string, key: Buffer, offer: Awaited<Retur
     socket.send(JSON.stringify({ sequenceNumber: String(++seq), streamSid: stream, ...body }));
   socket.on('message', (raw) => {
     const d = JSON.parse(raw.toString());
-    if (d.event === 'media') bytes += Buffer.from(d.media.payload, 'base64').length;
+    if (d.event === 'media') {
+      const audio = Buffer.from(d.media.payload, 'base64');
+      bytes += audio.length;
+      audioHash.update(audio);
+    }
   });
   socket.send(JSON.stringify({ event: 'connected', protocol: 'Call', version: '1.0.0' }));
   send({
@@ -83,6 +94,9 @@ export async function streamSandbox(t: string, key: Buffer, offer: Awaited<Retur
     },
     end() {
       socket.terminate();
+    },
+    audioDigest() {
+      return audioHash.copy().digest('hex');
     },
     audioBytes() {
       return bytes;

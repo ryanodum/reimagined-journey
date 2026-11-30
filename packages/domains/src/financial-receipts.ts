@@ -1,3 +1,4 @@
+import { recordedPaymentMethods } from '../../contracts/src/recorded-payments.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import PDFDocument from 'pdfkit';
@@ -39,13 +40,12 @@ function render(copy: ReceiptCopy): Promise<Buffer> {
     const labels: Record<string, string> = {
       card: 'Card',
       autopay: 'Automatic payment',
-      cash: 'Cash',
-      check: 'Check',
-      bank_transfer: 'Bank transfer',
+      ...recordedPaymentMethods,
       tap: 'Tap to Pay',
       reader: 'Card reader',
       ach: 'Bank debit',
-      other: 'Other',
+      apple_pay: 'Apple Pay',
+      google_pay: 'Google Pay',
     };
     pdf
       .moveDown()
@@ -102,7 +102,7 @@ export async function storePaymentReceipt(
   const r = refund
     ? (
         await db.query(
-          `SELECT f.principal_minor,f.tip_minor,f.fee_returned_minor,to_char(j.effective_on,'YYYY-MM-DD') effective_on FROM refunds f JOIN journal_entries j ON(j.tenant_id,j.id)=(f.tenant_id,f.entry_id)
+          `SELECT f.allocation_id,f.principal_minor,f.tip_minor,f.fee_returned_minor,to_char(j.effective_on,'YYYY-MM-DD') effective_on FROM refunds f JOIN journal_entries j ON(j.tenant_id,j.id)=(f.tenant_id,f.entry_id)
  WHERE f.tenant_id=$1 AND f.payment_id=$2 AND f.id=$3 AND f.state='settled' AND j.posted`,
           [t, key, refund]
         )
@@ -111,9 +111,9 @@ export async function storePaymentReceipt(
   if (refund && !r) return lost('Settled refund unavailable.');
   const invoices = (
     await db.query<{ number: string; amountMinor: string }>(
-      `SELECT i.number,a.amount_minor::text AS "amountMinor" FROM payment_allocations a JOIN invoices i ON(i.tenant_id,i.id)=(a.tenant_id,a.invoice_id)
- WHERE a.tenant_id=$1 AND a.payment_id=$2 ORDER BY i.number`,
-      [t, key]
+      `SELECT i.number,coalesce($4::bigint,a.amount_minor)::text AS "amountMinor" FROM payment_allocations a JOIN invoices i ON(i.tenant_id,i.id)=(a.tenant_id,a.invoice_id)
+ WHERE a.tenant_id=$1 AND a.payment_id=$2 AND ($3::uuid IS NULL OR a.id=$3) ORDER BY i.number`,
+      [t, key, r?.allocation_id ?? null, r?.principal_minor ?? null]
     )
   ).rows;
   const principal = BigInt(r?.principal_minor ?? payment.principal_minor),
@@ -131,7 +131,7 @@ export async function storePaymentReceipt(
     principalMinor: principal.toString(),
     tipMinor: tip.toString(),
     totalMinor: (principal + tip).toString(),
-    invoices: r ? [] : invoices,
+    invoices: r && !r.allocation_id ? [] : invoices,
   };
   const pdf = await render(copy);
   await db.query(
@@ -153,7 +153,16 @@ export async function storePaymentReceipt(
   );
   await db.query(
     'INSERT INTO financial_receipt_files(tenant_id,receipt_id,asset_id,payment_id,refund_id,customer_copy,processor_fee_minor,pdf) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-    [t, receiptId, assetId, key, refund, JSON.stringify(copy), r?.fee_returned_minor ?? payment.fee_minor, pdf]
+    [
+      t,
+      receiptId,
+      assetId,
+      key,
+      refund,
+      JSON.stringify(copy),
+      r?.fee_returned_minor ?? payment.fee_minor,
+      pdf,
+    ]
   );
   // Only publish a combined receipt when the contact can see all its underlying properties and invoices.
   await db.query(

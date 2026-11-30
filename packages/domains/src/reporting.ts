@@ -15,6 +15,9 @@ export interface ReportInput {
   to?: string | null;
   clientId?: string | null;
   status?: string | null;
+  workerId?: string | null;
+  jobId?: string | null;
+  accountingCode?: string | null;
   dateBasis?: string | null;
   checklistId?: string | null;
   questionIds?: string[] | null;
@@ -209,10 +212,21 @@ export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyCo
   ];
   if(input.checklistId) values.push(input.checklistId);
   if(selectedIds.length) values.push(selectedIds);
+  const expensePredicates: string[] = [];
+  for (const field of ['workerId', 'jobId', 'accountingCode'] as const) {
+    const value = input[field];
+    if (!value) continue;
+    if (d.key !== 'expenses') bad('These filters apply only to expense reports.');
+    const isCode = field === 'accountingCode';
+    if (isCode ? value.length > 200 : !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value))
+      bad('Invalid expense filter.');
+    values.push(value);
+    expensePredicates.push(` AND raw."${field}"=$${values.length}::${isCode ? 'text' : 'uuid'}`);
+  }
   // Typed placeholders remain present even when the current member has account-wide grants.
   const recordAccess = rowscope(d, p, reportScope);
   const filtered = `SELECT raw.id,raw.client_id AS "clientId",c.display_name AS "clientName",raw.label,raw.${date}::text date,raw.status,raw.currency,raw.amount_minor::text AS "amountMinor"${extra.length ? ', ' + extra.join(', ') : ''} FROM (${d.sql}) raw LEFT JOIN clients c ON c.tenant_id=$1 AND c.id=raw.client_id
- WHERE ($2::date IS NULL OR raw.${date}>=$2) AND ($3::date IS NULL OR raw.${date}<=$3) AND ($4::uuid IS NULL OR raw.client_id=$4) AND ($5::text IS NULL OR raw.status=$5) AND $6::text IS NULL AND $7::uuid IS NOT NULL ${recordAccess} ${input.checklistId?'AND raw."templateId"=$8::uuid':''}`;
+ WHERE ($2::date IS NULL OR raw.${date}>=$2) AND ($3::date IS NULL OR raw.${date}<=$3) AND ($4::uuid IS NULL OR raw.client_id=$4) AND ($5::text IS NULL OR raw.status=$5) AND $6::text IS NULL AND $7::uuid IS NOT NULL ${recordAccess}${expensePredicates.join('')} ${input.checklistId?'AND raw."templateId"=$8::uuid':''}`;
   let relation = filtered;
   if (d.aggregate) {
     const kind = d.aggregate;
@@ -235,6 +249,16 @@ export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyCo
   return { sql, values, columns, proofs, report, questionColumns, recordScoped: Boolean(recordAccess),
     provenanceSql: `SELECT DISTINCT id FROM (${filtered}) permitted` };
 }
+export async function expenseFilterChoices(db: PoolClient, policy: TrustedPolicyContext) {
+  const source = await buildScopedReportSource(db, policy, {
+    dataset: 'expenses', columns: ['workerId', 'workerName', 'jobId', 'jobName', 'accountingCode']
+  });
+  return (await db.query(`WITH permitted AS (${source.sql})
+    SELECT DISTINCT f.field, f.value, f.label FROM permitted p CROSS JOIN LATERAL (VALUES
+      ('workerId',p."workerId"::text,p."workerName"),('jobId',p."jobId"::text,p."jobName"),
+      ('accountingCode',p."accountingCode",p."accountingCode")) f(field,value,label)
+    WHERE f.value IS NOT NULL ORDER BY f.field,f.label,f.value`, source.values)).rows;
+}
 export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: ReportInput) {
   const d = reportDatasets.find((x) => x.key === input.dataset);
   if (!d) bad('Unknown report.');
@@ -256,6 +280,9 @@ export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: 
       ...input,
       clientId: benchmark ? null : input.clientId,
       status: benchmark ? null : input.status,
+      jobId: benchmark ? null : input.jobId,
+      workerId: benchmark ? null : input.workerId,
+      accountingCode: benchmark ? null : input.accountingCode,
       columns: availableCols
     });
     const money = availableCols.includes('amountMinor');

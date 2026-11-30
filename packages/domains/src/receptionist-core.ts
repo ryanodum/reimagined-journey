@@ -102,7 +102,10 @@ export async function configuration(db: PoolClient, t: string, to?: string) {
 }
 export async function conv(db: PoolClient, t: string, id: string) {
   const row = (
-    await db.query<Binding>('SELECT * FROM receptionist_conversations WHERE tenant_id=$1 AND id=$2', [t, id])
+    await db.query<Binding>('SELECT * FROM receptionist_conversations WHERE tenant_id=$1 AND id=$2', [
+      t,
+      id
+    ])
   ).rows[0];
   if (!row) fail('NOT_FOUND', 'Conversation unavailable.');
   return row;
@@ -178,7 +181,8 @@ export async function appendTurn(
   text: string,
   offset?: number
 ) {
-  if (!text || text.length > 16000 || key.length > 190) fail('INVALID_INPUT', 'Invalid conversation turn.');
+  if (!text || text.length > 16000 || key.length > 190)
+    fail('INVALID_INPUT', 'Invalid conversation turn.');
   await db.query(
     `INSERT INTO receptionist_turns(tenant_id,conversation_id,sequence,speaker,transcript_ciphertext,audio_offset_ms,recorded_at,event_key) SELECT $1,$2,coalesce(max(sequence),-1)+1,$3,$4,$5,now(),$6 FROM receptionist_turns WHERE tenant_id=$1 AND conversation_id=$2 ON CONFLICT(tenant_id,conversation_id,event_key) DO NOTHING`,
     [t, id, speaker, await seal(db, t, id, text), offset ?? null, key]
@@ -214,7 +218,7 @@ export async function startCall(
   if (!/^[A-Za-z0-9:_+-]{5,180}$/.test(sid)) fail('INVALID_INPUT', 'Invalid provider session.');
   const settings = await configuration(db, t, to);
   if (
-    settings.route !== 'receptionist' ||
+    (channel === 'voice' && settings.route !== 'receptionist') ||
     !(channel === 'voice' ? settings.voice_enabled : settings.sms_enabled)
   )
     return {
@@ -272,7 +276,8 @@ export async function startCall(
       [t, cycle.id]
     )
   ).rows[0].n;
-  const paused = !isTest && tier !== 'Plus' && settings.pause_at_cap && cycle.used_count + reserved >= 100;
+  const paused =
+    !isTest && tier !== 'Plus' && settings.pause_at_cap && cycle.used_count + reserved >= 100;
   await agentPolicy(db, t, id, 'AP-072', 'offered');
   const contacts = (
     await db.query<{ id: string; client_id: string }>(

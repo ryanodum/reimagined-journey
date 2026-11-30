@@ -117,7 +117,8 @@ def run():
         peer.wait_for_url('**/clients',timeout=60000)
         peer.goto(staff_origin+'/quotes')
         peer.locator('a.quote-row').filter(has=peer.get_by_text(quote_number,exact=True)).click()
-        expect(peer.get_by_role('heading',name='Quote '+quote_number,exact=True)).to_be_visible()
+        # A fresh dev workspace compiles the quote route and its client bundle on first use.
+        expect(peer.get_by_role('heading',name='Quote '+quote_number,exact=True)).to_be_visible(timeout=90000)
         quote_id=peer.url.split('/')[-1]
         assert quote_id in media_quotes, 'Expo image retrieval must belong to the same staff quote'
         line_photo=peer.get_by_role('img',name='Image for Irrigation survey '+marker)

@@ -136,6 +136,7 @@ export function QuoteEditor({ id }: { id: string }) {
           unitPriceMinor: l.unitPriceMinor ?? '0',
           unitCostMinor: l.unitCostMinor ?? '0',
           taxBps: l.taxBps ?? 0,
+          componentRateUnits: (l.useDocumentTax ?? (l.taxBps ?? 0) === 0) ? quote.documentRateUnits : undefined,
           discountBps: l.discountBps ?? 0,
           isOptional: !!l.optional,
           isPreselected: !!l.preselected,
@@ -159,6 +160,7 @@ export function QuoteEditor({ id }: { id: string }) {
           <p>{quote.clientName}</p>
         </div>
         <div>
+          {editable && quote.canEditPrices && <Link className="secondary" href={`/settings/taxes?kind=quote&id=${id}&version=${quote.revision}`} onClick={e=>{if(dirty){e.preventDefault();setError('Save quote changes before editing tax.');}}}>Quote tax</Link>}
           {editable&&quote.canEditPrices&&<Link className="secondary" href={'/quotes/'+id+'/materials'} onClick={e=>{if(dirty){e.preventDefault();setError('Save quote changes before opening materials.')}}}>Supplier materials</Link>}
           <Link
             className="secondary"

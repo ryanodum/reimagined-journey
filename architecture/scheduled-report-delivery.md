@@ -1,0 +1,9 @@
+# Scheduled report delivery
+
+The Report Scheduler is a tenant-scoped native connector. An authorized administrator connects it under **Reports → Scheduled emails**. The Requests, Visits, Clients and Invoices reports expose **Schedule this report by email** after connection. The saved preset captures the selected columns in order, date basis, date range, client and status. A schedule names its recipients, local delivery time and IANA time zone.
+
+Staff recipients receive separate CSVs generated under their own current source, pricing and report-export grants. An account owner can authorize a named external mailbox, such as an accountant. Delivery to that address uses the approving owner's record and column permissions. Revoking the address, pausing the schedule, disconnecting the connector or deactivating its signer suppresses pending mail. Reconnecting creates a new installation. Existing schedules show their recent outcomes in the same workspace.
+
+The worker processes daily, weekday, weekly and monthly recurrences. It skips months that lack a selected day. PostgreSQL moves a spring-forward gap to the next valid local time and selects standard time during a fall-back overlap. After downtime the worker processes the first outstanding occurrence and advances to the next future delivery to avoid an email backlog. The durable schedule, occurrence instant, recipient and exported record IDs are stored together. The export worker reauthorizes the sponsor, recipient, captured records and destination before sending. The production mail adapter uses the export UUID as its provider idempotency key. Simulator deliveries appear in the tenant-scoped report mailbox with the actual CSV bytes available from the associated export file.
+
+Run the runtime tests with `bash tools/core-database.sh test tests/runtime/report-schedules.test.ts tests/runtime/reports.test.ts`. The staff browser flow is in `tests/browser/report_schedules.py`.

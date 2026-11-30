@@ -13,11 +13,11 @@ export const brandFields =
 const displayFields =
   'id number status revision currency label terms clientMessage signatureRequired depositMode depositAmountMinor depositBps globalDiscountBps showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
 const lineFields =
-  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps discountBps';
+  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps';
 export const publicFields = `${displayFields} brand{${brandFields}} sections{${sectionFields}} reviews{${reviewFields}} lines{${lineFields}}`;
 export const staffFields = (
   cost: boolean
-) => `${displayFields} clientId clientName propertyId salespersonId canEditPrices canEditCosts availableFeatures changeRequests{revision details createdAt} ${cost ? 'marginMinor marginBps' : ''}
+) => `${displayFields} clientId clientName propertyId salespersonId canEditPrices canEditCosts documentRateUnits availableFeatures changeRequests{revision details createdAt} ${cost ? 'marginMinor marginBps' : ''}
  brand{${brandFields}} sections{${sectionFields}} reviews{${reviewFields}} lines{${lineFields} catalogItemId ${cost ? 'unitCostMinor markupRate' : ''}}`;
 export type CatalogItem = {
   id: string;

@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -9,6 +10,7 @@ import './jobs.css';
 type Choice = { id: string; displayName: string };
 type Property = { id: string; addressLine: string; city: string };
 export function NewJob() {
+  const { t } = useWebLocale();
   const router = useRouter(),
     [query, setQuery] = useState(''),
     [clients, setClients] = useState<Choice[]>([]),
@@ -22,7 +24,7 @@ export function NewJob() {
     let live = true;
     graph<{ clientDirectory: Choice[] }>(
       'query($s:String){clientDirectory(search:$s,archived:false,limit:100){id displayName}}',
-      { s: query },
+      { s: query }
     )
       .then((r) => {
         if (live) setClients(r.clientDirectory);
@@ -41,7 +43,7 @@ export function NewJob() {
     if (client)
       graph<{ clientDetail: { properties: Property[] } }>(
         'query($id:ID!){clientDetail(clientId:$id){properties{id addressLine city}}}',
-        { id: client },
+        { id: client }
       )
         .then((r) => {
           if (live) {
@@ -58,9 +60,9 @@ export function NewJob() {
   }, [client]);
   return (
     <section className="jobs">
-      <Link href="/jobs">← Jobs</Link>
+      <Link href="/jobs">{t('← Jobs')}</Link>
       <header className="pagehead">
-        <h1>New job</h1>
+        <h1>{t('New job')}</h1>
       </header>
       <Alert>{error}</Alert>
       <form
@@ -78,7 +80,7 @@ export function NewJob() {
               title: f.get('title'),
               instructions: f.get('instructions') || '',
               startsOn: f.get('start') || null,
-              endsOn: f.get('end') || null,
+              endsOn: f.get('end') || null
             });
             router.push('/jobs/' + j.id);
           } catch (ex) {
@@ -88,18 +90,27 @@ export function NewJob() {
         }}
       >
         <label>
-          Job title
+          {t('Job title')}
           <input name="title" required maxLength={255} />
         </label>
         <div className="cols">
           <label>
-            Find customer
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name" />
+            {t('Find customer')}
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t('Search by name')}
+            />
           </label>
           <label>
-            Customer
-            <select aria-label="Customer" required value={client} onChange={(e) => setClient(e.target.value)}>
-              <option value="">Choose customer</option>
+            {t('Customer')}
+            <select
+              aria-label={t('Customer')}
+              required
+              value={client}
+              onChange={(e) => setClient(e.target.value)}
+            >
+              <option value="">{t('Choose customer')}</option>
               {clients.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.displayName}
@@ -109,9 +120,9 @@ export function NewJob() {
           </label>
         </div>
         <label>
-          Service property
+          {t('Service property')}
           <select required value={property} onChange={(e) => setProperty(e.target.value)}>
-            <option value="">Choose property</option>
+            <option value="">{t('Choose property')}</option>
             {properties.map((p) => (
               <option value={p.id} key={p.id}>
                 {p.addressLine}, {p.city}
@@ -120,31 +131,31 @@ export function NewJob() {
           </select>
         </label>
         <label>
-          Job kind
+          {t('Job kind')}
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
             {['one_off', 'recurring', 'as_needed'].map((k) => (
               <option key={k} value={k}>
-                {titleCase(k)}
+                {t(titleCase(k))}
               </option>
             ))}
           </select>
         </label>
         <div className="cols">
           <label>
-            Start date
+            {t('Start date')}
             <input type="date" name="start" />
           </label>
           <label>
-            End date
+            {t('End date')}
             <input type="date" name="end" />
           </label>
         </div>
         <label>
-          Internal instructions
+          {t('Internal instructions')}
           <textarea name="instructions" rows={3} />
         </label>
         <button className="primary" disabled={busy || !property}>
-          Create job
+          {t('Create job')}
         </button>
       </form>
     </section>

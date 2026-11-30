@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
+import {useRef, useState, useEffect } from 'react';
 import { Text, TextInput, View } from 'react-native';
+import * as Speech from 'expo-speech';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { Button, Heading, Notice, s } from './ui';
 import { graph, type Viewer } from './transport';
@@ -32,7 +33,9 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
     [busy, lock] = useState(false),
     [error, report] = useState(''),
     [result, reply] = useState('');
+  const mounted=useRef(false);
   useEffect(() => {
+    mounted.current=true;
     let active = true;
     void (async () => {
       const { store } = await fieldStorage(viewer);
@@ -42,8 +45,9 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
       if (active) report(String(e.message));
     });
     return () => {
-      active = false;
+      active = false;mounted.current=false;
       ExpoSpeechRecognitionModule.abort();
+      void Speech.stop().catch(()=>{});
     };
   }, [viewer.tenantId, viewer.memberId]);
   useSpeechRecognitionEvent('start', () => listen(true));
@@ -213,7 +217,15 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
                 'mutation($i:' + type + '!){' + name + '(input:$i)}',
                 { i: { prompt: text, ...(spoken ? { deviceId: device } : {}) } },
               );
+              if(!mounted.current)return;
               reply(value[name].text);
+              if(spoken){
+                await Speech.stop();
+                if(mounted.current){
+                  const max=Math.min(3000,Speech.maxSpeechInputLength || 3000);
+                  for(let offset=0;offset<value[name].text.length;offset+=max)Speech.speak(value[name].text.slice(offset,offset+max),{language:currentLanguage()});
+                }
+              }
               return;
             }
             const args =
@@ -260,6 +272,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
       )}
       <Notice text={error} error />
       <Notice text={result} />
+      {result&&spoken&&mode==='support' ? <Button onPress={()=>void Speech.stop().catch(e=>report(String(e.message)))}>{t('Stop reading aloud')}</Button> : null}
     </View>
   );
 }

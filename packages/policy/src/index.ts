@@ -219,6 +219,8 @@ const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
     return (['read','write'] as const).map(operation => [`customFields.${kind}.${operation}`,
       {feature:'OPS019',operation,resource,action:kind==='member'?'configure':operation==='read'?'read':'edit',scopeClass:kind==='member'?'tenant':kind}]);
   })),
+  readInvoiceAttachmentSource:{feature:'OPS-SUP10',operation:'read',resource:'media',action:'read',scopeClass:'parent'},
+  listInvoiceReceipts:{feature:'FIN-067',operation:'read',resource:'payments',action:'receipt',scopeClass:'payment'},
   readOwnWebLanguage:{feature:'EXT-009',operation:'read',resource:'profile',action:'edit',scopeClass:'self'},
   assistantSearchProperties:{feature:'OPS001',operation:'read',resource:'properties',action:'read',scopeClass:'client'},
   assistantSearchRequests:{feature:'OPS001',operation:'read',resource:'requests',action:'read',scopeClass:'client'},
@@ -231,6 +233,7 @@ const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
   configureAccounting:{feature:'OPS124',operation:'write',resource:'accounting',action:'configure',scopeClass:'tenant'},
   accountingInvoiceSource:{feature:'OPS001',operation:'read',resource:'invoices',action:'read',scopeClass:'invoice'},
   accountingItemSource:{feature:'OPS124',operation:'read',resource:'accounting',action:'configure',scopeClass:'tenant'},
+  legacyQuickBooksSync:{principal:'worker',feature:'FIN-087',operation:'write',resource:'accounting',action:'sync',scopeClass:'tenant'},
   xeroSyncRecord:{principal:'worker',feature:'FIN-089',operation:'write',resource:'accounting',action:'sync',scopeClass:'tenant'},
   terminalEnrollments:{feature:'OPS124',operation:'read',resource:'settings',action:'configure',scopeClass:'tenant'},
   saveTerminalEnrollment:{feature:'OPS124',operation:'write',resource:'settings',action:'configure',scopeClass:'tenant'},

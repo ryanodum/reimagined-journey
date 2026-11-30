@@ -148,7 +148,9 @@ async function intake(db: PoolClient, t: string, c: Binding, i: IntakeArgs) {
     fail('INVALID_INPUT', 'This address is outside the service area.');
   const services = await listBookableServices(db, t, f.id);
   const service = i.service
-    ? services.find((s) => s.name.toLowerCase() === i.service!.trim().toLowerCase() || s.id === i.service)
+    ? services.find(
+        (s) => s.name.toLowerCase() === i.service!.trim().toLowerCase() || s.id === i.service
+      )
     : services.length === 1
       ? services[0]
       : null;
@@ -203,7 +205,8 @@ async function intake(db: PoolClient, t: string, c: Binding, i: IntakeArgs) {
 }
 async function slot(db: PoolClient, t: string, c: Binding) {
   await agentPolicy(db, t, c.id, 'AP-074', c.state);
-  if (!c.caller_verified || !c.intake_request_id) fail('FORBIDDEN', 'Complete the service request first.');
+  if (!c.caller_verified || !c.intake_request_id)
+    fail('FORBIDDEN', 'Complete the service request first.');
   const f = await loadForm(db, t, c);
   const info = (
     await db.query<{ latitude: number; longitude: number; day: string }>(
@@ -231,11 +234,14 @@ async function slot(db: PoolClient, t: string, c: Binding) {
     c.id,
     next ?? null
   ]);
-  return next ? { available: true, startsAt: next.startsAt, timezone: f.timezone } : { available: false };
+  return next
+    ? { available: true, startsAt: next.startsAt, timezone: f.timezone }
+    : { available: false };
 }
 async function book(db: PoolClient, t: string, c: Binding) {
   await agentPolicy(db, t, c.id, 'AP-074', c.state);
-  if (!c.caller_verified || !c.intake_request_id) fail('FORBIDDEN', 'Complete the service request first.');
+  if (!c.caller_verified || !c.intake_request_id)
+    fail('FORBIDDEN', 'Complete the service request first.');
   if (c.booking_visit_id) return { visitId: c.booking_visit_id };
   const row = (
     await db.query<{ offered_slot: { startsAt: string; memberId: string } | null }>(
@@ -262,11 +268,10 @@ async function book(db: PoolClient, t: string, c: Binding) {
     ...row.offered_slot,
     commandId: c.id
   });
-  await db.query('UPDATE receptionist_conversations SET booking_visit_id=$3 WHERE tenant_id=$1 AND id=$2', [
-    t,
-    c.id,
-    booked.visitId
-  ]);
+  await db.query(
+    'UPDATE receptionist_conversations SET booking_visit_id=$3 WHERE tenant_id=$1 AND id=$2',
+    [t, c.id, booked.visitId]
+  );
   return {
     visitId: booked.visitId,
     assessmentId: booked.assessmentId,
@@ -365,8 +370,8 @@ export async function agentTool(
       await agentPolicy(db, t, id, 'AP-072', c.state);
       const search = text(input.question, 512, 'question');
       const r = await db.query<{ body: string }>(
-        `SELECT body FROM receptionist_knowledge WHERE tenant_id=$1 AND active AND approved_by IS NOT NULL ORDER BY ts_rank(to_tsvector('simple',body),plainto_tsquery('simple',$2)) DESC,revision DESC LIMIT 3`,
-        [t, search]
+        `WITH words AS (SELECT DISTINCT w FROM regexp_split_to_table(lower($2),'[^[:alnum:]]+') w WHERE length(w)>2 AND w NOT IN ('what','how','who','what','does','you','your','have','are','the','please','can','for','there','does','tell','about','offer')), matches AS (SELECT k.body,k.revision,k.id,(SELECT count(*) FROM words WHERE to_tsvector('english',k.body) @@ plainto_tsquery('english',w) AND numnode(plainto_tsquery('english',w))>0) AS score FROM receptionist_call_knowledge ck JOIN receptionist_knowledge k ON(k.tenant_id,k.id)=(ck.tenant_id,ck.knowledge_id) WHERE ck.tenant_id=$1 AND ck.conversation_id=$3 AND k.approved_by IS NOT NULL) SELECT body FROM matches WHERE score>0 ORDER BY score DESC,revision DESC,id LIMIT 3`,
+        [t, search, id]
       );
       result = { references: r.rows.map((x) => x.body.slice(0, 3200)) };
       break;
