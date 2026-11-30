@@ -18,6 +18,8 @@ type Config = {
   pauseAtCap: boolean;
   fallback: string;
   voice: string;
+  ambient: string;
+  delaySeconds: number;
   voiceEnabled: boolean;
   smsEnabled: boolean;
   recoveryEnabled: boolean;
@@ -47,7 +49,7 @@ type Timeline = {
 };
 const fields = 'id channel remote state outcome recognized requestId visitId greeting startedAt endedAt',
   cf =
-    'number formId timezone pauseAtCap fallback voice voiceEnabled smsEnabled recoveryEnabled allowCancel allowReschedule recordCalls',
+    'number formId timezone pauseAtCap fallback voice ambient delaySeconds voiceEnabled smsEnabled recoveryEnabled allowCancel allowReschedule recordCalls',
   defaultConfig: Config = {
     number: '',
     formId: null,
@@ -55,6 +57,8 @@ const fields = 'id channel remote state outcome recognized requestId visitId gre
     pauseAtCap: true,
     fallback: 'Our team is unavailable. Please call back during office hours.',
     voice: 'marin',
+    ambient: 'none',
+    delaySeconds: 0,
     voiceEnabled: true,
     smsEnabled: false,
     allowCancel: false,
@@ -117,9 +121,12 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
   async function save(e: FormEvent) {
     e.preventDefault();
     await action(async () => {
-      await graph(`mutation($input:AgentConfigInput!){configureReceptionistLine(input:$input){number}}`, {
-        input: config
-      });
+      await graph(
+        `mutation($input:AgentConfigInput!){configureReceptionistLine(input:$input){number}}`,
+        {
+          input: config
+        }
+      );
       setFeedback('Receptionist settings saved.');
       await load();
     });
@@ -135,6 +142,20 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
           {id || settings ? 'Back to activity' : 'Settings'}
         </Link>
       </div>
+      {!id && (
+        <nav className="voice-panel" aria-label="Receptionist tools">
+          {[
+            ['Knowledge', 'knowledge'],
+            ['Voice', 'voice'],
+            ['Forwarding', 'forwarding'],
+            ['Text conversations', 'conversations']
+          ].map(([label, path]) => (
+            <Link key={path} style={{ marginRight: 20 }} href={'/receptionist/' + path}>
+              {label}
+            </Link>
+          ))}
+        </nav>
+      )}
       {error && <Alert>{error}</Alert>}
       {feedback && <p role="status">{feedback}</p>}
       {settings && !usage && !error ? (
@@ -176,12 +197,24 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
           </label>
           <label>
             Voice
-            <select value={config.voice} onChange={(e) => setConfig({ ...config, voice: e.target.value })}>
-              {['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'].map(
-                (v) => (
-                  <option key={v}>{v}</option>
-                )
-              )}
+            <select
+              value={config.voice}
+              onChange={(e) => setConfig({ ...config, voice: e.target.value })}
+            >
+              {[
+                'marin',
+                'cedar',
+                'alloy',
+                'ash',
+                'ballad',
+                'coral',
+                'echo',
+                'sage',
+                'shimmer',
+                'verse'
+              ].map((v) => (
+                <option key={v}>{v}</option>
+              ))}
             </select>
           </label>
           <label className="voice-wide">
@@ -274,7 +307,10 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
               <span>Overage this cycle</span>
               <strong>
                 {usage
-                  ? (usage.overageMinor / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+                  ? (usage.overageMinor / 100).toLocaleString('en-US', {
+                      style: 'currency',
+                      currency: 'USD'
+                    })
                   : '—'}
               </strong>
             </div>

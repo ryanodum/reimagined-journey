@@ -35,7 +35,12 @@ export const providerPath = (
   name: 'call' | 'sms' | 'terminal' | 'transfer' | 'delivery',
   id?: string
 ) => `/webhooks/telephony/${tenant}/${name}${id ? '/' + id : ''}`;
-export function signPhone(key: Buffer | string, url: string, fields: URLSearchParams, mode: TelephonyMode) {
+export function signPhone(
+  key: Buffer | string,
+  url: string,
+  fields: URLSearchParams,
+  mode: TelephonyMode
+) {
   const canonical = [...fields.keys()]
     .sort()
     .map((k) => k + fields.get(k))
@@ -58,7 +63,8 @@ export async function providerVerified(
   fields: URLSearchParams,
   sig?: string
 ) {
-  if (!sig || sig.length > 128 || [...fields.keys()].some((k) => fields.getAll(k).length !== 1)) return false;
+  if (!sig || sig.length > 128 || [...fields.keys()].some((k) => fields.getAll(k).length !== 1))
+    return false;
   const mode = telephonyMode(),
     a = mode === 'production' ? twilioAccount(t) : undefined;
   if (
@@ -111,6 +117,13 @@ export interface TransferEnvelope {
 }
 export interface TelephonyRail {
   registerNumber(tenant: string, number: string): Promise<NumberRegistration>;
+  announceVerification(
+    db: PoolClient,
+    tenant: string,
+    from: string,
+    to: string,
+    code: string
+  ): Promise<void>;
   send(db: PoolClient, m: TextEnvelope): Promise<SmsResult>;
   transfer(localKey: Buffer | null, m: TransferEnvelope): Promise<'submitted' | 'failed' | 'uncertain'>;
 }
@@ -130,6 +143,21 @@ async function twilio(t: string, path: string, params: URLSearchParams, method =
   });
 }
 export class TwilioTelephony implements TelephonyRail {
+  async announceVerification(_db: PoolClient, t: string, from: string, to: string, code: string) {
+    const digits = code.split('').join(', ');
+    const xml =
+      '<Response><Say>Your Fieldwork telephone verification code is ' +
+      digits +
+      '. Again, ' +
+      digits +
+      '.</Say></Response>';
+    const response = await twilio(
+      t,
+      'Calls.json',
+      new URLSearchParams({ From: from, To: to, Twiml: xml, Timeout: '25' })
+    );
+    if (!response.ok) throw new Error('Telephone confirmation could not be delivered.');
+  }
   async registerNumber(t: string, n: string) {
     const r = await twilio(
       t,
@@ -138,8 +166,9 @@ export class TwilioTelephony implements TelephonyRail {
       'GET'
     );
     if (!r.ok) throw new Error('Number ownership could not be confirmed');
-    const numbers = ((await r.json()) as { incoming_phone_numbers?: { sid: string; phone_number: string }[] })
-      .incoming_phone_numbers;
+    const numbers = (
+      (await r.json()) as { incoming_phone_numbers?: { sid: string; phone_number: string }[] }
+    ).incoming_phone_numbers;
     const found = numbers?.find((x) => x.phone_number === n && /^PN[a-f0-9]{32}$/i.test(x.sid));
     if (!found) throw new Error('Use a number in the connected Twilio account');
     const update = await twilio(
@@ -187,6 +216,12 @@ export class TwilioTelephony implements TelephonyRail {
   }
 }
 export class SimulatedTelephony implements TelephonyRail {
+  async announceVerification(db: PoolClient, t: string, _from: string, to: string, code: string) {
+    await db.query(
+      'INSERT INTO receptionist_sim_verification_calls(tenant_id,destination,announcement) VALUES($1,$2,$3)',
+      [t, to, code]
+    );
+  }
   async registerNumber(_t: string, n: string) {
     return { providerId: 'local:' + n, number: n };
   }
@@ -201,7 +236,8 @@ export class SimulatedTelephony implements TelephonyRail {
         m.body,
         await Promise.all(
           (m.mediaUrls ?? []).map(async (u) => {
-            if (new URL(u).origin !== phoneOrigin()) throw new Error('Unexpected simulator media origin');
+            if (new URL(u).origin !== phoneOrigin())
+              throw new Error('Unexpected simulator media origin');
             const res = await fetch(u, { redirect: 'error', signal: AbortSignal.timeout(5000) });
             if (!res.ok) throw new Error('Provider could not retrieve media');
             return createHash('sha256')

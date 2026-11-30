@@ -38,7 +38,7 @@ const phone = (v?: string) => {
   if (n.length < 10 || n.length > 15) return null;
   return n.length === 10 ? '+1' + n : '+' + n;
 };
-async function applyLead(db: PoolClient, c: WorkContext, x: Installed, lead: PartnerLead, matched?: string) {
+export async function applyLead(db: PoolClient, c: WorkContext, x: Installed, lead: PartnerLead, matched?: string) {
   const t = c.actor.tenantId;
   capability(db, c, x, 'lead:ingest', { resource: 'requests', action: 'create', id: x.id });
   const email = mail(lead.email),
@@ -179,6 +179,8 @@ export async function receivePartner(
             equal(v, hmac(cred.secret!, body)),
         );
       if (!ok) return forbidden('Invalid DocuSign Connect signature.');
+    } else if(key==='companycam'){if(!cred?.secret||!(await import('../../connectors/src/company-camera.ts')).cameraSignature(cred.secret,body,header('x-companycam-signature')))return forbidden('Invalid CompanyCam signature.');
+    } else if(key==='quo'){if(!cred?.secret||!(await import('../../connectors/src/quo-calls.ts')).verifyQuo(cred.secret,body,header))return forbidden('Invalid Quo webhook signature.');
     } else if (key === 'yelp') {
       if (!(await verifyYelp(headers, body))) return forbidden('Invalid Yelp webhook signature.');
     } else if (key === 'callrail') {
@@ -196,6 +198,13 @@ export async function receivePartner(
     }
     const authority = await delegated(db, t, x.member_id, x.grant_id);
     const simPort = sim ? new PartnerSimulator(db, t, x.id) : null;
+    if(key==='companycam')return (await import('./marketplace-camera.ts')).cameraHook(db,authority,x,input);
+    if(key==='quo'){
+      const event=(await import('../../connectors/src/quo-calls.ts')).parseQuo(input);if(!event)return {ignored:true};
+      const eventKey='quo/'+event.eventId;await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[t+'/'+x.id+'/'+eventKey]);
+      const old=(await db.query('SELECT content_hash,applied_result FROM provider_callback_receipts WHERE tenant_id=$1 AND connection_id=$2 AND event_key=$3',[t,x.id,eventKey])).rows[0];if(old){if(!old.content_hash.equals(hash(body)))return conflict('Quo delivery ID was reused.');return old.applied_result;}
+      const result=await(await import('./marketplace-calls.ts')).applyQuo(db,authority,x,event);await db.query('INSERT INTO provider_callback_receipts(tenant_id,connection_id,event_key,content_hash,applied_result) VALUES($1,$2,$3,$4,$5)',[t,x.id,eventKey,hash(body),result]);return result;
+    }
     if (key === 'docusign') {
       const data = row(input.data),
         remote = str(data.envelopeId),
@@ -335,7 +344,13 @@ export async function simulatedEvent(db: PoolClient, c: WorkContext, key: Partne
     return forbidden('The selected account is a live installation.');
   const sim = new PartnerSimulator(db, c.actor.tenantId, x.id);
   let payload: Wire;
-  if (key === 'docusign') {
+  if(key==='companycam'){const project=str(inputs.project),key=str(inputs.photoId)||randomUUID(),lat=Number(inputs.latitude),lon=Number(inputs.longitude);if(!project||!/^[a-zA-Z0-9_-]{1,120}$/.test(key)||!Number.isFinite(lat)||!Number.isFinite(lon))return bad('Choose a project and valid photo metadata.');
+    const cam=(await import('./marketplace-camera.ts')).localCamera(db,c.actor.tenantId,x.id),snap=await cam.add(project,{id:key,capturedAt:str(inputs.capturedAt)||new Date().toISOString(),description:str(inputs.caption),lat,lon,annotation:inputs.annotated===true});
+    payload={event_type:'photo.created',payload:{...snap,company_id:x.external_account}};
+  }else if(key==='quo'){const callId=str(inputs.callId)||randomUUID(),kind=str(inputs.kind)||'call.completed';if(!['call.completed','call.summary.completed','call.transcript.completed'].includes(kind))return bad('Choose a Quo call event.');
+    const data=kind==='call.completed'?{id:callId,phoneNumberId:x.external_account,direction:'incoming',from:str(inputs.phone),to:'+12065550109'}:kind==='call.summary.completed'?{callId,summary:[str(inputs.text)]}:{callId,dialogue:[{identifier:'Customer',content:str(inputs.text)}]};
+    payload={id:str(inputs.eventId)||callId+'/'+kind,type:kind,data:{object:data}};const old=await sim.read('quo/'+callId);const events=Array.isArray(old?.events)?old.events.map(row):[];await sim.write('quo/'+callId,{events:[...events.filter(e=>e.id!==payload.id),payload]});
+  }else if (key === 'docusign') {
     const e = (
       await db.query(
         'SELECT external_envelope_id FROM partner_envelopes WHERE tenant_id=$1 AND connection_id=$2 AND id=$3',

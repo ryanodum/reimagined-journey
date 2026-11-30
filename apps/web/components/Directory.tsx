@@ -1,6 +1,7 @@
 'use client';
 import {useWebLocale} from './WebLocale';
 import Link from 'next/link';
+import ListInsights from './ListInsights';
 import { useEffect, useState } from 'react';
 import { clientFields, type ClientRow } from '../lib/models';
 import { graph, message, titleCase } from '../lib/staff';
@@ -100,6 +101,7 @@ export function Directory() {
           </button>
         </div>
       </div>
+      {!busy&&!error&&!archived&&<ListInsights kind="clients" ids={rows.map(row=>row.id)}/>}
       <Alert>{t(error)}</Alert>
       {error && (
         <button className="secondary" onClick={() => retry(attempt + 1)}>

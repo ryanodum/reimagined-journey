@@ -1,3 +1,4 @@
+import {isRecordedPaymentMethod, type RecordedPaymentMethod} from '../../contracts/src/recorded-payments.ts';
 import { randomUUID } from 'node:crypto';
 import { storePaymentReceipt } from './financial-receipts.ts';
 import type { PoolClient } from 'pg';
@@ -104,6 +105,7 @@ export async function reserveInvoiceCharge(db: PoolClient, i: ReservationInput):
       ).rows[0]
     : null;
   if (i.methodId && !method) return lost('Authorized payment method unavailable.');
+  if(i.methodId && ((i.channel==='card' && method.type!=='card') || (i.channel==='ach' && method.type!=='us_bank_account') || (method.type==='us_bank_account' && !method.mandate_ref))) return conflict('The confirmed payment method does not match this charge.');
   if (i.channel === 'ach' || method?.type === 'us_bank_account') {
     if (
       !inv.allowAch ||
@@ -370,7 +372,7 @@ export async function recordInvoicePayment(
     invoiceId: string;
     amountMinor: string;
     tipMinor?: string;
-    method: 'cash' | 'check' | 'bank_transfer' | 'other';
+    method: RecordedPaymentMethod;
     reference?: string;
     receivedOn: string;
     memberId: string;
@@ -385,7 +387,7 @@ export async function recordInvoicePayment(
     amount = money(i.amountMinor, true);
   if ((!receivedExternalFunds && (inv.state !== 'issued' || amount > BigInt(inv.availableMinor))) || (receivedExternalFunds && !['issued','paid'].includes(inv.state)))
     return conflict('Payment exceeds the unreserved invoice balance.');
-  if (!['cash', 'check', 'bank_transfer', 'other'].includes(i.method))
+  if (!isRecordedPaymentMethod(i.method))
     return bad('Unsupported recorded payment method.');
   const src =
     (
@@ -442,7 +444,7 @@ export async function recordDeposit(
     payment = randomUUID(),
     credit = randomUUID(),
     dims = { clientId: i.clientId, jobId: i.jobId };
-  if (!['cash', 'check', 'bank_transfer', 'other'].includes(i.method))
+  if (!isRecordedPaymentMethod(i.method))
     return bad('Unsupported deposit method.');
   const entry = await postJournal(db, {
     tenantId: t,

@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useRef,useState } from 'react';
 import { graph, message } from '../lib/staff';
 
 export interface SettlementReceipt {
@@ -11,6 +11,7 @@ export interface SettlementReceipt {
   reference: string;
   currency: string;
   allocations: string[];
+  allocationDetails?:{id:string;number:string;availableMinor:string}[];
   credits: string[];
   processor: boolean;
 }
@@ -39,6 +40,7 @@ export function RefundControl({
   receipt: SettlementReceipt;
   refresh: () => Promise<void>;
 }) {
+  const request=useRef<{id:string;fingerprint:string}|null>(null);
   const sources = [
     ...receipt.allocations.map((id) => 'allocation/' + id),
     ...receipt.credits.map((id) => 'credit/' + id),
@@ -62,7 +64,6 @@ export function RefundControl({
           try {
             const [source, id] = chosen.split('/'),
               input = {
-                commandId: crypto.randomUUID(),
                 paymentId: receipt.id,
                 principalMinor: inMinor(principal, receipt.currency),
                 tipMinor: inMinor(tip, receipt.currency),
@@ -72,14 +73,14 @@ export function RefundControl({
                     ? { creditId: id }
                     : {}),
               };
-            const r = await graph<{ requestRefund: { state: string } }>(
-              'mutation($i:RefundRequestInput!){requestRefund(input:$i)}',
-              { i: input },
-            );
+            const fingerprint=JSON.stringify(input);if(request.current?.fingerprint!==fingerprint)request.current={id:crypto.randomUUID(),fingerprint};
+            const operation=source==='allocation'?'refundInvoiceAllocation':'requestRefund';
+            const r=await graph<{refund:{state:string;reason?:string}}>('mutation($i:RefundRequestInput!){refund:'+operation+'(input:$i)}',{i:{...input,commandId:request.current.id}});
+            if(r.refund.state!=='paused')request.current=null;
             await refresh();
             show(
-              r.requestRefund.state === 'paused'
-                ? 'Refund paused pending sufficient processor funds.'
+              r.refund.state === 'paused'
+                ? (r.refund.reason==='awaiting_bank_deposit'?'Refund paused until the bank payment reaches the merchant.':'Refund paused at the processor balance limit.')
                 : 'Refund submitted to the processor.',
             );
           } catch (e) {
@@ -95,7 +96,7 @@ export function RefundControl({
             <select value={chosen} onChange={(e) => select(e.target.value)}>
               {sources.map((s) => (
                 <option key={s} value={s}>
-                  {s.replace('/', ' · ')}
+                  {receipt.allocationDetails?.find(a=>'allocation/'+a.id===s)?.number??s.replace('/', ' · ')}
                 </option>
               ))}
             </select>

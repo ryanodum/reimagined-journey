@@ -56,7 +56,7 @@ export async function accountingDashboard(db: PoolClient, p: TrustedPolicyContex
   const t = p.account.id;
   const links = (
     await db.query(
-      `SELECT c.id,c.provider,c.account_ref AS account,c.profile,c.sync_on AS "syncOn",c.credential_ref='simulator:books' AS simulation,c.remote_settings AS config,c.initial_import_at IS NOT NULL AS imported,c.payroll_enabled AS payroll
+      `SELECT c.id,c.provider,c.account_ref AS account,c.profile,c.legacy_migrated_at AS "legacyMigratedAt",c.country,c.sync_on AS "syncOn",c.credential_ref='simulator:books' AS simulation,c.remote_settings AS config,c.initial_import_at IS NOT NULL AS imported,c.payroll_enabled AS payroll
  FROM accounting_connections c WHERE c.tenant_id=$1 AND c.active AND c.authorized_by IS NOT NULL ORDER BY provider`,
       [t],
     )
@@ -547,9 +547,9 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
       await db.query('COMMIT');
       return false;
     }
-    const c = await getConn(db, tenant, job.connection_id);
     // Serialize writes to the same remote organization. Provider idempotency keys survive a lost acknowledgment or database rollback.
-    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [c.id]);
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [job.connection_id]);
+    const c = await getConn(db, tenant, job.connection_id);
     try {
       const processor = !!(
         await db.query('SELECT FROM payment_gateways WHERE tenant_id=$1 AND enabled', [tenant])
@@ -743,16 +743,32 @@ export async function providerStatus(db: PoolClient, p: TrustedPolicyContext, pr
 
 export async function migrateLegacyQuickBooks(db: PoolClient, p: TrustedPolicyContext, id: string) {
   workspace(p, true);
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [uuid(id)]);
   const c = await getConn(db, p.account.id, id);
+  const stored = (await db.query(
+    'SELECT country,legacy_migrated_at FROM accounting_connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+    [c.tenant, c.id]
+  )).rows[0];
+  if (stored.legacy_migrated_at) return true;
   if (c.provider !== 'qbo' || c.profile !== 'legacy')
     fail('CONFLICT', 'Select an existing legacy QuickBooks connection.');
   const ctx = connected(p, c);
   connectorDecision(ctx, 'FIN-087', 'write', source(ctx, 'item', c.id));
-  if (!['US', 'CA'].includes(p.account.country))
+  if (![p.account.country, stored.country].every(country => ['US', 'CA'].includes(country)))
     fail('CONFLICT', 'Current QuickBooks sync is available in the United States and Canada.');
+  // Older mappings may have no sequence watermark. Only previously acknowledged
+  // work for the same remote object establishes a safe watermark for cutover.
   await db.query(
-    "UPDATE accounting_connections SET profile='current' WHERE tenant_id=$1 AND id=$2 AND profile='legacy'",
-    [c.tenant, c.id],
+    `UPDATE accounting_mappings m SET last_sequence=done.sequence
+     FROM (SELECT entity_type,local_id,external_ref,max(sequence) AS sequence FROM accounting_sync_items
+       WHERE tenant_id=$1 AND connection_id=$2 AND direction='outbound' AND state IN ('sent','warning')
+       GROUP BY entity_type,local_id,external_ref) done
+     WHERE m.tenant_id=$1 AND m.connection_id=$2 AND (m.entity_type,m.local_id,m.external_id) =
+       (done.entity_type,done.local_id,done.external_ref) AND m.last_sequence < done.sequence`, [c.tenant,c.id]
+  );
+  await db.query(
+    "UPDATE accounting_connections SET profile='current',legacy_migrated_at=now(),legacy_migrated_by=$3 WHERE tenant_id=$1 AND id=$2",
+    [c.tenant, c.id, p.principal.memberId]
   );
   return true;
 }

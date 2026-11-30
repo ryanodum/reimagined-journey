@@ -3,6 +3,7 @@ import { Linking, Platform, Text, View } from 'react-native';
 import type { DayVisit } from '../../../../packages/contracts/src/field-offline';
 import { Button, Heading, Input, Notice, s } from '../ui';
 import { describe, graph } from '../transport';
+import {money} from '../quotes';
 import { t, stateLabel } from '../locale';
 type Stop = Pick<
   DayVisit,
@@ -232,10 +233,7 @@ export function WorkspaceSearch({
                   {l.description}
                   {job.canPrice && l.unitPriceMinor != null
                     ? ' · ' +
-                      new Intl.NumberFormat(undefined, {
-                        style: 'currency',
-                        currency: job.currency,
-                      }).format(Number(l.unitPriceMinor) / 100)
+                      money(l.unitPriceMinor,job.currency)
                     : ''}
                 </Text>
               ))}

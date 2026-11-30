@@ -12,7 +12,7 @@ export async function customerInvoiceLinks(db: PoolClient, t: string, invoice: s
     throw Error('A verified Client Hub origin is required.');
   return rows.map((row) => ({
     caption: row.caption,
-    href: new URL('/invoice/' + invoice + '/file/' + row.id, origin).href,
+    href: new URL('/invoice/' + invoice + '/file/' + row.id + '?tenant=' + encodeURIComponent(t), origin).href,
   }));
 }
 export function drawInvoiceLinks(doc: PDFKit.PDFDocument, links: { caption: string; href: string }[]) {

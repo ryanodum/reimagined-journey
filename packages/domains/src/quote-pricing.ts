@@ -48,6 +48,7 @@ export interface PricingLine {
   unitPriceMinor: string;
   unitCostMinor?: string;
   taxBps?: number;
+  componentRateUnits?: number[];
   discountBps?: number;
   isOptional?: boolean;
   isPreselected?: boolean;
@@ -92,7 +93,9 @@ export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}
     const local = bps(item.discountBps ?? 0);
     // Sequential percentage discounts share a single rounding boundary for the line.
     const off = round(gross * (basis * basis - (basis - local) * (basis - global)), basis * basis);
-    const lineTax = round((gross - off) * bps(item.taxBps ?? 0), basis);
+    const lineTax = item.componentRateUnits
+      ? item.componentRateUnits.reduce((sum, rate) => sum + round((gross - off) * BigInt(rate), 10000000n), 0n)
+      : round((gross - off) * bps(item.taxBps ?? 0), basis);
     if (selected) {
       subtotal += gross;
       discount += off;

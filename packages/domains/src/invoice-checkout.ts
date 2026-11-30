@@ -1,3 +1,4 @@
+import {simulateSettlement} from '../../connectors/src/settlements.ts';
 import type { Pool, PoolClient } from 'pg';
 import type { Merchant } from '../../connectors/src/wallet.ts';
 import {
@@ -58,7 +59,7 @@ export async function receiveInvoiceCharge(db: PoolClient, o: InvoiceOrder, char
     gatewayId: o.merchant.id,
     providerRef: charge.intentRef
   };
-  if (charge.status === 'succeeded')
+  if (charge.status === 'succeeded') {
     await settleInvoiceCharge(db, {
       ...ids,
       actualAmountMinor: charge.principalMinor,
@@ -67,7 +68,14 @@ export async function receiveInvoiceCharge(db: PoolClient, o: InvoiceOrder, char
       currency: charge.currency,
       receivedAt: new Date().toISOString()
     });
-  else if (charge.status === 'declined') await declineInvoiceCharge(db, { ...ids, reason: 'declined' });
+    if (o.channel === 'ach' && o.merchant.provider==='stripe_connect' && o.merchant.credentialRef.startsWith('simulator:')) {
+      const payment=(await db.query<{day:string}>(`SELECT to_char(p.received_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day
+        FROM payments p JOIN saved_invoice_charges s ON (s.tenant_id,s.attempt_id)=(p.tenant_id,p.attempt_id)
+        WHERE p.tenant_id=$1 AND p.attempt_id=$2`,[ids.tenantId,o.attemptId])).rows[0];
+      const fee=(BigInt(charge.principalMinor)+BigInt(charge.tipMinor)+50n)/100n;
+      if (payment && fee>0n) await simulateSettlement(db,o.merchant,{kind:'fee',id:'txn_bank_'+o.attemptId.replaceAll('-',''),intent:charge.intentRef,currency:charge.currency,amount:fee.toString(),day:payment.day});
+    }
+  } else if (charge.status === 'declined') await declineInvoiceCharge(db, { ...ids, reason: 'declined' });
   else
     await db.query(
       `UPDATE payment_attempts SET gateway_intent_ref=$3,state=$4 WHERE tenant_id=$1 AND id=$2 AND (gateway_intent_ref IS NULL OR gateway_intent_ref=$3)

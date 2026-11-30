@@ -28,6 +28,8 @@ const upstream: Record<string, string> = {
   invoiceOptions:'/hub/invoices',invoiceCheckout:'/hub/invoices',invoiceRefresh:'/hub/invoices',invoiceSimulate:'/hub/invoices',
   recurring: '/hub/recurring-payments',
   recurringConsent: '/hub/recurring-payments/consent',
+  bankMethods:'/hub/wallet/banks',startBank:'/hub/wallet/banks',bankScan:'/hub/wallet/banks',bankAuthorize:'/hub/wallet/banks',bankVerify:'/hub/wallet/banks',bankRevoke:'/hub/wallet/banks',bankSimulate:'/hub/wallet/banks',
+  savedMethods:'/hub/invoices',savedPayment:'/hub/invoices',savedStatus:'/hub/invoices',
   wallet: '/hub/wallet',
   walletSetup: '/hub/wallet/setup',
   walletComplete: '/hub/wallet/complete',
@@ -49,7 +51,7 @@ async function serve(req: NextRequest, route: Route) {
       'invoiceOptions',
       'overview',
       'document',
-      'wallet',
+      'wallet','bankMethods','savedMethods',
       'recurring',
       'logo',
       'pdf',
@@ -85,7 +87,13 @@ async function serve(req: NextRequest, route: Route) {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return fail(404,'Financing application unavailable.');
     target.pathname += '/'+id+(action==='financingConfirm'?'/confirm':action==='financingApply'?'/application':'');
   }
-  const invoiceActions:Record<string,string>={invoiceOptions:'payment-options',invoiceCheckout:'checkout',invoiceRefresh:'refresh',invoiceSimulate:'simulate'};
+  const bankActions:Record<string,string>={bankScan:'scan',bankAuthorize:'authorize',bankVerify:'verify',bankRevoke:'revoke',bankSimulate:'simulate'};
+  if(Object.hasOwn(bankActions,action)){
+    const key=req.nextUrl.searchParams.get('id')??'';
+    if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(key))return fail(404,'Bank setup unavailable.');
+    target.pathname+='/'+key+'/'+bankActions[action];
+  }
+  const invoiceActions:Record<string,string>={savedMethods:'saved-methods',savedPayment:'pay-saved',savedStatus:'saved-status',invoiceOptions:'payment-options',invoiceCheckout:'checkout',invoiceRefresh:'refresh',invoiceSimulate:'simulate'};
   if(Object.hasOwn(invoiceActions,action)){
     const id=req.nextUrl.searchParams.get('id')??'';
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))return fail(404,'Invoice unavailable.');
@@ -139,7 +147,7 @@ async function serve(req: NextRequest, route: Route) {
     token = typeof data?.token === 'string' ? data.token : undefined;
     if (!token || token.length > 512) return fail(400, 'Invalid preview session.');
   } else if (req.method === 'POST') {
-    const max = action === 'submit' ? 140000000 : action === 'quoteApprove' ? 650000 : 65536;
+    const max = action === 'submit' ? 140000000 : action === 'quoteApprove' ? 650000 : action==='bankScan'?6_700_000:65536;
     if (Number(req.headers.get('content-length') ?? 0) > max) return fail(413, 'The request is too large.');
     let seen = 0;
     body =
@@ -158,6 +166,7 @@ async function serve(req: NextRequest, route: Route) {
     signedIngressHeaders(req.headers, action === 'preview' ? 'GET' : req.method, target.pathname)
   ))
     headers.set(name, value);
+  if(action==='bankAuthorize' && req.headers.get('user-agent')) headers.set('user-agent',req.headers.get('user-agent')!.slice(0,500));
   if (body) headers.set('content-type', 'application/json');
   if (token) headers.set('authorization', 'Bearer ' + token);
   const options: RequestInit & { duplex?: 'half' } = {

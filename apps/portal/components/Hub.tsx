@@ -6,6 +6,7 @@ import type { Appointment, DocumentSummary, HubRequest, Overview } from './model
 import { displayState, errorText, hubApi, stamp } from './model';
 import RequestForm from './RequestForm';
 import Wallet from './Wallet';
+import BankMethods from './BankMethods';
 import ConsumerFunding from './ConsumerFunding';
 import HubQuote from './HubQuote';
 
@@ -186,6 +187,12 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
       const url = new URL(window.location.href),
         fragment = new URLSearchParams(url.hash.slice(1));
       setTenant(url.searchParams.get('tenant') ?? '');
+      const wanted=url.searchParams.get('document'), validInvoice=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+      // The email verification may open a new tab. Keep only an expiring invoice ID.
+      if(wanted&&url.searchParams.get('kind')==='invoice'&&validInvoice.test(wanted)){
+        const file=url.searchParams.get('attachment');
+        localStorage.setItem('fsm_requested_invoice',JSON.stringify({id:wanted,file:file&&validInvoice.test(file)?file:undefined,until:Date.now()+30*60000}));
+      }
       const verify = fragment.get('verify'),
         preview = fragment.get('preview');
       if (verify || preview) {
@@ -205,14 +212,27 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
           await fetchHub();
           const returnTo=sessionStorage.getItem('fsm_requested_mandate');
           if(returnTo && !preview && /^\/recurring\?[A-Za-z0-9=&_-]+$/.test(returnTo)){sessionStorage.removeItem('fsm_requested_mandate');window.location.replace(returnTo);return;}
-          if(url.searchParams.get('tab')==='Wallet' && !preview)setTab('Wallet');
+          if((url.searchParams.get('tab')==='Wallet'||url.searchParams.has('oauth_state_id')) && !preview)setTab('Wallet');
           if (url.searchParams.get('wallet') === 'cancelled') {
             setNotice('Card setup was cancelled.');
             url.searchParams.delete('wallet');
             history.replaceState(null, '', url.pathname + url.search);
           }
-          const supplied = url.searchParams.get('document'),
-            kind = url.searchParams.get('kind');
+          let supplied = url.searchParams.get('document'),kind = url.searchParams.get('kind');
+          if(verify&&!supplied&&!preview){
+            try{const stored=JSON.parse(localStorage.getItem('fsm_requested_invoice')??'null');if(stored?.until>Date.now()&&validInvoice.test(stored.id)){supplied=stored.id;kind='invoice';}}catch{}
+          }
+          if(supplied&&kind==='invoice'&&!preview){
+            try{
+              const requested=JSON.parse(localStorage.getItem('fsm_requested_invoice')??'null');
+              if(requested?.id===supplied&&requested.until>Date.now()&&validInvoice.test(requested.file)){
+                localStorage.removeItem('fsm_requested_invoice');
+                window.location.replace('/invoice/'+supplied+'/file/'+requested.file);
+                return;
+              }
+            }catch{}
+          }
+          if(supplied&&!preview)localStorage.removeItem('fsm_requested_invoice');
           if (supplied && kind && ['quote', 'invoice', 'receipt'].includes(kind)) {
             const item = await hubApi<DocumentSummary>(
               'document?kind=' + encodeURIComponent(kind) + '&id=' + encodeURIComponent(supplied)
@@ -500,7 +520,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
             )}
           </div>
         )}
-        {tab === 'Wallet' && hub.walletAvailable && !hub.preview && <><Wallet /><p><a href="/recurring">Automatic payments</a></p></>}
+        {tab === 'Wallet' && hub.walletAvailable && !hub.preview && <><Wallet /><BankMethods/><p><a href="/recurring">Automatic payments</a></p></>}
         {tab === 'Appointments' && (
           <div className="timeline">
             <section>

@@ -59,7 +59,7 @@ export function checkOffer(db: PoolClient, c: WorkContext, key: Partner) {
     };
   const facts = commercialFacts({ ...c.policy, transaction: db }, q);
   if (
-    (key==='force'&&!facts.has('subscription.paid')) || !facts.has(entry.connect ? 'plan.connect_or_above' : 'plan.active') ||
+    (key==='mailchimp'&&!facts.has('plan.grow_or_above')) || (key==='force'&&!facts.has('subscription.paid')) || !facts.has(entry.connect ? 'plan.connect_or_above' : 'plan.active') ||
     (entry.countries.length && !(entry.countries as readonly string[]).includes(c.policy.account.country))
   )
     return forbidden('This provider is unavailable for the account plan or country.');
@@ -87,7 +87,7 @@ export function capability(
       ...c.policy.account,
       connections: [
         {
-          provider: key === 'google_local_services' ? 'google_lsa' : key,
+          provider: key === 'google_local_services' ? 'google_lsa' : key==='nicejob_sites'?'nicejob':key,
           state: 'authorized' as const,
           authorizerActive: true,
         },
@@ -341,7 +341,7 @@ export async function viewProvider(db: PoolClient, c: WorkContext, key: Partner)
     arrivalChoices:key==='force'&&allow('schedule')&&allow('clients')?await get("SELECT v.id AS visit,si.version::int revision,si.title,l.member_id AS member,ct.id AS contact,ct.display_name AS customer FROM provider_member_links l JOIN schedule_assignments a ON(a.tenant_id,a.member_id)=(l.tenant_id,l.member_id) JOIN schedule_items si ON(si.tenant_id,si.id)=(a.tenant_id,a.schedule_item_id) AND si.state='open' JOIN visits v ON(v.tenant_id,v.schedule_item_id)=(si.tenant_id,si.id) JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) JOIN contacts ct ON(ct.tenant_id,ct.client_id)=(j.tenant_id,j.client_id) WHERE l.tenant_id=$1 AND l.connection_id=$2 AND si.local_day BETWEEN current_date-1 AND current_date+1 AND EXISTS(SELECT FROM contact_methods cm WHERE(cm.tenant_id,cm.contact_id)=(ct.tenant_id,ct.id) AND cm.kind='phone') ORDER BY si.starts_at,ct.display_name LIMIT 120"):[],
     choices: {
       properties:
-        current && key === 'deep_lawn' && allow('clients')
+        current && (key === 'deep_lawn' || key==='eagleview'&&allow('properties')) && allow('clients')
           ? (
               await db.query(
                 "SELECT id,address_line||' · '||city AS name,revision FROM properties WHERE tenant_id=$1 AND merged_into IS NULL AND country_code IN('US','CA') ORDER BY city,address_line LIMIT 250",

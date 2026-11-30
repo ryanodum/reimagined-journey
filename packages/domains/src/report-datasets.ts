@@ -261,10 +261,16 @@ reportDatasets.push(
   },
   pieces(
     'expenses',
-    `SELECT e.id,j.client_id,e.title label,c.name status,e.expense_on event_date,e.currency,e.amount_minor,e.job_id "jobId",e.supplier,e.reimbursable FROM expenses e JOIN expense_categories c ON(c.tenant_id,c.id)=(e.tenant_id,e.category_id) LEFT JOIN jobs j ON(j.tenant_id,j.id)=(e.tenant_id,e.job_id) WHERE e.tenant_id=$1`,
-    'OPS105',
-    ['expenses', 'ledger'],
-    ['jobId', 'supplier', 'reimbursable']
+    `SELECT e.id,j.client_id,e.title label,c.name status,e.expense_on event_date,e.currency,e.amount_minor,
+      e.job_id "jobId",j.title "jobName",e.worker_id "workerId",m.display_name "workerName",
+      c.code "categoryCode",account.code "accountingCode",e.supplier,e.reimbursable
+     FROM expenses e JOIN expense_categories c ON(c.tenant_id,c.id)=(e.tenant_id,e.category_id)
+     JOIN chart_accounts account ON(account.tenant_id,account.id)=(c.tenant_id,c.account_id)
+     LEFT JOIN jobs j ON(j.tenant_id,j.id)=(e.tenant_id,e.job_id)
+     LEFT JOIN members m ON(m.tenant_id,m.id)=(e.tenant_id,e.worker_id) WHERE e.tenant_id=$1`,
+    'OPS100',
+    ['expenses', 'ledger', 'jobs', 'clients'],
+    ['jobId', 'jobName', 'workerId', 'workerName', 'categoryCode', 'accountingCode', 'supplier', 'reimbursable']
   ),
   pieces(
     'payment-transactions',

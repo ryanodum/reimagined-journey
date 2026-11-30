@@ -172,6 +172,12 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
     i: ask,
   });
   assert.deepEqual(insight.sourceIds, [client]);
+  const scopedList=(visibleIds:string[])=>graph('owner','query($i:AssistantQuestion!){contextualBusinessInsights(input:$i)}',
+    {i:{prompt:'Summarize these visible customers.',kind:'clients',visibleIds,sessionId:insight.sessionId}});
+  const onPage=await scopedList([client,elsewhere]);assert.deepEqual(onPage.sourceIds,[client]);assert.match(onPage.text,/1 of 1 selected/);
+  const filteredAway=await scopedList([]);assert.deepEqual(filteredAway.sourceIds,[]);assert.doesNotMatch(filteredAway.text,/same-name client/i);
+  const copy=await g('requestBusinessCoaching',{prompt:'Write a seasonal maintenance marketing email.'},'AssistantQuestion','owner');
+  assert.match(copy.text,/Subject: Plan your next maintenance visit/);assert.deepEqual(copy.tools,[]);
   await graph(
     'field_crew',
     'query($i:AssistantQuestion!){contextualBusinessInsights(input:$i)}',

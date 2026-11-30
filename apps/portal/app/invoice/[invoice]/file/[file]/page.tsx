@@ -1,22 +1,21 @@
-import { cookies } from 'next/headers';
-export default async function InvoiceFile({ params }: { params: Promise<{ invoice: string; file: string }> }) {
-  const { invoice, file } = await params,
-    authorized = (await cookies()).has('fsm_client_hub');
+import { notFound } from 'next/navigation';
+import { InvoiceFileLanding } from '../../../../../components/InvoiceFileLanding';
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export default async function InvoiceFile({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ invoice: string; file: string }>;
+  searchParams: Promise<{ tenant?: string | string[] }>;
+}) {
+  const { invoice, file } = await params;
+  const { tenant } = await searchParams;
+  if (!uuid.test(invoice) || !uuid.test(file)) notFound();
   return (
-    <main>
-      <h1>Invoice attachment</h1>
-      {authorized ? (
-        <a
-          href={'/api/hub/invoiceFile?id=' + encodeURIComponent(invoice) + '&file=' + encodeURIComponent(file)}
-        >
-          Download attachment
-        </a>
-      ) : (
-        <>
-          <p>Sign in to the Client Hub to open the attachment that came with this invoice.</p>
-          <a href="/">Sign in to the Client Hub</a>
-        </>
-      )}
-    </main>
+    <InvoiceFileLanding
+      invoice={invoice}
+      file={file}
+      tenant={typeof tenant === 'string' && uuid.test(tenant) ? tenant : undefined}
+    />
   );
 }

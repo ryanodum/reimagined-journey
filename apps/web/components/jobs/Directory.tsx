@@ -2,6 +2,7 @@
 import {useWebLocale} from '../WebLocale';
 import Link from 'next/link';
 import {ArrivalSettings} from './ArrivalSettings';
+import ListInsights from '../ListInsights';
 import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../../lib/staff';
 import { Alert, Icon } from '../ui';
@@ -65,6 +66,7 @@ export function JobDirectory() {
           )}
         </div>
       </header>
+      {!busy&&!error&&<ListInsights kind="jobs" ids={rows.slice(0,25).map(j=>j.id)}/>}
       {access.manageArrivalWindow&&<ArrivalSettings/>}
       <div className="job-filters">
         <label>

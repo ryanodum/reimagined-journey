@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { graph, message } from '../../lib/staff';
 type Invoice = { id: string; number: string; clientId: string; revision: number };
 type Candidate = { id: string; originKey: string; name: string; source?: string };
@@ -17,6 +17,12 @@ export default function InvoiceContent() {
     [approved, setApproved] = useState(''),
     [failure, setFailure] = useState(''),
     [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState(''),
+    [kind, setKind] = useState('all'),
+    [after, setAfter] = useState<string | null>(null),
+    [showLibrary, setShowLibrary] = useState(false);
+  const editorRequest = useRef(0);
+  const selectionCommand = useRef<{ key: string; id: string } | null>(null);
   const selected = docs.find((i) => i.id === choice);
   useEffect(() => {
     graph<{ financialWorkspace: { invoices: Invoice[] } }>('{financialWorkspace}')
@@ -24,8 +30,13 @@ export default function InvoiceContent() {
       .catch((e) => setFailure(message(e)));
   }, []);
   async function load(key: string) {
+    const request = ++editorRequest.current;
     setFailure('');
     setLibrary([]);
+    setShowLibrary(false);
+    setSearch('');
+    setKind('all');
+    setAfter(null);
     setEditor(undefined);
     if (!key) return;
     try {
@@ -33,9 +44,9 @@ export default function InvoiceContent() {
         'mutation($i:InvoiceEditViewInput!){openInvoiceMediaEditor(input:$i)}',
         { i: { invoiceId: key, commandId: crypto.randomUUID() } }
       );
-      setEditor(d.openInvoiceMediaEditor);
+      if (request === editorRequest.current) setEditor(d.openInvoiceMediaEditor);
     } catch (e) {
-      setFailure(message(e));
+      if (request === editorRequest.current) setFailure(message(e));
     }
   }
   async function work(task: () => Promise<void>) {
@@ -51,12 +62,14 @@ export default function InvoiceContent() {
   }
   async function attach(x: Candidate) {
     await work(async () => {
+      const key = JSON.stringify([choice, x.id, x.originKey]);
+      if (selectionCommand.current?.key !== key) selectionCommand.current = { key, id: crypto.randomUUID() };
       const d = await graph<{ publishInvoiceAttachment: Editor['published'][number] }>(
         'mutation($i:InvoicePublishFileInput!){publishInvoiceAttachment(input:$i)}',
         {
           i: {
             invoiceId: choice,
-            commandId: crypto.randomUUID(),
+            commandId: selectionCommand.current.id,
             assetId: x.id,
             originKey: x.originKey,
             caption: x.name,
@@ -64,6 +77,7 @@ export default function InvoiceContent() {
         }
       );
       setEditor((prev) => prev && { ...prev, published: [...prev.published, d.publishInvoiceAttachment] });
+      selectionCommand.current = null;
       setApproved('Published ' + x.name + ' to the Client Hub.');
     });
   }
@@ -75,7 +89,10 @@ export default function InvoiceContent() {
     if (!file.size || !choice) return;
     await work(async () => {
       const res = await fetch(
-        '/api/invoice-files/' + choice + '/files?caption=' + encodeURIComponent(String(f.get('caption') ?? '')),
+        '/api/invoice-files/' +
+          choice +
+          '/files?caption=' +
+          encodeURIComponent(String(f.get('caption') ?? '')),
         {
           method: 'POST',
           headers: {
@@ -93,6 +110,21 @@ export default function InvoiceContent() {
       setApproved('Published ' + file.name + ' to the Client Hub.');
       form.reset();
       delete form.dataset.command;
+    });
+  }
+  async function findFiles(next?: string) {
+    await work(async () => {
+      const result = await graph<{
+        invoiceAttachmentChoices: { items: Candidate[]; nextCursor: string | null };
+      }>(
+        'query($id:ID!,$q:String,$kind:String,$after:String){invoiceAttachmentChoices(invoiceId:$id,search:$q,kind:$kind,after:$after)}',
+        { id: choice, q: search, kind, after: next }
+      );
+      setLibrary((prev) =>
+        next ? [...prev, ...result.invoiceAttachmentChoices.items] : result.invoiceAttachmentChoices.items
+      );
+      setAfter(result.invoiceAttachmentChoices.nextCursor);
+      setShowLibrary(true);
     });
   }
   const buttons = (xs: Candidate[]) =>
@@ -116,7 +148,9 @@ export default function InvoiceContent() {
       <label>
         Invoice
         <select
+          aria-label="Invoice"
           value={choice}
+          disabled={busy}
           onChange={(e) => {
             const k = e.target.value;
             setChoice(k);
@@ -163,22 +197,51 @@ export default function InvoiceContent() {
             {editor.canSuggest ? buttons(editor.suggestions) : <p>Related-work suggestions require Plus.</p>}
           </details>
           {selected && (
-            <button
-              disabled={busy}
-              onClick={() =>
-                work(async () => {
-                  const r = await graph<{ clientMedia: { items: Candidate[] } }>(
-                    'query($client:ID!){clientMedia(clientId:$client,limit:100){items{id originKey name source}}}',
-                    { client: selected.clientId }
-                  );
-                  setLibrary(r.clientMedia.items);
-                })
-              }
-            >
+            <button disabled={busy} onClick={() => void findFiles()}>
               Choose from client library
             </button>
           )}
+          {showLibrary && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void findFiles();
+              }}
+            >
+              <label>
+                Find files
+                <input
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setAfter(null);
+                  }}
+                />
+              </label>
+              <label>
+                File type
+                <select
+                  value={kind}
+                  onChange={(e) => {
+                    setKind(e.target.value);
+                    setAfter(null);
+                  }}
+                >
+                  <option value="all">All files</option>
+                  <option value="image">Images</option>
+                  <option value="document">Documents</option>
+                </select>
+              </label>
+              <button disabled={busy}>Search files</button>
+            </form>
+          )}
+          {showLibrary && !library.length && <p>No matching files.</p>}
           {buttons(library)}
+          {after && (
+            <button disabled={busy} onClick={() => void findFiles(after)}>
+              More files
+            </button>
+          )}
         </section>
       )}
     </section>

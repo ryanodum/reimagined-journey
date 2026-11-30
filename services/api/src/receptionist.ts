@@ -1,3 +1,17 @@
+import {
+  setVoice,
+  voiceOptions,
+  guard,
+  listLines,
+  startLineProof,
+  verifyLine,
+  validForward,
+  knowledgeList,
+  saveKnowledge,
+  publishDraft,
+  importFaq
+} from '../../../packages/domains/src/receptionist-operations.ts';
+import { simCallback, providerPath } from '../../../packages/connectors/src/telephony.ts';
 import { randomBytes, createHash } from 'node:crypto';
 import { offerVoice, streamSandbox } from '../../../packages/connectors/src/voice-sandbox.ts';
 import { localKey } from '../../../packages/connectors/src/telephony.ts';
@@ -31,7 +45,7 @@ export const receptionistSchema = `
  type AgentTurn { speaker:String!, text:String!, sequence:Int!, at:String! }
  type AgentCallback { id:ID!, assignee:ID!, reason:String!, state:String! }
  type AgentTimeline { conversation:AgentActivity!, turns:[AgentTurn!]!, callbacks:[AgentCallback!]!, transferState:String,recorded:Boolean! }
- type AgentConfig { number:String!, formId:ID, timezone:String!, pauseAtCap:Boolean!, fallback:String!, voice:String!, voiceEnabled:Boolean!, smsEnabled:Boolean!, recoveryEnabled:Boolean!, allowCancel:Boolean!,allowReschedule:Boolean!,recordCalls:Boolean! }
+ type AgentConfig { ambient:String!,delaySeconds:Int!, number:String!, formId:ID, timezone:String!, pauseAtCap:Boolean!, fallback:String!, voice:String!, voiceEnabled:Boolean!, smsEnabled:Boolean!, recoveryEnabled:Boolean!, allowCancel:Boolean!,allowReschedule:Boolean!,recordCalls:Boolean! }
  input AgentConfigInput { number:String!, formId:ID, timezone:String!, pauseAtCap:Boolean!, fallback:String!, voice:String!, voiceEnabled:Boolean!, smsEnabled:Boolean!, recoveryEnabled:Boolean!, delaySeconds:Int, ambient:String, callbackOwner:ID,allowCancel:Boolean,allowReschedule:Boolean,recordCalls:Boolean }
  input AgentMenuInput { priority:Int!, audience:String!, days:[Int!]!, start:String!, end:String!, greeting:String!, digit:String, action:String }
  input AgentRuleInput {keyword:String!,action:String!,destination:String,memberId:ID}
@@ -39,6 +53,12 @@ export const receptionistSchema = `
  type TextMessage {id:ID!,staffId:ID,author:String,body:String!,images:[ID!]!,direction:String!,channel:String!,source:String!}
  type SentStaffText {id:ID!,threadId:ID!}
  input StaffTextInput {threadId:ID!,commandId:ID!,body:String!,mediaIds:[ID!]}
+ type KnowledgeEntry {id:ID!,familyId:ID!,kind:String!,body:String!,revision:Int!,active:Boolean!,approved:Boolean!,sourceUrl:String}
+ type VoicePreset {voice:String!,ambient:String!,delaySeconds:Int!}
+ type PhoneDestination {id:ID!,number:String!,verified:Boolean!,observed:Boolean!}
+ type PhoneRoutingLine {id:ID!,number:String!,route:String!,forward:String,destinations:[PhoneDestination!]!}
+ extend type Query {telephoneRoutingAvailable:Boolean!,receptionistKnowledge:[KnowledgeEntry!]!,telephoneRoutingLines(purpose:String!):[PhoneRoutingLine!]!,receptionistSimulator:Boolean!}
+ extend type Mutation {configureAgentVoice(voice:String!,ambient:String!,delaySeconds:Int!):VoicePreset!,beginLineVerification(lineId:ID!,number:String!,purpose:String!):ID!,verifyForwardedLine(id:ID!,code:String!):Boolean!,saveReceptionistKnowledge(kind:String!,body:String!,revisesId:ID):ID!,setReceptionistKnowledgePublished(id:ID!,active:Boolean!):ID!,importReceptionistWebsiteFAQ(url:String!):[ID!]!,receiveReceptionistText(commandId:ID!,body:String!):ID!}
  type CommunicationAccess { receptionist:Boolean!, human:Boolean!, history:Boolean! }
  extend type Query {communicationAccess:CommunicationAccess!,receptionistUsage:PhoneUsage!,receptionistConfiguration:AgentConfig,receptionistActivity(limit:Int=30,after:ID):[AgentActivity!]!,receptionistConversation(id:ID!):AgentTimeline!,searchMessageThreads(search:String,unread:Boolean,archived:Boolean,after:ID,limit:Int):[TextThread!]!,communicationInbox(search:String,after:ID,limit:Int):[TextThread!]!,visibleThreadMessages(id:ID!,human:Boolean=true):[TextMessage!]!}
  extend type Mutation {startCustomerThread(clientId:ID!,contactId:ID!):ID!,testReceptionist:ID!,beginReceptionistTestNumber(number:String!):ReceptionistTestChallenge!,configureInboundCallRoute(numberId:ID!,route:String!,forward:String):ID!,configureReceptionistLine(input:AgentConfigInput!):AgentConfig!, configureGreetingMenu(input:AgentMenuInput!):ID!,setReceptionistRule(input:AgentRuleInput!):ID!,publishReceptionistKnowledge(kind:String!,body:String!):ID!, assignReceptionistCallback(id:ID!,memberId:ID!,state:String!):ID!,sendStaffText(input:StaffTextInput!):SentStaffText!,registerStaffNumber(number:String!):ID!,updateThreadIdentity(id:ID!,clientId:ID,unread:Boolean,archived:Boolean):ID!}
@@ -56,7 +76,7 @@ async function staff<T>(
   }
 }
 const target = (p: TrustedPolicyContext) => ({ tenantId: p.account.id, id: p.account.id });
-const cfgSql = `SELECT n.e164 number,s.form_id AS "formId",s.timezone,s.pause_at_cap AS "pauseAtCap",s.fallback_greeting fallback,s.voice_name voice,s.voice_enabled AS "voiceEnabled",s.sms_enabled AS "smsEnabled",s.recovery_enabled AS "recoveryEnabled",s.cancel_enabled AS "allowCancel",s.reschedule_enabled AS "allowReschedule",s.record_calls AS "recordCalls" FROM receptionist_settings s JOIN phone_numbers n ON(n.tenant_id,n.id)=(s.tenant_id,s.number_id) WHERE s.tenant_id=$1`;
+const cfgSql = `SELECT coalesce(s.background_sound,'none') ambient,s.answer_delay_seconds AS "delaySeconds",n.e164 number,s.form_id AS "formId",s.timezone,s.pause_at_cap AS "pauseAtCap",s.fallback_greeting fallback,s.voice_name voice,s.voice_enabled AS "voiceEnabled",s.sms_enabled AS "smsEnabled",s.recovery_enabled AS "recoveryEnabled",s.cancel_enabled AS "allowCancel",s.reschedule_enabled AS "allowReschedule",s.record_calls AS "recordCalls" FROM receptionist_settings s JOIN phone_numbers n ON(n.tenant_id,n.id)=(s.tenant_id,s.number_id) WHERE s.tenant_id=$1`;
 const activityColumns = `c.id,c.channel,c.remote_address remote,c.state,c.outcome,c.recognized_contact IS NOT NULL recognized,c.intake_request_id AS "requestId",c.booking_visit_id AS "visitId",coalesce(c.greeting_snapshot,'') greeting,to_char(c.started_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "startedAt",to_char(c.ended_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "endedAt"`;
 interface Config {
   number: string;
@@ -122,6 +142,24 @@ async function bindNumber(
 }
 export const receptionistResolvers = {
   Query: {
+    telephoneRoutingAvailable: (_: unknown, _a: unknown, c: ApiContext) =>
+      staff(c, true, async (_db, p) => {
+        try {
+          guard(p, 'AP-105');
+          return true;
+        } catch (e) {
+          if (e instanceof VoiceError && e.code === 'FORBIDDEN') return false;
+          throw e;
+        }
+      }),
+    receptionistKnowledge: (_: unknown, _a: unknown, c: ApiContext) => staff(c, true, knowledgeList),
+    telephoneRoutingLines: (_: unknown, a: { purpose: string }, c: ApiContext) =>
+      staff(c, true, (db, p) => listLines(db, p, a.purpose)),
+    receptionistSimulator: (_: unknown, _a: unknown, c: ApiContext) =>
+      staff(c, true, async (_db, p) => {
+        guard(p, 'AP-080');
+        return telephonyMode() === 'simulator';
+      }),
     communicationAccess: (_: unknown, _args: unknown, ctx: ApiContext) =>
       staff(ctx, false, async (db, p) => {
         const number = await humanNumber(db, p.account.id);
@@ -236,6 +274,75 @@ export const receptionistResolvers = {
       staff(ctx, false, (db, p) => staffMessages(db, p, a.id, a.human))
   },
   Mutation: {
+    configureAgentVoice: (
+      _: unknown,
+      a: { voice: string; ambient: string; delaySeconds: number },
+      c: ApiContext
+    ) => staff(c, true, (db, p) => setVoice(db, p, a)),
+    beginLineVerification: (
+      _: unknown,
+      a: { lineId: string; number: string; purpose: string },
+      c: ApiContext
+    ) => staff(c, true, (db, p) => startLineProof(db, p, a)),
+    verifyForwardedLine: (_: unknown, a: { id: string; code: string }, c: ApiContext) =>
+      staff(c, true, (db, p) => verifyLine(db, p, a.id, a.code)),
+    saveReceptionistKnowledge: (
+      _: unknown,
+      a: { kind: string; body: string; revisesId?: string },
+      c: ApiContext
+    ) => staff(c, true, (db, p) => saveKnowledge(db, p, a)),
+    setReceptionistKnowledgePublished: (_: unknown, a: { id: string; active: boolean }, c: ApiContext) =>
+      staff(c, true, (db, p) => publishDraft(db, p, a.id, a.active)),
+    importReceptionistWebsiteFAQ: (_: unknown, a: { url: string }, c: ApiContext) =>
+      staff(c, true, (db, p) => importFaq(db, p, a.url)),
+    receiveReceptionistText: async (
+      _: unknown,
+      a: { commandId: string; body: string },
+      c: ApiContext
+    ) => {
+      const from = '+12025550119',
+        sid = 'SM' + a.commandId.replaceAll('-', '');
+      const auth = await staff(c, true, async (db, p) => {
+        guard(p, 'AP-080');
+        if (telephonyMode() !== 'simulator') fail('FORBIDDEN', 'Local text simulation is disabled.');
+        if (!/^SM[0-9a-f]{32}$/i.test(sid) || !a.body.trim() || [...a.body].length > 1600)
+          fail('INVALID_INPUT', 'Enter a test message up to 1,600 characters.');
+        const t = p.account.id,
+          cfg = (await db.query(cfgSql, [t])).rows[0];
+        if (!cfg?.smsEnabled) fail('CONFLICT', 'Enable SMS answering on the dedicated line.');
+        if (
+          (
+            await db.query(
+              "SELECT FROM contact_methods WHERE tenant_id=$1 AND kind='phone' AND normalized_value=$2",
+              [t, from]
+            )
+          ).rowCount
+        )
+          fail('CONFLICT', 'The reserved simulator identity belongs to a customer.');
+        await db.query(
+          'INSERT INTO receptionist_test_numbers(tenant_id,e164,verified_at,approved_by) VALUES($1,$2,now(),$3) ON CONFLICT DO NOTHING',
+          [t, from, p.principal.id]
+        );
+        return { t, to: cfg.number, key: await localKey(db, t) };
+      });
+      const response = await simCallback(auth.key, providerPath(auth.t, 'sms'), {
+        To: auth.to,
+        From: from,
+        MessageSid: sid,
+        Body: a.body
+      });
+      if (!response.ok)
+        throw new GraphQLError('The text could not be received.', { extensions: { code: 'CONFLICT' } });
+      return staff(c, true, async (db, p) => {
+        guard(p, 'AP-080');
+        const r = await db.query(
+          'SELECT c.id FROM receptionist_conversations c JOIN receptionist_turns r ON(r.tenant_id,r.conversation_id)=(c.tenant_id,c.id) WHERE c.tenant_id=$1 AND r.event_key=$2 AND c.remote_address=$3',
+          [auth.t, sid, from]
+        );
+        if (!r.rowCount) fail('CONFLICT', 'This message did not start a conversation.');
+        return r.rows[0].id;
+      });
+    },
     testReceptionist: async (_: unknown, _a: unknown, ctx: ApiContext) => {
       const data = await staff(ctx, true, async (db, p) => {
         permission(p, 'AP-080', 'write', target(p));
@@ -319,6 +426,13 @@ export const receptionistResolvers = {
           )
             fail('INVALID_INPUT', 'Looped forwarding is unavailable.');
         }
+        if (a.route === 'forward' && !(await validForward(db, p.account.id, a.numberId, a.forward!)))
+          fail(
+            'INVALID_INPUT',
+            'Verify the business destination and remove inbound forwarding before connecting calls.'
+          );
+        if (a.route !== 'forward' && a.forward)
+          fail('INVALID_INPUT', 'A destination applies only to business forwarding.');
         if (a.route === 'receptionist') {
           permission(p, 'AP-080', 'write', target(p));
           if (
@@ -353,15 +467,16 @@ export const receptionistResolvers = {
           (i.ambient?.length ?? 0) > 80
         )
           fail('INVALID_INPUT', 'Choose a valid voice, delay and fallback.');
+        voiceOptions(i.voice, i.ambient ?? 'none', i.delaySeconds ?? 0);
         if (!(await db.query('SELECT FROM pg_timezone_names WHERE name=$1', [i.timezone])).rowCount)
           fail('INVALID_INPUT', 'Unknown timezone.');
         if (
           i.formId &&
           !(
-            await db.query("SELECT FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND status='published'", [
-              t,
-              i.formId
-            ])
+            await db.query(
+              "SELECT FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND status='published'",
+              [t, i.formId]
+            )
           ).rowCount
         )
           fail('INVALID_INPUT', 'Select a published intake form.');
@@ -450,7 +565,9 @@ export const receptionistResolvers = {
       }),
     setReceptionistRule: (
       _: unknown,
-      { input: i }: { input: { keyword: string; action: string; destination?: string; memberId?: string } },
+      {
+        input: i
+      }: { input: { keyword: string; action: string; destination?: string; memberId?: string } },
       ctx: ApiContext
     ) =>
       staff(ctx, true, async (db, p) => {
@@ -487,21 +604,7 @@ export const receptionistResolvers = {
         ).rows[0].id;
       }),
     publishReceptionistKnowledge: (_: unknown, a: { kind: string; body: string }, ctx: ApiContext) =>
-      staff(ctx, true, async (db, p) => {
-        permission(p, 'AP-068', 'write', target(p));
-        if (
-          !['company', 'policy', 'service', 'faq'].includes(a.kind) ||
-          !a.body.trim() ||
-          a.body.length > 20000
-        )
-          fail('INVALID_INPUT', 'Invalid knowledge entry.');
-        return (
-          await db.query(
-            'INSERT INTO receptionist_knowledge(tenant_id,kind,body,revision,approved_by,active) VALUES($1,$2,$3,1,$4,true) RETURNING id',
-            [p.account.id, a.kind, a.body.trim(), p.principal.id]
-          )
-        ).rows[0].id;
-      }),
+      staff(ctx, true, (db, p) => saveKnowledge(db, p, { ...a, publish: true })),
     assignReceptionistCallback: (
       _: unknown,
       a: { id: string; memberId: string; state: string },
@@ -542,8 +645,11 @@ export const receptionistResolvers = {
         permission(p, 'AP-104', 'write', target(p));
         return bindNumber(db, p, a.number, 'human');
       }),
-    sendStaffText: (_: unknown, { input }: { input: Parameters<typeof sendStaff>[2] }, ctx: ApiContext) =>
-      staff(ctx, true, (db, p) => sendStaff(db, p, input)),
+    sendStaffText: (
+      _: unknown,
+      { input }: { input: Parameters<typeof sendStaff>[2] },
+      ctx: ApiContext
+    ) => staff(ctx, true, (db, p) => sendStaff(db, p, input)),
     updateThreadIdentity: (
       _: unknown,
       a: { id: string; clientId?: string; unread?: boolean; archived?: boolean },

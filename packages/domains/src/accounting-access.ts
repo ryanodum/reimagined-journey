@@ -180,7 +180,9 @@ export function connectorDecision(
     target,
   };
   return allow(
-    worker && feature === 'FIN-089'
+    worker && feature === 'FIN-087'
+      ? authorizeNamed(context, 'legacyQuickBooksSync', req)
+      : worker && feature === 'FIN-089'
       ? authorizeNamed(context, 'xeroSyncRecord', req)
       : authorize(context, req),
   );

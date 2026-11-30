@@ -137,7 +137,7 @@ export async function eligibleRecipient(
   client: string,
   contact: string,
   channel: Channel,
-  purpose: Purpose
+  purpose: Purpose | 'invoice_followup'
 ) {
   if (!['email', 'sms'].includes(channel)) deny('INVALID_INPUT', 'Choose email or SMS.');
   const r = (

@@ -1,3 +1,4 @@
+import {pendingProcessorDebits} from './processor-funds.ts';
 import { randomUUID, createHash, createHmac } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { TrustedPolicyContext } from '../../policy/src/index.ts';
@@ -142,7 +143,7 @@ export async function requestRefund(
   const old = (await db.query('SELECT * FROM refunds WHERE tenant_id=$1 AND id=$2', [t, key])).rows[0];
   const r = (
     await db.query(
-      `SELECT p.*,COALESCE(a.gateway_id,o.gateway_id) AS gateway,COALESCE(a.gateway_intent_ref,p.external_ref) intent FROM payments p LEFT JOIN payment_attempts a ON(a.tenant_id,a.id)=(p.tenant_id,p.attempt_id)
+      `SELECT p.*,COALESCE(a.gateway_id,o.gateway_id) AS gateway,COALESCE(a.gateway_intent_ref,p.external_ref) intent, (p.method IN('ach','us_bank_account') OR a.channel='ach' OR pm.type='us_bank_account') AS bank_debit FROM payments p LEFT JOIN payment_attempts a ON(a.tenant_id,a.id)=(p.tenant_id,p.attempt_id) LEFT JOIN payment_methods pm ON(pm.tenant_id,pm.id)=(a.tenant_id,a.method_id)
  LEFT JOIN processor_deposit_orders o ON(o.tenant_id,o.payment_id)=(p.tenant_id,p.id) WHERE p.tenant_id=$1 AND p.id=$2 AND COALESCE(a.gateway_id,o.gateway_id) IS NOT NULL FOR UPDATE OF p`,
       [t, pay],
     )
@@ -174,6 +175,7 @@ export async function requestRefund(
     tip > BigInt(r.tip_minor) - BigInt(prior.tip)
   )
     fail('CONFLICT', 'Refund exceeds remaining principal or tip.');
+  if(alloc)await financialPermission(db,p,'FIN-069',true,{id:pay,customer:r.client_id,balance:available,requested});
   if (alloc || credit) {
     const remaining = (
       await db.query(
@@ -198,24 +200,18 @@ export async function requestRefund(
   if (old && old.state !== 'paused') return { id: old.id, state: old.state, reference: old.provider_ref };
   const port = settlementRail(g),
     funds = await port.available(db, g, r.currency);
-  const reserved = BigInt(
-    (
-      await db.query(
-        `SELECT COALESCE(sum(ref.principal_minor+ref.tip_minor),0)::text AS reserved
-  FROM refunds ref JOIN payments pp ON(pp.tenant_id,pp.id)=(ref.tenant_id,ref.payment_id)
-  LEFT JOIN payment_attempts pa ON(pa.tenant_id,pa.id)=(pp.tenant_id,pp.attempt_id)
-  LEFT JOIN processor_deposit_orders od ON(od.tenant_id,od.payment_id)=(pp.tenant_id,pp.id)
-  WHERE ref.tenant_id=$1 AND ref.id<>$2 AND pp.currency=$3 AND coalesce(pa.gateway_id,od.gateway_id)=$4 AND ref.state IN('submitted','queued')`,
-        [t, key, r.currency, g.id],
-      )
-    ).rows[0].reserved,
-  );
-  const state = funds - reserved < requested ? 'paused' : 'queued';
+  const holds=await pendingProcessorDebits(db,g,r.currency,key);
+  const reserved=holds.refunds+holds.outbound;
+  const awaitingBankPayout=r.bank_debit===true && !(await db.query(
+    `SELECT FROM payout_components pc JOIN payouts po ON(po.tenant_id,po.id)=(pc.tenant_id,pc.payout_id)
+     WHERE pc.tenant_id=$1 AND pc.payment_id=$2 AND pc.kind='payment' AND po.gateway_id=$3 AND po.state='paid'`,
+    [t,pay,g.id])).rowCount;
+  const state = awaitingBankPayout || funds - reserved - requested < BigInt(g.floor) ? 'paused' : 'queued';
   await db.query(
     `INSERT INTO refunds(tenant_id,id,payment_id,allocation_id,credit_id,principal_minor,tip_minor,state,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(tenant_id,id) DO UPDATE SET state=excluded.state`,
     [t, key, pay, alloc, credit, principal.toString(), tip.toString(), state, 'refund/' + key],
   );
-  if (state === 'paused') return { id: key, state, reference: null };
+  if (state === 'paused') return { id: key, state, reference: null, reason:awaitingBankPayout?'awaiting_bank_deposit':'negative_balance' };
   const ref = await port.refund(db, g, {
     id: key,
     intent: r.intent,
@@ -302,6 +298,7 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement) {
     return;
   }
   if (f.kind === 'payout') {
+    if(f.order){const {postInstantPayout}=await import('./payment-payouts.ts');return postInstantPayout(db,g,f);}
     const existing = (
       await db.query(
         'SELECT state,net_minor FROM payouts WHERE tenant_id=$1 AND gateway_id=$2 AND provider_ref=$3',
@@ -559,6 +556,7 @@ export async function reconciliation(db: PoolClient, p: TrustedPolicyContext) {
       `SELECT p.id,p.client_id AS "clientId",p.principal_minor::text principal,p.tip_minor::text tip,p.currency,p.external_ref AS reference,
  coalesce((SELECT sum(amount_minor) FROM processor_fees f WHERE f.tenant_id=p.tenant_id AND f.payment_id=p.id),0)::text fee,
  coalesce((SELECT sum(principal_minor+tip_minor) FROM refunds r WHERE r.tenant_id=p.tenant_id AND r.payment_id=p.id AND state='settled'),0)::text refunded,
+ coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'number',i.number,'availableMinor',(a.amount_minor-coalesce((SELECT sum(r.principal_minor) FROM refunds r WHERE r.tenant_id=a.tenant_id AND r.allocation_id=a.id AND r.state NOT IN('failed','paused')),0))::text) ORDER BY i.number) FROM payment_allocations a JOIN invoices i ON(i.tenant_id,i.id)=(a.tenant_id,a.invoice_id) WHERE a.tenant_id=p.tenant_id AND a.payment_id=p.id),'[]') AS "allocationDetails",
  ARRAY(SELECT a.id FROM payment_allocations a WHERE a.tenant_id=p.tenant_id AND a.payment_id=p.id) allocations,ARRAY(SELECT cc.id FROM client_credits cc WHERE cc.tenant_id=p.tenant_id AND cc.payment_id=p.id) AS credits,
  (p.attempt_id IS NOT NULL OR EXISTS(SELECT FROM processor_deposit_orders o WHERE o.tenant_id=p.tenant_id AND o.payment_id=p.id)) AS processor FROM payments p WHERE p.tenant_id=$1 ORDER BY received_at DESC,id LIMIT 250`,
       [t],

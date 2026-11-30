@@ -1,7 +1,9 @@
 'use client';
 import Link from 'next/link';
+import ReportSchedules from './ReportSchedules';
 import ReportClientFilter from './ReportClientFilter';
 import ReportChecklistFields, {type ChecklistFilter} from './ReportChecklistFields';
+import ReportExpenseFields, { type ExpenseFilters } from './ReportExpenseFields';
 import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
 import { Alert } from './ui';
@@ -55,6 +57,7 @@ function amount(m: Metric) {
           .padStart(2, '0');
 }
 export default function Reports({ initialKey }: { initialKey?: string }) {
+  const [expenseFilters, setExpenseFilters] = useState<ExpenseFilters>({});
   const [exported, setExported] = useState<{ id: string; destination: string }>();
   const [checklist,setChecklist]=useState<ChecklistFilter>({checklistId:'',questionIds:[]});
   const [catalog, setCatalog] = useState<Dataset[]>([]),
@@ -99,6 +102,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
     try {
       const input = {
         dataset: dataset.key,
+        ...(dataset.key === 'expenses' ? expenseFilters : {}),
         ...(dataset.key==='checklist-responses' && checklist.checklistId ? checklist : {}),
         from: from || null,
         to: to || null,
@@ -133,6 +137,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
     try {
       const input = {
         dataset: dataset.key,
+        ...(dataset.key === 'expenses' ? expenseFilters : {}),
         ...(dataset.key==='checklist-responses' && checklist.checklistId ? checklist : {}),
         from: from || null,
         to: to || null,
@@ -176,6 +181,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
           <Link href="/reports/insights">Business insights</Link>
           <Link href="/reports/geography">Revenue by postal area</Link>
           <Link href="/reports/custom">Custom reports</Link>
+          <Link href="/reports/schedules">Scheduled emails</Link>
         </nav>
       </header>
       <Alert>{error}</Alert>
@@ -231,6 +237,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                   <input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
                 </label>
                 {dataset.key==='checklist-responses' && <ReportChecklistFields value={checklist} onChange={setChecklist}/>}
+                {dataset.key === 'expenses' && <ReportExpenseFields value={expenseFilters} onChange={setExpenseFilters}/>}
                 <ReportClientFilter value={clientId} onChange={setClient}/>
                 <label>
                   Status
@@ -276,6 +283,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
               </fieldset>
             </form>
           </section>
+          <ReportSchedules selection={{dataset:dataset.key,columns,dateBasis:basis,from:from||null,to:to||null,clientId:clientId||null,status:status||null}}/>
           {result && (
             <section className="wf-card">
               <h2>{dataset.label}</h2>

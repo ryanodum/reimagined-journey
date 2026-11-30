@@ -191,8 +191,8 @@ export async function convertQuoteToJob(
     async function addLines(sectionId: string | null) {
       for (const l of lines.filter((l) => l.sectionId === sectionId && l.selected))
         await db.query(
-          `INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,source_quote_line_id,quote_line_tax_bps,quote_line_discount_bps)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          `INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,source_quote_line_id,quote_line_tax_bps,quote_line_discount_bps,tax_code)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
           [
             t,
             job,
@@ -202,8 +202,9 @@ export async function convertQuoteToJob(
             l.unitPriceMinor,
             l.unitCostMinor,
             l.id,
-            l.taxBps,
+            l.useDocumentTax ? null : l.taxBps,
             l.discountBps,
+            l.useDocumentTax ? 'taxable' : null,
           ],
         );
     }

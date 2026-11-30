@@ -20,6 +20,7 @@
     "expo-network": "~58.0.6",
     "expo-notifications": "~58.1.10",
     "expo-secure-store": "~58.0.3",
+    "expo-speech": "~58.0.4",
     "expo-speech-recognition": "^58.0.2",
     "expo-sqlite": "~58.0.18",
     "expo-task-manager": "~58.0.14",
@@ -46,6 +47,8 @@
     "test:browser": "python3 tools/test-workspace.py",
     "test:field": "python3 tools/test-workspace.py --field",
     "test:invitation": "python3 tools/test-workspace.py --invitation",
+    "test:invoice-signature": "python3 tools/test-workspace.py --invoice-signature",
+    "test:recorded-payments": "python3 tools/test-workspace.py --external-payments",
     "test:receipts": "python3 tools/test-workspace.py --expenses",
     "test:locations": "python3 tools/test-workspace.py --location",
     "test:assistant": "python3 tools/test-workspace.py --assistant"

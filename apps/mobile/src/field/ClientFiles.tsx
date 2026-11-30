@@ -154,12 +154,12 @@ export function ClientFiles({ visitId }: { visitId: string }) {
               ))}
             </View>
           )}
-          <Input label={t('Uploaded from')} value={from} onChangeText={setFrom} placeholder="YYYY-MM-DD" />
+          <Input label={t('Uploaded from')} value={from} onChangeText={setFrom} placeholder={t('YYYY-MM-DD')} />
           <Input
             label={t('Uploaded through')}
             value={through}
             onChangeText={setThrough}
-            placeholder="YYYY-MM-DD"
+            placeholder={t('YYYY-MM-DD')}
           />
           <Button
             disabled={busy}

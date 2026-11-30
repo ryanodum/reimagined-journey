@@ -5,7 +5,7 @@ export interface QuoteSummary {
 }
 export interface QuoteLineInput {
   id?:string|null;name?:string|null;description?:string|null;quantity?:string|null;unitPriceMinor?:string|null;unitCostMinor?:string|null;
-  markupRate?:string|null;optional?:boolean|null;preselected?:boolean|null;imageId?:string|null;catalogItemId?:string|null;sectionId?:string|null;taxBps?:number|null;discountBps?:number|null
+  markupRate?:string|null;optional?:boolean|null;preselected?:boolean|null;imageId?:string|null;catalogItemId?:string|null;sectionId?:string|null;taxBps?:number|null;useDocumentTax?:boolean|null;discountBps?:number|null
 }
 export interface QuoteDraftInput {
   terms?:string|null;clientMessage?:string|null;signatureRequired?:boolean;depositMode?:DepositMode;depositAmountMinor?:string|null;depositBps?:number|null;
@@ -19,5 +19,5 @@ export interface StaffLine extends Omit<PublicLine,'quantity'> {
   quantity:string;catalogItemId:string|null;unitCostMinor:string|null;markupRate:string|null
 }
 export interface StaffQuote extends Omit<PublicQuote,'lines'>,QuoteSummary {
-  availableFeatures:string[];changeRequests:{revision:number;details:string;createdAt:string}[];lines:StaffLine[];canEditPrices:boolean;canEditCosts:boolean;marginMinor:string|null;marginBps:number|null
+  documentRateUnits?:number[];availableFeatures:string[];changeRequests:{revision:number;details:string;createdAt:string}[];lines:StaffLine[];canEditPrices:boolean;canEditCosts:boolean;marginMinor:string|null;marginBps:number|null
 }

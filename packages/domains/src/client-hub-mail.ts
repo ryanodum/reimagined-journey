@@ -94,6 +94,7 @@ export async function deliverHubMail(pool: Pool, tenant: string): Promise<boolea
       await db.query('COMMIT');
       return false;
     }
+    if((await db.query('SELECT fsm.suppress_stale_invoice_mail($1,$2) suppressed',[tenant,row.id])).rows[0].suppressed){await db.query('COMMIT');return true;}
     const mail = openEnvelope(row.encrypted_envelope);
     let ok = false;
     try {

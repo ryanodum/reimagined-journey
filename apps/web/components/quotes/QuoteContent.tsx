@@ -43,6 +43,7 @@ export function wireLines(lines: Line[], currency: string, costs: boolean): Quot
     imageId: l.imageId,
     sectionId: l.sectionId,
     taxBps: l.taxBps,
+    useDocumentTax: l.useDocumentTax,
     discountBps: l.discountBps
   }));
 }
@@ -258,6 +259,8 @@ export function QuoteItems({
                     onChange={(e) => change(i, { discountBps: Math.round(Number(e.target.value) * 100) })}
                   />
                 </label>
+                <label><input type="checkbox" checked={l.useDocumentTax ?? (l.taxBps ?? 0) === 0}
+                  onChange={e=>change(i,{useDocumentTax:e.target.checked})}/>Use document tax</label>
                 <label>
                   Tax (%)
                   <input
@@ -265,6 +268,7 @@ export function QuoteItems({
                     min="0"
                     max="100"
                     step=".01"
+                    disabled={l.useDocumentTax ?? (l.taxBps ?? 0) === 0}
                     value={(l.taxBps ?? 0) / 100}
                     onChange={(e) => change(i, { taxBps: Math.round(Number(e.target.value) * 100) })}
                   />

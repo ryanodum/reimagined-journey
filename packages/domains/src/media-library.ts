@@ -86,8 +86,21 @@ export async function authorizeLibraryOrigin(
   feature = 'AP-106',
   operation: 'read' | 'write' = 'read'
 ) {
+  return checkMediaOrigin(db, c, r, feature, operation, false);
+}
+
+// Invoice-only selection checks a live invoice publish permission at the call site,
+// then the originating record and its file grant here, including reused originals.
+async function checkMediaOrigin(
+  db: PoolClient,
+  c: FieldScopeContext,
+  r: LibraryItem,
+  feature: string,
+  operation: 'read' | 'write',
+  invoicePicker: boolean
+) {
   const client = await fieldParent(db, c, { kind: 'client', id: r.clientId });
-  fieldDecision(client, 'AP-106', 'read');
+  if (!invoicePicker) fieldDecision(client, 'AP-106', 'read');
   if (r.originalKey) {
     const original = await libraryOrigin(
       db,
@@ -98,7 +111,7 @@ export async function authorizeLibraryOrigin(
     );
     // A reuse can only reference an original. Both relationships must still be readable.
     if (original.originalKey) fail('NOT_FOUND', 'Original file unavailable.');
-    await authorizeLibraryOrigin(db, c, original, 'AP-106');
+    await checkMediaOrigin(db, c, original, invoicePicker ? 'OPS-SUP10' : 'AP-106', 'read', invoicePicker);
   }
   const source = await fieldParent(db, c, { kind: r.parentKind, id: r.parentId });
   if (source.clientId !== r.clientId) fail('NOT_FOUND', 'This source no longer belongs to the client.');
@@ -113,9 +126,15 @@ export async function authorizeLibraryOrigin(
   if (!proof.allowed) fail('FORBIDDEN', 'File source is unavailable.');
   const evidence = {
     requiredChecks: [{ kind: 'parent_media' as const, featureId: proof.featureId, targetId: proof.targetId }],
-    nestedChecks: [{ kind: 'parent_media' as const, decision: proof }]
+    nestedChecks: [{ kind: 'parent_media' as const, decision: proof }],
   };
-  const result = fieldDecision(source, feature, operation, undefined, evidence);
+  const result = fieldDecision(
+    source,
+    feature,
+    operation,
+    invoicePicker ? 'readInvoiceAttachmentSource' : undefined,
+    evidence
+  );
   return { source, proof, result, evidence };
 }
 export interface MediaFilter {
@@ -298,6 +317,16 @@ export async function clientFileDetails(
   );
   await authorizeLibraryOrigin(db, c, r, 'AP-109');
   return r;
+}
+export async function invoicePickerOrigin(
+  db: PoolClient,
+  c: FieldScopeContext,
+  assetId: string,
+  originKey: string
+) {
+  const origin = await libraryOrigin(db, c.actor.tenantId, assetId, originKey, mediaEmbeddings().revision);
+  await checkMediaOrigin(db, c, origin, 'OPS-SUP10', 'read', true);
+  return origin;
 }
 export async function libraryChunk(db: PoolClient, t: string, r: LibraryItem, part: number) {
   if (r.quoteBinary)

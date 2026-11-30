@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { RefundControl, DisputeControl, type SettlementReceipt, type Dispute } from './AccountingResolution';
 import { useCallback, useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
@@ -195,6 +196,7 @@ export function AccountingDashboard() {
             <>
               <section className="ab-card">
                 <h2>{providerName(c.provider)} settings</h2>
+                {c.profile === 'legacy' && <Link href="/settings/accounting/quickbooks/migration">Review QuickBooks migration</Link>}
                 <div className="ab-row">
                   <label>
                     Invoice synchronization

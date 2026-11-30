@@ -88,6 +88,7 @@ export function PropertyReport({ id }: { id: string }) {
       </Link>
       <header className="pagehead">
         <h1>Property insights</h1>
+        <Link href={'/properties/'+id+'/measurements'}>Roof measurements</Link>
         {report && <p className="subtitle">{report.address}</p>}
       </header>
       <Alert>{error}</Alert>
@@ -104,7 +105,7 @@ export function PropertyReport({ id }: { id: string }) {
         <>
           <section className="record-section">
             <div className="split">
-              <h2>Property record</h2>
+              <h2>Property record</h2><a href={'/settings/taxes?kind=property&id='+id}>Property tax</a>
               <button className="secondary" onClick={lookup} disabled={busy}>
                 {busy ? 'Working…' : facts ? 'Refresh record' : 'Retrieve record'}
               </button>

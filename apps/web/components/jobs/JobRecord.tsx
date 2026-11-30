@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../../lib/staff';
@@ -11,6 +12,7 @@ import './jobs.css';
 
 type Save = (op: string, type: string, data: object) => Promise<void>;
 function Dates({ job, save }: { job: Job; save: Save }) {
+  const { t, locale } = useWebLocale();
   const p = job.pattern,
     r = cadence(p?.rrule),
     start = p?.startsOn ?? job.startsOn ?? today();
@@ -35,57 +37,59 @@ function Dates({ job, save }: { job: Job; save: Save }) {
                   weekdays: frequency === 'WEEKLY' ? f.getAll('weekday').map(Number) : [],
                   localTime: f.get('time') || null,
                   tzid: f.get('tz'),
-                  durationMinutes: Number(f.get('minutes')),
-                },
+                  durationMinutes: Number(f.get('minutes'))
+                }
               });
             }}
           >
-            <h2>Recurring visits</h2>
+            <h2>{t('Recurring visits')}</h2>
             {p?.fillError && (
               <p role="status">
                 {p.fillError === 'permission'
-                  ? 'Automatic scheduling is waiting for the scheduling member’s access to be restored.'
+                  ? t(
+                      'Automatic scheduling is waiting for the scheduling member’s access to be restored.'
+                    )
                   : p.fillError === 'time_conflict'
-                    ? 'Automatic scheduling found an overlapping worker assignment.'
-                    : 'Automatic scheduling could not read the recurrence rule.'}
-                {p.retryAt && ' Next attempt ' + new Date(p.retryAt).toLocaleString() + '.'}
+                    ? t('Automatic scheduling found an overlapping worker assignment.')
+                    : t('Automatic scheduling could not read the recurrence rule.')}
+                {p.retryAt && t(' Next attempt ') + new Date(p.retryAt).toLocaleString(locale) + '.'}
               </p>
             )}
             <div className="job-fields">
               <label>
-                First service date
+                {t('First service date')}
                 <input name="start" type="date" required defaultValue={start} />
               </label>
               <label>
-                Contract end
+                {t('Contract end')}
                 <input name="end" type="date" defaultValue={p?.endsOn ?? job.endsOn ?? ''} />
               </label>
               <label>
-                Schedule through
+                {t('Schedule through')}
                 <input type="date" name="through" defaultValue={p?.through ?? start} required />
               </label>
             </div>
             <div className="job-fields">
               <label>
-                Frequency
+                {t('Frequency')}
                 <select name="freq" defaultValue={r.FREQ}>
                   {['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].map((v) => (
                     <option key={v} value={v}>
-                      {titleCase(v.toLowerCase())}
+                      {t(titleCase(v.toLowerCase()))}
                     </option>
                   ))}
                 </select>
               </label>
               <label>
-                Repeat interval
+                {t('Repeat interval')}
                 <input type="number" name="every" min="1" max="999" required defaultValue={r.INTERVAL} />
               </label>
               <label>
-                Start time
+                {t('Start time')}
                 <input type="time" name="time" defaultValue={p?.localTime?.slice(0, 5) ?? ''} />
               </label>
               <label>
-                Duration (minutes)
+                {t('Duration (minutes)')}
                 <input
                   name="minutes"
                   type="number"
@@ -95,12 +99,12 @@ function Dates({ job, save }: { job: Job; save: Save }) {
                 />
               </label>
               <label>
-                Time zone
+                {t('Time zone')}
                 <input name="tz" defaultValue={p?.tzid ?? job.tzid} required />
               </label>
             </div>
             <fieldset>
-              <legend>Weekdays for weekly visits</legend>
+              <legend>{t('Weekdays for weekly visits')}</legend>
               {['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'].map((v, i) => (
                 <label className="inline-choice" key={v}>
                   <input
@@ -109,12 +113,12 @@ function Dates({ job, save }: { job: Job; save: Save }) {
                     name="weekday"
                     defaultChecked={r.BYDAY?.split(',').includes(v)}
                   />
-                  {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i]}
+                  {t(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i])}
                 </label>
               ))}
             </fieldset>
             <button className="primary" disabled={!job.canEdit}>
-              Save visit pattern
+              {t('Save visit pattern')}
             </button>
           </form>
           {p && (
@@ -125,31 +129,31 @@ function Dates({ job, save }: { job: Job; save: Save }) {
                 const f = new FormData(e.currentTarget);
                 void save('extendRecurringJob', 'ExtendRecurringJobInput', {
                   through: f.get('through'),
-                  ...(f.get('end') ? { endsOn: f.get('end') } : {}),
+                  ...(f.get('end') ? { endsOn: f.get('end') } : {})
                 });
               }}
             >
-              <h2>Extend existing schedule</h2>
+              <h2>{t('Extend existing schedule')}</h2>
               <div className="job-fields">
                 <label>
-                  Schedule additional visits through
+                  {t('Schedule additional visits through')}
                   <input type="date" name="through" required defaultValue={p.through} />
                 </label>
                 <label>
-                  Later contract end
+                  {t('Later contract end')}
                   <input type="date" name="end" defaultValue={p.endsOn ?? ''} />
                 </label>
               </div>
               <button className="secondary" disabled={!job.canEdit}>
-                Extend schedule
+                {t('Extend schedule')}
               </button>
             </form>
           )}
         </>
       ) : job.kind === 'as_needed' ? (
         <div className="job-card">
-          <h2>As-needed service</h2>
-          <Link href={'/jobs/rounds?job=' + job.id}>Dispatch a service round</Link>
+          <h2>{t('As-needed service')}</h2>
+          <Link href={'/jobs/rounds?job=' + job.id}>{t('Dispatch a service round')}</Link>
         </div>
       ) : (
         <form
@@ -162,28 +166,28 @@ function Dates({ job, save }: { job: Job; save: Save }) {
                 day: f.get('day') || null,
                 localTime: f.get('clock') || null,
                 tzid: job.tzid,
-                durationMinutes: Number(f.get('minutes')),
-              },
+                durationMinutes: Number(f.get('minutes'))
+              }
             });
           }}
         >
-          <h2>Add a visit</h2>
+          <h2>{t('Add a visit')}</h2>
           <div className="job-fields">
             <label>
-              Service date
+              {t('Service date')}
               <input type="date" name="day" />
             </label>
             <label>
-              Start time
+              {t('Start time')}
               <input type="time" name="clock" />
             </label>
             <label>
-              Duration (minutes)
+              {t('Duration (minutes)')}
               <input type="number" min="1" max="1440" name="minutes" defaultValue="60" required />
             </label>
           </div>
           <button disabled={!job.canEdit || job.visits.length >= 20} className="primary">
-            Add visit
+            {t('Add visit')}
           </button>
         </form>
       )}
@@ -191,10 +195,11 @@ function Dates({ job, save }: { job: Job; save: Save }) {
   );
 }
 function Billing({ job, save }: { job: Job; save: Save }) {
+  const { t, locale } = useWebLocale();
   const bill = job.billing,
     r = cadence(bill?.rrule ?? 'FREQ=MONTHLY;INTERVAL=1'),
     [mode, setMode] = useState(bill?.mode ?? 'manual');
-  if (!job.canPrice) return <p>Billing details require pricing access.</p>;
+  if (!job.canPrice) return <p>{t('Billing details require pricing access.')}</p>;
   return (
     <form
       key={job.version}
@@ -202,45 +207,51 @@ function Billing({ job, save }: { job: Job; save: Save }) {
       onSubmit={(e) => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
-        void save(f.has('auto')?'enableRecurringCollection':'configureBillingSchedule', 'ConfigureBillingScheduleInput', {
-          billing: {
-            mode,
-            tzid: f.get('tz'),
-            anchorDate: f.get('anchor'),
-            fixedAmountMinor: f.get('amount') ? minor(String(f.get('amount')), job.currency) : null,
-            ...(mode === 'periodic' ? { frequency: f.get('freq'), interval: Number(f.get('every')) } : {}),
-            autocollect: f.has('auto'),
-          },
-        });
+        void save(
+          f.has('auto') ? 'enableRecurringCollection' : 'configureBillingSchedule',
+          'ConfigureBillingScheduleInput',
+          {
+            billing: {
+              mode,
+              tzid: f.get('tz'),
+              anchorDate: f.get('anchor'),
+              fixedAmountMinor: f.get('amount') ? minor(String(f.get('amount')), job.currency) : null,
+              ...(mode === 'periodic'
+                ? { frequency: f.get('freq'), interval: Number(f.get('every')) }
+                : {}),
+              autocollect: f.has('auto')
+            }
+          }
+        );
       }}
     >
-      <h2>Billing schedule</h2>
+      <h2>{t('Billing schedule')}</h2>
       {bill?.nextBillAt && (
         <p>
-          Next bill due{' '}
-          {new Date(bill.nextBillAt).toLocaleDateString(undefined, {
+          {t('Next bill due')}{' '}
+          {new Date(bill.nextBillAt).toLocaleDateString(locale, {
             timeZone: bill.tzid,
-            dateStyle: 'long',
+            dateStyle: 'long'
           })}
         </p>
       )}
       <div className="job-fields">
         <label>
-          Billing mode
+          {t('Billing mode')}
           <select value={mode} onChange={(e) => setMode(e.target.value)}>
             {['manual', 'on_completion', 'per_visit', 'periodic'].map((s) => (
               <option key={s} value={s}>
-                {titleCase(s)}
+                {t(titleCase(s))}
               </option>
             ))}
           </select>
         </label>
         <label>
-          Billing anchor
+          {t('Billing anchor')}
           <input type="date" name="anchor" required defaultValue={bill?.anchorDate ?? today()} />
         </label>
         <label>
-          Time zone
+          {t('Time zone')}
           <input name="tz" required defaultValue={bill?.tzid ?? job.tzid} />
         </label>
       </div>
@@ -248,24 +259,25 @@ function Billing({ job, save }: { job: Job; save: Save }) {
         {mode === 'periodic' && (
           <>
             <label>
-              Billing frequency
+              {t('Billing frequency')}
               <select name="freq" defaultValue={r.FREQ}>
                 {['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].map((v) => (
                   <option key={v} value={v}>
-                    {titleCase(v.toLowerCase())}
+                    {t(titleCase(v.toLowerCase()))}
                   </option>
                 ))}
               </select>
             </label>
             <label>
-              Interval
+              {t('Interval')}
               <input name="every" type="number" min="1" max="999" required defaultValue={r.INTERVAL} />
             </label>
           </>
         )}
         {['periodic', 'per_visit'].includes(mode) && (
           <label>
-            Fixed amount ({job.currency})
+            {t('Fixed amount (')}
+            {job.currency})
             <input
               name="amount"
               inputMode="decimal"
@@ -278,16 +290,17 @@ function Billing({ job, save }: { job: Job; save: Save }) {
       {['periodic', 'per_visit'].includes(mode) && (
         <label className="inline-choice">
           <input type="checkbox" name="auto" defaultChecked={bill?.autocollect} />
-          Automatically collect authorized payments
+          {t('Automatically collect authorized payments')}
         </label>
       )}
       <button className="primary" disabled={!job.canEdit}>
-        Save billing schedule
+        {t('Save billing schedule')}
       </button>
     </form>
   );
 }
 function Basics({ job, save }: { job: Job; save: Save }) {
+  const { t, locale } = useWebLocale();
   const [members, setMembers] = useState<{ id: string; name: string }[]>([]),
     [properties, setProperties] = useState<{ id: string; addressLine: string }[]>([]),
     [lines, setLines] = useState(
@@ -296,14 +309,14 @@ function Basics({ job, save }: { job: Job; save: Save }) {
         description: l.description,
         quantity: l.quantity,
         price: major(l.unitPriceMinor, job.currency),
-        cost: major(l.unitCostMinor, job.currency),
-      })),
+        cost: major(l.unitCostMinor, job.currency)
+      }))
     );
   useEffect(() => {
     let live = true;
     graph<{ jobTeamChoices: typeof members; clientDetail: { properties: typeof properties } }>(
       'query($id:ID!){jobTeamChoices{id name}clientDetail(clientId:$id){properties{id addressLine}}}',
-      { id: job.clientId },
+      { id: job.clientId }
     )
       .then((r) => {
         if (live) {
@@ -346,31 +359,31 @@ function Basics({ job, save }: { job: Job; save: Save }) {
                     description: l.description,
                     quantity: l.quantity,
                     ...(job.canPrice ? { unitPriceMinor: minor(l.price || '0', job.currency) } : {}),
-                    ...(job.canCost ? { unitCostMinor: minor(l.cost || '0', job.currency) } : {}),
-                  })),
+                    ...(job.canCost ? { unitCostMinor: minor(l.cost || '0', job.currency) } : {})
+                  }))
                 }
-              : {}),
+              : {})
           });
         }}
       >
-        <h2>Job details</h2>
+        <h2>{t('Job details')}</h2>
         <div className="job-fields">
           <label>
-            Job title
+            {t('Job title')}
             <input name="title" defaultValue={job.title} required />
           </label>
           <label>
-            Job number
+            {t('Job number')}
             <input name="number" pattern="[1-9][0-9]*" defaultValue={job.number} required />
           </label>
           <label>
-            Job type
+            {t('Job type')}
             <input name="type" defaultValue={job.jobType} required />
           </label>
         </div>
         {properties.length > 0 && (
           <label>
-            Service property
+            {t('Service property')}
             <select name="property" defaultValue={job.propertyId}>
               {properties.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -381,12 +394,12 @@ function Basics({ job, save }: { job: Job; save: Save }) {
           </label>
         )}
         <label>
-          Internal instructions
+          {t('Internal instructions')}
           <textarea name="instructions" defaultValue={job.instructions} rows={3} />
         </label>
         <div className="job-fields">
           <label>
-            Arrival window (minutes)
+            {t('Arrival window (minutes)')}
             <input
               type="number"
               min="15"
@@ -398,11 +411,11 @@ function Basics({ job, save }: { job: Job; save: Save }) {
           {job.kind !== 'recurring' && (
             <>
               <label>
-                Start date
+                {t('Start date')}
                 <input name="start" type="date" defaultValue={job.startsOn ?? ''} />
               </label>
               <label>
-                End date
+                {t('End date')}
                 <input name="end" type="date" defaultValue={job.endsOn ?? ''} />
               </label>
             </>
@@ -410,7 +423,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
         </div>
         {members.length > 0 && (
           <fieldset>
-            <legend>Assigned team</legend>
+            <legend>{t('Assigned team')}</legend>
             {members.map((m) => (
               <label className="inline-choice" key={m.id}>
                 <input
@@ -425,11 +438,11 @@ function Basics({ job, save }: { job: Job; save: Save }) {
           </fieldset>
         )}
         <fieldset>
-          <legend>Line items</legend>
+          <legend>{t('Line items')}</legend>
           {lines.map((l, i) => (
             <div className="job-fields" key={l.id || 'new-' + i}>
               <label>
-                Description
+                {t('Description')}
                 <input
                   value={l.description}
                   required
@@ -437,7 +450,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
                 />
               </label>
               <label>
-                Quantity
+                {t('Quantity')}
                 <input
                   value={l.quantity}
                   required
@@ -446,14 +459,24 @@ function Basics({ job, save }: { job: Job; save: Save }) {
               </label>
               {job.canPrice && (
                 <label>
-                  Unit price ({job.currency})
-                  <input value={l.price} required onChange={(e) => updateLine(i, 'price', e.target.value)} />
+                  {t('Unit price (')}
+                  {job.currency})
+                  <input
+                    value={l.price}
+                    required
+                    onChange={(e) => updateLine(i, 'price', e.target.value)}
+                  />
                 </label>
               )}
               {job.canCost && (
                 <label>
-                  Internal cost ({job.currency})
-                  <input value={l.cost} required onChange={(e) => updateLine(i, 'cost', e.target.value)} />
+                  {t('Internal cost (')}
+                  {job.currency})
+                  <input
+                    value={l.cost}
+                    required
+                    onChange={(e) => updateLine(i, 'cost', e.target.value)}
+                  />
                 </label>
               )}
               <button
@@ -464,7 +487,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
                   setChanged(true);
                 }}
               >
-                Remove line
+                {t('Remove line')}
               </button>
             </div>
           ))}
@@ -476,16 +499,19 @@ function Basics({ job, save }: { job: Job; save: Save }) {
               setChanged(true);
             }}
           >
-            Add line item
+            {t('Add line item')}
           </button>
         </fieldset>
-        <button className="primary" disabled={!job.canEdit || ['closed', 'archived'].includes(job.status)}>
-          Save job
+        <button
+          className="primary"
+          disabled={!job.canEdit || ['closed', 'archived'].includes(job.status)}
+        >
+          {t('Save job')}
         </button>
       </form>
       {job.lines.some((l) => l.imageId) && (
         <section className="job-card">
-          <h2>Service images</h2>
+          <h2>{t('Service images')}</h2>
           {job.lines
             .filter((l) => l.imageId)
             .map((l) => (
@@ -503,6 +529,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
   );
 }
 export function JobRecord({ id, section = 'details' }: { id: string; section?: string }) {
+  const { t, locale } = useWebLocale();
   const [job, setJob] = useState<Job | null>(null),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
@@ -527,7 +554,7 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
     setNotice('');
     try {
       setJob(await writeJob(op, type, { jobId: job.id, expectedVersion: job.version, ...data }));
-      setNotice('Changes saved.');
+      setNotice(t('Changes saved.'));
     } catch (e) {
       setError(message(e));
     } finally {
@@ -539,10 +566,10 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
     setError('');
     try {
       await graph('mutation($i:CompleteJobVisitInput!){completeJobVisit(input:$i){visitId}}', {
-        i: { visitId, expectedVersion: version, requestId: crypto.randomUUID(), acceptWarnings },
+        i: { visitId, expectedVersion: version, requestId: crypto.randomUUID(), acceptWarnings }
       });
       setJob(await readJob(id));
-      setNotice('Visit completed.');
+      setNotice(t('Visit completed.'));
     } catch (e) {
       setError(message(e));
     } finally {
@@ -554,41 +581,53 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
     action_required: ['active', 'requires_invoicing', 'closed'],
     requires_invoicing: ['active', 'action_required', 'closed'],
     closed: ['active', 'archived'],
-    archived: ['active'],
+    archived: ['active']
   };
   return (
     <section className="jobs">
-      <Link href="/jobs">← Jobs</Link>
+      <Link href="/jobs">{t('← Jobs')}</Link>
       <Alert>{error}</Alert>
       <Feedback>{notice}</Feedback>
       {!job ? (
-        <p role="status">Loading job…</p>
+        <p role="status">{t('Loading job…')}</p>
       ) : (
         <>
           <header className="pagehead">
             <div>
               <small>
-                Job #{job.number} · {titleCase(job.kind)}
+                {t('Job #')}
+                {job.number} · {t(titleCase(job.kind))}
               </small>
-              <h1>{job.title}</h1><Link href={'/jobs/'+job.id+'/materials'}>Job materials</Link>
+              <h1>{job.title}</h1>
+              {job.canEdit && (
+                <Link href={`/settings/taxes?kind=job&id=${job.id}&version=${job.version}`}>
+                  {t('Job tax')}
+                </Link>
+              )}{' '}
+              <Link href={'/jobs/' + job.id + '/materials'}>{t('Job materials')}</Link>{' '}
+              <Link href={'/jobs/' + job.id + '/photos'}>{t('Project photos')}</Link>{' '}
+              <Link href={'/jobs/' + job.id + '/agreements'}>{t('Service agreements')}</Link>{' '}
+              <Link href={'/jobs/' + job.id + '/change-orders'}>{t('Change orders')}</Link>
               <p>
                 {job.clientName} · {job.address}
               </p>
             </div>
-            <span className="job-status">{titleCase(job.status)}</span>
+            <span className="job-status">{t(titleCase(job.status))}</span>
           </header>
-          <nav aria-label="Job sections" className="job-nav">
+          <nav aria-label={t('Job sections')} className="job-nav">
             {['details', 'visits', 'schedule', 'billing'].map((s) => (
               <Link
                 aria-current={section === s ? 'page' : undefined}
                 href={'/jobs/' + job.id + (s === 'details' ? '' : '/' + s)}
                 key={s}
               >
-                {titleCase(s)}
+                {t(titleCase(s))}
               </Link>
             ))}
-            {job.status === "closed" && <Link href={"/jobs/"+job.id+"/follow-up"}>Send job follow-up</Link>}
-            {job.quoteId && <Link href={'/quotes/' + job.quoteId}>Source quote</Link>}
+            {job.status === 'closed' && (
+              <Link href={'/jobs/' + job.id + '/follow-up'}>{t('Send job follow-up')}</Link>
+            )}
+            {job.quoteId && <Link href={'/quotes/' + job.quoteId}>{t('Source quote')}</Link>}
           </nav>
           <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
             {section === 'details' ? (
@@ -602,53 +641,60 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
                       const f = new FormData(e.currentTarget);
                       void save('setJobStatus', 'JobStatusInput', {
                         status: f.get('status'),
-                        cancelOpenVisits: f.has('cancel'),
+                        cancelOpenVisits: f.has('cancel')
                       });
                     }}
                   >
-                    <h2>Job status</h2>
+                    <h2>{t('Job status')}</h2>
                     <label>
-                      Change status
+                      {t('Change status')}
                       <select name="status">
                         {status[job.status]?.map((s) => (
                           <option value={s} key={s}>
-                            {titleCase(s)}
+                            {t(titleCase(s))}
                           </option>
                         ))}
                       </select>
                     </label>
                     <label className="inline-choice">
                       <input type="checkbox" name="cancel" />
-                      Cancel remaining open visits when closing
+                      {t('Cancel remaining open visits when closing')}
                     </label>
-                    <button className="secondary">Update status</button>
+                    <button className="secondary">{t('Update status')}</button>
                   </form>
                 )}
               </>
             ) : section === 'billing' ? (
-              <><Billing job={job} save={save} />{job.kind === 'recurring' && job.canPrice && <RecurringCollections jobId={job.id} version={job.version} />}</>
+              <>
+                <Billing job={job} save={save} />
+                {job.kind === 'recurring' && job.canPrice && (
+                  <RecurringCollections jobId={job.id} version={job.version} />
+                )}
+              </>
             ) : (
               <>
                 {(section === 'schedule' || job.kind === 'one_off') && <Dates job={job} save={save} />}
                 <section className="job-card">
-                  <h2>Visits</h2>
-                  {!job.visits.length && <p>No visits scheduled.</p>}
+                  <h2>{t('Visits')}</h2>
+                  {!job.visits.length && <p>{t('No visits scheduled.')}</p>}
                   {job.visits.map((v) => (
                     <div className="visit-row" key={v.id}>
                       <strong>
                         {localDate(v.day)}
                         {v.startsAt
                           ? ' · ' +
-                            new Intl.DateTimeFormat(undefined, {
+                            new Intl.DateTimeFormat(locale, {
                               timeStyle: 'short',
-                              timeZone: v.tzid,
+                              timeZone: v.tzid
                             }).format(new Date(v.startsAt))
                           : v.day
-                            ? ' · Anytime'
+                            ? t(' · Anytime')
                             : ''}
                       </strong>
                       <small>
-                        {v.durationMinutes} minutes · {titleCase(v.state)}
+                        {v.durationMinutes}
+                        {t(' minutes · ')}
+                        {t(titleCase(v.state))}
                       </small>
                       {v.instructions && <p>{v.instructions}</p>}
                       {v.state === 'open' && (
@@ -659,19 +705,19 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
                                 e.preventDefault();
                                 void save('setVisitInstructions', 'VisitInstructionsInput', {
                                   visitId: v.id,
-                                  instructions: new FormData(e.currentTarget).get('text') || null,
+                                  instructions: new FormData(e.currentTarget).get('text') || null
                                 });
                               }}
                             >
                               <label>
-                                Visit instructions
+                                {t('Visit instructions')}
                                 <input
                                   name="text"
                                   defaultValue={v.instructionOverride ?? ''}
-                                  placeholder="Inherit job instructions"
+                                  placeholder={t('Inherit job instructions')}
                                 />
                               </label>
-                              <button className="secondary">Save instructions</button>
+                              <button className="secondary">{t('Save instructions')}</button>
                             </form>
                           )}
                           <form
@@ -682,9 +728,9 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
                           >
                             <label className="inline-choice">
                               <input name="ack" type="checkbox" />
-                              Acknowledge missing checklist answers
+                              {t('Acknowledge missing checklist answers')}
                             </label>
-                            <button className="secondary">Complete visit</button>
+                            <button className="secondary">{t('Complete visit')}</button>
                           </form>
                         </div>
                       )}

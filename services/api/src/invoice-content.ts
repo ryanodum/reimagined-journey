@@ -1,3 +1,4 @@
+import {invoiceDeliverySchema,invoiceDeliveryQueries,invoiceDeliveryMutations,invoiceCallback} from './invoice-delivery.ts';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { GraphQLError } from 'graphql';
@@ -11,7 +12,8 @@ import * as C from '../../../packages/domains/src/invoice-content.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 import { spoolUpload, uploadHeaders } from './field-upload-spool.ts';
 import { streamedUploadLimit } from './upload-limit.ts';
-export const invoiceContentSchema = `
+export const invoiceContentSchema = invoiceDeliverySchema+`
+ extend type Query{invoiceAttachmentChoices(invoiceId:ID!,search:String,kind:String,after:String):Answers!}
  input InvoiceEditViewInput{invoiceId:ID!,commandId:ID!}
  input InvoicePublishFileInput{invoiceId:ID!,commandId:ID!,assetId:ID!,originKey:String!,caption:String}
  input InvoiceSignaturePoint{x:Float!,y:Float!}
@@ -36,7 +38,13 @@ export function invoiceContentMutation<I, R>(f: (db: PoolClient, c: C.InvoiceAct
     invoiceContentTx(ctx, true, (db, c) => f(db, c, a.input));
 }
 export const invoiceContentResolvers = {
+  Query: {
+    ...invoiceDeliveryQueries,
+    invoiceAttachmentChoices: (_: unknown, i: Parameters<typeof C.invoiceFileChoices>[2], c: ApiContext) =>
+      invoiceContentTx(c, true, (db, ctx) => C.invoiceFileChoices(db, ctx, i)),
+  },
   Mutation: {
+    ...invoiceDeliveryMutations(),
     openInvoiceMediaEditor: invoiceContentMutation(C.openInvoiceEditor),
     publishInvoiceAttachment: invoiceContentMutation(C.publishLibraryInvoiceFile),
     signInvoiceOnDevice: invoiceContentMutation(C.signInvoiceOnDevice),
@@ -47,6 +55,7 @@ export function registerInvoiceContentRoutes(
   pool: Pool,
   session: (r: FastifyRequest) => Promise<ApiContext>
 ) {
+  invoiceCallback(root,pool);
   root.register(async (app) => {
     app.setErrorHandler((e, _q, r) => {
       const code =

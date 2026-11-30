@@ -1,3 +1,5 @@
+import {resolveInvoiceTerms} from './invoice-terms.ts';
+import {isRecordedPaymentMethod} from '../../contracts/src/recorded-payments.ts';
 import {customerInvoiceLinks,drawInvoiceLinks,drawInvoiceSignature,type InvoiceSignatureBlock} from './invoice-pdf-content.ts';
 import {documentReplyRoute} from './service-notices.ts';
 import { randomUUID } from 'node:crypto';
@@ -87,7 +89,7 @@ interface Prepare {
   reminderIds: string[];
   consolidate: boolean;
   issuedOn: string;
-  dueOn: string;
+  dueOn?: string;
   completeVisits?: { id: string; version: number }[];
   acceptWarnings?: boolean;
 }
@@ -95,8 +97,8 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
   const t = c.actor.tenantId,
     requested = keys(i.reminderIds),
     issued = day(i.issuedOn),
-    due = day(i.dueOn);
-  if (due < issued) return bad('Due date precedes invoice date.');
+    due = i.dueOn ? day(i.dueOn) : null;
+  if (due && due < issued) return bad('Due date precedes invoice date.');
   await financeTenant(db, t);
   const rows = (
     await db.query(
@@ -157,6 +159,7 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
     }
     const terms = [];
     for (const r of rows) {
+      const resolved=await resolveInvoiceTerms(db,t,r.client_id,issued,null,due);
       const doc: IssueInput = {
         tenantId: t,
         clientId: r.client_id,
@@ -165,7 +168,7 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
         memberId: c.actor.memberId,
         currency: r.currency,
         issuedOn: issued,
-        dueOn: due,
+        dueOn: resolved.dueOn,appliedTerm:{id:resolved.termId,label:resolved.label},
         lines: await projectLines(db, t, r.job),
         sourceKey: 'reminder/' + r.id,
         draftOnly: true,
@@ -185,6 +188,7 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
         consolidatedJobIds: terms.map((x) => x.doc.jobId!),
         lineJobIds: terms.flatMap((x) => x.doc.lines.map(() => x.doc.jobId!)),
         taxProfileId: first.pricing.taxProfileId,
+        taxSnapshot: first.pricing.taxSnapshot,
         lines: terms.flatMap((x) => x.doc.lines),
       });
       await db.query('UPDATE billing_reminders SET invoice_id=$3 WHERE tenant_id=$1 AND id=ANY($2::uuid[])', [
@@ -387,7 +391,7 @@ export async function emailInvoiceBatch(
       for (const contact of candidates) {
         const did = randomUUID();
         await db.query(
-          `INSERT INTO invoice_deliveries(tenant_id,id,invoice_id,channel,recipient_ref,document_revision,include_pdf,batch_key,kind,due_at,state,attempt_key) VALUES($1,$2,$3,'email',$4,$5,$6,$7,'delivery',now(),$8,$9)`,
+          `INSERT INTO invoice_deliveries(tenant_id,id,invoice_id,channel,recipient_ref,document_revision,include_pdf,batch_key,kind,due_at,state,attempt_key,contact_id,sending_member_id) VALUES($1,$2,$3,'email',$4,$5,$6,$7,'delivery',now(),$8,$9,$10,$11)`,
           [
             t,
             did,
@@ -398,6 +402,7 @@ export async function emailInvoiceBatch(
             i.commandId,
             production ? 'queued' : 'sent',
             'batch/' + i.commandId + '/' + inv + '/' + contact.id,
+            contact.id,c.actor.memberId,
           ]
         );
         await sendHubNotification(
@@ -448,7 +453,7 @@ export async function allocateInvoicePayment(
     principal = money(i.principalMinor, true),
     tip = money(i.tipMinor ?? '0'),
     date = day(i.receivedOn);
-  if (!['cash', 'check', 'bank_transfer', 'other'].includes(i.method) || !/^([A-Z]){3}$/.test(i.currency))
+  if (!isRecordedPaymentMethod(i.method) || !/^([A-Z]){3}$/.test(i.currency))
     return bad('Invalid recorded payment method or currency.');
   for (const x of requested) financialPermission(c, 'FIN-048', await financialInvoiceTarget(db, c, x), true);
   return financialCommand(db, c, 'payment.allocate', i, async () => {

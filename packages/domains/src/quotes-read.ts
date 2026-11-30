@@ -33,7 +33,7 @@ export async function quoteRows(db: PoolClient, t: string, id: string) {
   const quote =
     (
       await db.query<
-        QuoteSummary &
+        QuoteSummary & { documentRateUnits: number[] } &
           Pick<
             PublicQuote,
             | 'terms'
@@ -49,14 +49,19 @@ export async function quoteRows(db: PoolClient, t: string, id: string) {
             | 'showTotal'
           >
       >(
-        `SELECT ${quoteColumns},${contentColumns} FROM quotes q WHERE q.tenant_id=$1 AND q.id=$2 AND q.reverted_at IS NULL`,
+        `SELECT ${quoteColumns},${contentColumns},ARRAY(SELECT ((part->>'rate')::numeric*10000000)::int
+       FROM document_tax_overrides d CROSS JOIN LATERAL jsonb_array_elements(d.effective_rates) part
+       WHERE d.tenant_id=q.tenant_id AND d.quote_id=q.id) AS "documentRateUnits" FROM quotes q WHERE q.tenant_id=$1 AND q.id=$2 AND q.reverted_at IS NULL`,
         [t, id],
       )
     ).rows[0] ?? missing();
   const lines = (
     await db.query<StaffLine & { unitPriceMinor: string; unitCostMinor: string }>(
       `SELECT id,section_id AS "sectionId",name,description,quantity::text,unit_price_minor::text AS "unitPriceMinor",unit_cost_minor::text AS "unitCostMinor",
-    markup_rate::text AS "markupRate",is_optional AS optional,is_preselected AS preselected,is_selected AS selected,image_asset_id AS "imageId",catalog_item_id AS "catalogItemId",tax_bps AS "taxBps",discount_bps AS "discountBps"
+    markup_rate::text AS "markupRate",is_optional AS optional,is_preselected AS preselected,is_selected AS selected,image_asset_id AS "imageId",catalog_item_id AS "catalogItemId",tax_bps AS "taxBps",uses_document_tax AS "useDocumentTax",
+    CASE WHEN uses_document_tax THEN ARRAY(SELECT ((part->>'rate')::numeric * 10000000)::int
+      FROM document_tax_overrides d CROSS JOIN LATERAL jsonb_array_elements(d.effective_rates) part
+      WHERE d.tenant_id=$1 AND d.quote_id=$2) END AS "componentRateUnits",discount_bps AS "discountBps"
     FROM quote_lines WHERE tenant_id=$1 AND quote_id=$2 ORDER BY position`,
       [t, id],
     )
@@ -91,6 +96,7 @@ export async function draftSnapshot(db: PoolClient, t: string, id: string): Prom
   const brand = await quoteBrandSnapshot(db, t);
   const postalRecipient=await quotePostalRecipient(db,t,id);
   const {
+    documentRateUnits: _taxRates,
     clientId: _,
     salespersonId: _seller,
     propertyId: _prop,
@@ -236,6 +242,7 @@ export async function staffQuote(
   return {
     ...quote,
     changeRequests,
+    documentRateUnits: withPrice ? quote.documentRateUnits : [],
     availableFeatures,
     brand,
     label: brand.terminology,

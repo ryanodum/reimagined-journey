@@ -22,6 +22,7 @@ def main():
                  'currency':'USD','allowPartial':True,'lines':[{'description':'Pump service','quantity':'1','unitPriceMinor':'8000','taxable':False}]}
     issued=gql('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',{'i':new_invoice})
     invoice=issued['issueFinancialInvoice']['id']
+    invoice_number=issued['issueFinancialInvoice']['number']
     post('/hub/access/request',{'tenantId':TENANT,'email':EMAIL})
     mail=subprocess.check_output(['bash',str(ROOT/'tools/local-hub-mail.sh'),os.environ['FSM_TEST_MAIL_CONTAINER'],EMAIL],text=True)
     secret=re.search(r'#verify=([^\s]+)',mail).group(1)
@@ -45,6 +46,26 @@ def main():
         page.get_by_role('button',name='Approve payment').click()
         expect(page.locator('.invoice-pay')).to_contain_text('USD 0.00')
         expect(page.get_by_role('button',name='Continue to card payment')).to_have_count(0)
+        page.get_by_role('button',name='All documents',exact=False).click()
+        receipts=page.locator('section').filter(has=page.get_by_role('heading',name='Payment receipts',exact=True))
+        paid=receipts.get_by_role('button',name=re.compile(r'R-.*22\.50'))
+        expect(paid).to_be_visible()
+        paid.click()
+        expect(page.get_by_role('heading',name=re.compile(r'receipt R-',re.I))).to_be_visible()
+        pdf_link=page.get_by_role('link',name='Open printable PDF')
+        expect(pdf_link).to_be_visible()
+        href=pdf_link.get_attribute('href')
+        with page.context.expect_event('response',predicate=lambda r:r.url==PORTAL+href) as opened:
+            pdf_link.click()
+        pdf=opened.value
+        assert pdf.ok and pdf.headers['content-type'].startswith('application/pdf'),pdf.status
+        # Chromium's PDF viewer takes ownership of a navigation response. Read the same
+        # protected PDF through the signed-in page to verify its original document text.
+        content=page.evaluate('''async path => { const r=await fetch(path);
+            if (!r.ok) throw new Error(String(r.status)); return Array.from(new Uint8Array(await r.arrayBuffer())); }''',href)
+        text=subprocess.run(['pdftotext','-','-'],input=bytes(content),capture_output=True,check=True).stdout.decode()
+        assert all(label in text for label in ('Payment receipt','Avery Morgan',invoice_number,'20.00','2.50','22.50')),text
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         browser.close()
 
 if __name__ == '__main__':

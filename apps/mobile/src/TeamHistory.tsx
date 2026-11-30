@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {Text,View} from 'react-native';
 import {graph,describe} from './transport';
-import {t} from './locale';
+import {t,currentLanguage,stateLabel} from './locale';
 import {Button,Heading,Notice,s} from './ui';
 type Event={id:string;eventType:string;label:string;actor:string;objectId:string;objectType:string;at:string;changes:{field:string;from:string|null;to:string|null}[]};
 export function TeamHistory(){
@@ -11,5 +11,5 @@ export function TeamHistory(){
  return <View style={s.stack}><Heading>{t(target?'Record history':'Account activity')}</Heading>{target&&<Button variant="text" onPress={()=>select(null)}>{t('Back to activity')}</Button>}
  <Button variant="text" disabled={busy} onPress={()=>again(n=>n+1)}>{t('Refresh')}</Button><Notice text={err} error/>
  {!busy&&!err&&!events.length&&<Text>{t('No activity is visible.')}</Text>}
- {events.map(e=><View key={e.id}><Text>{new Date(e.at).toLocaleString()} · {e.actor}</Text><Text>{e.eventType.replaceAll('.',' ')}</Text>{target?<>{e.changes.map(c=><Text key={c.field}>{c.field} · {c.from??'—'} → {c.to??'—'}</Text>)}</>:<Button variant="text" onPress={()=>select(e)}>{e.label}</Button>}</View>)}</View>;
+ {events.map(e=><View key={e.id}><Text>{new Date(e.at).toLocaleString(currentLanguage())} · {e.actor}</Text><Text>{t(e.eventType.replaceAll('.',' '))}</Text>{target?<>{e.changes.map(c=><Text key={c.field}>{stateLabel(c.field)} · {c.from??'—'} → {c.to??'—'}</Text>)}</>:<Button variant="text" onPress={()=>select(e)}>{e.label}</Button>}</View>)}</View>;
 }

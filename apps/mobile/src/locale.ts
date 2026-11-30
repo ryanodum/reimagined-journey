@@ -3,7 +3,8 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import messages from './es.json';
 
-export type Language = 'en' | 'es';
+import {applicationText,systemError,type Language} from './locale-text';
+export type {Language} from './locale-text';
 export type LanguagePreference = Language | 'device';
 const fallback: Language = (typeof navigator !== 'undefined' && navigator.language
   ? navigator.language
@@ -52,6 +53,8 @@ export async function bindLanguage(viewer?: { tenantId: string; memberId: string
   if (scope === next && ready) return;
   scope = next;
   ready = false;
+  preference='device';
+  changed();
   let value=await get(prefix+next);
   if(value===null&&viewer?.invitedLanguage){value=viewer.invitedLanguage;await put(prefix+next,value);}
   if (next === scope) {
@@ -72,11 +75,9 @@ export async function chooseLanguage(value: LanguagePreference) {
 const dictionary: Record<string, string> = messages;
 /** Pass application-owned copy only. Client names, notes, quote content, and form choices keep their authored wording. */
 export function t(original: string) {
-  if (currentLanguage() === 'en') return original;
-  const key = original.trim(),
-    result = dictionary[key];
-  return result === undefined ? original : original.replace(key, result);
+  return applicationText(original,currentLanguage(),dictionary);
 }
+export function translateError(source:string,code?:string){return systemError(source,code,currentLanguage(),dictionary);}
 export function stateLabel(value: string) {
   return t(value.replaceAll('_', ' '));
 }

@@ -1,4 +1,5 @@
 'use client';
+import {recordedPaymentMethods} from '../../../../packages/contracts/src/recorded-payments';
 import { useCallback, useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
@@ -68,7 +69,7 @@ export default function InvoiceBatches({ h }: { h: Home }) {
                         reminderIds,
                         consolidate: f.has('consolidate'),
                         issuedOn: val(f, 'issued'),
-                        dueOn: val(f, 'due'),
+                        dueOn: val(f, 'due') || undefined,
                         completeVisits: data.reminders
                           .filter((r) => reminderIds.includes(r.id))
                           .flatMap((r) =>
@@ -104,7 +105,7 @@ export default function InvoiceBatches({ h }: { h: Home }) {
                   </label>
                   <label>
                     Due date
-                    <input type="date" name="due" required defaultValue={h.today} />
+                    <input type="date" name="due"/><small>Leave blank to use each client’s terms.</small>
                   </label>
                 </div>
                 <label>
@@ -261,10 +262,7 @@ export default function InvoiceBatches({ h }: { h: Home }) {
                 <label>
                   Method
                   <select name="method">
-                    <option value="cash">Cash</option>
-                    <option value="check">Check</option>
-                    <option value="bank_transfer">Bank transfer</option>
-                    <option value="other">Other</option>
+                    {Object.entries(recordedPaymentMethods).map(([value,label])=><option key={value} value={value}>{label}</option>)}
                   </select>
                 </label>
                 <label>

@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
@@ -16,12 +17,13 @@ export function downloadPdf(base64: string, filename: string) {
 export default function StatementExport({
   clientId,
   currency,
-  today,
+  today
 }: {
   clientId: string;
   currency: string;
   today: string;
 }) {
+  const { t } = useWebLocale();
   const [contacts, setContacts] = useState<{ id: string; name: string; email: string }[]>(),
     [error, setError] = useState(''),
     [info, setInfo] = useState(''),
@@ -62,12 +64,14 @@ export default function StatementExport({
               currency,
               from: val(f, 'from'),
               to: val(f, 'to'),
-              contactId: val(f, 'contact') || undefined,
+              contactId: val(f, 'contact') || undefined
             }
           );
           downloadPdf(r.pdf, r.filename);
           setInfo(
-            r.recipient ? 'Statement prepared for delivery to ' + r.recipient + '.' : 'Statement downloaded.'
+            r.recipient
+              ? t('Statement prepared for delivery to ') + r.recipient + '.'
+              : t('Statement downloaded.')
           );
         } catch (err) {
           setError(message(err));
@@ -78,26 +82,27 @@ export default function StatementExport({
     >
       <div className="wf-fields">
         <label>
-          From
+          {t('From')}
           <input name="from" type="date" required defaultValue={today.slice(0, 7) + '-01'} />
         </label>
         <label>
-          Through
+          {t('Through')}
           <input name="to" type="date" required defaultValue={today} />
         </label>
         <label>
-          Delivery
+          {t('Delivery')}
           <select name="contact">
-            <option value="">Download only</option>
+            <option value="">{t('Download only')}</option>
             {contacts.map((c) => (
               <option key={c.id} value={c.id}>
-                Email {c.name} · {c.email}
+                {t('Email ')}
+                {c.name} · {c.email}
               </option>
             ))}
           </select>
         </label>
       </div>
-      <button disabled={busy}>Export statement PDF</button>
+      <button disabled={busy}>{t('Export statement PDF')}</button>
       <Feedback>{info}</Feedback>
       <Alert>{error}</Alert>
     </form>

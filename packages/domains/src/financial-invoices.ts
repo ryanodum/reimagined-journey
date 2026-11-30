@@ -25,6 +25,7 @@ export interface InvoiceLine {
   discountMinor?: string;
 }
 export interface IssueInput {
+  appliedTerm?: {id:string|null;label:string};
   draftOnly?: boolean;
   consolidatedJobIds?: string[];
   lineJobIds?: string[];
@@ -43,6 +44,7 @@ export interface IssueInput {
   currency: string;
   lines: InvoiceLine[];
   taxProfileId?: string | null;
+  taxSnapshot?: {id:string|null; discount_order:string; rates:TaxRate[]};
   discountMinor?: string;
   allowPartial?: boolean;
   allowCard?: boolean;
@@ -96,7 +98,11 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
     when = day(i.issuedOn);
   day(i.dueOn);
   if (i.dueOn < when) return bad('Due date precedes invoice date.');
-  const tax = (
+  const frozen = i.taxSnapshot ?? (!i.taxProfileId && i.jobId ? (await db.query(
+    'SELECT tax_profile_id AS id,discount_order,effective_rates AS rates FROM document_tax_overrides WHERE tenant_id=$1 AND job_id=$2',
+    [t,i.jobId]
+  )).rows[0] : undefined);
+  const tax = frozen ?? (
     await db.query(
       `SELECT id,discount_order FROM tax_profiles WHERE tenant_id=$1 AND retired_at IS NULL AND
  id=coalesce($2::uuid,(SELECT tax_profile_id FROM property_tax_settings WHERE tenant_id=$1 AND property_id=$3),(SELECT id FROM tax_profiles WHERE tenant_id=$1 AND is_default AND retired_at IS NULL))`,
@@ -105,7 +111,7 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
   ).rows[0];
   if (i.taxProfileId && !tax) return lost('Tax profile unavailable.');
   const order = tax?.discount_order ?? 'exempt_first';
-  const rates = tax
+  const rates: TaxRate[] = frozen ? frozen.rates : tax
     ? (
         await db.query<TaxRate>(
           'SELECT r.id,r.name,r.rate::text rate FROM tax_rates r JOIN tax_components c ON(c.tenant_id,c.tax_rate_id)=(r.tenant_id,r.id) WHERE c.tenant_id=$1 AND c.tax_profile_id=$2 AND r.effective_on<=$3 AND (r.retired_on IS NULL OR r.retired_on>$3) ORDER BY r.id',
@@ -209,6 +215,7 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
     tax: taxes,
     total,
     taxProfileId: tax?.id as string | undefined,
+    taxSnapshot: {id:tax?.id ?? null, discount_order:order, rates},
     order,
     fingerprint: fingerprint({ order, rates }).toString('hex'),
   };
@@ -367,8 +374,8 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
     );
   const number = i.importId && i.importNumber ? note(i.importNumber, 100) : 'INV-' + num.padStart(6, '0');
   await db.query(
-    `INSERT INTO invoices(tenant_id,id,number,client_id,property_id,progress_stage_id,state,currency,issued_on,due_on,tax_profile_id,discount_order,subtotal_minor,discount_minor,tax_minor,allow_card,allow_ach,allow_customer_partial,financial_source_key,issue_hash,created_by,billing_schedule_id,billing_cycle_on,import_id)
- VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+    `INSERT INTO invoices(tenant_id,id,number,client_id,property_id,progress_stage_id,state,currency,issued_on,due_on,tax_profile_id,discount_order,subtotal_minor,discount_minor,tax_minor,allow_card,allow_ach,allow_customer_partial,financial_source_key,issue_hash,created_by,billing_schedule_id,billing_cycle_on,import_id,billing_terms_id,applied_term_label)
+ VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
     [
       t,
       invoice,
@@ -393,6 +400,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       i.billingScheduleId ?? null,
       i.cycleOn ?? null,
       i.importId ?? null,
+      i.appliedTerm?.id ?? null, i.appliedTerm?.label ?? null,
     ]
   );
   for (const source of i.consolidatedJobIds ?? (i.jobId ? [i.jobId] : []))
@@ -402,7 +410,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
     );
   for (const [n, line] of priced.lines.entries()) {
     await db.query(
-      'INSERT INTO invoice_lines(tenant_id,id,invoice_id,sequence,description,quantity,unit_price_minor,unit_cost_minor,taxable,net_minor,job_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+      'INSERT INTO invoice_lines(tenant_id,id,invoice_id,sequence,description,quantity,unit_price_minor,unit_cost_minor,taxable,net_minor,job_id,fixed_tax_bps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
       [
         t,
         line.id,
@@ -415,6 +423,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
         line.item.taxable,
         (line.base - line.global).toString(),
         i.lineJobIds?.[n] ?? i.jobId ?? null,
+        line.item.taxRateBps ?? null,
       ]
     );
     for (const [label, q] of [

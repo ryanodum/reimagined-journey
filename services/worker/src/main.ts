@@ -1,3 +1,10 @@
+import {drainResponsibidContacts} from '../../../packages/domains/src/responsibid.ts';
+import {drainRoofOrders} from '../../../packages/domains/src/roof-orders.ts';
+import {runCustomerPartner} from '../../../packages/domains/src/customer-partners.ts';
+import {drainInstantPayouts} from './instant-payouts.ts';
+import {runMarketingDelivery} from '../../../packages/domains/src/partner-marketing.ts';
+import {drainInvoiceNotices} from './invoice-notices.ts';
+import { drainReportSchedule } from '../../../packages/domains/src/report-schedules.ts';
 import {drainServiceNotices} from './service-notices.ts';
 import {drainMoneyServiceQueue} from './money-services.ts';
 import {runPartnerWork} from '../../../packages/domains/src/partner-work.ts';
@@ -145,10 +152,17 @@ try {
           console.error('Bookkeeping feed and notice processing failed', tenantId);
         }
         for (const [name, processTenant] of [
+          ['Report scheduling',drainReportSchedule],
           ['Site publication', drainSitePublications],
           ['Account recovery delivery', drainSecurityRecovery],
           ['Partner synchronization', runPartnerWork],
+          ['EagleView roof reports',drainRoofOrders],
+          ['ResponsiBid linked contacts',drainResponsibidContacts],
+          ['Partner marketing delivery',runMarketingDelivery],
+          ['Hatch and Broadly dispatch',runCustomerPartner],
           ['Money services', drainMoneyServiceQueue],
+          ['Invoice delivery and reminders',drainInvoiceNotices],
+          ['Instant payout submissions',drainInstantPayouts],
           ['Appointment notifications', drainServiceNotices],
         ] as const) {
           const key=tenantId+'/'+name,previous=subsystemRetries.get(key);

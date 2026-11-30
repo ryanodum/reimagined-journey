@@ -150,7 +150,7 @@ async function saveLines(
     if (
       !template &&
       !canPrice &&
-      ((!was && !catalog) || line.unitPriceMinor != null || line.taxBps != null || line.discountBps != null)
+      ((!was && !catalog) || line.unitPriceMinor != null || line.taxBps != null || line.useDocumentTax != null || line.discountBps != null)
     )
       denied();
     let cost = line.unitCostMinor ?? catalog?.unitCostMinor ?? was?.unitCostMinor ?? '0';
@@ -198,8 +198,8 @@ async function saveLines(
       10000,
     );
     await db.query(
-      `INSERT INTO quote_lines(tenant_id,quote_id,id,section_id,catalog_item_id,position,name,description,quantity,unit_price_minor,unit_cost_minor,markup_rate,is_optional,is_preselected,is_selected,image_asset_id,image_bytes,tax_bps,discount_bps)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+      `INSERT INTO quote_lines(tenant_id,quote_id,id,section_id,catalog_item_id,position,name,description,quantity,unit_price_minor,unit_cost_minor,markup_rate,is_optional,is_preselected,is_selected,image_asset_id,image_bytes,tax_bps,discount_bps,uses_document_tax)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
       [
         t,
         q,
@@ -220,6 +220,7 @@ async function saveLines(
         bytes,
         bps(line.taxBps ?? was?.taxBps ?? 0),
         bps(line.discountBps ?? was?.discountBps ?? 0),
+        line.useDocumentTax ?? (was && (line.taxBps == null || line.taxBps === was.taxBps) ? was.useDocumentTax : (line.taxBps ?? 0) === 0),
       ],
     );
     const components = template

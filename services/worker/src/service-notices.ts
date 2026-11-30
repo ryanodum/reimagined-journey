@@ -1,3 +1,4 @@
+import {receiptSenderStillAllowed} from '../../../packages/domains/src/receipt-deliveries.ts';
 import type { Pool, PoolClient } from 'pg';
 import { vehicleTransaction as tx } from '../../api/src/vehicle.ts';
 import * as N from '../../../packages/domains/src/service-notices.ts';
@@ -8,7 +9,7 @@ import {
 } from '../../../packages/connectors/src/quote-messenger.ts';
 import { authorize, type Grant, type TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
 type Event = { id: string; kind: string; target_id: string; record_version: string };
-async function workerGrant(
+export async function workerGrant(
   db: PoolClient,
   p: TrustedPolicyContext,
   feature: string,
@@ -470,22 +471,23 @@ async function enqueueBillingReceipt(pool: Pool, t: string) {
   return tx(pool, t, async (db) => {
     const item = (
       await db.query(
-        "SELECT id,receipt_id,contact_id FROM service_receipt_mail WHERE tenant_id=$1 AND state='pending' ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED",
+        "SELECT id,receipt_id,contact_id,requested_by FROM service_receipt_mail WHERE tenant_id=$1 AND state='pending' ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED",
         [t]
       )
     ).rows[0];
     if (!item) return false;
-    const recipient = (
+    const allowed=!item.requested_by||await receiptSenderStillAllowed(db,t,item.requested_by,item.receipt_id);
+    const recipient = allowed && (
       await db.query(
         `SELECT c.id,m.normalized_value AS email,r.customer_copy info,r.pdf FROM contacts c
-   JOIN contact_notice_preferences pref ON(pref.tenant_id,pref.contact_id)=(c.tenant_id,c.id) AND pref.purpose='receipt' AND pref.allowed
+   LEFT JOIN contact_notice_preferences pref ON(pref.tenant_id,pref.contact_id)=(c.tenant_id,c.id) AND pref.purpose='receipt'
    JOIN financial_receipt_files r ON r.tenant_id=c.tenant_id AND r.receipt_id=$3
    JOIN LATERAL(SELECT normalized_value FROM contact_methods WHERE tenant_id=c.tenant_id AND contact_id=c.id AND kind='email' ORDER BY is_primary DESC,id LIMIT 1)m ON true
    WHERE c.tenant_id=$1 AND c.id=$2 AND coalesce((c.communication_preferences->>'emailAllowed')::boolean,true)
    AND (c.billing_contact OR EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=c.tenant_id AND pc.contact_id=c.id AND pc.billing_contact))
-   AND fsm.receipt_contact_scope($1,r.payment_id,c.id) AND NOT EXISTS(SELECT FROM channel_suppressions s WHERE s.tenant_id=c.tenant_id AND s.channel='email' AND s.address=m.normalized_value AND s.resumed_at IS NULL)
+   AND coalesce(pref.allowed,$4::boolean) AND ($4::boolean OR r.refund_id IS NULL) AND fsm.receipt_contact_scope($1,r.payment_id,c.id) AND NOT EXISTS(SELECT FROM channel_suppressions s WHERE s.tenant_id=c.tenant_id AND s.channel='email' AND s.address=m.normalized_value AND s.resumed_at IS NULL)
    AND EXISTS(SELECT FROM subscriptions s JOIN tenants a ON a.id=s.tenant_id WHERE a.id=$1 AND a.access_state='open' AND s.state='paid' AND s.valid_during @> now())`,
-        [t, item.contact_id, item.receipt_id]
+        [t, item.contact_id, item.receipt_id, !!item.requested_by]
       )
     ).rows[0];
     if (recipient) {

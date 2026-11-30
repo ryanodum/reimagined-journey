@@ -30,7 +30,7 @@ const summary =
 const presentation =
   'label:String!,terms:String,clientMessage:String,signatureRequired:Boolean!,depositMode:String!,depositAmountMinor:String,depositBps:Int,globalDiscountBps:Int!,showQuantity:Boolean!,showUnitPrice:Boolean!,showLineTotal:Boolean!,showTotal:Boolean!,totalMinor:String,depositMinor:String,sections:[QuoteSection!]!,reviews:[QuoteReview!]!,brand:QuoteBrand!';
 const publicLine =
-  'id:ID!,sectionId:ID,name:String!,description:String,quantity:String,unitPriceMinor:String,totalMinor:String,optional:Boolean!,preselected:Boolean!,selected:Boolean!,imageId:ID,taxBps:Int!,discountBps:Int!';
+  'id:ID!,sectionId:ID,name:String!,description:String,quantity:String,unitPriceMinor:String,totalMinor:String,optional:Boolean!,preselected:Boolean!,selected:Boolean!,imageId:ID,taxBps:Int!,useDocumentTax:Boolean,discountBps:Int!';
 const draft =
   'terms:String,clientMessage:String,signatureRequired:Boolean,depositMode:String,depositAmountMinor:String,depositBps:Int,globalDiscountBps:Int,showQuantity:Boolean,showUnitPrice:Boolean,showLineTotal:Boolean,showTotal:Boolean,salespersonId:ID,lines:[QuoteLineInput!],sections:[QuoteSectionInput!],reviewIds:[ID!]';
 const command = 'requestId:ID!,quoteId:ID!,expectedRevision:Int!';
@@ -44,13 +44,13 @@ export const quoteSchema = `
   type PublicQuoteLine {${publicLine}}
   type StaffQuoteLine {${publicLine},catalogItemId:ID,unitCostMinor:String,markupRate:String}
   type PublicQuote {id:ID!,number:String!,currency:String!,status:String!,revision:Int!,${presentation},lines:[PublicQuoteLine!]!}
-  type StaffQuote {availableFeatures:[String!]!,changeRequests:[QuoteChangeRequest!]!,${summary},${presentation},lines:[StaffQuoteLine!]!,canEditPrices:Boolean!,canEditCosts:Boolean!,marginMinor:String,marginBps:Int}
+  type StaffQuote {documentRateUnits:[Int!]!,availableFeatures:[String!]!,changeRequests:[QuoteChangeRequest!]!,${summary},${presentation},lines:[StaffQuoteLine!]!,canEditPrices:Boolean!,canEditCosts:Boolean!,marginMinor:String,marginBps:Int}
   type QuoteTemplate {id:ID!,name:String!,revision:Int!}
   type QuoteActionResult {id:ID!,status:String!,revision:Int!,totalMinor:String,depositMinor:String}
   type QuoteJobResult {id:ID!,jobId:ID!,revision:Int!,status:String!}
   type SellerConversion {sellerId:ID!,name:String!,sent:Int!,converted:Int!,conversionPercent:String!}
   input QuoteLineInput {id:ID,name:String,description:String,quantity:String,unitPriceMinor:String,unitCostMinor:String,
-    markupRate:String,optional:Boolean,preselected:Boolean,imageId:ID,catalogItemId:ID,sectionId:ID,taxBps:Int,discountBps:Int}
+    markupRate:String,optional:Boolean,preselected:Boolean,imageId:ID,catalogItemId:ID,sectionId:ID,taxBps:Int,useDocumentTax:Boolean,discountBps:Int}
   input QuoteSectionInput {id:ID,kind:String!,title:String,body:String,headerImageId:ID,assetIds:[ID!]}
   input CreateQuoteInput {requestId:ID!,clientId:ID!,propertyId:ID,${draft}}
   input SaveQuoteDraftInput {${command},${draft}}

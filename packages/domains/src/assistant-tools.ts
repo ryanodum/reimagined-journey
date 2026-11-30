@@ -216,6 +216,7 @@ export async function searchRecords(
   p: TrustedPolicyContext,
   n: keyof typeof descriptors,
   a: Args,
+  visibleIds?: readonly string[],
 ) {
   const d = descriptors[n],
     t = p.account.id,
@@ -232,8 +233,8 @@ export async function searchRecords(
   const access = `($3='all' OR ${d.owner}=$2 OR ($3 IN ('assigned','crew') AND EXISTS(SELECT FROM jobs j JOIN visits v ON(v.tenant_id,v.job_id)=(j.tenant_id,j.id) JOIN schedule_assignments sa ON(sa.tenant_id,sa.schedule_item_id)=(v.tenant_id,v.schedule_item_id) LEFT JOIN fsm.current_crew_memberships cm ON(cm.tenant_id,cm.crew_id,cm.member_id)=(sa.tenant_id,sa.source_crew_id,$2) WHERE j.tenant_id=r.tenant_id AND j.client_id=${d.client} AND ${n === 'search_jobs' ? 'j.id=r.id' : 'true'} AND(sa.member_id=$2 OR ($3='crew' AND cm.member_id IS NOT NULL)))))`;
   const rows = (
     await db.query(
-      `SELECT r.id,${d.label} AS label,${d.state} AS state${extra} FROM ${d.table} r JOIN clients c ON(c.tenant_id,c.id)=(r.tenant_id,${d.client}) WHERE r.tenant_id=$1 AND ${d.visible} AND ${access} AND($4::uuid IS NULL OR r.id=$4) AND($5='' OR strpos(lower(${d.label}),lower($5))>0 OR strpos(lower(c.display_name),lower($5))>0) ORDER BY label,r.id LIMIT $6`,
-      [t, member, scope, id, text, limit],
+      `SELECT r.id,${d.label} AS label,${d.state} AS state${extra} FROM ${d.table} r JOIN clients c ON(c.tenant_id,c.id)=(r.tenant_id,${d.client}) WHERE r.tenant_id=$1 AND ${d.visible} AND ${access} AND($4::uuid IS NULL OR r.id=$4) AND($5='' OR strpos(lower(${d.label}),lower($5))>0 OR strpos(lower(c.display_name),lower($5))>0) AND ($7::uuid[] IS NULL OR r.id=ANY($7)) ORDER BY label,r.id LIMIT $6`,
+      [t, member, scope, id, text, limit,visibleIds??null],
     )
   ).rows;
   if (id && !rows.length) stop('not_found', 'Record unavailable.');

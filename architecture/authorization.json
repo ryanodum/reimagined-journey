@@ -14955,6 +14955,14 @@
           "projection": "staff"
         }
       ],
+      "namedPaths": {
+        "legacyQuickBooksSync": {
+          "principal": "worker",
+          "surfaces": ["worker"],
+          "guards": ["worker.lineage"],
+          "projection": "machine"
+        }
+      },
       "additionalGrants": []
     },
     "FIN-088": {

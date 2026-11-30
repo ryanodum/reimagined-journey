@@ -1,7 +1,9 @@
+import { exportScope, originalRecordsStillVisible } from './report-export-scope.ts';
+import { scheduledDeliveryAllowed } from './report-schedule-scope.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { authorize, type TrustedPolicyContext } from '../../policy/src/index.ts';
-import { buildScopedReportSource, reportCatalog, type ReportInput } from './reporting.ts';
+import { type TrustedPolicyContext } from '../../policy/src/index.ts';
+import { buildScopedReportSource, type ReportInput } from './reporting.ts';
 import { TeamError } from './team.ts';
 import { memberPolicyColumns, policyFromMemberRow, type LiveRow } from './member-policy.ts';
 import { recurringTransaction } from './recurring-transaction.ts';
@@ -16,55 +18,7 @@ function csvCell(v: unknown) {
     text = "'" + text;
   return '"' + text.replaceAll('"', '""') + '"';
 }
-async function exportScope(db: PoolClient, p: TrustedPolicyContext, input: ReportInput) {
-  const grant = (await reportCatalog(db, p)).find((d) => d.key === input.dataset);
-  if (!grant?.canExport) throw new TeamError('FORBIDDEN', 'This dataset is unavailable for CSV delivery.');
-  const source = await buildScopedReportSource(db, p, input),
-    target = { tenantId: p.account.id, id: input.dataset };
-  const evidence = {
-    ...p.evidence,
-    exportTicket: {
-      targetId: target.id,
-      requesterId: p.principal.id,
-      expiresAt: new Date(Date.parse(p.asOf) + 60000).toISOString()
-    },
-    requiredChecks: [
-      ...source.proofs.map((d) => ({
-        kind: 'source' as const,
-        featureId: d.featureId,
-        targetId: d.targetId!
-      })),
-      { kind: 'export' as const, featureId: source.report.featureId, targetId: source.report.targetId! }
-    ],
-    nestedChecks: [
-      ...source.proofs.map((d) => ({ kind: 'source' as const, decision: d })),
-      { kind: 'export' as const, decision: source.report }
-    ]
-  };
-  if (
-    !authorize(
-      { ...p, transaction: db, evidence },
-      { featureId: 'OPS106', operation: 'write', surface: 'api', target }
-    ).allowed
-  )
-    throw new TeamError('FORBIDDEN', 'You need permission to export all selected sources.');
-  return source;
-}
-/** Restricted exports carry provenance even when the requested CSV hides its ID column. */
-async function originalRecordsStillVisible(
-  db: PoolClient, p: TrustedPolicyContext, selection: ReportInput, captured: string[] | null
-) {
-  const current = await exportScope(db, p, selection);
-  if (!current.recordScoped) return true;
-  if (captured === null) return false;
-  const eligible = await buildScopedReportSource(db, p, { dataset: selection.dataset, columns: ['id'] });
-  const result = await db.query<{ allowed: boolean }>(
-    `SELECT NOT EXISTS (SELECT unnest($8::uuid[]) EXCEPT SELECT id::uuid FROM (${eligible.sql}) visible) AS allowed`,
-    [...eligible.values, captured]
-  );
-  return result.rows[0].allowed;
-}
-export async function createReportExport(db: PoolClient, p: TrustedPolicyContext, input: ReportInput) {
+export async function createReportExport(db: PoolClient, p: TrustedPolicyContext, input: ReportInput, captureProvenance = false, externalRecipientId?:string) {
   const source = await exportScope(db, p, input);
   const row = (
     await db.query('SELECT policy_epoch,fsm.report_recipient(id,$2) recipient FROM tenants WHERE id=$1', [
@@ -72,8 +26,13 @@ export async function createReportExport(db: PoolClient, p: TrustedPolicyContext
       p.principal.memberId
     ])
   ).rows[0];
+  if(externalRecipientId) {
+    if(p.principal.role!=='owner') throw new TeamError('FORBIDDEN','Owner authorization is required for external delivery.');
+    if(!row) throw new TeamError('FORBIDDEN','Report workspace unavailable.');
+    row.recipient=(await db.query('SELECT email FROM report_external_recipients WHERE tenant_id=$1 AND id=$2 AND authorized_by=$3 AND revoked_at IS NULL',[p.account.id,externalRecipientId,p.principal.memberId])).rows[0]?.email;
+  }
   if (!row?.recipient) throw new TeamError('FORBIDDEN', 'A verified staff mailbox is required.');
-  const captured: string[] | null = source.recordScoped ? [] : null;
+  const captured: string[] | null = source.recordScoped || captureProvenance ? [] : null;
   const query = captured && !source.columns.includes('id')
     ? await buildScopedReportSource(db, p, { ...input, columns: [...source.columns, 'id'] })
     : source;
@@ -124,12 +83,15 @@ export async function reportFile(db: PoolClient, p: TrustedPolicyContext, id: st
     )
   ).rows[0];
   if (!r) throw new TeamError('NOT_FOUND', 'This report is unavailable.');
-  if (!(await originalRecordsStillVisible(db, p, r.selection, r.authorized_record_ids)))
+  if (!(await originalRecordsStillVisible(db, p, r.selection, r.authorized_record_ids)) || !(await scheduledDeliveryAllowed(db,p.account.id,id,r.selection,r.authorized_record_ids)))
     throw new TeamError('NOT_FOUND', 'This report is unavailable.');
   return { bytes: r.body as Buffer, name: r.report_key + '.csv' };
 }
 export async function drainReportExport(pool: Pool, t: string) {
   return recurringTransaction(pool, t, async (db) => {
+    // Configuration, revocation and membership writes acquire the tenant lock first.
+    const pending=await db.query("SELECT id FROM tenants WHERE id=$1 AND EXISTS(SELECT FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) WHERE e.tenant_id=$1 AND e.status='queued' AND f.retry_at<=now()) FOR SHARE",[t]);
+    if(!pending.rowCount) return false;
     const row = (
       await db.query(
         `SELECT e.id,e.requested_by,e.report_key,e.selection,e.destination,e.expires_at>now() unexpired,f.body,f.attempts,f.policy_epoch,f.authorized_record_ids FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) WHERE e.tenant_id=$1 AND e.status='queued' AND f.retry_at<=now() ORDER BY f.retry_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
@@ -139,8 +101,8 @@ export async function drainReportExport(pool: Pool, t: string) {
     if (!row) return false;
     const member = (
       await db.query<LiveRow>(
-        `SELECT statement_timestamp() AS "asOf",now()+interval '5 minutes' AS "expiresAt",${memberPolicyColumns} FROM members m JOIN tenants t ON t.id=m.tenant_id WHERE t.id=$1 AND m.id=$2 AND m.state='active' AND fsm.report_recipient(t.id,m.id)=$3`,
-        [t, row.requested_by, row.destination]
+        `SELECT statement_timestamp() AS "asOf",now()+interval '5 minutes' AS "expiresAt",${memberPolicyColumns} FROM members m JOIN tenants t ON t.id=m.tenant_id WHERE t.id=$1 AND m.id=$2 AND m.state='active' AND (fsm.report_recipient(t.id,m.id)=$3 OR (m.role_key='owner' AND EXISTS(SELECT FROM report_schedule_runs r JOIN report_external_recipients x ON(x.tenant_id,x.id)=(r.tenant_id,r.external_recipient_id) WHERE r.tenant_id=t.id AND r.export_id=$4 AND x.authorized_by=m.id AND x.revoked_at IS NULL AND x.email=$3)))`,
+        [t, row.requested_by, row.destination,row.id]
       )
     ).rows[0];
     let allowed = !!member && row.unexpired && String(member.epoch) === String(row.policy_epoch);
@@ -156,6 +118,7 @@ export async function drainReportExport(pool: Pool, t: string) {
         allowed = false;
       }
     }
+    if(allowed) allowed=await scheduledDeliveryAllowed(db,t,row.id,row.selection,row.authorized_record_ids);
     if (!allowed || !quoteSenderAvailable(t, 'email')) {
       await db.query(
         "UPDATE report_exports SET status='expired',error_message='permission_or_expiry' WHERE tenant_id=$1 AND id=$2",
@@ -181,6 +144,7 @@ export async function drainReportExport(pool: Pool, t: string) {
           providerRef: 'local-report-' + row.id
         })
       : await new ProductionQuoteMessenger().send(db, m);
+    if(local && result.state==='sent') await db.query('INSERT INTO report_mailbox(tenant_id,export_id,recipient) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[t,row.id,row.destination]);
     await db.query(
       'UPDATE report_export_files SET attempts=attempts+1,retry_at=now()+make_interval(secs=>least(3600,30*2^attempts)::int) WHERE tenant_id=$1 AND id=$2',
       [t, row.id]

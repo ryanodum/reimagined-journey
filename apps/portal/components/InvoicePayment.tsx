@@ -3,6 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import { hubApi, errorText } from './model';
 
 type Pending = { attemptId: string; checkoutUrl: string | null };
+type Method = { id: string; type: string; brand: string; lastFour: string };
+type Saved = { id: string; state: string; actionUrl: string | null };
+type SavedResult = { attemptId: string; status: string; actionUrl: string | null };
 type Options = {
   currency: string;
   outstandingMinor: string;
@@ -32,11 +35,15 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
   const [options, setOptions] = useState<Options | null>(null),
     [amount, setAmount] = useState(''),
     [tip, setTip] = useState(''),
-    [channel, setChannel] = useState<'card'|'ach'>('card'),
+    [channel, setChannel] = useState<'card' | 'ach'>('card'),
     [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false),
     [note, setNote] = useState(''),
     [error, setError] = useState('');
+  const [methods, setMethods] = useState<Method[]>([]),
+    [selected, choose] = useState(''),
+    [saved, setSaved] = useState<Saved | null>(null),
+    [consent, confirmConsent] = useState(false);
   const key = useRef({ body: '', id: '' }),
     lock = useRef(false);
   const call = <T,>(name: string, body?: unknown) => hubApi<T>(name + '?id=' + invoice, body);
@@ -64,8 +71,45 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
     }
     display(await call<Options>('invoiceOptions'));
   }
+  async function showSaved(result: SavedResult) {
+    if (['succeeded', 'declined'].includes(result.status)) {
+      setSaved(null);
+      key.current = { body: '', id: '' };
+      confirmConsent(false);
+      setNote(result.status === 'succeeded' ? 'Payment received.' : 'The payment was declined.');
+      if (result.status === 'succeeded') await paid();
+    } else {
+      setSaved({ id: result.attemptId, state: result.status, actionUrl: result.actionUrl });
+      setNote(
+        result.status === 'requires_action'
+          ? 'Your bank requires confirmation.'
+          : 'Your payment is processing.'
+      );
+    }
+    display(await call<Options>('invoiceOptions'));
+  }
   useEffect(() => {
+    setSaved(null);
+    choose('');
+    confirmConsent(false);
+    setMethods([]);
     let live = true;
+    call<{ methods: Method[]; pending: Saved | null }>('savedMethods')
+      .then(async (result) => {
+        if (!live) return;
+        setMethods(result.methods);
+        setSaved(result.pending);
+        const url = new URL(location.href),
+          attempt = url.searchParams.get('savedPayment');
+        if (attempt && url.searchParams.get('document') === invoice) {
+          await showSaved(await call<SavedResult>('savedStatus', { attemptId: attempt }));
+          url.searchParams.delete('savedPayment');
+          history.replaceState(null, '', url);
+        }
+      })
+      .catch((e) => {
+        if (live) setError(errorText(e));
+      });
     call<Options>('invoiceOptions')
       .then(async (o) => {
         if (!live) return;
@@ -106,8 +150,20 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
       tipMinor = minor(tip || '0', digits);
     if (BigInt(amountMinor) <= 0n || BigInt(amountMinor) > BigInt(options.availableMinor))
       throw new Error('Enter an amount up to the available balance.');
-    const body = JSON.stringify({ invoice, amountMinor, tipMinor, channel });
+    const body = JSON.stringify({ invoice, amountMinor, tipMinor, channel, selected });
     if (key.current.body !== body) key.current = { body, id: crypto.randomUUID() };
+    if (selected) {
+      await showSaved(
+        await call<SavedResult>('savedPayment', {
+          methodId: selected,
+          commandId: key.current.id,
+          amountMinor,
+          tipMinor,
+          consent
+        })
+      );
+      return;
+    }
     const result = await call<Pending & { status: string }>('invoiceCheckout', {
       commandId: key.current.id,
       channel: options?.allowCard ? channel : 'ach',
@@ -133,7 +189,19 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
           </strong>
         </p>
       )}
-      {pending ? (
+      {saved ? (
+        <fieldset disabled={busy}>
+          <legend>Saved payment</legend>
+          {saved.actionUrl && <a href={saved.actionUrl}>Confirm with your bank</a>}
+          <button
+            onClick={() =>
+              void run(async () => showSaved(await call<SavedResult>('savedStatus', { attemptId: saved.id })))
+            }
+          >
+            Check saved payment status
+          </button>
+        </fieldset>
+      ) : pending ? (
         <fieldset disabled={busy}>
           <legend>{pending.checkoutUrl ? 'Card payment' : 'Local payment simulator'}</legend>
           {pending.checkoutUrl ? (
@@ -161,7 +229,8 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
           </button>
         </fieldset>
       ) : (
-        options && (options.allowCard || options.allowAch) &&
+        options &&
+        (options.allowCard || options.allowAch) &&
         BigInt(options.availableMinor) > 0n && (
           <form
             onSubmit={(e) => {
@@ -171,11 +240,44 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
           >
             <fieldset disabled={busy}>
               <legend>Pay this invoice</legend>
-              {options.allowCard && options.allowAch && <label>Payment method
-                <select aria-label="Payment method" value={channel} onChange={e=>setChannel(e.target.value as 'card'|'ach')}>
-                  <option value="card">Card or digital wallet</option><option value="ach">US bank account</option>
-                </select>
-              </label>}
+              {methods.length > 0 && (
+                <label>
+                  Saved payment method
+                  <select
+                    aria-label="Saved payment method"
+                    value={selected}
+                    onChange={(e) => {
+                      choose(e.target.value);
+                      confirmConsent(false);
+                    }}
+                  >
+                    <option value="">Use a new payment method</option>
+                    {methods.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.brand} ending in {m.lastFour}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {options.allowAch && (
+                <a href={'/?tab=Wallet&returnInvoice=' + encodeURIComponent(invoice)}>
+                  Manage saved cards and bank accounts
+                </a>
+              )}
+              {!selected && options.allowCard && options.allowAch && (
+                <label>
+                  Payment method
+                  <select
+                    aria-label="Payment method"
+                    value={channel}
+                    onChange={(e) => setChannel(e.target.value as 'card' | 'ach')}
+                  >
+                    <option value="card">Card or digital wallet</option>
+                    <option value="ach">US bank account</option>
+                  </select>
+                </label>
+              )}
               <label>
                 Payment amount ({options.currency})
                 <input
@@ -194,7 +296,24 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
                   placeholder="0"
                 />
               </label>
-              <button type="submit">{(!options.allowCard || channel==='ach') ? 'Continue to bank payment' : 'Continue to card payment'}</button>
+              {selected && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={consent}
+                    onChange={(e) => confirmConsent(e.target.checked)}
+                    required
+                  />
+                  I authorize this payment using my selected saved method.
+                </label>
+              )}
+              <button type="submit" disabled={Boolean(selected) && !consent}>
+                {selected
+                  ? 'Pay with saved method'
+                  : !options.allowCard || channel === 'ach'
+                    ? 'Continue to bank payment'
+                    : 'Continue to card payment'}
+              </button>
             </fieldset>
           </form>
         )

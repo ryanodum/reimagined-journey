@@ -1,4 +1,4 @@
-import {t} from './locale';
+import {t,translateError} from './locale';
 import {SyncIssue} from '../../../packages/domains/src/field-sync-store';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
@@ -33,9 +33,9 @@ export async function request<T>(path: string, method: string, body?: unknown): 
   if (!response.ok) {
     if (response.status === 401 && !path.endsWith('/login')) {
       await clear();
-      throw new SignInRequired('Your session has expired. Sign in again.');
+      throw new SignInRequired(t('Your session has expired. Sign in again.'));
     }
-    throw new SyncIssue(output.error?.code??String(response.status),output.error?.message??t("The server could not complete this request."));
+    throw new SyncIssue(output.error?.code??String(response.status),translateError(output.error?.message??"The server could not complete this request.",output.error?.code??String(response.status)));
   }
   return output as T;
 }
@@ -94,8 +94,8 @@ export async function graph<T>(query: string, variables: Record<string, unknown>
   );
   if (response.errors?.length) {
     const issue = response.errors[0];
-    if (issue.extensions?.code === 'CONFLICT') throw new QuoteConflict(issue.message);
-    throw new Error(issue.message);
+    if (issue.extensions?.code === 'CONFLICT') throw new QuoteConflict(translateError(issue.message, 'CONFLICT'));
+    throw new Error(translateError(issue.message,issue.extensions?.code));
   }
   if (!response.data) throw new Error(t("No response received."));
   return response.data;
@@ -109,7 +109,7 @@ export function upload(quoteId: string, kind: MediaKind) {
   return pickAndSend(url('/v1/quotes/' + quoteId + '/media/' + kind), kind, web ? undefined : bearer);
 }
 export function describe(e: unknown) {
-  return e instanceof Error ? e.message : 'Unable to complete the request.';
+  return t(e instanceof Error ? e.message : 'Unable to complete the request.');
 }
 
 async function installSession(data:{accessToken?:string;expiresAt:string;viewer?:Viewer}){

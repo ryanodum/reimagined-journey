@@ -1,9 +1,11 @@
+import {RecordedPayment} from './RecordedPayment';
 import { useEffect, useState } from 'react';
 import { Text, TextInput, Switch, View, ScrollView } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { graph, describe } from './transport';
 import { Button, Heading, s } from './ui';
 import { SignaturePad, type Point } from './Signature';
+import {money} from './quotes';
 import { useLanguage } from './locale';
 type Invoice = {
   id: string;
@@ -12,12 +14,15 @@ type Invoice = {
   state: string;
   currency: string;
   totalMinor: string;
+  canRecord:boolean;
+  availableMinor:string;
 };
 export function SignInvoice() {
   const { language } = useLanguage(),
     es = language === 'es',
     tx = (en: string, sp: string) => (es ? sp : en),
     [invoices, setInvoices] = useState<Invoice[]>([]),
+    [today,setToday]=useState(''),
     [invoice, setInvoice] = useState<Invoice>(),
     [signer, setSigner] = useState(''),
     [strokes, setStrokes] = useState<Point[][]>([]),
@@ -27,10 +32,8 @@ export function SignInvoice() {
     [status, setStatus] = useState(''),
     [key, setKey] = useState(Crypto.randomUUID);
   useEffect(() => {
-    graph<{ financialWorkspace: { invoices: Invoice[] } }>('{financialWorkspace}')
-      .then((r) =>
-        setInvoices(r.financialWorkspace.invoices.filter((i) => ['issued', 'paid'].includes(i.state)))
-      )
+    graph<{ financialWorkspace: { invoices: Invoice[];today:string } }>('{financialWorkspace}')
+      .then((r) => {setToday(r.financialWorkspace.today);setInvoices(r.financialWorkspace.invoices.filter((i)=>['issued','paid'].includes(i.state)));})
       .catch((e) => setStatus(describe(e)));
   }, []);
   function change() {
@@ -84,14 +87,11 @@ export function SignInvoice() {
       ) : (
         <View style={{ gap: 12 }}>
           <Heading small>{invoice.number}</Heading>
+          <RecordedPayment key={invoice.id} invoice={invoice} today={today} onRecorded={next=>{setInvoice({...invoice,...next});setInvoices(list=>list.map(row=>row.id===invoice.id?{...row,...next}:row));}}/>
           <Text>
             {tx('Total', 'Total') +
               ' ' +
-              invoice.currency +
-              ' ' +
-              BigInt(invoice.totalMinor) / 100n +
-              '.' +
-              (BigInt(invoice.totalMinor) % 100n).toString().padStart(2, '0')}
+              money(invoice.totalMinor, invoice.currency)}
           </Text>
           <Text>{tx('Customer name', 'Nombre del cliente')}</Text>
           <TextInput

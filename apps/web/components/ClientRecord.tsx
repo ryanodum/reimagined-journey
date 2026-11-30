@@ -304,6 +304,7 @@ export function ClientRecord({ id }: { id: string }) {
                         Assign contact
                       </button>
                     )}
+                    <Link className="text-button" href={'/properties/' + p.id + '/measurements'}>Roof measurements</Link>
                     {insightLinks.includes(p.id) && (
                       <Link className="text-button" href={'/properties/' + p.id + '/intelligence'}>
                         Property insights
@@ -399,7 +400,8 @@ export function ClientRecord({ id }: { id: string }) {
         </section>
       )}
       <RecordCustomFields entityKind="client" entityId={id} />
-      <CustomerHistory clientId={id} />
+      {client.contacts.some(contact=>contact.methods.some(m=>m.kind==='phone'))&&<Link href={'/clients/'+id+'/call'}>Call from Quo</Link>}
+        <CustomerHistory clientId={id} />
       <div className="actions record-tools">
         {client.lifecycle === 'lead' && actions.includes('convertLead') && (
           <button className="secondary" onClick={() => begin({ kind: 'convert' })}>

@@ -44,6 +44,7 @@ export type Settlement =
       day: string;
       speed: 'standard' | 'instant';
       parts: Part[];
+      order?:{id:string;destination:string;fee:string;status:'paid'|'failed'|'cancelled'};
     }
   | {
       kind: 'dispute';
@@ -186,8 +187,15 @@ class StripeSettlements implements SettlementRail {
         },
       ];
     }
-    if (e.type === 'payout.paid') {
+    if (['payout.paid','payout.failed','payout.canceled'].includes(e.type)) {
       const p = await this.get(m, 'payouts/' + identifier(id, /^po_[A-Za-z0-9]+$/));
+      if(p.id!==id)throw new SettlementError('Mismatched processor payout.');
+      if(p.method==='instant' && p.metadata?.fsm_instant_order && ['paid','failed','canceled'].includes(p.status)){
+        return [{kind:'payout',id,currency:curr(p.currency),net:num(p.amount),day:day(p.arrival_date),
+          speed:'instant',parts:[],order:{id:p.metadata.fsm_instant_order,destination:p.destination,
+          fee:num(p.application_fee_amount??0),status:p.status==='canceled'?'cancelled':p.status}}];
+      }
+      if(e.type!=='payout.paid')return [];
       if (p.id !== id || p.status !== 'paid') throw new SettlementError('Payout is not settled.');
       const parts: Part[] = [];
       let after = '';
@@ -277,8 +285,12 @@ class LocalSettlements implements SettlementRail {
   async available(db: PoolClient, m: Merchant, currency: string) {
     const row = (
       await db.query(
-        `SELECT coalesce(sum(l.debit_minor-l.credit_minor),0)::text amount FROM journal_lines l JOIN journal_entries j ON(j.tenant_id,j.id)=(l.tenant_id,l.entry_id) JOIN chart_accounts a ON(a.tenant_id,a.id)=(l.tenant_id,l.account_id) WHERE l.tenant_id=$1 AND a.control_role='processor_clearing' AND j.currency=$2 AND j.posted`,
-        [m.tenantId, currency],
+        `SELECT coalesce(sum(l.debit_minor-l.credit_minor),0)::text amount FROM journal_lines l JOIN journal_entries j ON(j.tenant_id,j.id)=(l.tenant_id,l.entry_id) JOIN chart_accounts a ON(a.tenant_id,a.id)=(l.tenant_id,l.account_id) WHERE l.tenant_id=$1 AND a.control_role='processor_clearing' AND j.currency=$2 AND j.posted
+        AND (j.idempotency_key LIKE ('processor/'||$3::text||'/%')
+        OR j.idempotency_key LIKE ('payout.paid/'||$3::text||'/%') OR j.idempotency_key LIKE ('payout.reversed/'||$3::text||'/%')
+        OR EXISTS(SELECT FROM payments p JOIN payment_attempts pa ON(pa.tenant_id,pa.id)=(p.tenant_id,p.attempt_id)
+          WHERE p.tenant_id=j.tenant_id AND p.posted_entry_id=j.id AND pa.gateway_id=$3::uuid))`,
+        [m.tenantId, currency,m.id],
       )
     ).rows[0];
     return BigInt(row.amount);

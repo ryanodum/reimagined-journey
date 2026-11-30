@@ -5,7 +5,7 @@ import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts
 import * as a from '../../../packages/domains/src/staff-assistant.ts';
 import { DeveloperError } from '../../../packages/domains/src/developer-oauth.ts';
 export const aiSchema = `
- input AssistantQuestion{prompt:String!,kind:String,search:String,sessionId:ID}
+ input AssistantQuestion{prompt:String!,kind:String,search:String,sessionId:ID,visibleIds:[ID!]}
  input SupportSpeechInput{deviceId:ID!,prompt:String!,sessionId:ID}
  input VoiceProposal{deviceId:ID!,operation:String!,arguments:Answers!}
  input VoiceConfirmation{deviceId:ID!,previewId:ID!,confirm:Boolean!}

@@ -1,3 +1,9 @@
+import {propertyBidSchema,propertyBidResolvers,registerResponsibid} from './property-bids.ts';
+import {customerPartnerSchema,customerPartnerResolvers,registerCustomerPartners} from './customer-partners.ts';
+import {registerZapier} from './zapier.ts';
+import {continuedMarketplace} from './continued-marketplace.ts';
+import {marketingPartnerResolvers,marketingPartnerSchema,registerMarketingForms} from './partner-marketing.ts';
+import {jobAgreements,draftJobAgreement,agreementKind} from '../../../packages/domains/src/job-agreements.ts';
 import {materialResolvers,materialSchema} from './supplier-materials.ts';
 import {fleetMarkers,shareArrival} from '../../../packages/domains/src/partner-fleet.ts';
 import {hash} from '../../../packages/connectors/src/partner-rails.ts';
@@ -60,7 +66,19 @@ async function staff<T>(ctx: ApiContext, write: boolean, fn: (db: PoolClient, c:
     throw e;
   }
 }
-export const partnerSchema = materialSchema+`
+export const partnerSchema = propertyBidSchema+customerPartnerSchema+marketingPartnerSchema+materialSchema+`
+ input ZapActionInput {commandId:ID!,action:String!,inputs:Answers!}
+ extend type Mutation {runZapierAction(input:ZapActionInput!):Answers! rotateZapierKey:Answers!}
+ input CameraSyncInput {commandId:ID!,propertyId:ID!}
+ extend type Query {companyCamera(jobId:ID):Answers!}
+ extend type Mutation {syncCompanyCamPhoto(input:CameraSyncInput!):Answers!}
+ input MailAudienceInput {commandId:ID!,audience:String!}
+ input QuoDialInput {clientId:ID!,methodId:ID!}
+ extend type Query {mailchimpAudiences:Answers! quoRecentCalls:Answers!}
+ extend type Mutation {syncMailchimpAudience(input:MailAudienceInput!):Answers! syncQuoCall(callId:String!):Answers! startQuoCall(input:QuoDialInput!):Answers! confirmSimulatedQuoCall(clientId:ID!,methodId:ID!,commandId:ID!):Answers!}
+ input JobAgreementInput {commandId:ID!,jobId:ID!,revision:Int!,templateId:ID!,signerRole:String!,contactId:ID!,includeWorkDetails:Boolean!,scopeMessage:String}
+ extend type Query { jobPartnerAgreements(jobId:ID!,kind:String!):Answers! }
+ extend type Mutation { draftRecurringAgreement(input:JobAgreementInput!):Answers! requestChangeOrderSignature(input:JobAgreementInput!):Answers! }
  input ProviderConsentInput {provider:String!,mode:String!}
  input ProviderInstallInput {provider:String!,state:String!,code:String,account:String,secret:String,userName:String,password:String,businessPro:Boolean}
  input ProviderWorkInput {provider:String!,commandId:ID!,operation:String!,inputs:Answers!}
@@ -82,11 +100,11 @@ type I = Parameters<typeof finishInstall>[3] & { provider: string };
 type Q = Parameters<typeof enqueue>[3] & { provider: string };
 type L = Parameters<typeof memberLink>[3] & { provider: string };
 export const partnerResolvers = {
-  Query: {...materialResolvers(staff).Query,fleetMapMarkers:(_:unknown,_a:unknown,ctx:ApiContext)=>staff(ctx,false,(db,c)=>fleetMarkers(db,c)),
+  Query: {...propertyBidResolvers(staff).Query,...customerPartnerResolvers(staff).Query,...marketingPartnerResolvers(staff).Query,...materialResolvers(staff).Query,...continuedMarketplace(staff).Query,jobPartnerAgreements:(_:unknown,a:{jobId:string;kind:string},ctx:ApiContext)=>staff(ctx,false,(db,c)=>jobAgreements(db,c,a.jobId,agreementKind(a.kind))),fleetMapMarkers:(_:unknown,_a:unknown,ctx:ApiContext)=>staff(ctx,false,(db,c)=>fleetMarkers(db,c)),
     providerWorkspace: (_: unknown, a: { provider: string }, ctx: ApiContext) =>
       staff(ctx, false, (db, c) => viewProvider(db, c, keyOf(a.provider))),
   },
-  Mutation: {...materialResolvers(staff).Mutation,sendForceArrivalLink:(_:unknown,{input:i}:A<Parameters<typeof shareArrival>[2]>,ctx:ApiContext)=>staff(ctx,true,(db,c)=>shareArrival(db,c,i)),
+  Mutation: {...propertyBidResolvers(staff).Mutation,...customerPartnerResolvers(staff).Mutation,...marketingPartnerResolvers(staff).Mutation,...materialResolvers(staff).Mutation,...continuedMarketplace(staff).Mutation,draftRecurringAgreement:(_:unknown,a:A<Parameters<typeof draftJobAgreement>[3]>,ctx:ApiContext)=>staff(ctx,true,(db,c)=>draftJobAgreement(db,c,'service_contract',a.input)),requestChangeOrderSignature:(_:unknown,a:A<Parameters<typeof draftJobAgreement>[3]>,ctx:ApiContext)=>staff(ctx,true,(db,c)=>draftJobAgreement(db,c,'change_order',a.input)),sendForceArrivalLink:(_:unknown,{input:i}:A<Parameters<typeof shareArrival>[2]>,ctx:ApiContext)=>staff(ctx,true,(db,c)=>shareArrival(db,c,i)),
     beginProviderConsent: (_: unknown, { input: i }: A<{ provider: string; mode: Mode }>, ctx: ApiContext) =>
       staff(ctx, true, (db, c) => beginInstall(db, c, keyOf(i.provider), i.mode)),
     completeProviderConsent: (_: unknown, { input: i }: A<I>, ctx: ApiContext) =>
@@ -161,6 +179,9 @@ export function registerPartnerMarketplace(
   pool: Pool,
   session: (r: FastifyRequest) => Promise<ApiContext>,
 ) {
+  registerMarketingForms(app,pool);
+  registerResponsibid(app,pool);registerCustomerPartners(app,pool);
+  registerZapier(app,pool);
   app.get<{Params:{token:string}}>('/public/arrival/:token',async(req,rep)=>{
     if(!/^[a-zA-Z0-9_-]{43}$/.test(req.params.token))return rep.code(404).send();
     const view=(await pool.query('SELECT * FROM fsm.live_arrival($1)',[hash(req.params.token)])).rows[0];

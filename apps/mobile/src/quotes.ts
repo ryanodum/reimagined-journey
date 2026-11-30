@@ -1,3 +1,4 @@
+import {formatMinorMoney} from './locale-text';
 import { t, currentLanguage } from './locale';
 import type { PublicQuote } from '../../../packages/contracts/src/quote-proposal';
 import type {
@@ -18,7 +19,7 @@ export const summary =
 const publicFields =
   'label terms clientMessage signatureRequired depositMode depositAmountMinor depositBps globalDiscountBps brand{businessName publicContact logoAssetId headerColor layout footer standardTerms terminology} showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
 const lineFields =
-  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps discountBps';
+  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps';
 const sections =
   'sections{id kind title body headerImageId assetIds} reviews{id author rating text publishedAt}';
 const staffFields =
@@ -173,11 +174,7 @@ export function fromMoney(value: string, currency = 'USD') {
 }
 export function money(minor: string | null, currency: string) {
   if (minor === null) return t('Hidden');
-  const [whole, frac] = minorText(minor, currency).split('.');
-  const symbol = currency === 'USD' ? '$' : currency + ' ';
-  if (currentLanguage() === 'es')
-    return symbol + whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (frac ? ',' + frac : '');
-  return symbol + whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (frac ? '.' + frac : '');
+  return formatMinorMoney(minor,currency,currentLanguage());
 }
 /** Retry a failed mutation with its original key when its content and revision are unchanged. */
 export function reusableCommand() {

@@ -42,27 +42,40 @@ if [[ "$mode" == browser-test ]]; then
   bash tools/core-database.sh browser-run backoffice
   bash tools/core-database.sh browser-run developer
   bash tools/core-database.sh browser-run reporting
-  exec bash tools/core-database.sh browser-run engagement
+  bash tools/core-database.sh browser-run engagement
+  bash tools/core-database.sh browser-run servicing
+  bash tools/core-database.sh browser-run marketplace
+  bash tools/core-database.sh browser-run customer-integrations
+  bash tools/core-database.sh browser-run marketing-tools
+  exec bash tools/core-database.sh browser-run customer-notices
 fi
 if [[ "$mode" == browser-run ]]; then
   case "${2:-}" in
-    customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/document_settings.py) ;;
+    customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/document_settings.py tests/browser/team_history.py) ;;
     sales) suites=(tests/browser/quote_editor.py tests/browser/quote_approval.py tests/browser/pipeline.py tests/browser/seller_conversion.py tests/browser/pricebook.py) ;;
     dispatch) suites=(tests/browser/dispatch.py tests/browser/dispatch_backlog.py tests/browser/calendar_tools.py) ;;
     field) suites=(tests/browser/jobs.py tests/browser/workforce.py tests/browser/field_records.py tests/browser/field_terminals.py tests/browser/media_library.py) ;;
-    billing) suites=(tests/browser/billing.py tests/browser/invoice_checkout.py tests/browser/invoice_imports.py) ;;
+    billing) suites=(tests/browser/billing.py tests/browser/invoice_checkout.py tests/browser/invoice_attachments.py tests/browser/invoice_imports.py) ;;
     money) suites=(tests/browser/financial_services.py) ;;
-    reporting) suites=(tests/browser/reports.py tests/browser/custom_reports.py) ;;
-    developer) suites=(tests/browser/assistant_access.py) ;;
-    engagement) suites=(tests/browser/automations.py tests/browser/receptionist.py tests/browser/retention.py) ;;
+    reporting) suites=(tests/browser/reports.py tests/browser/custom_reports.py tests/browser/tax_expenses.py tests/browser/report_schedules.py) ;;
+    developer) suites=(tests/browser/assistant_access.py tests/browser/developer_console.py tests/browser/assistant_insights.py) ;;
+    engagement) suites=(tests/browser/automations.py tests/browser/receptionist.py tests/browser/retention.py tests/browser/receptionist_operations.py) ;;
     central) suites=(tests/browser/central.py) ;;
     backoffice) suites=(tests/browser/bookkeeping.py tests/browser/support_security.py) ;;
-    accounting) suites=(tests/browser/recurring_billing.py tests/browser/accounting.py) ;;
+    accounting) suites=(tests/browser/recurring_billing.py tests/browser/accounting.py tests/browser/quickbooks_migration.py) ;;
+    servicing) suites=(tests/browser/invoice_delivery.py tests/browser/customer_bank.py tests/browser/spanish_operations.py) ;;
+    marketplace) suites=(tests/browser/marketplace_continued.py tests/browser/property_bids.py tests/browser/partner_marketing.py) ;;
+    customer-integrations) suites=(tests/browser/customer_partners.py tests/browser/marketplace_providers.py tests/browser/supplier_materials.py) ;;
+    marketing-tools) suites=(tests/browser/marketing_studio.py tests/browser/request_ai.py tests/browser/websites.py) ;;
+    customer-notices) suites=(tests/browser/service_notices.py) ;;
     *) echo "Unknown browser suite group" >&2; exit 2 ;;
   esac
   mode=browser-test
   export FSM_PORT="${FSM_PORT:-4210}" FSM_WEB_PORT="${FSM_WEB_PORT:-3210}" FSM_SITES_PORT="${FSM_SITES_PORT:-3211}" FSM_PORTAL_PORT="${FSM_PORTAL_PORT:-3212}"
   export FSM_CENTRAL_PORT="${FSM_CENTRAL_PORT:-3213}" FSM_BACKOFFICE_PORT="${FSM_BACKOFFICE_PORT:-3215}"
+  if [[ "${2:-}" == customer-integrations ]]; then
+    export FSM_PARTNER_SIM_ORIGIN="http://127.0.0.1:$FSM_PORT" FSM_PARTNER_MAIL_DOMAIN=inbound.example.test
+  fi
   export FSM_DEMO_PASSWORD
   FSM_DEMO_PASSWORD=$(openssl rand -hex 25)
 fi
@@ -152,7 +165,7 @@ else
   fi
   FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-owner.ts
   if [[ "$mode" == workspace || "${2:-}" == backoffice ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-books.ts; fi
-  if [[ "$mode" == workspace || "${2:-}" == money ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-money.ts; fi
+  if [[ "$mode" == workspace || "${2:-}" == money || "${2:-}" == servicing ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-money.ts; fi
   FSM_WORKER_TENANTS=$("${sql[@]}" -Atc "SELECT id FROM tenants ORDER BY id")
   export FSM_WORKER_TENANTS
   node services/worker/src/main.ts &
