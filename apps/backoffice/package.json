@@ -1,0 +1,13 @@
+{
+  "name": "@fsm/backoffice",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Managed bookkeeping and support workspace",
+  "dependencies": {
+    "@fsm/contracts": "workspace:*",
+    "@fsm/policy": "workspace:*",
+    "@fsm/ui": "workspace:*",
+    "@fsm/i18n": "workspace:*"
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "OPS122": {
+    "verified": "An authorized administrator can assign a seeded role, deactivate or reactivate an existing member, preserve billed seats and replay the same command safely.",
+    "entryPoints": ["Mutation.assignTeamRole", "Mutation.deactivateTeamMember", "Mutation.reactivateTeamMember"],
+    "code": ["packages/domains/src/team.ts", "services/api/src/team-api.ts"],
+    "tests": ["tests/runtime/team.test.ts", "tests/runtime/core-http.test.ts"]
+  },
+  "OPS123": {
+    "verified": "An administrator can set a scoped member override or remove it to inherit the preset. Server checks enforce explicit denials.",
+    "entryPoints": ["Mutation.setMemberPermission"],
+    "code": ["packages/policy/src/index.ts", "packages/domains/src/team.ts", "services/api/src/team-api.ts"],
+    "tests": ["tests/runtime/team.test.ts", "tests/runtime/core-http.test.ts"]
+  },
+  "OPS124": {
+    "verified": "Team roster and settings operations require authorized current sessions. A crew member cannot change account settings by calling GraphQL directly.",
+    "entryPoints": ["Query.teamMembers", "Query.regionalSettings", "Mutation.updateRegionalSettings"],
+    "code": ["packages/policy/src/index.ts", "services/api/src/team-api.ts"],
+    "tests": ["tests/runtime/core-http.test.ts"]
+  },
+  "GAP-005": {
+    "verified": "Country and currency stay consistent when an administrator changes local date, time and week settings.",
+    "entryPoints": ["Query.regionalSettings", "Mutation.updateRegionalSettings"],
+    "code": ["packages/domains/src/team.ts", "services/api/src/team-api.ts"],
+    "tests": ["tests/runtime/team.test.ts", "tests/runtime/core-http.test.ts"]
+  },
+  "AP-147": {
+    "verified": "Password authentication issues an expiring tenant-bound session. Logout revokes it. The internal recovery command redeems a single-use password-reset token and invalidates prior sessions.",
+    "entryPoints": ["POST /v1/session/login", "POST /v1/session/logout", "GET /v1/me"],
+    "code": ["packages/domains/src/identity.ts", "services/api/src/server.ts"],
+    "tests": ["tests/runtime/identity.test.ts", "tests/runtime/core-http.test.ts"]
+  },
+  "AP-110": {
+    "verified": "Deactivating the authorizing member revokes database grants. A durable worker stops pending sync jobs for the disconnected grant and acknowledges the event once.",
+    "entryPoints": ["Mutation.deactivateTeamMember", "identity.member.deactivated"],
+    "code": ["packages/domains/src/team.ts", "services/worker/src/delivery.ts", "db/50-platform.sql"],
+    "tests": ["tests/runtime/team.test.ts", "tests/worker/delivery.test.ts", "tests/blueprint/sql/platform.sql"]
+  },
+  "AP-141": {
+    "verified": "The authenticated staff API enforces a shared rolling request budget and a separate query-cost ceiling and returns admission headers.",
+    "entryPoints": ["POST /api/graphql/2026-11-01"],
+    "code": ["services/api/src/budget.ts", "services/api/src/server.ts", "db/98-http-limits.sql"],
+    "tests": ["tests/blueprint/sql/http-budget.sql", "tests/runtime/core-http.test.ts"]
+  }
+}

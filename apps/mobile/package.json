@@ -1,0 +1,12 @@
+{
+  "name": "@fsm/mobile",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Offline-first field application",
+  "dependencies": {
+    "@fsm/contracts": "workspace:*",
+    "@fsm/policy": "workspace:*",
+    "@fsm/i18n": "workspace:*"
+  }
+}

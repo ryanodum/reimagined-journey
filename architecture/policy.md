@@ -1,0 +1,77 @@
+# Identity, entitlements and authorization
+
+An authorization decision takes a principal, tenant, feature ID, capability key, action, surface, target record and requested fields. It returns an allow/deny result, a queryable record filter, a field projection, and any obligations such as step-up verification. The feature ID addresses the commercial matrix. The manifest's policy rule names the operation within that product. Callers cannot provide their own tenant, region, role, scopes or license claims as evidence.
+
+## Decision procedure
+
+1. Verify the session, portal token, OAuth grant or worker identity. Resolve the target tenant and current IANA timezone. Locate the active membership, client relationship, location membership or service grant appropriate to the principal. Bind the tenant to the database transaction before reading protected rows.
+2. Read the effective subscription and add-on intervals using the operation's instant. Evaluate the feature's row in [entitlements.json](entitlements.json). Each inner list in `anyTenancyOffer` is a conjunction of facts. At least one list and every `requiresAll` fact must pass. Unknown facts fail closed. `Conditional` and `Unconfirmed` in source evidence are never authorization outcomes. [resolutions.json](resolutions.json) records the product decision on each source ambiguity.
+3. Apply the principal's ceiling. Tenant users inherit a role preset. A member-specific deny wins. A member-specific allow may widen a preset inside the administrator-configurable permissions listed below. Owner/admin configuration, legal consent, step-up, client identity, region, payment provider approval and the human/machine tool boundary remain hard ceilings. Support staff need an operator identity, open consent session, permitted purpose and explicit tenant scope. Each support action retains both identities in its audit context.
+4. Require the action on the resource, enforce field visibility, then restrict by own, assigned, crew or all. Apply this filter before search, joins, aggregate calculations, pagination, exports, media previews and semantic retrieval. Resolve indirect records through their authorized parents. Cross-location access uses the explicit Central location set. Previewing a client never acquires the client's authority.
+5. Verify operation-specific state, consent and limits at commit. Lock the rows controlling financial totals, allowances, seat capacity, active mandates or schedule reservations, as appropriate. Insert a redacted history event and the durable outbox event in the transaction. Failed attempts enter the security telemetry stream under a correlation ID without logging credentials or full request payloads.
+
+The API issues decisions. Web/mobile use decision projections to show available actions. Workers and AI tools call the same decision function with their actual principals. A queued action carries its initiating member or service principal, the grant ID, target, idempotency key and intended purpose. Recompute authorization when executing; a revocation, location unlink, account expiry, new STOP preference or changed assignment can invalidate a queued action. Cache keys include tenant, member, subscription/grant/policy versions, action, record and relevant attributes. Never use a cached UI decision to commit a command.
+
+## Commercial decisions
+
+| Rule | Qualifying subject | Operational effect |
+| --- | --- | --- |
+| Retail capacity | Core 1 with 0–1 extra; Connect/Grow 1/5/10/15; Plus 5/10/15 | Purchased extra seats and included seats share a 15-seat retail ceiling outside Core. Invites and active users consume capacity per location. A 16+ contract records capacity, base plan and signed agreement. |
+| Billing commitment | Month-to-month, monthly 12-month term, annual prepaid | Regular rates are minor USD units in `retail_rates`. Snapshot terms and price on the subscription. Annual prepayment equals 12 monthly equivalents. A promotion has a separate validity window, duration, price and expiry. |
+| Seat deactivation | Active owner or administrator | Deactivate membership, revoke access sessions and authorized app grants, remove assignments as applicable and reassign orphaned report ownership. Keep the purchased seat count and charge. Only a separately authorized seat change updates the contract. |
+| Trial | 14-day Grow capability set | Grant Grow product workflows through expiry. Hardware, regulated services, scoped paid add-ons and paid group agreements require separate activation. |
+| Marketing Suite | Paid US/CA/GB and Plus or paid Suite at USD 99/month | Includes campaigns, reviews, rewards, social, showcases, marketing calendar, brand, media and invoice attachments. Basic website/Google profile reports and unpaid referral sharing are independent. No auto-publication of customer photos. |
+| Sales Pipeline | Paid Plus or paid Pipeline at USD 49/month | Pipeline plus US property enrichment for an eligible US address. Users below admin need the full prerequisite permission bundle. |
+| Receptionist | Paid US/CA/GB and Plus or paid Receptionist at USD 99/month | Core/Connect can provision agent-only numbers. After 100 billable conversations per cycle allow USD 0.79 overage or pause atomically. Plus has unlimited usage. Ordinary public site chat has its own entitlement. |
+| Managed Bookkeeping | Paid US direct-channel tenant, signed service quote, active separate monthly subscription | Every tier, including Plus, must subscribe. Franchise and distribution-channel accounts are ineligible. US subdivision DC is unrelated to the distribution-channel flag. Separate contract for catch-up through 24 months. |
+| OCR and expenses | Plus or active Bookkeeping for OCR; Connect+ or Bookkeeping for ordinary capture | Core with Bookkeeping can capture/edit expenses and use OCR. Payroll confirmation, reimbursement workflow and native accounting sync still require their own prerequisites. |
+| Human Message Center | Paid Grow/Plus in US/CA/GB with human-bound verified sender and outbound grant | Provisioning or forwarding a Receptionist number never creates a staff grant. Lower plans can read their permitted communication history. |
+| Custom arrangement | Current signed contract with explicit base tier and additional capability IDs | Resolve contract grants per capability. An extension only changes commercial eligibility within the contract; safety, regional, processor, scope and consent conditions always apply. |
+
+For current pricing, separate partner charges and named exceptions, the offer matrix and source rows in the root manifest are complementary. Enrollment, credentials, countries and provider-owned debit or credit eligibility are verified facts. Payment or setup operations that precede a connection use a scoped onboarding credential and the relevant plan rather than a nonexistent completed connection.
+
+## Role and action matrix
+
+The table specifies initial grants. `assigned` means the member's assigned record or a parent job/visit assignment. `crew` is bounded by the current roster for the job. `all` is still tenant-limited. List, detail, export and attachments use the same record predicate. A blank field projection omits costs/prices entirely from serialization and aggregation.
+
+| Preset | Work and schedule scope | Default actions | Restricted actions / prerequisites |
+| --- | --- | --- | --- |
+| Owner | All | Admin capabilities, contract/ownership transfer and sensitive payment-account administration | Step-up for payout or ownership changes. Active account must retain an owner. |
+| Admin | All | Invite and manage users, configure features, pricing, subscriptions, reports, all operational CRUD allowed by lifecycle | Owner-only financial identity and ownership transitions require the owner. Record locks, consent and plan limits apply. |
+| Manager | All work and schedules | Dispatch, assign, CRM, requests, quote/job/invoice preparation, scope-approved reports and time review | Access settings, billing subscription, cost/markup configuration, admin AI and deletion log require admin/owner. Payments require their own grant. |
+| Crew Lead | Assigned plus crew visits | Read crew schedule and work instructions, complete visits/checklists, attach notes, record own time | Editing everyone's time is a separate permission; Plus crew-clock operations also require online access and the crew-control setting. |
+| Senior Field Crew | Assigned | Assigned visit edits/completion, field notes/media, checklist/signature capture, own time/expenses | No team, financial, price or settings permission by default. |
+| Field Crew | Assigned | Read assigned schedule and instructions, own timers, field completion and checklist capture | No unassigned work, prices, deletion, marketing or reporting by default. |
+
+An administrator can independently grant view/create/edit/delete for each operational object, own/all schedules, pricing visibility, own/all time, approvals, expenses, reports, files/media, Pipeline and Marketing. A delete never overrides a legal hold, paid payroll, ledger posting or the exclusive administrator configuration boundary. Record writes and configuration writes have separate capability keys. A normal job-edit grant cannot select pricing fields or rewrite team access.
+
+| Action | Additional guard |
+| --- | --- |
+| Pipeline on a non-admin account | Pipeline permission plus edit everyone's schedule, view/create/edit requests and quotes, show pricing, and reports permission. Removing any prerequisite blocks the board and all derived opportunities. |
+| Profit or internal quote cost/markup | Admin for the quote calculator, explicit underlying costing/report scope for other surfaces. No unit costs, markup or margin in a client projection or MCP quote creation. |
+| Pricing-sensitive reports and feeds | Restrict reports to allowed row/field projection. Feed filters access, then selects most recent 100. A mention cannot grant object access. Per-record history requires access to the record and its workflow entitlement. |
+| Customer and preview | A verified portal session is scoped to the customer/delegate and authorized documents. Read-only preview rejects every mutation, including submitting forms, payment, wallet change and accepting a quote. |
+| Business AI | Admin/owner for business chat, contextual analysis and mobile operational voice. Any tool action requires its ordinary feature, scope and record check. Non-admin support chat and Plus support voice have no business-data tools. |
+| MCP | Admin-authorized scoped OAuth tool names allow searches plus client/property upsert, request creation and quote creation. Quote edits, cost fields, job/invoice/schedule mutations and delete/archive commands have no callable tool. |
+| Platform integration | Intersect OAuth scopes, active authorizer's current grants and tenant product access at every request. Disable and revoke affected grants on authorizer deactivation. A refresh token, DLQ replay or webhook worker cannot resurrect access. |
+| Support / Central / Bookkeeping | Separate service principals. Require support consent, scoped group location membership, or the assigned bookkeeping engagement respectively. Scope both row reads and external exports. |
+
+## Identity, concurrency and audit
+
+Use versioned scrypt password hashes with a random 128-bit salt (N=32768, r=8, p=3) and one-use, short-lived reset links with only SHA-256 digests at rest. Address recovery requests generically and rate-limit by subject and network. Resetting a password increments identity session generation and revokes refresh credentials. A tenant switch requires a fresh membership lookup, scoped session and tenant transaction. Region policies compare ISO country and account channel independently.
+
+Lock the tenant before checking seat capacity or changing a contract. Count invited plus active members and compare against the contract valid at the operation time. A bootstrap identity can exist before the first subscription, but tenant product grants require an active contract. Revalidate occupancy at scheduled contract transition. Serialize owner transfers and reject deactivating the last active owner through the API. All conflict retries must restart the complete transaction.
+
+Owner payment verification binds the purpose, session, member, challenge digest, attempt count and expiration. Consume it once atomically, rate limit sends, and rotate on a recognized-device change. The production deployment uses TLS 1.2+ terminated at the trusted ingress, authenticated internal transport, encrypted databases/backups/objects and narrowly scoped KMS access. Separate identity-vault roles have access to global credentials; tenant-facing SQL roles receive no direct access. Redact secret material and financial instruments from logs. Retain deployment evidence for periodic checks on transport, credentials, backup restore and key isolation.
+
+Audit changes by record with actor, timestamp, stable subject and an allowlisted diff. Keep deletion evidence after its source record disappears. Never write passwords, tokens, payment method details or private raw model prompts to audit diffs. Record-history and deletion logs are append-only for normal runtime roles. The deletion register covers clients, properties, requests, quotes, jobs, visits, invoices and notes. Tasks, calendar events and payment transactions use their respective history mechanisms. Export generation and download both require active access to the original record and allowed fields. Use a scoped, expiring URL to an encrypted private object.
+
+## Feature-to-grant binding
+
+[authorization.json](authorization.json) binds all 448 manifest feature IDs and their named rules to the exact `resource` and `action` stored in the grant tables. Each entry names the record-scope predicate, required guards, allowed principal and surface combinations, field projection and any additional grants. The data also defines the guards, projection contracts and scope classes. A feature-specific binding is evaluated even when several operations share a role capability.
+
+For example, OPS001 uses `clients/read` scoped to a client. OPS122 uses `team/configure` scoped to the tenant and has a hard admin/owner ceiling. OPS103 uses `margin/configure` with the admin ceiling plus cost visibility. AP-059 requires the Pipeline read grant and explicitly enumerates the nine all-scope prerequisites for a non-admin. A worker can execute only a listed worker path with verified event lineage. An AI tool must match its own listed path. MCP has three scoped execution families in addition to the separate member authorization flow.
+
+Member and delegated mobile-voice paths check `role_capabilities`, `member_permissions`, the path's role ceiling and any additional grants. SQL seeds give each resource/action pair at least one authorized preset. Service, customer, recovery, delegate and group principals use the independent `principal_capabilities` catalog and their path-specific proof. An application's audience or UI route cannot substitute for the principal. Scope and projection are always computed for the original subject, including when the UI exposes a preview of an editing route.
+
+Run `python3 tests/blueprint/test_authorization.py` to verify coverage, matching seeds, administrator boundaries, price/cost masking rules, Pipeline prerequisites, preview mutability, MCP tool families and worker lineage. These tests validate the contract that the service implementation must enforce.

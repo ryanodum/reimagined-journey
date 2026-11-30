@@ -1,0 +1,32 @@
+{
+  "name": "field-service-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "blueprint:generate": "python3 tools/build_manifest.py",
+    "blueprint:check": "python3 tools/build_manifest.py --check",
+    "test:blueprint": "python3 -m unittest discover -s tests/blueprint",
+    "test:db": "bash tests/blueprint/postgres.sh",
+    "typecheck:blueprint": "tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext architecture/integration-ports.d.ts",
+    "check:architecture": "npm run blueprint:check && npm run typecheck:blueprint && npm run test:blueprint && npm run test:db",
+    "typecheck:core": "tsc -p tsconfig.json",
+    "test:core": "bash tools/core-database.sh test",
+    "api": "node services/api/src/main.ts",
+    "dev:core": "bash tools/core-database.sh serve",
+    "db:migrate": "node tools/migrate.ts",
+    "test:policy": "node --test packages/policy/test/*.test.mjs",
+    "test:worker": "bash tools/core-database.sh worker-test",
+    "check:core": "npm run typecheck:core && npm run test:policy && npm run test:core && npm run test:worker"
+  },
+  "devDependencies": {
+    "typescript": "5.8.3",
+    "@types/node": "^24",
+    "@types/pg": "^8",
+    "pg": "^8"
+  }
+}

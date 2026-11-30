@@ -1,0 +1,49 @@
+provider	port	production_transport	simulator_contract
+Stripe Connect	merchant onboarding and payment settlement	Connect account links, Payment Intents, Refunds, Disputes, Balance Transactions, Payouts and signed events	Isolate connected accounts, persist intent/charge IDs, support SCA/decline, delayed capture/settlement, refunds with tip split, disputes and negative balances
+Stripe Terminal	card-present device collection	Terminal iOS/Android SDK and server-issued location connection token	Route virtual reader pairing, disconnect and tap-cancel through device state machine and payment webhooks
+Apple Pay / Google Pay	online wallet tokenization	Processor payment sheet, domain validation and merchant registration	Device capability and merchant enrollment gate tokenization; token is restricted to intent and merchant
+Plaid	bank linking, ACH, read-only bank feed	Link token exchange, processor token, Transactions Sync cursor and signed webhooks	Handle login handoff, duplicate accounts, pending-to-posted transitions, cursor expiry and revoked consent
+Twilio	outbound/inbound SMS, voice and media streams	Programmable Messaging and Voice REST, signed webhooks, Media Streams over WebSocket	Provision number, deliver receipts and replies, redeliver a signed callback, stream inbound audio and simulate a failed transfer
+Telnyx	outbound/inbound SMS and live call control	Messaging and Call Control REST, Ed25519-signed webhooks, media streaming	Use provider-specific signatures and call-control event IDs with duplicate, delayed and abandoned calls
+OpenAI	structured text, embeddings and live voice	Responses/Embeddings HTTPS and Realtime session transport	Replay seeded structured output, malformed proposals, token exhaustion, delayed turns, barge-in and cancellation
+Anthropic	structured text and tool proposals	Messages API over HTTPS and streamed events	Stream tool inputs in fragments, validate typed proposal, interrupt and retry using the same trace ID
+Gemini	structured multimodal inference and voice	GenerateContent and Live API bidirectional channel	Replay vision inputs, partial transcripts, turn completion, tool denial and socket recovery
+QuickBooks Online	accounting projection and approved payroll export	Intuit OAuth2, Accounting v3 and eligible payroll interfaces	Independent remote ledger with duplicate mappings, stale revisions, rejected chart mapping and clearing reconciliation
+Xero	accounting projection and reconciliation	Xero OAuth2 and forward client/item/invoice/payment/refund writes per organization	No initial import or backdating; deliver full and partial refunds, skip negative lines/invoices and flag tips/excess payments for manual reconciliation
+Google Business Profile	reviews, posts and business profiles	Google OAuth2, Business Profile APIs, provider notifications	Verified and unverified locations, rating changes, duplicate reviews, reply failures and booking URL review
+Meta Graph	social publishing	Facebook Page and Instagram business Graph API with renewable tokens	Separate media container preparation from publication; test expired tokens and per-channel validation
+DocuSign	agreements and change-order signatures	OAuth2 eSignature envelopes and Connect events	Create ordered recipients, decline or complete, deliver signed document and certificate digest
+Gusto	payroll export	Partner OAuth2 and approved payroll/time interfaces	Freeze approved hours and IDs, reject a closed payroll, mark a retry without double-paying
+IONOS	domain registration	Registrar purchase and account-specific partner interface	Price quote expiry, unavailable name, pending registration and idempotent charge
+Entri	assisted DNS connection	Domain Connect workflow and signed completion callbacks	Seed authoritative DNS, return challenge, advance TTL, test wrong host and domain already bound
+Home Depot	material pricing and availability	Partner catalog/store availability contract, regional credentials	Simulate per-store inventory, quote expiry and limited purchase quantities
+Ply	material reservation and stock receipts	Authorized partner connector and job/material callbacks	Reserve/release per location, refuse insufficient stock and replay receiving events
+FleetSharp	vehicle position projection	Partner telematics feed by account	Replay GPS fixes out of order, vehicle reassignment and stale location
+Azuga	vehicle position and route history	Authorized fleet API with per-account cursor	Delayed waypoint batches, overlapping cursors and off-duty filtering
+Force Fleet Tracking	vehicle tracking	Partner tracking feed and hardware enrollment	Unpaired tracker, heartbeat loss and duplicate location packets
+Thumbtack	lead ingestion	Contracted partner lead delivery and identity mapping	Replay lead delivery with consent, duplicate ID and rejected location
+Angi	lead ingestion	Contracted lead delivery interface	Billable referral, repeated receipt and stale external ID
+Yelp	lead intake and messaging	Authorized partner lead/messaging interface	Channel-specific consent, duplicate inquiry and reply routing
+Google Local Services Ads	booked leads	Partner booking/lead connection	Deliver booking and cancellation, resolve appointment collision and attribute campaign
+Zapier	automation connection	Scoped OAuth app and subscribed event/callback endpoints	Assert tenant grant, deduplicate retries and stop after disconnect
+CallRail	call attribution	Authorized tracking number calls and call-completion webhooks	Seed source campaign, missed call and matching caller records
+Quo	call sync and click-to-call	Workspace connection, call/message events and click-to-call handoff	Track a completed or missed call, delay transcript and gate outbound launch separately
+CompanyCam	project media	Authorized projects/photos API and webhooks	Map project location, duplicate photo import, revoke permission before fetch
+EagleView	property measurements	Partner measurement order and report delivery	Order report, await asynchronous completion, return versioned measures and PDF
+Mailchimp	audience sync	Marketing API with per-audience member/suppression state	Map email changes, unsubscribe and retry rate-limited updates
+ResponsiBid	quotes and CrewCal	Partner quote conversion and availability handoff	Convert accepted bid once, vary crew capacity and reject stale slot
+Hatch	customer engagement	Partner customer transfer and messaging events	Test contact opt-out, CRM mapping and duplicate outreach suppression
+LoyalAs	referral integration	Signed partner referral intake/credit reconciliation	Replay rewarded referral, prevent duplicate issue and record cancellation
+Broadly	review requests	Contracted review workflow export	Simulate one completed job, provider opt-out and delivery outcome
+SendJim	direct mail	Authorized mail-order API	Validate postal address, quote postage and capture order status
+NiceJob	reviews, referrals and hosted site leads	Authorized partner campaigns, review events and form intake	Separate reviews/lead capture, attribution, rate limit and disconnected site
+Deep Lawn	property measurement	Authorized geospatial measurement request/result	Alternate polygons, unavailable parcel and revisioned measurement
+Wisetack	consumer financing	Merchant application link and signed financing-status events	Test principal range, 90-day completion, unfunded offer, merchant fee and completed payout
+Fundbox	business financing	Partner business application referral and status feed	Underwriting decline, offer expiration, acceptance and repayment callback
+Capital provider	merchant cash advances	Approved originator offers, acceptance and repayment feeds	Simulate withholding, partial repayment, balance and reconciliation
+Treasury and issuing provider	financial accounts and spend cards	Approved banking-as-a-service and issuing APIs	Set KYC eligibility, activate card, authorize/capture/decline spend and settle statement
+Alternative card gateways	external payment recording and reconciliation	One support-activated Square, Authorize.net, PayPal Express or Stripe merchant in US/Canada/Australia with supported USD/CAD/AUD configuration	Isolate each gateway and merchant, enforce exclusive activation, replay duplicate capture and return unsupported for an unavailable refund
+Google Maps Platform	address autocomplete and drive times	Places Autocomplete, details and Routes matrix APIs	Deterministic address fixtures, adjustable pins and asymmetric drive times with unreachable pairs
+Transactional email	delivery, replies, opened events	Verified sending domain and inbound/receipt webhooks	Store each MIME envelope, skew or duplicate delivery/open events and route a real inbound reply fixture
+OCR	document and receipt extraction	Contracted document-analysis API with private object references	Emit typed line amounts, confidence scores, missing PO, rotated photo and duplicate digest
+Private object storage	media, reports, signatures	S3-compatible signed upload/download and object lifecycle	Bucket isolation, checksum mismatch, multipart recovery and private presigned expiry against a local store

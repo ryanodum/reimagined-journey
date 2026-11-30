@@ -1,0 +1,10 @@
+{
+  "name": "@fsm/connectors",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Provider implementations and stateful local simulator drivers",
+  "dependencies": {
+    "@fsm/contracts": "workspace:*"
+  }
+}

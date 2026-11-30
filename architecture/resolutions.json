@@ -1,0 +1,869 @@
+[
+  {
+    "id": "V-001",
+    "question": "Profit alert configuration",
+    "benchmarkEvidence": "Current pricing says per-job or job-type thresholds; Nov 26 help describes one account-wide threshold for one-off jobs only.",
+    "benchmarkTreatment": "Use help implementation limits; validate actual tenant behavior.",
+    "decision": "Resolve a threshold in job override, job-type default, account default order. Evaluate one-off lifetime and recurring rolling-30-day profit. Record the winning rule and period with each alert and include transitions in the daily digest.",
+    "featureIds": [
+      "OPS103",
+      "OPS104"
+    ],
+    "sourceUrls": [
+      "https://www.getjobber.com/pricing/",
+      "https://help.getjobber.com/en/articles/job-costing/"
+    ]
+  },
+  {
+    "id": "V-002",
+    "question": "Request vs online-booking attachment limits",
+    "benchmarkEvidence": "Current unified request-form article specifies 10 images under 10 MB each; online-booking article retains older 4-file/40 MB aggregate guidance including PDFs.",
+    "benchmarkTreatment": "Keep form-specific limits separate and flag legacy mixed documentation; trial-check current unified intake.",
+    "decision": "Use a single ten-image limit per submission and ten decimal MB per image on requests and bookings. Validate MIME content, count and measured byte length at finalization. Booking and request forms share the same attachment component.",
+    "featureIds": [
+      "OPS023",
+      "OPS024",
+      "OPS027",
+      "OPS028"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/requests-and-bookings-settings/",
+      "https://help.getjobber.com/en/articles/online-booking/"
+    ]
+  },
+  {
+    "id": "V-003",
+    "question": "New vs Legacy Schedule",
+    "benchmarkEvidence": "New Schedule is described as opt-in rollout, while legacy routing says accounts created from Nov 12, 2025 are on new schedule.",
+    "benchmarkTreatment": "Treat as account/rollout distinction; do not claim both UI models coexist in every account. Day sheets are legacy-only.",
+    "decision": "Every account uses the unified calendar, route editor and printable day-sheet PDF. Master-route preferences migrate to route defaults while individual dates remain editable.",
+    "featureIds": [
+      "OPS037",
+      "OPS047",
+      "OPS049",
+      "OPS053"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/new-schedule/",
+      "https://help.getjobber.com/en/articles/how-to-route/",
+      "https://help.getjobber.com/en/articles/day-sheets/"
+    ]
+  },
+  {
+    "id": "V-004",
+    "question": "Basic workflow plan gates",
+    "benchmarkEvidence": "Some help articles specify functionality without a tier box.",
+    "benchmarkTreatment": "Rows marked Medium use baseline parent-feature inference; verify exact gates in trial or vendor quote.",
+    "decision": "Publish explicit tier decisions for each capability. Common client, intake, quote, schedule, job, invoice and portal operations are available on Core and above. Subfeatures evaluate their individual gates.",
+    "featureIds": [
+      "OPS001",
+      "OPS022",
+      "FIN-001",
+      "FIN-028"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/the-core-plan/",
+      "https://help.getjobber.com/en/articles/reports-basics/"
+    ]
+  },
+  {
+    "id": "V-005",
+    "question": "Core manual expenses with Bookkeeping",
+    "benchmarkEvidence": "Expenses overview is Connect+, but receipt upload explicitly states Bookkeeping on Core/Connect/Grow.",
+    "benchmarkTreatment": "Separate base manual-expense entitlement from add-on capture; don't infer that all expense functions become base Core.",
+    "decision": "An eligible paid Bookkeeping subscription enables Core expense capture, review and OCR. Payroll-paid/reimbursement processing requires the time/payroll grant. QuickBooks sync independently requires Connect or above and an eligible accounting connection.",
+    "featureIds": [
+      "OPS096",
+      "OPS097",
+      "OPS098",
+      "OPS099",
+      "EXT-001",
+      "EXT-005",
+      "BK-12"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/expenses/",
+      "https://help.getjobber.com/en/articles/expenses-in-the-jobber-app/"
+    ]
+  },
+  {
+    "id": "V-006",
+    "question": "Break timer vs break entry availability",
+    "benchmarkEvidence": "Time categories/breaks article labels overall feature Connect+, but reserves Break timer and additional labels to Plus.",
+    "benchmarkTreatment": "Mark timer Plus-only; manual break-entry/review below Plus needs tenant confirmation.",
+    "decision": "Connect and above may enter and review unpaid manual break intervals. Plus enables live break timers and six custom activity categories. Both manual and timed unpaid intervals are excluded from payable hours.",
+    "featureIds": [
+      "OPS082",
+      "OPS086",
+      "OPS092",
+      "OPS093",
+      "OPS094"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/track-time-categories-and-breaks/"
+    ]
+  },
+  {
+    "id": "V-007",
+    "question": "Overtime lower-tier exception",
+    "benchmarkEvidence": "Overtime article says any plan using Gusto; Gusto integration requires Connect+ and United States.",
+    "benchmarkTreatment": "Connect/Grow conditional via Gusto; Core excluded unless seller explicitly authorizes exception.",
+    "decision": "Enable overtime classification on Plus, or on a US Connect/Grow account with an active Gusto payroll connection. A disconnected Gusto account keeps previously classified historical results.",
+    "featureIds": [
+      "OPS095",
+      "AP-114"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/set-up-overtime-rules/",
+      "https://help.getjobber.com/en/articles/jobber-and-gusto-integration/"
+    ]
+  },
+  {
+    "id": "V-008",
+    "question": "Activity feed role access",
+    "benchmarkEvidence": "Dedicated activity-feed article permits visibility based on client-menu/object permissions; user-permissions and mentions text sometimes call full feed admin-only.",
+    "benchmarkTreatment": "Use feature-specific permission rule, flag exact non-admin feed behavior for trial confirmation.",
+    "decision": "Connect and above may view the latest 100 visible feed events after object, assignment and event preference filters. An @mention never grants access to the referenced object.",
+    "featureIds": [
+      "OPS125",
+      "OPS070",
+      "OPS071"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/activity-feed/",
+      "https://help.getjobber.com/en/articles/user-permissions/",
+      "https://help.getjobber.com/en/articles/notes-and-attachments/"
+    ]
+  },
+  {
+    "id": "V-009",
+    "question": "Reporting calculations",
+    "benchmarkEvidence": "Visits totals exclude recurring fixed-price revenue and ignore client filter; one-off report has mixed explanations of which date filters affect summary charts.",
+    "benchmarkTreatment": "Do not assume aggregate cards always equal filtered rows; validate dashboard arithmetic for parity tests.",
+    "decision": "Compile all active filters into one relation for both detail rows and summary aggregates. Attribute recurring fixed-price visits via an explicit allocation basis. A separately labelled account benchmark requires an opt-in and account-wide permission.",
+    "featureIds": [
+      "OPS107",
+      "OPS108",
+      "OPS109",
+      "OPS116",
+      "OPS-SUP03"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/visits-report/",
+      "https://help.getjobber.com/en/articles/one-off-jobs-report/"
+    ]
+  },
+  {
+    "id": "V-010",
+    "question": "Property enrichment availability",
+    "benchmarkEvidence": "Explicit Plus/Sales Pipeline access is still gradually enabled and is US-only.",
+    "benchmarkTreatment": "Label conditional/rollout access, not universal Plus entitlement.",
+    "decision": "Allow property enrichment for US properties in eligible US accounts with Plus or Sales Pipeline, immediately on activation. Check provider coverage and client data-access permission before lookup.",
+    "featureIds": [
+      "OPS020",
+      "OPS021",
+      "AP-059"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/view-property-enrichment-data/"
+    ]
+  },
+  {
+    "id": "V-011",
+    "question": "Custom-field gate vs apps",
+    "benchmarkEvidence": "Custom field creation is Connect+ while some integrations available on Core create their own app fields.",
+    "benchmarkTreatment": "Separate user-defined custom-field entitlement from connector-managed fields.",
+    "decision": "User-managed custom definitions and transfer rules require Connect or above. An authorized connector on any supported plan owns a separate namespaced definition and can only write fields declared in its grant.",
+    "featureIds": [
+      "OPS018",
+      "OPS019",
+      "AP-111"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/custom-fields/",
+      "https://help.getjobber.com/en/articles/how-to-measure-property-distance-and-size/"
+    ]
+  },
+  {
+    "id": "V-012",
+    "question": "Advanced quote mobile parity",
+    "benchmarkEvidence": "Advanced quote article says partial iOS support near top, but its FAQ still says web-only. Nov27 mobile quote article documents galleries and reviews. Benchmark web as full experience and validate exact iOS/Android rollout in a test account.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Ship one shared proposal model and editing/preview semantics for web, iOS and Android. Grow and above may customize intros and galleries. Embedded review selection additionally requires Reviews access and a connected listing.",
+    "featureIds": [
+      "FIN-022",
+      "FIN-023",
+      "FIN-024"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/advanced-quote-customization/",
+      "https://help.getjobber.com/en/articles/quotes-in-the-jobber-app/"
+    ]
+  },
+  {
+    "id": "V-013",
+    "question": "Text-only quote sections on Core/Connect",
+    "benchmarkEvidence": "Grow-plan guide advertises text sections as advanced; generic text article no longer states a plan gate. Lower-tier status deliberately Unconfirmed.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Enable text-only sections on every plan in both web and mobile editors. Preserve order, content and escaping through PDF, signature snapshot and client preview.",
+    "featureIds": [
+      "FIN-021"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/adding-text-to-quotes/",
+      "https://help.getjobber.com/en/articles/quoting-on-the-grow-plan/"
+    ]
+  },
+  {
+    "id": "V-014",
+    "question": "CSV quote/invoice self-service import tier",
+    "benchmarkEvidence": "Nov19 documents describe self-service import but do not identify plans. This is distinct from paid hands-on migration. Lower and upper-tier entitlements all Unconfirmed until account test/sales confirmation.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Self-service validated CSV imports and rollback are available to authorized administrators on every plan. Assisted migration remains a separately metered onboarding service.",
+    "featureIds": [
+      "FIN-027",
+      "FIN-050",
+      "AP-143"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/import-quotes/",
+      "https://help.getjobber.com/en/articles/import-invoices/"
+    ]
+  },
+  {
+    "id": "V-015",
+    "question": "Automatic payment geography and ACH support",
+    "benchmarkEvidence": "Pricing shorthand says cards US/Canada. Nov26 dedicated help says saved cards or ACH, plus subscribed UK accounts. Use dedicated workflow document with ACH still US-only.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Enable recurring auto-charge on Connect and above for eligible paid US, CA and GB accounts. Saved cards work in supported processor regions, ACH only in the US. Verify mandate currency and customer consent before each charge.",
+    "featureIds": [
+      "FIN-053",
+      "FIN-054",
+      "FIN-055",
+      "FIN-056"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/automatic-payments/",
+      "https://www.getjobber.com/pricing/"
+    ]
+  },
+  {
+    "id": "V-016",
+    "question": "New versus legacy QuickBooks integration",
+    "benchmarkEvidence": "New integration docs describe gradual rollout, while legacy docs say new connections use new integration. New integration is US/Canada and one-way; legacy covered UK/global. Do not combine into a fictional bidirectional new integration.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Provision new one-way QBO sync on eligible US/CA Connect+ accounts. Provide an explicit initial import with duplicate mapping. Preserve legacy connection identity, prior mapping and reconciliation history during an opt-in migration cutover.",
+    "featureIds": [
+      "FIN-081",
+      "FIN-082",
+      "FIN-083",
+      "FIN-087"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/how-to-connect-jobber-and-quickbooks-online-new-quickbooks-integration/",
+      "https://help.getjobber.com/en/articles/how-items-sync-between-jobber-and-quickbooks-online/"
+    ]
+  },
+  {
+    "id": "V-017",
+    "question": "Progress-invoice customer schedule visibility",
+    "benchmarkEvidence": "Progress invoicing article body says invoices display payment schedule, while FAQ says each invoice omits future payments and original quote holds the full schedule. Validate customer UI before specifying exact presentation.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Show issued invoice amount, payments, outstanding balance and stage number. Link an authorized customer to the full versioned quote schedule with future dates and amounts clearly marked planned.",
+    "featureIds": [
+      "FIN-041",
+      "FIN-042",
+      "FIN-060"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/progress-invoicing/"
+    ]
+  },
+  {
+    "id": "V-018",
+    "question": "Jobber Money",
+    "benchmarkEvidence": "Help article begins with closed-beta notice: no new participants and no self-service signup. Later signup text applies only to existing cohort; do not classify as generally available add-on.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Expose treasury accounts and spend cards only to separately enrolled, provider-approved tenants. Model card controls and posted balances; require processor confirmation before moving funds.",
+    "featureIds": [
+      "FIN-079",
+      "FIN-080"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/jobber-money/"
+    ]
+  },
+  {
+    "id": "V-019",
+    "question": "Jobber Capital tier and geography",
+    "benchmarkEvidence": "Official article specifies payment-history eligibility rather than plan entitlement and does not clearly state regional limits. Treat as offer-based separate financing, not automatic Plus inclusion.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Use signed lender eligibility and country decisions keyed to payment history, with a dated offer, acceptance and repayment authorization. A retail plan alone confers no loan entitlement.",
+    "featureIds": [
+      "FIN-077",
+      "FIN-078"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/jobber-capital/"
+    ]
+  },
+  {
+    "id": "V-020",
+    "question": "Card-reader price",
+    "benchmarkEvidence": "Official help directs authenticated users to card-reader store; no current hardware list price verified.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Quote hardware price and shipping from the reader provider for an eligible paid US account. Display currency, taxes and expiry, require purchase confirmation, and persist the accepted quote.",
+    "featureIds": [
+      "FIN-064"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/jobber-card-reader/"
+    ]
+  },
+  {
+    "id": "V-021",
+    "question": "Website-only AI chat",
+    "benchmarkEvidence": "Website article explicitly says chat included all plans while adjacent Receptionist availability box says Plus/add-on; retain separate website-chat row and verify usage/activation.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Include site chat on every published website with site-scoped FAQ/intake permissions. Paid Receptionist access controls voice, number provisioning and SMS; web chat events do not consume the telephony conversation allowance.",
+    "featureIds": [
+      "AP-005",
+      "AP-008",
+      "AP-066"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/website-marketing-tools/",
+      "https://help.getjobber.com/en/articles/receptionistpowered-by-jobber-ai/"
+    ]
+  },
+  {
+    "id": "V-022",
+    "question": "Dedicated number with Core/Connect Receptionist",
+    "benchmarkEvidence": "Receptionist is explicitly offered on Core/Connect and requires DPN, but DPN article states Grow/Plus. Do not infer general two-way SMS entitlement from Receptionist purchase.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "A Receptionist purchase provisions an agent-only number on Core/Connect. Staff inbox sending requires Grow or Plus, a human-inbox permission, an eligible region and an explicitly bound sender number.",
+    "featureIds": [
+      "AP-066",
+      "AP-067",
+      "AP-099",
+      "AP-104",
+      "AP-105"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/receptionistpowered-by-jobber-ai/",
+      "https://help.getjobber.com/en/articles/dedicated-phone-number/"
+    ]
+  },
+  {
+    "id": "V-023",
+    "question": "API tier gate",
+    "benchmarkEvidence": "Public developer docs document custom apps broadly; Plus prices include API access/tour. No explicit current Core/Connect/Grow API matrix found. Do not equate paid API tour with API-exclusive tier.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Enable scoped developer applications on all active plans. Public listing requires independent approval, and every operation intersects the underlying plan and authorizing user's permissions. The API specialist tour is Plus.",
+    "featureIds": [
+      "AP-111",
+      "AP-137",
+      "AP-139",
+      "AP-140",
+      "AP-145"
+    ],
+    "sourceUrls": [
+      "https://developer.getjobber.com/docs/",
+      "https://help.getjobber.com/en/articles/the-plus-plan/"
+    ]
+  },
+  {
+    "id": "V-024",
+    "question": "Receptionist old pricing",
+    "benchmarkEvidence": "Current Nov26 help and pricing show $99/100 conversations and $0.79 overages; older third-party mentions of $29 are stale; Plus unlimited is a meaningful difference.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Standalone Receptionist costs USD 99/month for 100 billable conversations plus USD 0.79 each thereafter. Support pause-at-cap atomically. Plus is unlimited. Exclude spam/empty calls and sessionize SMS for 24 hours.",
+    "featureIds": [
+      "AP-066",
+      "AP-067",
+      "AP-079",
+      "AP-080"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/receptionistpowered-by-jobber-ai/",
+      "https://www.getjobber.com/pricing/"
+    ]
+  },
+  {
+    "id": "V-025",
+    "question": "Marketing a-la-carte add-ons",
+    "benchmarkEvidence": "Current add-on guide says marketing tools available through bundled Suite; no current separate Campaigns/Reviews/Referrals standalone prices verified.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Publish a single Marketing Suite at USD 99/month where sold, included on Plus. Turn on all constituent products and files/media together; model provider connections and send consent separately.",
+    "featureIds": [
+      "AP-011",
+      "AP-020",
+      "AP-026",
+      "AP-032",
+      "AP-041",
+      "AP-047",
+      "AP-106"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/add-on-features-to-your-jobber-plan-subscription/"
+    ]
+  },
+  {
+    "id": "V-026",
+    "question": "AI action role limits",
+    "benchmarkEvidence": "Plus overview advertises field-team Voice, while dedicated AI doc restricts non-admin users to product-support functions; not full operational writes.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Admin/owner business-data tools require ordinary object grants and allowlisted commands. Non-admin users can use product support chat and Plus support voice, with a separate context that cannot access tenant records or invoke business mutations.",
+    "featureIds": [
+      "AP-081",
+      "AP-082",
+      "AP-083",
+      "AP-084",
+      "AP-085",
+      "AP-086"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/jobber-ai-voice-and-chat-beta/",
+      "https://help.getjobber.com/en/articles/the-plus-plan/"
+    ]
+  },
+  {
+    "id": "V-027",
+    "question": "AI automatic quote subfeature tiers",
+    "benchmarkEvidence": "Automation page gates overall feature Connect+; individual autodraft/high-value sections lack a separate explicit tier. Mark Medium, not asserted independent Core entitlement.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Allow Connect and above to draft one-off AI quotes with the user’s quote-create grant. Automated request drafting and high-value alerts require Connect+ automation access and configured rules. Apply per-feature cleanup and data permissions when archiving stale work.",
+    "featureIds": [
+      "AP-091",
+      "AP-092",
+      "AP-093",
+      "AP-094"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/automations/"
+    ]
+  },
+  {
+    "id": "V-028",
+    "question": "Files/media invoice wording",
+    "benchmarkEvidence": "Files library page gates Plus or Marketing Suite. Invoice page reportedly references Grow/Plus file attachments; library access and individual attachment insertion should be separate.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Grow, Plus and an eligible Marketing Suite add-on can attach client-facing files to invoices. The complete files library requires Suite or Plus; related-work suggestions require Plus. Publishing a file requires explicit client visibility.",
+    "featureIds": [
+      "OPS-SUP10",
+      "OPS-SUP11",
+      "AP-106",
+      "AP-109"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/files-and-media-library/",
+      "https://help.getjobber.com/en/articles/invoice-basics/"
+    ]
+  },
+  {
+    "id": "V-029",
+    "question": "Security certifications",
+    "benchmarkEvidence": "Public security page establishes TLS, AWS and external testing only; SSO/SAML/SCIM and company SOC2 certification not established in reviewed sources. Do not claim absence.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Require authenticated TLS and encrypted backups, scoped key use, credential recovery, periodic external security review and recent owner step-up on sensitive payouts. Record verified assurance evidence with its scope; certificates and IdP support need independent evidence.",
+    "featureIds": [
+      "AP-146",
+      "AP-147",
+      "AP-148"
+    ],
+    "sourceUrls": [
+      "https://www.getjobber.com/security/"
+    ]
+  },
+  {
+    "id": "V-030",
+    "question": "Unpriced integrations",
+    "benchmarkEvidence": "Broadly, SendJim, NiceJob and Report Scheduler official pages establish functionality but omit Jobber plan gate. Their existence is confirmed; tier assignment left Unconfirmed.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Allow OAuth installation of these connectors on every active retail tier with administrator approval and validated partner subscription. A connector may read and deliver only reports or objects the account and grant already allow.",
+    "featureIds": [
+      "AP-130",
+      "AP-131",
+      "AP-132",
+      "AP-133",
+      "AP-136"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/jobber-and-broadly-integration/",
+      "https://help.getjobber.com/en/articles/jobber-and-sendjim-integration/",
+      "https://help.getjobber.com/en/articles/jobber-and-nicejob-reviews-and-referrals/",
+      "https://help.getjobber.com/en/articles/report-scheduler-app/"
+    ]
+  },
+  {
+    "id": "V-031",
+    "question": "Marketplace coverage",
+    "benchmarkEvidence": "Pricing advertises 100+ tools. Inventory covers named first-party-documented integrations and capability categories, not a guarantee of every app in the dynamic marketplace.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Maintain a versioned catalog of named providers and extensible connector contracts. Signed listing versions declare scopes, callbacks, supported regions and cost model. Display live listed counts sourced from this catalog.",
+    "featureIds": [
+      "AP-110",
+      "AP-111",
+      "AP-140",
+      "GAP-002"
+    ],
+    "sourceUrls": [
+      "https://www.getjobber.com/pricing/",
+      "https://help.getjobber.com/en/articles/app-marketplace/"
+    ]
+  },
+  {
+    "id": "V-032",
+    "question": "Bookkeeping public price",
+    "benchmarkEvidence": "Product page describes revenue-based pricing without a rate card; official comparison page says starts $149/month.",
+    "benchmarkTreatment": "Use from $149 with quote-required label; do not invent revenue bands.",
+    "decision": "Show USD 149/month as a published starting amount. Bookkeeping activation requires a signed revenue-based quote, verified eligibility and monthly billing. Quote up to 24 months of catch-up work separately.",
+    "featureIds": [
+      "BK-01",
+      "BK-11"
+    ],
+    "sourceUrls": [
+      "https://www.getjobber.com/features/bookkeeping/",
+      "https://www.getjobber.com/comparison/jobber-vs-quickbooks/"
+    ]
+  },
+  {
+    "id": "V-033",
+    "question": "Retail team bands versus old plan help",
+    "benchmarkEvidence": "Older plan overviews describe Connect 5, Grow 10 and Plus 15 users; live pricing offers 1/5/10/15 bands and Plus 5/10/15.",
+    "benchmarkTreatment": "Use current pricing bands, not fixed historical per-tier seat counts.",
+    "decision": "Offer Core 1, Connect/Grow 1/5/10/15, Plus 5/10/15, and a signed Custom contract at 16+. Count each location’s seats separately and snapshot the accepted rate and commitment.",
+    "featureIds": [
+      "FR-02",
+      "OPS122"
+    ],
+    "sourceUrls": [
+      "https://www.getjobber.com/pricing/",
+      "https://help.getjobber.com/en/articles/the-connect-plan/",
+      "https://help.getjobber.com/en/articles/the-plus-plan/"
+    ]
+  },
+  {
+    "id": "V-034",
+    "question": "Core extra seat",
+    "benchmarkEvidence": "Current pricing defaults to one Core user; Nov27 seat help explicitly allows one additional seat.",
+    "benchmarkTreatment": "Treat Core as one included plus at most one paid extra; more requires Connect.",
+    "decision": "Allow exactly one included Core seat and at most one purchased extra. Check concurrent invites and activations inside a tenant lock. Deactivation releases occupancy only, while explicit contract changes govern seat billing.",
+    "featureIds": [
+      "OPS122",
+      "FR-02"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/manage-team-members-and-seats/",
+      "https://www.getjobber.com/pricing/"
+    ]
+  },
+  {
+    "id": "V-035",
+    "question": "Additional seat rate",
+    "benchmarkEvidence": "First-party comparison pages list $29, but latest seat help directs users to in-account seat purchase.",
+    "benchmarkTreatment": "Record published $29 reference with account-level confirmation required.",
+    "decision": "Treat USD 29 as a published reference for an extra seat. Persist the actual checkout quote, currency, effective date and idempotency key in the seat contract change accepted by an authorized administrator.",
+    "featureIds": [
+      "OPS122",
+      "FR-02"
+    ],
+    "sourceUrls": [
+      "https://www.getjobber.com/comparison/jobber-vs-housecall-pro/",
+      "https://help.getjobber.com/en/articles/manage-team-members-and-seats/"
+    ]
+  },
+  {
+    "id": "V-036",
+    "question": "Lite references",
+    "benchmarkEvidence": "Help pages still exclude Lite for some products, but live retail page lists only Core, Connect, Grow, Plus.",
+    "benchmarkTreatment": "Do not represent Lite as a currently purchasable public tier. Mark legacy/limited offering as unresolved.",
+    "decision": "Keep the four retail tiers and custom contracts in the orderable catalog. Preserve separately identified legacy contract entitlements on migration with no new Lite sales.",
+    "featureIds": [
+      "OPS122",
+      "FR-02"
+    ],
+    "sourceUrls": [
+      "https://www.getjobber.com/pricing/",
+      "https://help.getjobber.com/en/articles/franchising-adding-another-account/"
+    ]
+  },
+  {
+    "id": "V-037",
+    "question": "Central scope and commercial entitlement",
+    "benchmarkEvidence": "Central is documented for group/franchise admins; no standard retail tier gate or standalone rate is published.",
+    "benchmarkTreatment": "Use Custom arrangement in all tier columns; do not label as automatically included with Plus.",
+    "decision": "Enable linked-account switching through live memberships. Central access additionally requires a contracted group entitlement, an accepted location link and a head-office role. Keep each location’s billing, data and accounting grants independent.",
+    "featureIds": [
+      "JC-01",
+      "JC-02",
+      "JC-03",
+      "FR-01"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/jobber-central-basics-jobber-central/",
+      "https://help.getjobber.com/en/articles/franchising-adding-another-account/"
+    ]
+  },
+  {
+    "id": "V-038",
+    "question": "Trial scope",
+    "benchmarkEvidence": "Pricing FAQ offers 14 days of Grow features, while add-ons and certain services require paid accounts.",
+    "benchmarkTreatment": "Trial does not demonstrate Plus, Bookkeeping or every add-on entitlement.",
+    "decision": "Model the trial as a 14-day Grow grant. Paid add-ons, regulated financial rails and contracted services require an eligible paid agreement. Expiry invalidates future privileged jobs and cached decisions.",
+    "featureIds": [
+      "BK-01",
+      "AP-066",
+      "AP-142"
+    ],
+    "sourceUrls": [
+      "https://www.getjobber.com/pricing/",
+      "https://help.getjobber.com/en/articles/how-to-subscribe/",
+      "https://help.getjobber.com/en/articles/jobber-bookkeeping/"
+    ]
+  },
+  {
+    "id": "V-039",
+    "question": "In-car On My Way on Core",
+    "benchmarkEvidence": "CarPlay/Android Auto article says all plans and includes On My Way; regular app messaging documentation limits it to Connect+.",
+    "benchmarkTreatment": "Mark in-car Core availability conditional and validate separately from standard app messaging.",
+    "decision": "Provide calling and a single visit-specific in-car On My Way action on supported devices across all plans, subject to consent and region. The normal field-app ETA action remains Connect+; the in-car grant cannot send arbitrary texts.",
+    "featureIds": [
+      "EXT-007",
+      "EXT-008",
+      "CC-012"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/use-jobber-with-apple-carplay-and-android-auto/",
+      "https://help.getjobber.com/en/articles/on-my-way-text-messages-in-the-jobber-app/"
+    ]
+  },
+  {
+    "id": "V-040",
+    "question": "Onboarding allowances",
+    "benchmarkEvidence": "Live pricing comparison contains 3 sessions/up to3hours and2sessions/up to2hours, in Grow and Connect column order; Plus is unlimited.",
+    "benchmarkTreatment": "Preserve distinct allocation but verify current customer offer; $599/$99/$499 stated values are not verified retail add-on prices.",
+    "decision": "Allocate two sessions and two total hours to Connect, three sessions and three total hours to Grow, and unlimited sessions to Plus. Charge against confirmed attended sessions with a separately recorded support appointment identifier.",
+    "featureIds": [
+      "AP-142",
+      "EXT-011"
+    ],
+    "sourceUrls": [
+      "https://www.getjobber.com/pricing/"
+    ]
+  },
+  {
+    "id": "V-041",
+    "question": "Team productivity minimum tier",
+    "benchmarkEvidence": "Article lists timesheet permissions but no plan box. Core remains Unconfirmed; Connect/Grow are inferred conditional inclusion. Root should confirm pricing-grid checkmarks if retained as high confidence.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Enable the productivity report at Connect and above for administrators or staff granted report and timesheet access. Restrict data to the visible timesheet population.",
+    "featureIds": [
+      "OPS-SUP09",
+      "OPS082",
+      "OPS085"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/team-productivity-report/"
+    ]
+  },
+  {
+    "id": "V-042",
+    "question": "Photo markup minimum tier",
+    "benchmarkEvidence": "Plus plan advertises image markup, but Connect+ checklist article gives markup instructions without a separate Plus gate. Lower tiers deliberately Unconfirmed.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Provide basic image markup to anyone allowed to attach/edit an image on web or mobile. Apply the separate checklist entitlement only when editing a checklist. Preserve the original and store versioned markup.",
+    "featureIds": [
+      "OPS-SUP12",
+      "OPS068",
+      "OPS073"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/the-plus-plan/",
+      "https://help.getjobber.com/en/articles/checklists/"
+    ]
+  },
+  {
+    "id": "V-043",
+    "question": "Invoice media add-on bypass",
+    "benchmarkEvidence": "Invoice-basics explicitly says Grow, Plus and Marketing Suite; notes-and-attachments only mentions Grow/Plus. Prefer explicit invoice-specific add-on text.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Allow invoice attachment insertion for Grow, Plus, or Marketing Suite including Core/Connect subscribers. Client visibility and per-file permissions are explicit. The Plus-only suggestions rule remains independent.",
+    "featureIds": [
+      "OPS-SUP10",
+      "OPS-SUP11",
+      "AP-106"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/invoice-basics/"
+    ]
+  },
+  {
+    "id": "V-044",
+    "question": "Native stock ledger and replenishment",
+    "benchmarkEvidence": "Do not claim native inventory management. The documented route is Ply, and a Jobber product-team response on the 2026 Q/A board says inventory tracking is on its radar. This is evidence of partner coverage and an identified limitation, not proof of every current beta or private entitlement.",
+    "benchmarkTreatment": "Partner route verified; native generally available capability not established",
+    "decision": "Use a typed inventory adapter for reservation, release and fulfillment with external SKU, quantity and location references. Ply stock ownership is explicit, and supplier catalog lookup cannot silently mutate on-hand stock.",
+    "featureIds": [
+      "GAP-002",
+      "AP-134",
+      "AP-135"
+    ],
+    "sourceUrls": [
+      "https://productupdates.getjobber.com/79867-simplify-inventory-tracking-with-instant-access-to-materials-in-jobber-with-ply",
+      "https://community.getjobber.com/discussions/announcements/jobber-now-2026-qa-board/16813"
+    ]
+  },
+  {
+    "id": "V-045",
+    "question": "Native purchase orders",
+    "benchmarkEvidence": "An older Jobber Support reply explicitly says Jobber has no purchase-order field, while another suggests custom fields for PO numbers. Current supplier invoice scanning reads a PO/reference containing the job number to match expenses; this does not itself create or manage purchase orders. Validate purchasing/receiving/three-way matching separately.",
+    "benchmarkTreatment": "No current first-party evidence of native procurement workflow; old support limitation plus current OCR scope",
+    "decision": "Expose tenant-bound purchasing document and line references and ordered/received events for a procurement extension. OCR can match an existing PO/job reference; accepting a supplier scan does not itself authorize purchase or payment.",
+    "featureIds": [
+      "GAP-002",
+      "EXT-001",
+      "EXT-003"
+    ],
+    "sourceUrls": [
+      "https://community.getjobber.com/discussions/invoicing-getting-paid/purchase-invoices-automatically-linked-to-jobs/2274",
+      "https://community.getjobber.com/discussions/invoicing-getting-paid/purchase-orders-have-you-found-a-way-to-do-them-in-jobber/331",
+      "https://help.getjobber.com/en/articles/supplier-invoice-scanning/"
+    ]
+  },
+  {
+    "id": "V-046",
+    "question": "Customer equipment, serial numbers and warranty history",
+    "benchmarkEvidence": "Custom fields on properties and jobs can record equipment information (Connect+), and DocuSign can document warranties. Reviewed first-party help does not establish dedicated equipment entities, serial-level service history, warranty expiry rules or asset-based scheduling. FleetSharp asset location devices are a different partner capability.",
+    "benchmarkTreatment": "Dedicated equipment-management parity not established; avoid treating custom fields or GPS as equivalent",
+    "decision": "Define a customer equipment extension keyed to property, external asset reference, serial and warranty. Jobs and completed service events may reference a linked asset. Fleet GPS devices and customer equipment retain independent identities.",
+    "featureIds": [
+      "OPS006",
+      "OPS018",
+      "OPS058",
+      "GAP-003"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/custom-fields/",
+      "https://help.getjobber.com/en/articles/jobber-and-docusign-integration/",
+      "https://help.getjobber.com/en/articles/fleetsharp-tracker-devices/"
+    ]
+  },
+  {
+    "id": "V-047",
+    "question": "Memberships and maintenance-plan entitlements",
+    "benchmarkEvidence": "Recurring jobs, automatic payments and recurring service contracts are documented. Those components do not establish a native membership engine for benefit balances, included visits, automatic member discounts, renewals and coverage per equipment item. Leave these individual capabilities unconfirmed until demonstrated.",
+    "benchmarkTreatment": "Adjacent workflows verified; dedicated membership lifecycle not established",
+    "decision": "Define a membership agreement extension with coverage, benefit identifiers and renewal events. Link service contracts, eligible equipment and visit redemptions by tenant-scoped IDs. Visits and invoices keep independent schedules.",
+    "featureIds": [
+      "OPS056",
+      "OPS057",
+      "FIN-054",
+      "GAP-003"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/create-a-recurring-job/",
+      "https://help.getjobber.com/en/articles/automatic-payments/",
+      "https://help.getjobber.com/en/articles/jobber-and-docusign-integration/"
+    ]
+  },
+  {
+    "id": "V-048",
+    "question": "Complete backup/restore, account access and data ownership",
+    "benchmarkEvidence": "Published exports are record/report-specific, not a documented full account snapshot with attachment restoration. Cancellation loses data access at the end of the paid term; permanent closure is a separate process. Import terms explicitly preserve ownership of migrated data; general terms distinguish account ownership and require users to retain backups. Do not promise a full self-service restore or post-cancellation read-only account.",
+    "benchmarkTreatment": "Documented export/cancellation behavior; complete backup/restore unestablished",
+    "decision": "Provide scoped CSV/vCard/PDF exports during the active term, expiring downloads, and audited operator backup recovery. Store termination effective dates and distinguish cancellation from verified permanent closure. Backup access remains operationally restricted.",
+    "featureIds": [
+      "GAP-007",
+      "OPS017",
+      "OPS106"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/export-your-data-from-jobber/",
+      "https://help.getjobber.com/en/articles/cancel-your-jobber-subscription/",
+      "https://help.getjobber.com/en/articles/how-do-i-permanently-close-my-account/",
+      "https://www.getjobber.com/data-import-terms-of-service/",
+      "https://www.getjobber.com/terms-of-service/"
+    ]
+  },
+  {
+    "id": "V-049",
+    "question": "Appointment visibility versus Receptionist setting",
+    "benchmarkEvidence": "Client Hub is explicitly all plans, but settings article says disabling Receptionist appointment handling hides the Appointments tab. Scope/rollout of this caveat is unclear; do not infer Receptionist purchase is required for ordinary appointments.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Keep ordinary Client Hub appointment history, confirmation and authorized detail visible on every plan. Disabling Receptionist changes only that agent’s ability to book or change appointments.",
+    "featureIds": [
+      "CC-004",
+      "AP-074",
+      "AP-075"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/client-hub-settings/",
+      "https://help.getjobber.com/en/articles/booking-confirmation/"
+    ]
+  },
+  {
+    "id": "V-050",
+    "question": "Per-message SMS editing",
+    "benchmarkEvidence": "General settings article says SMS cannot be edited individually; booking confirmation article explicitly allows individual SMS customization. Treat as message-specific or documentation discrepancy, not a universal restriction.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Allow editing a one-off booking confirmation SMS subject to length, consent, verified variables and sender checks. Persist the exact rendered message per delivery; other notice types follow their configured template and edit policy.",
+    "featureIds": [
+      "CC-009",
+      "CC-010",
+      "CC-014"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/emails-and-text-messages-settings/",
+      "https://help.getjobber.com/en/articles/booking-confirmation/"
+    ]
+  },
+  {
+    "id": "V-051",
+    "question": "Core rescheduling notifications",
+    "benchmarkEvidence": "Rescheduling functionality appears under Connect+ reminder article, while all-plan settings article lists rescheduling notices without a distinct gate. Core entitlement remains unconfirmed.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Offer a transactional reschedule notice on every plan. Connect+ reminder schedules recalculate after an accepted time change; version-check delayed tasks to suppress outdated reminders.",
+    "featureIds": [
+      "CC-009",
+      "CC-010",
+      "CC-011"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/assessment-and-visit-reminders/",
+      "https://help.getjobber.com/en/articles/emails-and-text-messages-settings/"
+    ]
+  },
+  {
+    "id": "V-052",
+    "question": "Survey rating endpoints",
+    "benchmarkEvidence": "Job follow-ups article describes both 1–10 and 0–10 ratings; benchmark as numeric satisfaction survey until UI-confirmed.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Accept integer satisfaction ratings 0 through 10 and store scale metadata. Preserve historical 1–10 survey values with their original scale for reporting and export.",
+    "featureIds": [
+      "CC-013"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/job-follow-ups/"
+    ]
+  },
+  {
+    "id": "V-053",
+    "question": "Customer profile self-editing",
+    "benchmarkEvidence": "Reviewed portal docs document payment-method management, requests and appointment confirmation. They do not substantiate self-editing contact details or unrestricted self-reschedule/cancel; leave those capabilities unconfirmed.",
+    "benchmarkTreatment": "Confirm the specific workflow and entitlement in a current account or written vendor response.",
+    "decision": "Permit verified customers to manage wallet and submit contact or appointment change requests. Staff approve changes, preserving the original record until approval. Delegate previews remain read-only. Only explicitly permitted Receptionist booking actions may commit schedule changes.",
+    "featureIds": [
+      "CC-002",
+      "CC-004",
+      "CC-005",
+      "CC-006",
+      "AP-075"
+    ],
+    "sourceUrls": [
+      "https://help.getjobber.com/en/articles/client-hub-settings/",
+      "https://help.getjobber.com/en/articles/what-do-your-clients-see-in-client-hub/",
+      "https://help.getjobber.com/en/articles/a-guide-for-your-clients-how-to-navigate-client-hub/"
+    ]
+  }
+]

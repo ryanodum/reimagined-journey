@@ -1,0 +1,11 @@
+{
+  "name": "@fsm/sites",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Host-routed published business websites",
+  "dependencies": {
+    "@fsm/contracts": "workspace:*",
+    "@fsm/i18n": "workspace:*"
+  }
+}

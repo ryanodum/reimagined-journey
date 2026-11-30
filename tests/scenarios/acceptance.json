@@ -1,0 +1,339 @@
+[
+  {
+    "id": "E2E-01",
+    "name": "Lead to scheduled work",
+    "featureIds": [
+      "OPS010",
+      "OPS012",
+      "OPS023",
+      "OPS024",
+      "OPS025",
+      "OPS027",
+      "OPS028",
+      "OPS029",
+      "OPS030",
+      "OPS031",
+      "OPS032",
+      "OPS033",
+      "OPS034",
+      "OPS036"
+    ],
+    "given": "At 07:00 UTC on a fixed Monday a Connect tenant has branded assessment and service forms, an eligible square from (0,0) to (1,1), one worker available 09:00–13:00 UTC, a 09:00–10:00 timed task and an overlapping event. Both forms use 30-minute intervals with zero lead time. Seed a verified lead with the test email; all relevant stops are colocated.",
+    "steps": [
+      "Submit the assessment form at (0.5,0.5) with the existing email, one photo and all five UTM parameters. Staff review the duplicate candidate, verify ownership and approve an 11:00 assessment for that lead.",
+      "Attempt a direct 30-minute service booking at (2,2). Submit two distinct direct bookings at (0.5,0.5) for the same 10:00 start. Repeat the successful submission with its original idempotency key.",
+      "Complete the 11:00 assessment, convert that assessment request to work, then retry the conversion."
+    ],
+    "expect": [
+      "The public response discloses no private matching client data. Staff can link the existing lead; attribution, photo, property and source request remain available on converted work.",
+      "The outside location is declined before creating work. The timed task excludes 09:00; the event leaves 10:00 free. Exactly one of the two competing service bookings creates a job and visit. Replaying its key returns that original result.",
+      "One separate job references the assessment request; the first qualifying job creation converts the lead once. The conversion retry creates neither extra work nor notifications."
+    ]
+  },
+  {
+    "id": "E2E-02",
+    "name": "Quote choices across devices",
+    "featureIds": [
+      "FIN-001",
+      "FIN-003",
+      "FIN-009",
+      "FIN-011",
+      "FIN-016",
+      "FIN-017",
+      "FIN-018",
+      "FIN-019",
+      "FIN-021",
+      "FIN-022",
+      "FIN-023",
+      "FIN-024",
+      "FIN-040",
+      "GAP-001"
+    ],
+    "given": "A paid US Grow tenant has a template with an untaxed $100 assembly costing $60 ($40 material and $20 labor), a recommended $50 optional item costing $15, a required signature and a 20% deposit. Two verified customer quote instances cover portal and on-site approval. An admin, pricing-hidden crew member and eligible payment connection exist.",
+    "steps": [
+      "Apply the template on web and mobile. Edit the branded introduction, line image, gallery and text section on both surfaces and reload from the other device.",
+      "Try embedding a review before and after enabling Marketing Suite and connecting the review source.",
+      "Deselect the recommended item in preview, then restore it before approval. Sign the first instance in the web portal and the second on site in mobile. Convert each to a job."
+    ],
+    "expect": [
+      "Both editors and client previews preserve gallery order and text, enforce the Reviews entitlement, and show one customer-facing assembly price with its internal component costs excluded.",
+      "Deselection yields $100 and a $20 deposit. Restoration yields $150 and a $30 deposit. The admin sees $75 profit and 50% margin; customer and crew responses omit costs.",
+      "Each approved revision retains one verifiable signature, its PDF and the choices that produced the signed total; each job contains only its selected items."
+    ]
+  },
+  {
+    "id": "E2E-03",
+    "name": "Progress billing and scope revision",
+    "featureIds": [
+      "FIN-028",
+      "FIN-040",
+      "FIN-041",
+      "FIN-042",
+      "FIN-045",
+      "FIN-060",
+      "FIN-061"
+    ],
+    "given": "An untaxed $1,000 one-off job has a collected $200 deposit, a $300 milestone and a residual completion stage. A separate ordinary issued $400 invoice enables customer partials. Both customers have authorised simulator cards.",
+    "steps": [
+      "Apply the deposit to the scheduled project, issue and pay the $300 milestone, then revise approved scope to $1,200.",
+      "Issue the remaining stage. Attempt a $100 partial payment on the progress invoice from the portal. Pay $100 from the portal and record a separate $50 staff payment on the ordinary invoice.",
+      "Inspect the staged schedule, portal balances, client statement and per-currency trial balance."
+    ],
+    "expect": [
+      "The original $300 milestone and $200 deposit are preserved. The final stage is $700; issued milestones plus the applied deposit reconcile to $1,200.",
+      "The portal rejects the progress-invoice partial before a charge. The ordinary invoice accepts both allocations and has $250 outstanding.",
+      "The project statement shows $700 left to collect, with one credit for the deposit. Each posted journal balances."
+    ]
+  },
+  {
+    "id": "E2E-04",
+    "name": "Calendar-independent recurring collections",
+    "featureIds": [
+      "OPS044",
+      "OPS056",
+      "OPS057",
+      "FIN-053",
+      "FIN-054",
+      "FIN-055",
+      "FIN-067"
+    ],
+    "given": "A US Connect account has weekly Monday visits, a $120 monthly invoice on the first day and a card on file. Its automatic payment mandate is still awaiting customer authorization.",
+    "steps": [
+      "Send the payment-method request, complete the consent flow, then move one Monday visit to Wednesday. Configure a decline before ticking monthly billing twice.",
+      "Review the recovery task, authorize a replacement card and retry collection against the same open invoice. Deliver duplicate success and settlement callbacks.",
+      "Cancel the contract before the next billing tick; inspect future open visits, issued documents and the client balance."
+    ],
+    "expect": [
+      "The visit move preserves the billing day. One invoice and one initial attempt exist for the cycle; the decline leaves $120 due.",
+      "One replacement attempt settles. The original and retry retain their distinct outcomes; the balance is zero with one receipt and one successful collection journal.",
+      "Cancellation suppresses future visits and unissued invoices. The visit history, failed attempt, prior mandate and successful receipt remain available."
+    ]
+  },
+  {
+    "id": "E2E-05",
+    "name": "Dispatch disruption",
+    "featureIds": [
+      "OPS038",
+      "OPS039",
+      "OPS042",
+      "OPS043",
+      "OPS046",
+      "OPS047",
+      "OPS048",
+      "OPS050",
+      "OPS051",
+      "OPS053"
+    ],
+    "given": "A Plus tenant has a web administrator, two named crews, future and historical crew visits, an independently multi-assigned visit, a fixed 11:00 appointment, and eight consecutive days of anytime visits with pinned endpoints. Both workers have a common free two-hour gap.",
+    "steps": [
+      "Find a Time for both workers, drag a fixed visit into the common gap and resize it. Attempt route optimization as a field crew member, then optimize days 1–7 as a web admin.",
+      "Move a worker between crews, remove the last remaining assignee from a separate future visit, then bulk reassign and reschedule affected work.",
+      "Export the resulting day sheet as PDF and inspect history, assignments and route order."
+    ],
+    "expect": [
+      "The proposed gap accommodates both schedules and travel time. The crew user's optimization is denied. Only eligible anytime visits in the seven-day interval reorder, with each day's endpoints pinned; timed work and day eight keep their assigned order.",
+      "Future crew-bound visits follow membership. The historical visit and independent multi-assignment retain their original members.",
+      "The unstaffed visit appears for dispatch, the bulk change preserves unaffected work, and the day-sheet PDF matches the final crew and visit times."
+    ]
+  },
+  {
+    "id": "E2E-06",
+    "name": "Offline field day",
+    "featureIds": [
+      "OPS065",
+      "OPS066",
+      "OPS067",
+      "OPS068",
+      "OPS073",
+      "OPS075",
+      "OPS076",
+      "OPS084",
+      "FIN-063",
+      "OPS-SUP12"
+    ],
+    "given": "A Plus crew lead with assigned checklist, field documentation, own-time and card-present permissions opens today's scheduled visit on a compatible enrolled device. The simulator approves an online control collection. SQLite and the 500 MB media cache hold the assigned work. Seed evictable synced media and leave one other visit uncached.",
+    "steps": [
+      "Disconnect, time a visit, complete the checklist with signature and photo, annotate the photo, add a note, finish the visit, fill the cache and restart the app.",
+      "Attempt the uncached visit and a new card collection. Reconnect while the server commits a sync batch but drops its first acknowledgement."
+    ],
+    "expect": [
+      "Unsynced media, checklist values, annotation revision, timer, and completion survive restart. Cache pressure evicts acknowledged media before pending uploads.",
+      "Uncached details show the need for connectivity. Offline payment collection stops before a provider call.",
+      "Replaying the unacknowledged batch creates one note, one time interval, one completion, one checklist version, and one stored object per distinct content digest. The queue clears only after durable acknowledgement."
+    ]
+  },
+  {
+    "id": "E2E-07",
+    "name": "Profit and payroll history",
+    "featureIds": [
+      "OPS085",
+      "OPS086",
+      "OPS087",
+      "OPS088",
+      "OPS093",
+      "OPS095",
+      "OPS099",
+      "OPS101",
+      "OPS102",
+      "OPS103",
+      "OPS104",
+      "FIN-086"
+    ],
+    "given": "A paid US Plus tenant has QBO Payroll with matched employees. One one-off job earns $1,000 with $200 materials, an $80 reimbursable expense and four stopped hours at $30. A separate recurring job has $300 revenue and $75 expenses within 30 days plus $50 expense 31 days ago. A different employee's pay week starts with four 8-hour days. Daily OT starts after 8 paid hours, daily double time after 12, weekly OT after 40. Set thresholds to account 70%, job type 65%, and one-off override 55%.",
+    "steps": [
+      "Raise the first worker's rate to $40. Evaluate both jobs and run the daily digest. Remove the one-off override, then remove the type override and evaluate again.",
+      "Record a separate 13.5-hour shift for the second worker with a 30-minute unpaid break on day five. Split a $10 tip across two assigned workers, approve the time and expense and export approved hours once to QBO Payroll.",
+      "Mark the pay period paid, retry the payroll export, try to edit the paid entries, and submit the same reimbursable receipt again."
+    ],
+    "expect": [
+      "One-off labor remains $120, profit $600 and margin 60%. Recurring trailing profit is $225; the $50 older expense is excluded. The first evaluation suppresses the one-off alert at 55%; removing that override raises one at 65%. Falling back to 70% keeps the job below threshold, with at most one digest entry per job and day.",
+      "The fifth day's 13 paid hours split into 8 regular, 4 overtime and 1 double. The week totals 40 regular, 4 overtime and 1 double with no duplicate overtime minutes. The $10 tip and $80 reimbursement reconcile to their sources.",
+      "Approved matched payroll hours export once. Paid records reject edits, payroll confirmation makes no employee payout, and the duplicate expense is flagged before any second reimbursement."
+    ]
+  },
+  {
+    "id": "E2E-08",
+    "name": "Accounting reconciliation",
+    "featureIds": [
+      "FIN-065",
+      "FIN-068",
+      "FIN-070",
+      "FIN-072",
+      "FIN-081",
+      "FIN-082",
+      "FIN-083",
+      "FIN-084",
+      "FIN-085",
+      "FIN-088",
+      "FIN-089"
+    ],
+    "given": "Two isolated US Connect tenants separately authorize QBO and Xero. Both have a historical $40 invoice; QBO has a pre-existing customer matching the CRM client. Each tenant will issue a new $100 invoice against a separately settled $20 deposit, collect the $80 balance plus a $10 tip, incur a $3 fee and refund $20 of principal. The deposit belongs to a different payout.",
+    "steps": [
+      "Run the optional QBO initial customer import, resolve the duplicate, choose the issue trigger, and request the historical backfill twice. On Xero attempt initial import and historical backfill. Edit a client only in each remote book.",
+      "Issue the new invoice, apply the deposit, sync the capture/fee/refund and settle a $67 card payout. Inspect each provider's supported rows and manual exceptions.",
+      "Force a validation failure for a new mapped object, correct it, retry the same update and then deliver an old callback."
+    ],
+    "expect": [
+      "QBO resolves one customer and backfills the historical invoice exactly once. Xero rejects initial import and historical backfill without outbound writes. Neither remote-only customer edit overwrites CRM.",
+      "The capture reconciles $90 gross minus $3 fee minus $20 refund to $67 paid out. Tip and principal are tracked separately. QBO records supported reconciliation lines; Xero records the refund and flags tip/manual reconciliation work explicitly.",
+      "The corrected object has one remote ID and a successful sync state. The old callback does not regress it."
+    ]
+  },
+  {
+    "id": "E2E-09",
+    "name": "After-hours Receptionist",
+    "featureIds": [
+      "AP-066",
+      "AP-069",
+      "AP-072",
+      "AP-073",
+      "AP-074",
+      "AP-076",
+      "AP-077",
+      "AP-078",
+      "AP-079",
+      "AP-080",
+      "AP-099"
+    ],
+    "given": "Three isolated paid US tenants have verified dedicated agent numbers, published booking forms, one available appointment, caller recognition, and after-hours routing. Core tenant A is metered at 99 conversations with pause enabled. Core tenant B is at 100 with billable overage enabled. Tenant C has unlimited Plus. Seed an unavailable escalation destination, two distinct missed-call numbers, and consent to recovery SMS.",
+    "steps": [
+      "On A, stream voice frames for a known caller; select an after-hours IVR option, submit a request, book the slot and request a human transfer. Finalize the stream and replay its terminal event.",
+      "Start two concurrent eligible new conversations on each tenant. Deliver duplicated terminal callbacks on B and C. Inspect usage, allowance state and bills.",
+      "On B, simulate two abandoned calls from the same number before engagement within 24 hours. Send STOP, advance beyond 24 hours and call again. Use the second number as an unsuppressed control."
+    ],
+    "expect": [
+      "The recognized caller hears the after-hours greeting. One timeline retains its request, appointment, transcript, transfer attempt and callback task when no human answers. A consumes conversation 100 and its human inbox remains inaccessible.",
+      "Both new calls on paused A receive its configured fallback without a metered conversation. B records two distinct overages totaling $1.58. C records its two conversations with zero overage. Duplicate terminal callbacks change none of those counts.",
+      "Only the first permitted recovery is sent to the first number. STOP suppresses further attempts even after the throttle expires; the second eligible number can receive its recovery text."
+    ]
+  },
+  {
+    "id": "E2E-10",
+    "name": "Retention and referral accounting",
+    "featureIds": [
+      "CC-019",
+      "AP-015",
+      "AP-016",
+      "AP-019",
+      "AP-020",
+      "AP-021",
+      "AP-026",
+      "AP-027",
+      "AP-029",
+      "AP-030",
+      "AP-031",
+      "AP-043",
+      "AP-057"
+    ],
+    "given": "A paid US Marketing Suite tenant has a verified Google listing, a published request form and a fixed $20 referral reward. Two clients meet both campaign filters, but one unsubscribed. A third matches only one filter. The referrer already has one unused $20 credit. The recipient completes two jobs within six months and does not reply to the review requests.",
+    "steps": [
+      "Complete both jobs, advance the review follow-up clock, and send a scheduled, approved campaign requiring both filters. Follow the referrer's link as a new lead; submit the request and fulfill the qualifying job to earn the second reward.",
+      "Deliver two campaigns to the eligible recipient on consecutive days. Book a qualifying job 29 days after the later receipt and a separate job 31 days after it. Record revenue and submit an update more than 90 days after both receipts.",
+      "On an $80 invoice eligible for manual credit application, concurrently submit the two $20 credits. Retry the winning application, then inspect the referral dashboard and ledger."
+    ],
+    "expect": [
+      "Only the eligible opted-in contact receives the scheduled campaign. The client receives one initial review request within six months and at most two follow-ups. The inherited referrer survives conversion and exactly one new reward is earned.",
+      "Only the last received campaign gets the day-29 booking. Day 31 is outside the attribution window and the update after the 90-day freeze leaves archived attribution intact.",
+      "Exactly one full $20 credit is consumed and the invoice balance becomes $60. The other credit stays available. Earned credit counts and referral revenue reconcile across dashboard and ledger."
+    ]
+  },
+  {
+    "id": "E2E-11",
+    "name": "Role and delegated tool boundaries",
+    "featureIds": [
+      "OPS122",
+      "OPS123",
+      "OPS124",
+      "OPS127",
+      "AP-081",
+      "AP-083",
+      "AP-085",
+      "AP-087",
+      "AP-088",
+      "AP-089",
+      "AP-090",
+      "AP-110",
+      "AP-111"
+    ],
+    "given": "An owner, a second active admin who authorized the external app, a dispatcher with schedule/CRM access and a field worker with own-schedule access share a paid US Grow tenant. The owner can read pricing/reports/messages; the field worker lacks those grants. A second tenant has a different client with the same display name. The OAuth grant names only supported search, client/property upsert, request create and quote create scopes.",
+    "steps": [
+      "Fetch assigned and unassigned work, customer details, prices, reports and messages through UI and API, then compare native business chat/mobile voice with non-admin support AI.",
+      "Use the external assistant to search and issue the four permitted writes, then invoke quote edit, job/invoice mutations, schedule changes and delete directly. Check tool discovery and check the deleted-record register after an authorized admin deletes a disposable draft record.",
+      "Deactivate the authorizing admin during a queued sync and retry the access token, refresh token and pending job."
+    ],
+    "expect": [
+      "Data and fields match each actor's grants across surfaces. Business AI is admin-only, support AI has no business tools, and cross-tenant IDs are denied. The deletion register preserves actor and record and is restricted to authorized admin roles.",
+      "Allowed tools respect both OAuth scopes and current user grants. Prohibited operations are absent from discovery and rejected on direct invocation.",
+      "Deactivation revokes the OAuth grant and refresh family; the queued outbound operation is suppressed. Purchased seats and their billing amount are unchanged."
+    ]
+  },
+  {
+    "id": "E2E-12",
+    "name": "Franchise royalties and portable exports",
+    "featureIds": [
+      "FR-01",
+      "FR-02",
+      "FR-03",
+      "FR-04",
+      "JC-02",
+      "JC-03",
+      "JC-04",
+      "JC-13",
+      "JC-14",
+      "OPS017",
+      "OPS106",
+      "GAP-007"
+    ],
+    "given": "Locations A and B have independent billing and accounting connections. One user is invited to each and takes a seat in each. A is accepted in Central; B has a pending invitation. A third unrelated location is outside the group. A issues a $100 net invoice plus $10 tax and receives $55 ($50 principal and $5 proportional tax).",
+    "steps": [
+      "Compare the Central projection before and after B accepts. Switch the shared user's active location and inspect the allowed records and accounting connection.",
+      "At 5% calculate separate pre-tax bases for A's issued invoices, payments and paid invoices. Settle the remaining $55. Introduce a second 2% issued-invoice rule effective on a later date and issue a new $200 net invoice at A on that date.",
+      "Export clients as CSV/vCard, jobs and invoice lines as CSV, and invoice PDFs with attachment references. Reconstruct the client-to-property-to-work and invoice-to-payment relationships in a separate temporary store."
+    ],
+    "expect": [
+      "Seats are counted separately. Central excludes B until acceptance, then shows A and B. C stays outside all queries and exports. Each tenant switch selects its own authorized connector.",
+      "Initially the 5% issued basis yields $5.00, pre-tax cash $2.50, and paid-invoice basis zero. Full settlement makes the original invoice's paid-invoice royalty $5.00. The new invoice's 2% line is $4.00 and the earlier issued statement remains reproducible.",
+      "The portable export reproduces scoped job and invoice totals, ownership and document links. Every exported attachment resolves, and no third-location identifiers appear."
+    ]
+  }
+]

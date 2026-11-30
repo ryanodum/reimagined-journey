@@ -1,0 +1,16 @@
+{
+  "name": "@fsm/domains",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Transactional domain modules",
+  "dependencies": {
+    "@fsm/contracts": "workspace:*",
+    "@fsm/policy": "workspace:*",
+    "pg": "^8"
+  },
+  "exports": {
+    "./identity": "./src/identity.ts",
+    "./team": "./src/team.ts"
+  }
+}

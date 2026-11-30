@@ -1,0 +1,3987 @@
+{
+  "version": "2026-11-29",
+  "meaning": "Every operation also checks tenant isolation, active actor or scoped principal, mapped capability and action, record scope, consent and resource state. A clause passes only if all its facts are true. At least one offer clause must pass. Unknown facts deny.",
+  "derivedFacts": {
+    "plan.active": "Current valid trial or paid subscription and open tenant access. For signed Custom, use custom_base_plan.",
+    "plan.connect_or_above": "Active Connect/Grow/Plus or matching effective Custom base plan.",
+    "plan.grow_or_above": "Active Grow/Plus or matching effective Custom base plan.",
+    "plan.plus": "Active Plus or matching effective Custom base plan.",
+    "subscription.paid": "Current non-trial paid subscription in the term.",
+    "offer.marketing_suite": "Paid eligible US/CA/GB tenant and (effective Plus or active Marketing Suite add-on).",
+    "offer.sales_pipeline": "Paid tenant and (effective Plus or active Sales Pipeline add-on).",
+    "offer.receptionist": "Paid US/CA/GB tenant and (effective Plus or active Receptionist add-on).",
+    "offer.bookkeeping": "Paid, direct-channel US tenant with separately contracted active Bookkeeping subscription. Distribution-channel and franchise tenants are excluded.",
+    "contract.central": "Active negotiated group arrangement with accepted, visible linked location.",
+    "contract.linked_accounts": "Active negotiated linked-account arrangement and verified membership for the requested location.",
+    "actor.admin": "Active owner or administrator. No per-member allow can elevate a role to admin.",
+    "connector.*": "Tenant-scoped provider connection in authorized state, plus provider entitlement, allowed operation, supported region and active authorizing principal.",
+    "region.*": "Account ISO country included in the explicit suffix list.",
+    "location.*": "Restricted to the set of linked locations with the corresponding product access; never widen scope to the whole franchise.",
+    "number.human_bound": "Verified human-inbox sender distinct from an agent-only number binding.",
+    "actor.central_role": "Active group user authorized for the listed operation and location, including same-scope head-office invitations.",
+    "property.us": "A validated US service address.",
+    "setting.*": "Tenant or record setting read from its effective version at the operation time.",
+    "actor.all_time_edit": "Permission to view, record and edit everyone’s time.",
+    "actor.owner": "Active account owner.",
+    "actor.invoice_edit": "Permission to edit the current invoice.",
+    "actor.pricing": "Permission to view prices.",
+    "actor.jobs_read": "Permission to view the underlying jobs.",
+    "actor.reports": "Permission to view this report."
+  },
+  "features": {
+    "OPS001": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS002": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS003": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS004": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS005": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS006": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS007": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS008": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS009": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS010": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS011": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS012": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS013": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS014": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS015": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS016": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS017": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS018": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS019": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS020": {
+      "anyTenancyOffer": [
+        [
+          "offer.sales_pipeline",
+          "region.us",
+          "property.us"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS021": {
+      "anyTenancyOffer": [
+        [
+          "offer.sales_pipeline",
+          "region.us",
+          "property.us"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS022": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS023": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS024": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS025": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS026": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS027": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS028": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS029": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS030": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS031": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS032": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS033": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS034": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS035": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS036": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-001": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-002": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-003": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-004": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-005": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-006": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active"
+      ]
+    },
+    "CC-007": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-019": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "form.shared"
+      ]
+    },
+    "FIN-001": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-002": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-003": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-004": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-005": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-006": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-007": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-008": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-009": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-010": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-011": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-012": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-013": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-014": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-015": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-016": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-017": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-018": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-019": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin"
+      ]
+    },
+    "FIN-020": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-021": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-022": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-023": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-024": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above",
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": [
+        "connector.google_business_profile"
+      ]
+    },
+    "FIN-025": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-026": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-027": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "GAP-001": {
+      "anyTenancyOffer": [
+        [
+          "subscription.paid"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-059": {
+      "anyTenancyOffer": [
+        [
+          "offer.sales_pipeline"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-060": {
+      "anyTenancyOffer": [
+        [
+          "offer.sales_pipeline"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-061": {
+      "anyTenancyOffer": [
+        [
+          "offer.sales_pipeline"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-062": {
+      "anyTenancyOffer": [
+        [
+          "offer.sales_pipeline"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-063": {
+      "anyTenancyOffer": [
+        [
+          "offer.sales_pipeline"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-064": {
+      "anyTenancyOffer": [
+        [
+          "offer.sales_pipeline"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-065": {
+      "anyTenancyOffer": [
+        [
+          "offer.sales_pipeline"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS037": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS038": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS039": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS040": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS041": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS042": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS043": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS044": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS045": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS046": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS047": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS048": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS049": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS050": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS051": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS052": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS053": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS054": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS055": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS056": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS057": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS058": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS059": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS060": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS061": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS062": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS063": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS064": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS065": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS066": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS067": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS068": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS069": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS070": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS071": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-106": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-107": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-108": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-109": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "EXT-007": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "device.in_car"
+      ]
+    },
+    "EXT-008": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "device.in_car"
+      ]
+    },
+    "EXT-009": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "EXT-010": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP12": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS072": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS073": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS074": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS075": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS076": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS077": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS078": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS079": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS080": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS081": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS082": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS083": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS084": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS085": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS086": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS087": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS088": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS089": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "channel.online",
+        "device.location_allowed"
+      ]
+    },
+    "OPS090": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "channel.online",
+        "device.location_allowed"
+      ]
+    },
+    "OPS091": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "device.location_allowed"
+      ]
+    },
+    "OPS092": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS093": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS094": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS095": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ],
+        [
+          "plan.connect_or_above",
+          "region.us",
+          "connector.gusto"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP08": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": [
+        "setting.crew_time_control",
+        "actor.all_time_edit",
+        "channel.online"
+      ]
+    },
+    "OPS096": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS097": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS098": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS099": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS100": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS101": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS102": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS103": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS104": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "EXT-001": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "EXT-002": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "EXT-003": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "EXT-004": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "EXT-005": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "EXT-006": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ],
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-028": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-029": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-030": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-031": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-032": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-033": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-034": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-035": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-036": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-037": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-038": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-039": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-040": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-041": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-042": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-043": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-044": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-045": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-046": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-047": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-048": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-049": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-050": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP10": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ],
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP11": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": [
+        "actor.invoice_edit"
+      ]
+    },
+    "GAP-006": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-051": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active"
+      ]
+    },
+    "FIN-052": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "wallet.device_supported"
+      ]
+    },
+    "FIN-053": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active"
+      ]
+    },
+    "FIN-054": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "region.us_ca_gb",
+        "subscription.paid",
+        "job.recurring",
+        "payment.valid_mandate"
+      ]
+    },
+    "FIN-055": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "region.us_ca_gb",
+        "subscription.paid"
+      ]
+    },
+    "FIN-056": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "region.us",
+        "processor.ach"
+      ]
+    },
+    "FIN-057": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "region.us",
+        "processor.ach"
+      ]
+    },
+    "FIN-058": {
+      "anyTenancyOffer": [
+        [
+          "subscription.paid"
+        ]
+      ],
+      "requiresAll": [
+        "region.us",
+        "processor.ach",
+        "processor.scan_enabled",
+        "processor.active"
+      ]
+    },
+    "FIN-059": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active"
+      ]
+    },
+    "FIN-060": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.online",
+        "invoice.partial_enabled",
+        "invoice.nonprogress"
+      ]
+    },
+    "FIN-061": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-062": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "region.us_ca",
+        "terminal.tap_supported",
+        "channel.online"
+      ]
+    },
+    "FIN-063": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "region.us_ca",
+        "terminal.tap_supported",
+        "channel.online"
+      ]
+    },
+    "FIN-064": {
+      "anyTenancyOffer": [
+        [
+          "subscription.paid"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "region.us",
+        "terminal.reader_paired",
+        "channel.online"
+      ]
+    },
+    "FIN-065": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active"
+      ]
+    },
+    "FIN-066": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-067": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-068": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "refund.balance_safe"
+      ]
+    },
+    "FIN-069": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "refund.balance_safe"
+      ]
+    },
+    "FIN-070": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active"
+      ]
+    },
+    "FIN-071": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "region.us_ca",
+        "payout.instant_eligible"
+      ]
+    },
+    "FIN-072": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-073": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active"
+      ]
+    },
+    "FIN-074": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.alternate_approved"
+      ]
+    },
+    "AP-099": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca_gb",
+        "subscription.paid",
+        "number.human_bound"
+      ]
+    },
+    "AP-100": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca_gb",
+        "subscription.paid",
+        "number.human_bound"
+      ]
+    },
+    "AP-101": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca_gb",
+        "subscription.paid",
+        "number.human_bound"
+      ]
+    },
+    "AP-102": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca_gb",
+        "subscription.paid",
+        "number.human_bound"
+      ]
+    },
+    "AP-103": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca_gb",
+        "subscription.paid",
+        "number.human_bound"
+      ]
+    },
+    "AP-104": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca_gb",
+        "subscription.paid"
+      ]
+    },
+    "AP-105": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca_gb",
+        "subscription.paid"
+      ]
+    },
+    "CC-008": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-009": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-010": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-011": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-012": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-013": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-014": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-015": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-016": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-017": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "CC-018": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-095": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-096": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-097": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-098": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-001": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-002": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-003": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-004": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-005": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-006": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-007": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-008": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "website.published"
+      ]
+    },
+    "AP-009": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "subscription.paid",
+        "website.published"
+      ]
+    },
+    "AP-010": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "subscription.paid",
+        "website.published",
+        "registrar.checkout_approved"
+      ]
+    },
+    "AP-011": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-012": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-013": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-014": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-015": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-016": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-017": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-018": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-019": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-020": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-021": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-022": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-023": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-024": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-025": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-026": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-027": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-028": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-029": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-030": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-031": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-032": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-033": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-034": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-035": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-036": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-037": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-038": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-039": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-040": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-041": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-042": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-043": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-044": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-045": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-046": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-047": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-048": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-049": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-050": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-051": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-052": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-053": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-054": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-055": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-056": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-057": {
+      "anyTenancyOffer": [
+        [
+          "offer.marketing_suite"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-058": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-066": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-067": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-068": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-069": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-070": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-071": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-072": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-073": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-074": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-075": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-076": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-077": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-078": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": [
+        "message.recovery_consent"
+      ]
+    },
+    "AP-079": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-080": {
+      "anyTenancyOffer": [
+        [
+          "offer.receptionist"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-081": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin"
+      ]
+    },
+    "AP-082": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin"
+      ]
+    },
+    "AP-083": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin",
+        "channel.mobile"
+      ]
+    },
+    "AP-084": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin"
+      ]
+    },
+    "AP-085": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-086": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-087": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin",
+        "oauth.mcp_scoped"
+      ]
+    },
+    "AP-088": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin",
+        "oauth.mcp_scoped"
+      ]
+    },
+    "AP-089": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin",
+        "oauth.mcp_scoped"
+      ]
+    },
+    "AP-090": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin",
+        "oauth.mcp_scoped"
+      ]
+    },
+    "AP-091": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-092": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "setting.auto_draft"
+      ]
+    },
+    "AP-093": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "setting.auto_draft",
+        "setting.high_value_alerts"
+      ]
+    },
+    "AP-094": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS105": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS106": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS107": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS108": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS109": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS110": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS111": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS112": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS113": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS114": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS115": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS116": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS117": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS118": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS119": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS120": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS121": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP01": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP02": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP03": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP04": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP05": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP06": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP07": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS-SUP09": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "actor.all_time_edit",
+        "actor.pricing",
+        "actor.jobs_read",
+        "actor.reports"
+      ]
+    },
+    "OPS122": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS123": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS124": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS125": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS126": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "OPS127": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "GAP-005": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FIN-081": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca",
+        "connector.qbo"
+      ]
+    },
+    "FIN-082": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca",
+        "connector.qbo"
+      ]
+    },
+    "FIN-083": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca",
+        "connector.qbo"
+      ]
+    },
+    "FIN-084": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca",
+        "connector.qbo"
+      ]
+    },
+    "FIN-085": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "region.us_ca",
+        "connector.qbo"
+      ]
+    },
+    "FIN-086": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca",
+        "connector.qbo",
+        "connector.qbo_payroll"
+      ]
+    },
+    "FIN-087": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.qbo_legacy"
+      ]
+    },
+    "FIN-088": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca_gb_au_nz",
+        "connector.xero"
+      ]
+    },
+    "FIN-089": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "region.us_ca_gb_au_nz",
+        "connector.xero"
+      ]
+    },
+    "BK-01": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-02": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-03": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-04": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-05": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-06": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-07": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-08": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-09": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-10": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "BK-11": {
+      "anyTenancyOffer": [
+        [
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": [
+        "contract.catchup"
+      ]
+    },
+    "BK-12": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above",
+          "offer.bookkeeping"
+        ]
+      ],
+      "requiresAll": [
+        "connector.qbo_or_legacy"
+      ]
+    },
+    "FIN-075": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "region.us",
+        "financing.wisetack_approved"
+      ]
+    },
+    "FIN-076": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "region.us",
+        "financing.wisetack_approved"
+      ]
+    },
+    "FIN-077": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "capital.eligible_offer"
+      ]
+    },
+    "FIN-078": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "capital.accepted_terms"
+      ]
+    },
+    "FIN-079": {
+      "anyTenancyOffer": [
+        [
+          "subscription.paid"
+        ]
+      ],
+      "requiresAll": [
+        "region.us",
+        "treasury.enrolled"
+      ]
+    },
+    "FIN-080": {
+      "anyTenancyOffer": [
+        [
+          "subscription.paid"
+        ]
+      ],
+      "requiresAll": [
+        "region.us",
+        "treasury.enrolled"
+      ]
+    },
+    "FIN-090": {
+      "anyTenancyOffer": [
+        [
+          "subscription.paid"
+        ]
+      ],
+      "requiresAll": [
+        "financing.fundbox_approved"
+      ]
+    },
+    "AP-110": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-111": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "actor.admin"
+      ]
+    },
+    "AP-112": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.zapier"
+      ]
+    },
+    "AP-113": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.docusign"
+      ]
+    },
+    "AP-114": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.gusto",
+        "region.us"
+      ]
+    },
+    "AP-115": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.callrail",
+        "region.us_ca_gb_au"
+      ]
+    },
+    "AP-116": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.quo"
+      ]
+    },
+    "AP-117": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.quo"
+      ]
+    },
+    "AP-118": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.companycam"
+      ]
+    },
+    "AP-119": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.eagleview",
+        "region.us_ca"
+      ]
+    },
+    "AP-120": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.fleetsharp",
+        "region.us_ca"
+      ]
+    },
+    "AP-121": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.azuga",
+        "region.us_ca"
+      ]
+    },
+    "AP-122": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.force",
+        "region.us"
+      ]
+    },
+    "AP-123": {
+      "anyTenancyOffer": [
+        [
+          "plan.grow_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.mailchimp"
+      ]
+    },
+    "AP-124": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.responsibid",
+        "region.us_ca_gb_au"
+      ]
+    },
+    "AP-125": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.thumbtack",
+        "region.us"
+      ]
+    },
+    "AP-126": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.angi",
+        "region.us"
+      ]
+    },
+    "AP-127": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.yelp",
+        "region.us_ca"
+      ]
+    },
+    "AP-128": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.hatch",
+        "region.us_ca"
+      ]
+    },
+    "AP-129": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.loyalas"
+      ]
+    },
+    "AP-130": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.broadly"
+      ]
+    },
+    "AP-131": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.sendjim",
+        "region.us"
+      ]
+    },
+    "AP-132": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.nicejob"
+      ]
+    },
+    "AP-133": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.nicejob"
+      ]
+    },
+    "AP-134": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.home_depot",
+        "region.us"
+      ]
+    },
+    "AP-135": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.home_depot",
+        "region.us",
+        "accounting.compatible_material_sync"
+      ]
+    },
+    "AP-136": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.report_scheduler"
+      ]
+    },
+    "AP-149": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.deep_lawn",
+        "region.us_ca"
+      ]
+    },
+    "AP-150": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.google_lsa"
+      ]
+    },
+    "GAP-002": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "connector.ply"
+      ]
+    },
+    "GAP-003": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.docusign"
+      ]
+    },
+    "GAP-004": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": [
+        "connector.docusign"
+      ]
+    },
+    "AP-137": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-138": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-139": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-140": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-141": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-146": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-147": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-148": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": [
+        "processor.active",
+        "actor.owner"
+      ]
+    },
+    "GAP-007": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-142": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-143": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-144": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-145": {
+      "anyTenancyOffer": [
+        [
+          "plan.plus"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-151": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "AP-152": {
+      "anyTenancyOffer": [
+        [
+          "plan.active"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "EXT-011": {
+      "anyTenancyOffer": [
+        [
+          "plan.connect_or_above"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FR-01": {
+      "anyTenancyOffer": [
+        [
+          "contract.linked_accounts"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FR-02": {
+      "anyTenancyOffer": [
+        [
+          "contract.linked_accounts"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FR-03": {
+      "anyTenancyOffer": [
+        [
+          "contract.linked_accounts"
+        ]
+      ],
+      "requiresAll": []
+    },
+    "FR-04": {
+      "anyTenancyOffer": [
+        [
+          "contract.linked_accounts"
+        ]
+      ],
+      "requiresAll": [
+        "accounting.location_scoped"
+      ]
+    },
+    "JC-01": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-02": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-03": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-04": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-05": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-06": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-07": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-08": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-09": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-10": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-11": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role",
+        "location.reviews_entitled"
+      ]
+    },
+    "JC-12": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role",
+        "location.campaigns_entitled"
+      ]
+    },
+    "JC-13": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    },
+    "JC-14": {
+      "anyTenancyOffer": [
+        [
+          "contract.central"
+        ]
+      ],
+      "requiresAll": [
+        "actor.central_role"
+      ]
+    }
+  }
+}

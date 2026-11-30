@@ -1,0 +1,127 @@
+import Fastify from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { createSchema, createYoga } from 'graphql-yoga';
+import type { Pool } from 'pg';
+import { authenticate, IdentityError, login, revokeSession } from '../../../packages/domains/src/identity.ts';
+import { admit, DocumentLimit, documentCost, GRAPHQL_PATH } from './budget.ts';
+import type { GraphBody } from './budget.ts';
+import { resolvers, typeDefs } from './team-api.ts';
+import type { ApiContext } from './team-api.ts';
+
+export interface ApiOptions {
+  appPool: Pool;
+  identityPool: Pool;
+  requireTls?: boolean;
+  trustLoopbackTlsProxy?: boolean;
+}
+
+function failure(reply: FastifyReply, status: number, code: string, message: string) {
+  if (status === 401) reply.header('www-authenticate','Bearer realm="fsm"');
+  return reply.code(status).send({error:{code,message}});
+}
+function bearer(request: FastifyRequest): string {
+  const match = /^Bearer ([A-Za-z0-9._-]{1,160})$/i.exec(request.headers.authorization ?? '');
+  if (!match) throw new IdentityError();
+  return match[1];
+}
+
+async function verifyPool(pool: Pool, role: string, otherRole: string) {
+  const { rows } = await pool.query<{valid:boolean}>(`
+    SELECT pg_has_role(current_user,$1,'USAGE') AND NOT pg_has_role(current_user,$2,'MEMBER')
+    AND NOT EXISTS (SELECT FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER')
+        AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole))
+    AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname IN ('fsm','public','fsm_api_guard') AND c.relkind IN ('r','p') AND pg_has_role(session_user,c.relowner,'MEMBER'))
+    AS valid`, [role,otherRole]);
+  if (!rows[0]?.valid) throw new Error('Database login does not satisfy the required ' + role + ' privilege boundary');
+}
+
+const loginSchema = {
+  type:'object',additionalProperties:false,required:['tenantId','email','password'],
+  properties:{
+    tenantId:{type:'string',pattern:'^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$'},
+    email:{type:'string',minLength:1,maxLength:320},password:{type:'string',minLength:1,maxLength:1024},
+    deviceRef:{type:'string',minLength:1,maxLength:256}
+  }
+} as const;
+const graphSchema = {
+  type:'object',additionalProperties:false,required:['query'],
+  properties:{query:{type:'string',minLength:1,maxLength:32768},operationName:{type:'string',maxLength:255},variables:{type:'object'}}
+} as const;
+
+function isLoopback(address: string|undefined) {
+  return address === '::1' || address === '127.0.0.1' || address === '::ffff:127.0.0.1';
+}
+
+export async function buildServer(options: ApiOptions): Promise<FastifyInstance> {
+  const { appPool, identityPool } = options;
+  await Promise.all([verifyPool(appPool,'fsm_app_runtime','fsm_identity_runtime'),verifyPool(identityPool,'fsm_identity_runtime','fsm_app_runtime')]);
+  const app = Fastify({bodyLimit:65536,requestTimeout:15000,connectionTimeout:15000,
+    ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger:false});
+  const yoga = createYoga<ApiContext>({
+    schema:createSchema({typeDefs,resolvers}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
+    logging:false,cors:false,maskedErrors:true,landingPage:false,batching:false
+  });
+  const secureProxy = (request: FastifyRequest) => options.trustLoopbackTlsProxy === true &&
+    isLoopback(request.raw.socket.remoteAddress) && request.headers['x-forwarded-proto'] === 'https';
+  const tls = (request: FastifyRequest) => ('encrypted' in request.raw.socket && request.raw.socket.encrypted === true) || secureProxy(request);
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('cache-control','no-store').header('x-content-type-options','nosniff');
+    if ((options.requireTls ?? process.env.NODE_ENV==='production') && !tls(request)) {
+      return failure(reply,403,'tls_required','Secure transport is required.');
+    }
+  });
+  app.setErrorHandler((err, _request, reply) => {
+    if (err instanceof IdentityError) return failure(reply,401,err.code,err.message);
+    if (err instanceof DocumentLimit) return failure(reply,400,'invalid_query',err.message);
+    const error = err as {statusCode?:number};
+    if (error.statusCode && [400,413,415].includes(error.statusCode)) {
+      return failure(reply,error.statusCode,'invalid_request','The request does not match the accepted format.');
+    }
+    return failure(reply,500,'internal_error','The request could not be completed.');
+  });
+  type LoginInput = Parameters<typeof login>[1];
+  app.post<{Body:LoginInput}>('/v1/session/login',{schema:{body:loginSchema}},async (request,reply) => {
+    const {email,tenantId} = request.body;
+    // Reject at the source limit before allocating additional buckets for guessed addresses.
+    const source = await admit(appPool,'login_source',request.ip,1);
+    if (!source.allowed) {
+      reply.header('retry-after',source.wait_seconds);
+      return failure(reply,429,'rate_limited','Too many login attempts.');
+    }
+    const account = await admit(appPool,'login_account',tenantId.toLowerCase()+'|'+email.trim().toLowerCase(),1);
+    if (!account.allowed) {
+      reply.header('retry-after',account.wait_seconds);
+      return failure(reply,429,'rate_limited','Too many login attempts.');
+    }
+    return login(identityPool,request.body);
+  });
+  app.get('/v1/me',async request => authenticate(identityPool,bearer(request)));
+  app.post('/v1/session/logout',async (request,reply) => {
+    if (request.body != null && (typeof request.body!=='object' || Object.keys(request.body).length!==0 || Array.isArray(request.body))) {
+      return failure(reply,400,'invalid_request','Logout takes no parameters.');
+    }
+    await revokeSession(identityPool,bearer(request));
+    return reply.code(204).send();
+  });
+  app.post<{Body:GraphBody}>(GRAPHQL_PATH,{schema:{body:graphSchema}},async (request,reply) => {
+    const actor = await authenticate(identityPool,bearer(request));
+    let cost=1;
+    let documentError: unknown;
+    try { cost=documentCost(request.body); } catch (err) { documentError=err; }
+    const budget=await admit(appPool,'staff_graphql',actor.tenantId,cost);
+    reply.header('x-ratelimit-limit',2500).header('x-ratelimit-remaining',budget.remaining)
+      .header('x-ratelimit-window',300).header('x-query-cost',cost)
+      .header('x-query-cost-limit',10000).header('x-query-cost-remaining',budget.cost_remaining);
+    if (!budget.allowed) {
+      reply.header('retry-after',budget.wait_seconds);
+      return failure(reply,429,'rate_limited','The current API budget is exhausted.');
+    }
+    if (documentError) throw documentError;
+    const result=await yoga.fetch('http://api.local'+GRAPHQL_PATH,{
+      method:'POST',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify(request.body)
+    },{actor,appPool,transport:tls(request)?'tls':'authenticated_service'});
+    return reply.code(result.status).type('application/json').send(await result.text());
+  });
+  return app;
+}
