@@ -6,6 +6,10 @@ const paths: Record<string, string> = {
   login: '/v1/session/login',
   logout: '/v1/session/logout',
   graphql: graphPath,
+  invite: '/v1/team/invitations',
+  invitationList:'/v1/team/invitations/list',
+  invitationPreview: '/v1/team/invitations/preview',
+  invitationAccept: '/v1/team/invitations/accept',
 };
 const cacheHeaders = { 'cache-control': 'private, no-store' };
 
@@ -33,9 +37,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
     return error('Send a JSON request.', 415);
 
   const token = request.cookies.get(staffCookie)?.value;
-  if (action !== 'login' && !token) return error('Sign in to continue.', 401);
+  const publicAction=['login','invitationPreview','invitationAccept'].includes(action);
+  if (!publicAction && !token) return error('Sign in to continue.', 401);
   const headers = new Headers({ ...signedIngressHeaders(request.headers, 'POST', paths[action]), 'content-type': 'application/json' });
-  if (action !== 'login' && token) headers.set('authorization', 'Bearer ' + token);
+  if (!publicAction && token) headers.set('authorization', 'Bearer ' + token);
   const maxBytes = action === 'graphql' ? 3500000 : 128000;
   if (Number(request.headers.get('content-length') ?? 0) > maxBytes)
     return error('Request is too large.', 413);
@@ -67,7 +72,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
   } catch {
     return error('The workspace service is unavailable. Try again.', 503);
   }
-  if (action === 'login' && result.ok) {
+  if ((action === 'login'||action==='invitationAccept') && result.ok) {
     const { accessToken, expiresAt } = (await result.json()) as { accessToken: string; expiresAt: string };
     const response = NextResponse.json({ ok: true }, { headers: cacheHeaders });
     response.cookies.set(staffCookie, accessToken, {

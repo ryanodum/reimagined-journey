@@ -1,4 +1,4 @@
-export async function staffPost<T>(action: 'login' | 'logout' | 'graphql', body: unknown): Promise<T> {
+export async function staffPost<T>(action: 'login' | 'logout' | 'graphql' | 'invite' | 'invitationList' | 'invitationPreview' | 'invitationAccept', body: unknown): Promise<T> {
   let response: Response;
   try {
     response = await fetch('/api/staff/' + action, {

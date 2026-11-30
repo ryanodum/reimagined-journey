@@ -1,3 +1,21 @@
+import {terminalEnrollmentSchema,terminalEnrollmentResolvers} from './terminal-enrollment.ts';
+import {accountingSchema,accountingResolvers,registerAccounting} from './accounting.ts';
+import {registerStaffInvitations} from './staff-invitations.ts';
+import {recurringBillingSchema,recurringBillingResolvers,registerRecurringHubRoutes} from './recurring-billing.ts';
+import {mediaLibrarySchema,mediaLibraryResolvers,registerMediaLibraryRoutes} from './media-library.ts';
+import {invoiceImportSchema,invoiceImportResolvers,registerInvoiceImports} from './invoice-imports.ts';
+import {financialSchema,financialResolvers} from './financial.ts';
+import {registerInvoiceCheckout,InvoiceRailError} from './invoice-checkout.ts';
+import {WorkError} from '../../../packages/domains/src/workforce-access.ts';
+import {registerVehicle} from './vehicle.ts';
+import {registerFieldTerminal} from './field-terminal.ts';
+import {CollectionError} from '../../../packages/domains/src/field-terminal.ts';
+import {fieldRecordsSchema,fieldRecordsResolvers,registerFieldRecordRoutes} from './field-records.ts';
+import {dispatchExportsSchema,dispatchExportsResolvers,registerDispatchExports} from './dispatch-exports.ts';
+import {workforceSchema,workforceResolvers} from './workforce-api.ts';
+import {dispatchSchema,dispatchResolvers} from './dispatch.ts';
+import {jobsSchema,jobsResolvers} from './jobs.ts';
+import {registerFieldSync} from './field-sync.ts';
 import {pricebookSchema,pricebookResolvers,registerQuoteCsvUpload} from './pricebook-api.ts';
 import {requestSource} from './source.ts';
 import Fastify from 'fastify';
@@ -81,7 +99,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const app = Fastify({bodyLimit:65536,requestTimeout:15000,connectionTimeout:15000,
     ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger:false});
   const yoga = createYoga<ApiContext>({
-    schema:createSchema({typeDefs:[typeDefs,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
+    schema:createSchema({typeDefs:[typeDefs,mediaLibrarySchema,invoiceImportSchema,accountingSchema,recurringBillingSchema,financialSchema,terminalEnrollmentSchema,fieldRecordsSchema,workforceSchema,dispatchExportsSchema,dispatchSchema,jobsSchema,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,mediaLibraryResolvers,invoiceImportResolvers,accountingResolvers,recurringBillingResolvers,financialResolvers,terminalEnrollmentResolvers,fieldRecordsResolvers,workforceResolvers,dispatchExportsResolvers,dispatchResolvers,jobsResolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
     logging:false,cors:false,maskedErrors:true,landingPage:false,batching:false
   });
   const secureProxy = (request: FastifyRequest) => options.trustLoopbackTlsProxy === true &&
@@ -94,6 +112,9 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     }
   });
   app.setErrorHandler((err, _request, reply) => {
+    if(err instanceof WorkError)return failure(reply,{INVALID_INPUT:400,NOT_FOUND:404,FORBIDDEN:403,CONFLICT:409}[err.code],err.code,err.message);
+    if(err instanceof InvoiceRailError)return failure(reply,503,'PROCESSOR_UNAVAILABLE',err.message);
+    if(err instanceof CollectionError)return failure(reply,err.status,'TERMINAL_COLLECTION',err.message);
     if(err instanceof MediaError)return failure(reply,err.status,'QUOTE_MEDIA',err.message);
     if(err instanceof UploadCapacityError) {
       reply.header('retry-after','2');
@@ -121,10 +142,21 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   registerHubRoutes(app,appPool);
   registerHubQuotes(app,appPool);
   registerWalletRoutes(app,appPool);
+  registerInvoiceCheckout(app,appPool);
+  registerRecurringHubRoutes(app,appPool);
   const staffSession=async(request:FastifyRequest):Promise<ApiContext>=>({actor:await authenticate(identityPool,bearer(request)),appPool,transport:tls(request)?'tls':'authenticated_service'});
   registerQuoteMedia(app,staffSession);
+  registerFieldSync(app,staffSession);
+  registerStaffInvitations(app,appPool,identityPool,staffSession);
+  registerAccounting(app,appPool);
+  registerVehicle(app,appPool,staffSession);
+  registerFieldTerminal(app,appPool,staffSession);
+  registerFieldRecordRoutes(app,staffSession);
+  registerDispatchExports(app,appPool,staffSession);
   registerStaffQuoteLogo(app,staffSession);
   registerQuoteCsvUpload(app,staffSession);
+  registerInvoiceImports(app,staffSession);
+  registerMediaLibraryRoutes(app,staffSession);
   registerStaffAttachmentsAndNotices(app,staffSession);
   type LoginInput = Parameters<typeof login>[1];
   app.post<{Body:LoginInput}>('/v1/session/login',{schema:{body:loginSchema}},async (request,reply) => {

@@ -1,3 +1,4 @@
+import { t, currentLanguage } from './locale';
 import type { PublicQuote } from '../../../packages/contracts/src/quote-proposal';
 import type {
   QuoteSummary,
@@ -38,8 +39,11 @@ export async function getQuotes(offset: number) {
   ).quotes;
 }
 export async function getQuote(id: string) {
-  return (await graph<{ quote: StaffQuote }>(`query Quote($id:ID!){quote(id:$id){${staffFields}}}`, { id }))
-    .quote;
+  return (
+    await graph<{ quote: StaffQuote }>(`query Quote($id:ID!){quote(id:$id){${staffFields}}}`, {
+      id,
+    })
+  ).quote;
 }
 export async function getClients(search: string) {
   return (
@@ -74,8 +78,9 @@ export async function saveQuote(q: StaffQuote, changed: QuoteDraftInput, request
   ).saveQuoteDraft;
 }
 export async function templates() {
-  return (await graph<{ quoteTemplates: Template[] }>('query Templates{quoteTemplates{id name revision}}'))
-    .quoteTemplates;
+  return (
+    await graph<{ quoteTemplates: Template[] }>('query Templates{quoteTemplates{id name revision}}')
+  ).quoteTemplates;
 }
 export async function applyTemplate(q: StaffQuote, templateId: string, requestId: string) {
   return (
@@ -147,8 +152,8 @@ export async function convert(q: StaffQuote, propertyId: string | null, requestI
 }
 function fractionDigits(currency: string) {
   return (
-    new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ??
-    2
+    new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions()
+      .maximumFractionDigits ?? 2
   );
 }
 export function minorText(minor: string | null, currency = 'USD') {
@@ -160,16 +165,18 @@ export function minorText(minor: string | null, currency = 'USD') {
 }
 export function fromMoney(value: string, currency = 'USD') {
   const digits = fractionDigits(currency),
-    text = value.trim();
+    text = currentLanguage() === 'es' ? value.trim().replace(',', '.') : value.trim();
   const [int, frac = ''] = text.split('.');
   if (!/^\d{1,15}(?:\.\d*)?$/.test(text) || frac.length > digits || (!digits && text.includes('.')))
-    throw new Error('Use at most ' + digits + ' decimal places for ' + currency + '.');
+    throw new Error(t('Use at most ') + digits + t(' decimal places for ') + currency + '.');
   return (int + frac.padEnd(digits, '0')).replace(/^0+(?=\d)/, '');
 }
 export function money(minor: string | null, currency: string) {
-  if (minor === null) return 'Hidden';
+  if (minor === null) return t('Hidden');
   const [whole, frac] = minorText(minor, currency).split('.');
   const symbol = currency === 'USD' ? '$' : currency + ' ';
+  if (currentLanguage() === 'es')
+    return symbol + whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (frac ? ',' + frac : '');
   return symbol + whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (frac ? '.' + frac : '');
 }
 /** Retry a failed mutation with its original key when its content and revision are unchanged. */

@@ -438,6 +438,8 @@ async function livePolicy(
   return live;
 }
 type Feature =
+  | 'FIN-051'
+  | 'FIN-060'
   | 'FIN-016'
   | 'FIN-009'
   | 'FIN-010'
@@ -456,7 +458,8 @@ async function checkPolicy(
   feature: Feature,
   write: boolean,
   transition?: { expected: string; current: string; permitted: boolean },
-  targetId = c.clientId
+  targetId = c.clientId,
+  invoice?: {progress:boolean;partialEnabled:boolean}
 ) {
   if (c.quoteScope && !['CC-001', 'CC-003', 'FIN-009', 'FIN-010', 'FIN-016'].includes(feature))
     throw new HubError('FORBIDDEN', 'This link is limited to the shared quote');
@@ -470,9 +473,11 @@ async function checkPolicy(
     transport: 'authenticated_service',
     evidence: {
       processor:
-        feature === 'CC-006'
+        ['CC-006','FIN-051','FIN-060'].includes(feature)
           ? { active: !!(await eligibleWalletMerchant(db, c.tenantId)), capabilities: ['online'] }
           : undefined,
+      invoice,
+      payment: transition && ['FIN-051','FIN-060'].includes(feature) ? {transitionAllowed:transition.permitted,postedImmutable:true}:undefined,
       transition,
       sharedForm: feature === 'CC-019' ? true : undefined
     },
@@ -495,6 +500,8 @@ async function checkPolicy(
             'OPS024',
             'OPS028',
             'OPS030',
+            'FIN-051',
+            'FIN-060',
             'FIN-009',
             'FIN-010',
             'FIN-016'
@@ -669,11 +676,13 @@ async function documents(
     p.currency,CASE WHEN r.refund_id IS NULL THEN (p.principal_minor+p.tip_minor)::text ELSE (f.principal_minor+f.tip_minor)::text END AS "totalMinor"
     FROM payment_receipts r JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id)
     LEFT JOIN refunds f ON(f.tenant_id,f.payment_id,f.id)=(r.tenant_id,r.payment_id,r.refund_id)
-    WHERE (r.refund_id IS NULL OR f.state='settled') AND r.tenant_id=$1 AND p.client_id=$2 AND r.sent_at IS NOT NULL AND lower(r.email_to)=$3 ORDER BY r.sent_at DESC,r.id`
+    WHERE (r.refund_id IS NULL OR f.state='settled') AND r.tenant_id=$1 AND p.client_id=$2 AND ((r.sent_at IS NOT NULL AND lower(r.email_to)=$3) OR EXISTS(SELECT FROM financial_receipt_recipients d WHERE(d.tenant_id,d.receipt_id,d.contact_id)=(r.tenant_id,r.id,$4)))
+    AND (NOT EXISTS(SELECT FROM financial_receipt_files fr WHERE(fr.tenant_id,fr.receipt_id)=(r.tenant_id,r.id)) OR fsm.receipt_contact_scope(r.tenant_id,r.payment_id,$4))
+ ORDER BY r.sent_at DESC NULLS LAST,r.id`
   }[kind];
   const params =
     kind === 'receipt'
-      ? [c.tenantId, c.clientId, c.email]
+      ? [c.tenantId, c.clientId, c.email, c.contactId]
       : kind === 'invoice'
         ? [...identity(c), c.email]
         : identity(c);
@@ -687,6 +696,18 @@ async function documents(
       totalMinor: string | null;
     }>(select, docId ? [...params, uuid(docId)] : params)
   ).rows;
+}
+export function withHubInvoice<T>(pool:Pool,token:string,invoiceId:string,write:boolean,
+ work:(db:PoolClient,actor:Principal,checkCollection:(partial:boolean,evidence:{progress:boolean;partialEnabled:boolean})=>Promise<void>)=>Promise<T>){
+ return withHub(pool,token,'CC-003',false,async(db,actor)=>{
+  if(actor.preview||actor.quoteScope)throw new HubError('FORBIDDEN','A verified customer session is required for payment.');
+  const id=uuid(invoiceId);
+  const row=(await documents(db,actor,'invoice',id))[0];
+  if(!row)throw new HubError('NOT_FOUND','Invoice unavailable.');
+  return work(db,actor,async (partial,evidence)=>{
+   await checkPolicy(db,actor,partial?'FIN-060':'FIN-051',true,{expected:id,current:id,permitted:row.status==='issued'},id,evidence);
+  });
+ },write);
 }
 export async function withHubQuote<T>(
   pool: Pool,
@@ -824,6 +845,10 @@ export async function readHubPdf(
   return withHub(pool, token, 'CC-003', false, async (db, c) => {
     const visible = (await documents(db, c, kind, id))[0];
     if (!visible) throw new HubError('NOT_FOUND', 'Document unavailable');
+    if(kind==='receipt'){
+      const file=(await db.query<{pdf:Buffer}>('SELECT pdf FROM financial_receipt_files WHERE tenant_id=$1 AND receipt_id=$2',[c.tenantId,id])).rows[0];
+      if(file)return file.pdf;
+    }
     const fields =
       kind === 'receipt'
         ? []

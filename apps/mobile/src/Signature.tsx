@@ -1,3 +1,4 @@
+import { t } from './locale';
 import { useRef, useState } from 'react';
 import { Platform, View, type GestureResponderEvent } from 'react-native';
 import Svg, { Polyline } from 'react-native-svg';
@@ -36,7 +37,7 @@ export function SignaturePad({
   }
   return (
     <View
-      accessibilityLabel="Signature drawing surface"
+      accessibilityLabel={t('Signature drawing surface')}
       testID="signature-surface"
       onLayout={(e) => {
         size.current = e.nativeEvent.layout;
@@ -72,7 +73,13 @@ export function SignaturePad({
           borderColor: colors.rule,
         }}
       />
-      <Svg pointerEvents="none" width="100%" height="100%" viewBox="0 0 1000 400" preserveAspectRatio="none">
+      <Svg
+        pointerEvents="none"
+        width="100%"
+        height="100%"
+        viewBox="0 0 1000 400"
+        preserveAspectRatio="none"
+      >
         {[...strokes, working]
           .filter((a) => a.length)
           .map((a, i) => (

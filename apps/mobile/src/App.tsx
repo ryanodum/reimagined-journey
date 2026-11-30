@@ -1,3 +1,5 @@
+import { t, stateLabel, useLanguage, bindLanguage } from './locale';
+import { LanguageMenu } from './LanguageMenu';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   AppState,
@@ -12,8 +14,16 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Approval } from './Approval';
 import { Directory } from './Directory';
+import { FieldDay } from './field/FieldDay';
 import { Draft, type Page } from './Draft';
-import { convert, getAddresses, getQuote, reusableCommand, type Place, type StaffQuote } from './quotes';
+import {
+  convert,
+  getAddresses,
+  getQuote,
+  reusableCommand,
+  type Place,
+  type StaffQuote,
+} from './quotes';
 import { describe, login, logout, restore, type Viewer } from './transport';
 import { Button, Heading, Input, Loading, Notice, colors, s, serif } from './ui';
 
@@ -25,6 +35,15 @@ export default function App() {
   );
 }
 function Frame() {
+  useLanguage();
+  useEffect(() => {
+    if (Platform.OS === 'web' && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker.register('/field-sw.js').catch(() => {});
+    }
+  }, []);
+  const [workspace, setWorkspace] = useState<'quotes' | 'field'>(
+    Platform.OS === 'web' && !navigator.onLine ? 'field' : 'quotes'
+  );
   const [viewer, setViewer] = useState<Viewer | null>(null),
     [starting, setStarting] = useState(true),
     [quote, setQuote] = useState<StaffQuote | null>(null),
@@ -40,6 +59,9 @@ function Frame() {
     [properties, setProperties] = useState<Place[]>([]),
     [property, setProperty] = useState<string | null>(null),
     [converting, setConverting] = useState(false);
+  useEffect(() => {
+    void bindLanguage(viewer);
+  }, [viewer?.tenantId, viewer?.memberId]);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null),
     key = useRef(reusableCommand());
   useEffect(() => {
@@ -168,11 +190,11 @@ function Frame() {
             {quote ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Back to quotes"
+                accessibilityLabel={t('Back to quotes')}
                 onPress={() => (dirty ? setDismiss(true) : leave())}
                 style={{ paddingVertical: 10 }}
               >
-                <Text style={{ color: 'white', fontSize: 15 }}>‹ Quotes</Text>
+                <Text style={{ color: 'white', fontSize: 15 }}>{t('‹ Quotes')}</Text>
               </Pressable>
             ) : (
               <View style={{ width: 50 }} />
@@ -181,8 +203,12 @@ function Frame() {
               Fieldwork.
             </Text>
             {viewer && !quote ? (
-              <Pressable accessibilityRole="button" accessibilityLabel="Sign out" onPress={signout}>
-                <Text style={{ color: 'white', fontSize: 14 }}>Sign out</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('Sign out')}
+                onPress={signout}
+              >
+                <Text style={{ color: 'white', fontSize: 14 }}>{t('Sign out')}</Text>
               </Pressable>
             ) : (
               <View style={{ width: 50 }} />
@@ -194,8 +220,14 @@ function Frame() {
           scrollEnabled={!ink}
           keyboardShouldPersistTaps="handled"
           style={{ width: '100%', maxWidth: 650, alignSelf: 'center', backgroundColor: 'white' }}
-          contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 45, flexGrow: 1 }}
+          contentContainerStyle={{
+            paddingHorizontal: 20,
+            paddingTop: 14,
+            paddingBottom: 45,
+            flexGrow: 1,
+          }}
         >
+          <LanguageMenu />
           <Notice text={error} error />
           <Notice text={notice} />
           {starting || opening ? (
@@ -203,11 +235,31 @@ function Frame() {
           ) : !viewer ? (
             <Login signed={setViewer} />
           ) : !quote ? (
-            <Directory open={open} />
+            <>
+              <View style={s.row}>
+                <Button
+                  onPress={() => setWorkspace('quotes')}
+                  variant={workspace === 'quotes' ? 'primary' : 'text'}
+                >
+                  {t('Quotes')}
+                </Button>
+                <Button
+                  onPress={() => setWorkspace('field')}
+                  variant={workspace === 'field' ? 'primary' : 'text'}
+                >
+                  {t('Field day')}
+                </Button>
+              </View>
+              {workspace === 'quotes' ? (
+                <Directory open={open} />
+              ) : (
+                <FieldDay viewer={viewer} drawing={setInk} />
+              )}
+            </>
           ) : (
             <View style={s.stack}>
               <Heading>
-                {quote.label || 'Quote'} {quote.number}
+                {quote.label || t('Quote')} {quote.number}
               </Heading>
               <View style={s.row}>
                 <Text
@@ -220,22 +272,22 @@ function Frame() {
                     borderRadius: 13,
                   }}
                 >
-                  {quote.status[0].toUpperCase() + quote.status.slice(1).replaceAll('_', ' ')}
+                  {stateLabel(quote.status).replace(/^./, (letter) => letter.toUpperCase())}
                 </Text>
                 <Text style={s.small}>{client || quote.clientName}</Text>
               </View>
               {dismiss && (
                 <View style={s.panel}>
-                  <Text style={s.p}>Discard unsaved changes?</Text>
+                  <Text style={s.p}>{t('Discard unsaved changes?')}</Text>
                   <View style={s.row}>
-                    <Button onPress={() => setDismiss(false)}>Keep editing</Button>
-                    <Button onPress={leave}>Discard changes</Button>
+                    <Button onPress={() => setDismiss(false)}>{t('Keep editing')}</Button>
+                    <Button onPress={leave}>{t('Discard changes')}</Button>
                   </View>
                 </View>
               )}
               {quote.status === 'approved' && (
                 <View style={s.panel}>
-                  <Text style={s.strong}>Approved quote</Text>
+                  <Text style={s.strong}>{t('Approved quote')}</Text>
                   {!quote.propertyId &&
                     properties.map((p) => (
                       <Button
@@ -258,7 +310,7 @@ function Frame() {
                           property,
                           key.current([quote.id, quote.revision, property])
                         );
-                        accept(await getQuote(quote.id), 'Converted to job ' + r.jobId + '.');
+                        accept(await getQuote(quote.id), t('Converted to job ') + r.jobId + '.');
                         setPage('Details');
                       } catch (e) {
                         setError(describe(e));
@@ -267,34 +319,38 @@ function Frame() {
                       }
                     }}
                   >
-                    Convert to job
+                    {t('Convert to job')}
                   </Button>
                 </View>
               )}
               <View
                 accessibilityRole="tablist"
-                style={{ flexDirection: 'row', borderBottomColor: colors.rule, borderBottomWidth: 1 }}
+                style={{
+                  flexDirection: 'row',
+                  borderBottomColor: colors.rule,
+                  borderBottomWidth: 1,
+                }}
               >
-                {tabs.map((t) => (
+                {tabs.map((tab) => (
                   <Pressable
-                    key={t}
+                    key={tab}
                     accessibilityRole="tab"
-                    aria-selected={page === t}
-                    accessibilityLabel={t}
-                    accessibilityState={{ selected: page === t }}
+                    aria-selected={page === tab}
+                    accessibilityLabel={t(tab)}
+                    accessibilityState={{ selected: page === tab }}
                     style={{
                       flex: 1,
                       alignItems: 'center',
                       paddingVertical: 12,
                       borderBottomWidth: 3,
-                      borderBottomColor: page === t ? '#73a66d' : 'transparent',
+                      borderBottomColor: page === tab ? '#73a66d' : 'transparent',
                     }}
                     onPress={() => {
-                      if (dirty && t === 'Approve') {
-                        setError('Save your changes before reviewing the quote for signature.');
+                      if (dirty && tab === 'Approve') {
+                        setError(t('Save your changes before reviewing the quote for signature.'));
                         return;
                       }
-                      setPage(t);
+                      setPage(tab);
                       setError('');
                       setNotice('');
                       top();
@@ -302,12 +358,12 @@ function Frame() {
                   >
                     <Text
                       style={{
-                        color: page === t ? colors.forest : colors.muted,
+                        color: page === tab ? colors.forest : colors.muted,
                         fontSize: 15,
-                        fontWeight: page === t ? '700' : '500',
+                        fontWeight: page === tab ? '700' : '500',
                       }}
                     >
-                      {t}
+                      {t(tab)}
                     </Text>
                   </Pressable>
                 ))}
@@ -318,10 +374,13 @@ function Frame() {
                   q={quote}
                   drawing={setInk}
                   reload={async () =>
-                    accept(await getQuote(quote.id), 'Latest revision loaded. Review the quote again.')
+                    accept(
+                      await getQuote(quote.id),
+                      t('Latest revision loaded. Review the quote again.')
+                    )
                   }
                   approved={async () => {
-                    accept(await getQuote(quote.id), 'Approval recorded.');
+                    accept(await getQuote(quote.id), t('Approval recorded.'));
                     setPage('Details');
                   }}
                 />
@@ -362,18 +421,18 @@ function Login({ signed }: { signed: (v: Viewer) => void }) {
   }
   return (
     <View style={s.section}>
-      <Heading>Sign in</Heading>
-      <Text style={s.p}>Open your field workspace.</Text>
+      <Heading>{t('Sign in')}</Heading>
+      <Text style={s.p}>{t('Open your field workspace.')}</Text>
       <Notice text={error} error />
       <Input
-        label="Workspace ID"
+        label={t('Workspace ID')}
         value={workspace}
         onChangeText={setWorkspace}
         autoCapitalize="none"
         autoCorrect={false}
       />
       <Input
-        label="Email"
+        label={t('Email')}
         value={email}
         onChangeText={setEmail}
         keyboardType="email-address"
@@ -381,15 +440,19 @@ function Login({ signed }: { signed: (v: Viewer) => void }) {
         autoCapitalize="none"
       />
       <Input
-        label="Password"
+        label={t('Password')}
         value={password}
         onChangeText={setPassword}
         secureTextEntry
         autoComplete="current-password"
         onSubmitEditing={submit}
       />
-      <Button variant="primary" disabled={busy || !workspace || !email || !password} onPress={submit}>
-        {busy ? 'Signing in…' : 'Sign in'}
+      <Button
+        variant="primary"
+        disabled={busy || !workspace || !email || !password}
+        onPress={submit}
+      >
+        {busy ? t('Signing in…') : t('Sign in')}
       </Button>
     </View>
   );

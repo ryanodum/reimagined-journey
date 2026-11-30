@@ -1,12 +1,13 @@
 BEGIN;
 DO $$
+DECLARE missing_fences text;
 BEGIN
- IF EXISTS (
-     SELECT FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='tenant_id'
+ SELECT string_agg(c.relname,', ' ORDER BY c.relname) INTO missing_fences FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='tenant_id'
      WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')
        AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity OR NOT EXISTS
            (SELECT FROM pg_policy p WHERE p.polrelid=c.oid AND p.polname='tenant_fence' AND NOT p.polpermissive))
- ) THEN RAISE EXCEPTION 'Unprotected tenant relation'; END IF;
+;
+ IF missing_fences IS NOT NULL THEN RAISE EXCEPTION 'Missing restrictive row-level tenant policy on %',missing_fences; END IF;
  IF EXISTS (
      SELECT FROM pg_constraint f JOIN pg_class dep ON dep.oid=f.conrelid
      JOIN pg_class target ON target.oid=f.confrelid

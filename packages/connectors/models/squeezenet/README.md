@@ -1,0 +1,9 @@
+# Offline image classification
+
+The simulator runs SqueezeNet 1.1 on CPU through ONNX Runtime Web's WebAssembly execution provider. The network receives a 227 × 227 BGR image with Caffe ImageNet channel means removed. Its ImageNet predictions and their WordNet concepts provide object terms for local semantic retrieval. Pixel measurements provide color terms. Model and corpus data ship with the application so indexing works without credentials or a network connection.
+
+The original SqueezeNet authors distributed the Caffe weights under the two-clause BSD license in LICENSE.txt. The redistributed model has the same convolution weights and activations, with the inference graph expressed in ONNX. The original Caffe weights have SHA-256 `72b912ace512e8621f8ff168a7d72af55910d3c7c9445af8dfbff4c2ee960142`. The bundled ONNX file has SHA-256 `30aa084e6a007d570165b77a59e334c7feba516f2ec3af348fe9e340177fdb3a`. [Original architecture, weights and license](https://github.com/forresti/SqueezeNet/tree/master/SqueezeNet_v1.1)
+
+The class order comes from the ONNX Model Zoo and is distributed with LABELS-LICENSE.txt. The synonym and hypernym subset comes from Princeton WordNet 3.0 and is distributed with WORDNET-LICENSE.txt. [ImageNet class order](https://github.com/onnx/models/blob/main/validated/vision/classification/synset.txt) · [WordNet](https://wordnet.princeton.edu/license-and-commercial-use)
+
+To reproduce the binary, run `python convert.py /path/to/squeezenet_v1.1.caffemodel` in a build environment with ONNX 1.17.0. To reproduce the taxonomy, run `python concepts.py /path/to/wordnet.zip` using the original NLTK WordNet 3.0 archive. The scripts verify the source checksums before writing generated files. [WordNet archive](https://github.com/nltk/nltk_data/blob/gh-pages/packages/corpora/wordnet.zip)

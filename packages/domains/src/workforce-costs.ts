@@ -1,0 +1,515 @@
+import { randomUUID } from 'node:crypto';
+import { authorize } from '../../policy/src/index.ts';
+import type { TrustedPolicyContext } from '../../policy/src/types.ts';
+import type { PoolClient } from 'pg';
+import { ProductionQuoteMessenger } from '../../connectors/src/quote-messenger.ts';
+import {
+  access,
+  bad,
+  command,
+  config,
+  conflict,
+  day,
+  id,
+  lost,
+  memberTarget,
+  note,
+  tenantTarget,
+  workJob,
+  type WorkContext,
+} from './workforce-access.ts';
+import { dateShift } from './workforce-payroll.ts';
+async function chart(db: PoolClient, t: string, role: string, name: string, kind: string, code: string) {
+  const existed = (
+    await db.query('SELECT id FROM chart_accounts WHERE tenant_id=$1 AND control_role=$2', [t, role])
+  ).rows[0];
+  if (existed) return existed.id as string;
+  return (
+    await db.query(
+      'INSERT INTO chart_accounts(tenant_id,code,name,kind,control_role) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [t, code, name, kind, role]
+    )
+  ).rows[0].id as string;
+}
+export async function expenseCategory(
+  db: PoolClient,
+  c: WorkContext,
+  i: { commandId: string; code: string; name: string }
+) {
+  access(c, 'OPS097', tenantTarget(c));
+  const code = note(i.code, 60),
+    label = note(i.name, 100);
+  if (!code || !label) return bad('Choose a unique code and name.');
+  return command(db, c, 'expense.category', i, async () => {
+    const t = c.actor.tenantId,
+      acct = await chart(db, t, 'workforce.expense.' + code, label, 'expense', 'WF-E-' + code);
+    const exists = (
+      await db.query('SELECT id,name FROM expense_categories WHERE tenant_id=$1 AND code=$2', [t, code])
+    ).rows[0];
+    if (exists && exists.name !== label) return conflict('This category code is in use.');
+    return (
+      exists ??
+      (
+        await db.query(
+          'INSERT INTO expense_categories(tenant_id,code,name,account_id) VALUES($1,$2,$3,$4) RETURNING id,name',
+          [t, code, label, acct]
+        )
+      ).rows[0]
+    );
+  });
+}
+export interface ExpenseInput {
+  commandId: string;
+  jobId: string;
+  workerId: string;
+  categoryId: string;
+  amountMinor: string;
+  title: string;
+  supplier?: string;
+  expenseOn: string;
+  receiptReference?: string;
+  receiptAssetId?: string;
+  reimbursable: boolean;
+}
+export async function logExpense(db: PoolClient, c: WorkContext, i: ExpenseInput) {
+  const date = day(i.expenseOn),
+    m = id(i.workerId),
+    bs = await memberTarget(db, c, m),
+    j = await workJob(db, c, i.jobId);
+  access(bs.ctx, 'OPS096', bs.target);
+  if (
+    !/^-?\d{1,18}$/.test(i.amountMinor) ||
+    BigInt(i.amountMinor) === 0n ||
+    (i.reimbursable && BigInt(i.amountMinor) < 0n)
+  )
+    return bad('Invalid expense amount.');
+  const title = note(i.title, 300),
+    supplier = note(i.supplier, 200),
+    ref = note(i.receiptReference, 200);
+  if (!title) return bad('An expense requires a title.');
+  return command(db, c, 'expense.create', i, async () => {
+    const t = c.actor.tenantId;
+    const duplicate = (
+      await db.query(
+        `SELECT e.id FROM expenses e LEFT JOIN media_assets old ON(old.tenant_id,old.id)=(e.tenant_id,e.receipt_asset_id)
+ WHERE e.tenant_id=$1 AND ((nullif($2,'') IS NOT NULL AND lower(e.receipt_reference)=lower($2)) OR ($3::uuid IS NOT NULL AND (e.receipt_asset_id=$3 OR old.sha256=(SELECT sha256 FROM media_assets WHERE tenant_id=$1 AND id=$3))))
+ LIMIT 1`,
+        [t, ref, i.receiptAssetId ? id(i.receiptAssetId) : null]
+      )
+    ).rows[0];
+    if (duplicate) return conflict('This receipt was already recorded. A second reimbursement was prevented.');
+    if (
+      (
+        await db.query(
+          "SELECT FROM pay_periods WHERE tenant_id=$1 AND $2 BETWEEN starts_on AND ends_on AND status<>'open'",
+          [t, date]
+        )
+      ).rowCount &&
+      i.reimbursable
+    )
+      return conflict('This pay period is locked.');
+    if (i.receiptAssetId) {
+      const permitted = await db.query(
+        `SELECT FROM media_assets m WHERE m.tenant_id=$1 AND m.id=$2 AND m.scan_state='ready' AND
+ (m.created_by=$3 OR EXISTS(SELECT FROM field_attachments f WHERE f.tenant_id=m.tenant_id AND f.asset_id=m.id AND f.record_kind='job' AND f.record_id=$4))`,
+        [t, i.receiptAssetId, c.actor.memberId, i.jobId]
+      );
+      if (!permitted.rowCount) return lost('Receipt unavailable on this job.');
+    }
+    const category = (
+      await db.query(
+        'SELECT account_id FROM expense_categories WHERE tenant_id=$1 AND id=$2 AND retired_at IS NULL',
+        [t, id(i.categoryId)]
+      )
+    ).rows[0];
+    if (!category) return lost('Expense category unavailable.');
+    const offset = await chart(
+      db,
+      t,
+      i.reimbursable ? 'worker_payable' : 'workforce_cash',
+      i.reimbursable ? 'Employee reimbursements payable' : 'Operating cash',
+      i.reimbursable ? 'liability' : 'asset',
+      i.reimbursable ? 'WF-L-REIMBURSE' : 'WF-A-CASH'
+    );
+    const expense = randomUUID(),
+      journal = randomUUID(),
+      amount = BigInt(i.amountMinor),
+      absolute = (amount < 0n ? -amount : amount).toString(),
+      positive = amount > 0n;
+    await db.query(
+      "INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by) VALUES($1,$2,$3,'expense.recorded',$4,$5,$6,$7,$8)",
+      [t, journal, 'expense:' + expense, i.commandId, date, j.row.currency, title, c.actor.memberId]
+    );
+    await db.query(
+      `INSERT INTO journal_lines(tenant_id,entry_id,sequence,account_id,client_id,job_id,debit_minor,credit_minor) VALUES
+ ($1,$2,1,$3,$5,$6,$7,$8),($1,$2,2,$4,$5,$6,$8,$7)`,
+      [
+        t,
+        journal,
+        category.account_id,
+        offset,
+        j.row.client_id,
+        i.jobId,
+        positive ? absolute : '0',
+        positive ? '0' : absolute,
+      ]
+    );
+    await db.query('UPDATE journal_entries SET posted=true WHERE tenant_id=$1 AND id=$2', [t, journal]);
+    await db.query(
+      `INSERT INTO expenses(tenant_id,id,job_id,category_id,worker_id,receipt_asset_id,title,supplier,amount_minor,currency,expense_on,reimbursable,entry_id,receipt_reference)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+      [
+        t,
+        expense,
+        i.jobId,
+        i.categoryId,
+        m,
+        i.receiptAssetId ?? null,
+        title,
+        supplier || null,
+        amount.toString(),
+        j.row.currency,
+        date,
+        i.reimbursable,
+        journal,
+        ref || null,
+      ]
+    );
+    const materialMatch = await db.query(
+      'SELECT FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND lower(description)=lower($3) AND round(unit_cost_minor*quantity)=$4 LIMIT 1',
+      [t, i.jobId, title, amount.toString()]
+    );
+    return {
+      id: expense,
+      entryId: journal,
+      warning: materialMatch.rowCount ? 'A matching line-item cost is already included in this job.' : null,
+    };
+  });
+}
+export async function approveExpense(
+  db: PoolClient,
+  c: WorkContext,
+  i: { commandId: string; expenseId: string }
+) {
+  const t = c.actor.tenantId,
+    r = (await db.query('SELECT * FROM expenses WHERE tenant_id=$1 AND id=$2 FOR UPDATE', [t, id(i.expenseId)]))
+      .rows[0];
+  if (!r) return lost('Expense unavailable.');
+  const b = await memberTarget(db, c, r.worker_id, r.id);
+  access(b.ctx, 'OPS099', b.target);
+  return command(db, c, 'expense.approve', i, async () => {
+    if (r.paid_period_id) return conflict('Reimbursement is already paid.');
+    if (
+      r.reimbursable &&
+      !(
+        await db.query(
+          "SELECT FROM payroll_extras WHERE tenant_id=$1 AND kind='expense_reimbursement' AND source_id=$2",
+          [t, r.id]
+        )
+      ).rowCount
+    ) {
+      if (
+        (
+          await db.query(
+            "SELECT FROM pay_periods WHERE tenant_id=$1 AND $2::date BETWEEN starts_on AND ends_on AND status<>'open'",
+            [t, r.expense_on]
+          )
+        ).rowCount
+      )
+        return conflict('Pay period is locked.');
+      await db.query(
+        `INSERT INTO payroll_extras(tenant_id,member_id,kind,source_id,amount_minor,currency,earned_on) SELECT tenant_id,worker_id,'expense_reimbursement',id,amount_minor,currency,expense_on FROM expenses WHERE tenant_id=$1 AND id=$2`,
+        [t, r.id]
+      );
+    }
+    await db.query(
+      'UPDATE expenses SET approved_by=coalesce(approved_by,$3),approved_at=coalesce(approved_at,now()) WHERE tenant_id=$1 AND id=$2',
+      [t, r.id, c.actor.memberId]
+    );
+    return { id: r.id, approved: true };
+  });
+}
+export async function setThreshold(
+  db: PoolClient,
+  c: WorkContext,
+  i: {
+    commandId: string;
+    scope: 'account' | 'job_type' | 'job';
+    jobId?: string;
+    jobType?: string;
+    marginBps?: number | null;
+  }
+) {
+  const t = c.actor.tenantId;
+  access(c, 'OPS103', tenantTarget(c));
+  if (
+    !['account', 'job_type', 'job'].includes(i.scope) ||
+    (i.scope === 'job') !== !!i.jobId ||
+    (i.scope === 'job_type') !== !!i.jobType
+  )
+    return bad('Threshold scope is inconsistent.');
+  if (i.marginBps != null && (!Number.isInteger(i.marginBps) || i.marginBps < -100000 || i.marginBps > 10000))
+    return bad('Margin threshold must be between -1000% and 100%.');
+  if (i.jobId) await workJob(db, c, i.jobId);
+  return command(db, c, 'profit.threshold', i, async () => {
+    return (
+      await db.query(
+        `INSERT INTO profit_thresholds(tenant_id,scope,job_id,job_type,margin_basis_points,enabled)
+ VALUES($1,$2,$3,$4,coalesce($5,0),$5::int IS NOT NULL) ON CONFLICT(tenant_id,scope,job_id,job_type) DO UPDATE SET margin_basis_points=excluded.margin_basis_points,enabled=excluded.enabled RETURNING id,enabled`,
+        [t, i.scope, i.jobId ?? null, i.jobType ? note(i.jobType, 200) : null, i.marginBps ?? null]
+      )
+    ).rows[0];
+  });
+}
+async function calculate(
+  db: PoolClient,
+  t: string,
+  jobId: string,
+  kind: string,
+  jobType: string,
+  asOf: string
+) {
+  const tz = (await config(db, t)).timezone,
+    end = dateShift(day(asOf), 1),
+    start = kind === 'one_off' ? '0001-01-01' : dateShift(asOf, -29);
+  const r = (
+    await db.query(
+      `WITH line AS(SELECT coalesce(sum(round(l.quantity*l.unit_price_minor)-round(round(l.quantity*l.unit_price_minor)*(100000000-(10000-coalesce(l.quote_line_discount_bps,0))::numeric*(10000-coalesce(j.quote_discount_bps,0)))/100000000)),0)::bigint revenue,coalesce(sum(round(l.quantity*l.unit_cost_minor)),0)::bigint cost FROM job_lines l JOIN jobs j ON(j.tenant_id,j.id)=(l.tenant_id,l.job_id) WHERE l.tenant_id=$1 AND l.job_id=$2),
+ visit AS(SELECT coalesce(sum(revenue_minor),0)::bigint revenue,coalesce(sum(line_cost_minor),0)::bigint cost FROM job_visit_earnings WHERE tenant_id=$1 AND job_id=$2 AND completed_at>=$3::date::timestamp AT TIME ZONE $5 AND completed_at<$4::date::timestamp AT TIME ZONE $5),
+ periodic AS(SELECT coalesce(sum(l.net_minor),0)::bigint revenue FROM invoice_lines l JOIN invoices i ON(i.tenant_id,i.id)=(l.tenant_id,l.invoice_id)
+  WHERE l.tenant_id=$1 AND l.job_id=$2 AND i.state IN('issued','paid','written_off') AND i.issued_on>=$3 AND i.issued_on<$4
+  AND EXISTS(SELECT FROM billing_schedules b WHERE b.tenant_id=l.tenant_id AND b.job_id=l.job_id AND b.mode='periodic' AND b.anchor_date<=i.issued_on AND (b.stopped_at IS NULL OR b.stopped_at::date>=i.issued_on))),
+ labor AS(SELECT coalesce(round(sum(extract(epoch from least(e.ended_at,$4::date::timestamp AT TIME ZONE $5)-greatest(e.started_at,$3::date::timestamp AT TIME ZONE $5))*e.frozen_hourly_minor/3600)),0)::bigint cost FROM time_entries e
+ WHERE e.tenant_id=$1 AND e.job_id=$2 AND e.ended_at IS NOT NULL AND e.is_payable AND e.started_at<$4::date::timestamp AT TIME ZONE $5 AND e.ended_at>$3::date::timestamp AT TIME ZONE $5),
+ expense AS(SELECT coalesce(sum(amount_minor),0)::bigint cost FROM expenses WHERE tenant_id=$1 AND job_id=$2 AND expense_on>=$3 AND expense_on<$4)
+ SELECT (CASE WHEN $6='one_off' THEN line.revenue ELSE visit.revenue+periodic.revenue END)::text revenue,
+ (CASE WHEN $6='one_off' THEN line.cost ELSE visit.cost END)::text material,labor.cost::text labor,expense.cost::text expenses FROM line,visit,periodic,labor,expense`,
+      [t, jobId, start, end, tz, kind]
+    )
+  ).rows[0];
+  const revenue = BigInt(r.revenue),
+    cost = BigInt(r.material) + BigInt(r.labor) + BigInt(r.expenses),
+    profit = revenue - cost;
+  const threshold = (
+    await db.query(
+      `SELECT id,scope,margin_basis_points AS bps FROM profit_thresholds WHERE tenant_id=$1 AND enabled AND
+ (scope='account' OR scope='job_type' AND job_type=$2 OR scope='job' AND job_id=$3) ORDER BY CASE scope WHEN 'job' THEN 1 WHEN 'job_type' THEN 2 ELSE 3 END LIMIT 1`,
+      [t, jobType, jobId]
+    )
+  ).rows[0];
+  const margin =
+    revenue > 0n
+      ? Number(
+          (profit < 0n ? -1n : 1n) * (((profit < 0n ? -profit : profit) * 10000n + revenue / 2n) / revenue)
+        )
+      : null;
+  const below = !!threshold && revenue > 0n && profit * 10000n < revenue * BigInt(threshold.bps);
+  return {
+    jobId,
+    asOf,
+    revenueMinor: revenue.toString(),
+    materialMinor: r.material as string,
+    laborMinor: r.labor as string,
+    expensesMinor: r.expenses as string,
+    costMinor: cost.toString(),
+    profitMinor: profit.toString(),
+    marginBps: margin,
+    thresholdBps: threshold?.bps as number | undefined,
+    thresholdId: threshold?.id as string | undefined,
+    below,
+  };
+}
+export async function jobMargin(db: PoolClient, c: WorkContext, i: { jobId: string; asOf: string }) {
+  const j = await workJob(db, c, i.jobId);
+  access(j.ctx, 'OPS101', j.target, 'read');
+  return calculate(db, c.actor.tenantId, i.jobId, j.row.kind, j.row.job_type, i.asOf);
+}
+interface DigestJob {
+  id: string;
+  title: string;
+  kind: string;
+  job_type: string;
+  owner_id: string;
+  member_ids: string[];
+  crew_ids: string[];
+}
+function visible(policy: TrustedPolicyContext, j: DigestJob) {
+  const target = {
+    tenantId: policy.account.id,
+    id: j.id,
+    ownerId: j.owner_id,
+    memberIds: j.member_ids,
+    crewIds: j.crew_ids,
+  };
+  return ['OPS059', 'OPS104'].every(
+    (featureId) => authorize(policy, { featureId, target, surface: 'api', operation: 'read' }).allowed
+  );
+}
+async function eligibleRecipients(db: PoolClient, t: string) {
+  // Resolve each recipient's live grants rather than trusting a mailing list or the scheduling actor.
+  const rows = (
+    await db.query(
+      `SELECT m.id,m.role_key,t.access_state,t.country,t.channel,statement_timestamp() stamp,
+ jsonb_build_object('plan',s.plan,'status',s.state,'startsAt',lower(s.valid_during),'endsAt',upper(s.valid_during),'customAgreement',CASE WHEN s.plan='Custom' THEN jsonb_build_object('signed',s.signed_contract_ref IS NOT NULL,'basePlan',s.custom_base_plan,'seats',s.included_seats) END) subscription,
+ ARRAY(SELECT cm.crew_id FROM fsm.current_crew_memberships cm WHERE (cm.tenant_id,cm.member_id)=(m.tenant_id,m.id)) crews,
+ COALESCE((SELECT jsonb_agg(to_jsonb(g)) FROM (SELECT capability resource,action,scope,'allow' effect,'preset' source FROM role_capabilities r WHERE r.role_key=m.role_key
+ UNION ALL SELECT capability resource,action,scope,effect,'override' source FROM member_permissions p WHERE (p.tenant_id,p.member_id)=(m.tenant_id,m.id)) g),'[]') grants
+ FROM members m JOIN tenants t ON m.tenant_id=t.id JOIN subscriptions s ON s.tenant_id=t.id AND s.valid_during @> statement_timestamp()
+ WHERE t.id=$1 AND m.state='active' AND m.role_key IN('owner','admin') AND t.access_state='open' AND s.state IN ('trial','paid')`,
+      [t]
+    )
+  ).rows;
+  return rows.map(
+    (r): TrustedPolicyContext => ({
+      asOf: r.stamp.toISOString(),
+      transport: 'authenticated_service',
+      principal: {
+        kind: 'member',
+        role: r.role_key,
+        active: true,
+        expiresAt: new Date(r.stamp.getTime() + 30000).toISOString(),
+        id: r.id,
+        memberId: r.id,
+        tenantId: t,
+        crewIds: r.crews,
+      },
+      grants: r.grants,
+      account: {
+        id: t,
+        access: r.access_state,
+        channel: r.channel,
+        country: r.country,
+        subscription: r.subscription,
+        addons: [],
+      },
+    })
+  );
+}
+async function digestJobs(db: PoolClient, t: string) {
+  return (
+    await db.query<DigestJob>(
+      `SELECT j.id,j.title,j.kind,j.job_type,a.owner_id,a.member_ids,a.crew_ids FROM jobs j
+ JOIN fsm.job_access a ON(a.tenant_id,a.id)=(j.tenant_id,j.id) WHERE j.tenant_id=$1 AND j.kind='one_off' AND j.status<>'archived' ORDER BY j.id`,
+      [t]
+    )
+  ).rows;
+}
+async function queueDigest(db: PoolClient, t: string, date: string, requester?: TrustedPolicyContext) {
+  const recipients = await eligibleRecipients(db, t),
+    entries: { job: DigestJob; line: string }[] = [];
+  for (const j of await digestJobs(db, t)) {
+    if (!recipients.some((p) => visible(p, j))) continue;
+    const q = await calculate(db, t, j.id, j.kind, j.job_type, date);
+    if (!q.below) continue;
+    await db.query(
+      `INSERT INTO profit_alerts(tenant_id,job_id,threshold_id,as_of,revenue_minor,cost_minor) VALUES($1,$2,$3,$4,$5,$6)
+ ON CONFLICT(tenant_id,job_id,as_of) DO UPDATE SET threshold_id=excluded.threshold_id,revenue_minor=excluded.revenue_minor,cost_minor=excluded.cost_minor`,
+      [t, j.id, q.thresholdId, date, q.revenueMinor, q.costMinor]
+    );
+    entries.push({ job: j, line: j.title + ' — ' + ((q.marginBps ?? 0) / 100).toFixed(2) + '%' });
+  }
+  for (const recipient of recipients) {
+    const list = entries.filter((e) => visible(recipient, e.job));
+    if (!list.length) continue;
+    const dig = (
+      await db.query(
+        'INSERT INTO profit_digests(tenant_id,recipient_id,local_date,job_ids) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,recipient_id,local_date) DO NOTHING RETURNING id',
+        [t, recipient.principal.id, date, list.map((e) => e.job.id)]
+      )
+    ).rows[0];
+    if (dig)
+      await db.query(
+        "INSERT INTO workforce_notifications(tenant_id,member_id,kind,source_id,due_at,subject,body) VALUES($1,$2,'profit_digest',$3,now(),$4,$5)",
+        [
+          t,
+          recipient.principal.id,
+          dig.id,
+          'Daily job profitability · ' + date,
+          list.map((e) => e.line).join('\n'),
+        ]
+      );
+  }
+  return {
+    asOf: date,
+    jobIds: entries.filter((e) => !requester || visible(requester, e.job)).map((e) => e.job.id),
+  };
+}
+export async function digestProfit(db: PoolClient, c: WorkContext, i: { commandId: string; asOf: string }) {
+  access(c, 'OPS103', tenantTarget(c));
+  const date = day(i.asOf);
+  const receipt = await command(db, c, 'profit.digest', i, () =>
+    queueDigest(db, c.actor.tenantId, date, c.policy)
+  );
+  const ids = (await digestJobs(db, c.actor.tenantId)).filter((j) => visible(c.policy, j)).map((j) => j.id);
+  return { ...receipt, jobIds: receipt.jobIds.filter((job) => ids.includes(job)) };
+}
+export async function runScheduledDigest(db: PoolClient, t: string, clock?: Date) {
+  const due = (
+    await db.query(
+      `INSERT INTO workforce_digest_days(tenant_id,local_date)
+ SELECT t.id,(coalesce($2::timestamptz,statement_timestamp()) AT TIME ZONE t.timezone)::date FROM tenants t JOIN subscriptions s ON s.tenant_id=t.id
+ WHERE t.id=$1 AND t.access_state='open' AND s.valid_during @> statement_timestamp() AND s.state IN('paid','trial')
+ AND (s.plan='Plus' OR s.plan='Custom' AND s.custom_base_plan='Plus') AND (coalesce($2::timestamptz,statement_timestamp()) AT TIME ZONE t.timezone)::time>='18:00'
+ AND EXISTS(SELECT FROM profit_thresholds p WHERE p.tenant_id=t.id AND p.enabled) ON CONFLICT DO NOTHING
+ RETURNING to_char(local_date,'YYYY-MM-DD') local_date`,
+      [t, clock ?? null]
+    )
+  ).rows[0];
+  if (!due) return false;
+  await queueDigest(db, t, due.local_date);
+  return true;
+}
+export async function deliverProfitMail(db: PoolClient, t: string) {
+  const n = (
+    await db.query(
+      `SELECT n.id,n.member_id,n.source_id,n.subject,n.body,fsm.workforce_recipient(n.tenant_id,n.member_id) recipient
+ FROM workforce_notifications n JOIN subscriptions s ON s.tenant_id=n.tenant_id AND s.valid_during @> statement_timestamp() JOIN tenants a ON a.id=n.tenant_id
+ WHERE n.tenant_id=$1 AND a.access_state='open' AND (s.plan='Plus' OR s.plan='Custom' AND s.custom_base_plan='Plus') AND s.state IN('paid','trial')
+ AND n.kind='profit_digest' AND n.delivered_at IS NULL AND n.next_attempt_at<=now() ORDER BY n.due_at,n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED`,
+      [t]
+    )
+  ).rows[0];
+  if (!n) return false;
+  const recipient = (await eligibleRecipients(db, t)).find((p) => p.principal.id === n.member_id);
+  const snapshot = (
+    await db.query('SELECT job_ids FROM profit_digests WHERE tenant_id=$1 AND id=$2', [t, n.source_id])
+  ).rows[0]?.job_ids as string[] | undefined;
+  const allowedIds = recipient
+    ? (await digestJobs(db, t)).filter((j) => visible(recipient, j)).map((j) => j.id)
+    : [];
+  const permitted = !!n.recipient && !!snapshot?.length && snapshot.every((id) => allowedIds.includes(id));
+  if (permitted) {
+    if (
+      (process.env.FSM_WORKFORCE_MAIL_MODE ??
+        (process.env.NODE_ENV === 'production' ? 'production' : 'simulator')) === 'production'
+    ) {
+      const sent = await new ProductionQuoteMessenger().send(db, {
+        tenantId: t,
+        id: n.id,
+        channel: 'email',
+        recipient: n.recipient,
+        subject: n.subject,
+        body: n.body,
+        files: [],
+      });
+      if (sent.state !== 'sent') {
+        await db.query(
+          "UPDATE workforce_notifications SET attempts=attempts+1,next_attempt_at=now()+interval '15 minutes' WHERE tenant_id=$1 AND id=$2",
+          [t, n.id]
+        );
+        return false;
+      }
+    } else
+      await db.query(
+        'INSERT INTO workforce_mailbox(tenant_id,id,recipient,subject,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
+        [t, n.id, n.recipient, n.subject, n.body]
+      );
+  }
+  await db.query('UPDATE workforce_notifications SET delivered_at=now() WHERE tenant_id=$1 AND id=$2', [
+    t,
+    n.id,
+  ]);
+  if (permitted)
+    await db.query('UPDATE profit_digests SET sent_at=now() WHERE tenant_id=$1 AND id=$2', [t, n.source_id]);
+  return true;
+}

@@ -22,6 +22,9 @@ const upstream: Record<string, string> = {
   quoteApprove: '/hub/quotes',
   quoteChanges: '/hub/quotes',
   quoteMedia: '/hub/quotes',
+  invoiceOptions:'/hub/invoices',invoiceCheckout:'/hub/invoices',invoiceRefresh:'/hub/invoices',invoiceSimulate:'/hub/invoices',
+  recurring: '/hub/recurring-payments',
+  recurringConsent: '/hub/recurring-payments/consent',
   wallet: '/hub/wallet',
   walletSetup: '/hub/wallet/setup',
   walletComplete: '/hub/wallet/complete',
@@ -37,9 +40,11 @@ async function serve(req: NextRequest, route: Route) {
   if (!Object.hasOwn(upstream, action)) return fail(404, 'This action is unavailable.');
   if (
     [
+      'invoiceOptions',
       'overview',
       'document',
       'wallet',
+      'recurring',
       'logo',
       'pdf',
       'portrait',
@@ -59,6 +64,12 @@ async function serve(req: NextRequest, route: Route) {
     return fail(403, 'This request must come from your Client Hub.');
   }
   const target = new URL(upstream[action], process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000');
+  const invoiceActions:Record<string,string>={invoiceOptions:'payment-options',invoiceCheckout:'checkout',invoiceRefresh:'refresh',invoiceSimulate:'simulate'};
+  if(Object.hasOwn(invoiceActions,action)){
+    const id=req.nextUrl.searchParams.get('id')??'';
+    if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))return fail(404,'Invoice unavailable.');
+    target.pathname+='/'+id+'/'+invoiceActions[action];
+  }
   if (['quote', 'quoteSelection', 'quoteApprove', 'quoteChanges', 'quoteMedia'].includes(action)) {
     const quote = req.nextUrl.searchParams.get('id') ?? '';
     const validId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;

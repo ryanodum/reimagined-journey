@@ -5,6 +5,7 @@ export interface Envelope {
   tenantId: string;
   id: string;
   channel: Channel;
+  callbackKind?: 'quotes' | 'recurring';
   recipient: string;
   subject: string;
   body: string;
@@ -58,8 +59,7 @@ export function quoteSenderAvailable(t: string, ch: Channel): boolean {
     ? !!(a?.emailFrom && a.resendKey)
     : !!(a?.smsFrom && a.twilioAccountSid && a.twilioAuthToken);
 }
-export class SandboxQuoteMessenger implements QuoteMessenger {
-  async send(db: PoolClient, m: Envelope): Promise<DeliveryResult> {
+export async function simulatedMessagingFailure(db:PoolClient,m:Pick<Envelope,'tenantId'|'channel'|'recipient'>):Promise<Exclude<DeliveryResult,{state:'sent'}>|null>{
     const rule = (
       await db.query<{ outcome: 'retryable' | 'rejected' | 'uncertain' }>(
         `UPDATE quote_delivery_sim_rules SET remaining=remaining-1
@@ -67,7 +67,12 @@ export class SandboxQuoteMessenger implements QuoteMessenger {
         [m.tenantId, m.channel, m.recipient]
       )
     ).rows[0];
-    if (rule) return { state: rule.outcome, code: 'simulated_' + rule.outcome };
+  return rule ? {state:rule.outcome,code:'simulated_'+rule.outcome} : null;
+}
+export class SandboxQuoteMessenger implements QuoteMessenger {
+  async send(db: PoolClient, m: Envelope): Promise<DeliveryResult> {
+    const failure=await simulatedMessagingFailure(db,m);
+    if(failure)return failure;
     await db.query(
       `INSERT INTO quote_delivery_sim_mailbox(tenant_id,id,channel,recipient,subject,body,files) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
       [
@@ -122,7 +127,7 @@ export class ProductionQuoteMessenger implements QuoteMessenger {
           From: a.smsFrom!,
           To: m.recipient,
           Body: m.body,
-          StatusCallback: new URL('/webhooks/quotes/twilio/' + m.tenantId + '/' + m.id, quoteWebhookOrigin())
+          StatusCallback: new URL('/webhooks/' + (m.callbackKind ?? 'quotes') + '/twilio/' + m.tenantId + '/' + m.id, quoteWebhookOrigin())
             .href
         }).toString();
     const headers: Record<string, string> = email
@@ -181,11 +186,11 @@ function equal(a: string, b: string) {
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
 }
-export function verifyTwilioDelivery(t: string, id: string, values: URLSearchParams, signature: string) {
+export function verifyTwilioDelivery(t: string, id: string, values: URLSearchParams, signature: string, kind: 'quotes' | 'recurring' = 'quotes') {
   if (!production()) return false;
   const account = config(t);
   if (!account?.twilioAuthToken || account.twilioAccountSid !== values.get('AccountSid')) return false;
-  let signed = new URL('/webhooks/quotes/twilio/' + t + '/' + id, quoteWebhookOrigin()).href;
+  let signed = new URL('/webhooks/' + kind + '/twilio/' + t + '/' + id, quoteWebhookOrigin()).href;
   for (const key of [...new Set(values.keys())].sort()) {
     for (const value of [...new Set(values.getAll(key))].sort()) signed += key + value;
   }

@@ -1,3 +1,4 @@
+import { t } from './locale';
 import { useId, type ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -19,7 +20,11 @@ export const colors = {
   amber: '#9a5317',
   alert: '#9e3432',
 };
-export const serif = Platform.select({ ios: 'Georgia', android: 'serif', default: 'Georgia, serif' });
+export const serif = Platform.select({
+  ios: 'Georgia',
+  android: 'serif',
+  default: 'Georgia, serif',
+});
 export const s = StyleSheet.create({
   h1: { fontFamily: serif, fontSize: 34, fontWeight: '700', lineHeight: 42, color: colors.ink },
   h2: { fontFamily: serif, fontSize: 24, fontWeight: '700', lineHeight: 32, color: colors.ink },
@@ -95,7 +100,11 @@ export function Button({
       style={({ pressed }) => [
         s.action,
         {
-          backgroundColor: main ? colors.forest : variant === 'secondary' ? colors.sage : 'transparent',
+          backgroundColor: main
+            ? colors.forest
+            : variant === 'secondary'
+              ? colors.sage
+              : 'transparent',
           opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
         },
       ]}
@@ -116,7 +125,11 @@ export function Input({ label, ...props }: TextInputProps & { label: string }) {
         accessibilityLabel={label}
         placeholderTextColor="#758579"
         {...props}
-        style={[s.input, props.multiline ? { minHeight: 80, textAlignVertical: 'top' } : null, props.style]}
+        style={[
+          s.input,
+          props.multiline ? { minHeight: 80, textAlignVertical: 'top' } : null,
+          props.style,
+        ]}
       />
     </View>
   );
@@ -170,10 +183,13 @@ export function Notice({ text, error = false }: { text: string; error?: boolean 
       style={[
         s.banner,
         s.small,
-        { color: error ? colors.alert : colors.forest, backgroundColor: error ? '#fbefeb' : colors.sage },
+        {
+          color: error ? colors.alert : colors.forest,
+          backgroundColor: error ? '#fbefeb' : colors.sage,
+        },
       ]}
     >
-      {text}
+      {t(text)}
     </Text>
   ) : null;
 }
@@ -181,7 +197,7 @@ export function Loading() {
   return (
     <View style={[s.row, { paddingVertical: 20 }]}>
       <ActivityIndicator color={colors.forest} />
-      <Text style={s.small}>Loading…</Text>
+      <Text style={s.small}>{t('Loading…')}</Text>
     </View>
   );
 }

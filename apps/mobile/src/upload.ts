@@ -1,3 +1,4 @@
+import {t} from './locale';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { fetch as nativeFetch } from 'expo/fetch';
@@ -15,7 +16,7 @@ export async function pickAndSend(url: string, kind: MediaKind, bearer?: string)
   const asset = selected.assets[0];
   const max = kind === 'line' || kind === 'attachment' ? 100000000 : 25000000;
   if (typeof asset.size === 'number' && asset.size > max)
-    throw new Error('Choose a file under ' + max / 1000000 + ' MB.');
+    throw new Error(t("Choose a file under ") + max / 1000000 + ' MB.');
   const headers: Record<string, string> = {
     'Content-Type': asset.mimeType ?? 'application/octet-stream',
     'X-File-Name': encodeURIComponent(asset.name),
@@ -27,6 +28,6 @@ export async function pickAndSend(url: string, kind: MediaKind, bearer?: string)
       ? await fetch(url, { method: 'POST', headers, body: asset.file, credentials: 'same-origin' })
       : await nativeFetch(url, { method: 'POST', headers, body: new File(asset.uri) });
   const result = (await res.json()) as { assetId?: string; error?: { message?: string } };
-  if (!res.ok || !result.assetId) throw new Error(result.error?.message ?? 'Upload failed. Try again.');
+  if (!res.ok || !result.assetId) throw new Error(result.error?.message ?? t("Upload failed. Try again."));
   return result.assetId;
 }

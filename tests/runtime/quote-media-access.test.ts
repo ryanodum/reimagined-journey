@@ -202,6 +202,12 @@ describe('Quote editor and inherited job image access', () => {
       [t, field, schedule]
     );
     assert.equal((await send(field, 'GET', lineImage())).statusCode, 403);
+    // A default job-team assignment grants field access even without a direct calendar assignment.
+    await admin.query('INSERT INTO job_team_members(tenant_id,job_id,member_id) VALUES($1,$2,$3)',[t,job,field]);
+    assert.equal((await send(field,'GET',lineImage())).statusCode,200);
+    await admin.query('DELETE FROM job_team_members WHERE tenant_id=$1 AND job_id=$2 AND member_id=$3',[t,job,field]);
+    assert.equal((await send(field,'GET',lineImage())).statusCode,403);
+
   });
   it('uses the effective crew membership interval consistently in the quote editor and inherited job image', async () => {
     await admin.query(

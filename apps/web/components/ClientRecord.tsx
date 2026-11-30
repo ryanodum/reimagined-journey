@@ -21,6 +21,7 @@ export function ClientRecord({ id }: { id: string }) {
     [refresh, reload] = useState(0),
     [edit, setEdit] = useState<Edit | null>(null);
   const { portalOrigin } = useWorkspace();
+  const [mediaAvailable,setMediaAvailable]=useState(false);
   const [insightLinks, setInsightLinks] = useState<string[]>([]);
   const [actions, setActions] = useState<string[]>([]),
     [hubBusy, setHubBusy] = useState(false);
@@ -50,14 +51,15 @@ export function ClientRecord({ id }: { id: string }) {
   useEffect(() => {
     let active = true;
     setError('');
-    graph<{ clientDetail: Client; clientActions: string[] }>(
-      `query Record($id:ID!){clientDetail(clientId:$id){${detailFields}} clientActions(clientId:$id)}`,
+    graph<{ clientDetail: Client; clientActions: string[]; clientMediaAvailable:boolean }>(
+      `query Record($id:ID!){clientDetail(clientId:$id){${detailFields}} clientActions(clientId:$id) clientMediaAvailable(clientId:$id)}`,
       { id }
     )
       .then((r) => {
         if (active) {
           setClient(r.clientDetail);
           setActions(r.clientActions);
+          setMediaAvailable(r.clientMediaAvailable);
         }
       })
       .catch((e) => {
@@ -143,6 +145,7 @@ export function ClientRecord({ id }: { id: string }) {
           </div>
         </div>
         <div className="actions">
+          {mediaAvailable&&<Link className="secondary" href={"/clients/"+id+"/media"}>Files &amp; media</Link>}
           {actions.includes('editClient') && (
             <button className="primary" onClick={() => begin({ kind: 'client' })}>
               Edit client

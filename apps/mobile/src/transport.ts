@@ -1,3 +1,5 @@
+import {t} from './locale';
+import {SyncIssue} from '../../../packages/domains/src/field-sync-store';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { pickAndSend } from './upload';
@@ -9,14 +11,14 @@ const base = (
 const key = 'com.fieldwork.fsm.access';
 let bearer: string | undefined;
 const local = /^http:\/\/(?:127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d+)?$/.test(base);
-function url(path: string) {
+export function url(path: string) {
   if (web) return '/mobile-api' + path;
   if (!base.startsWith('https://') && !(__DEV__ && local))
-    throw new Error('Configure a secure field API origin.');
+    throw new Error(t("Configure a secure field API origin."));
   return base + path;
 }
 class SignInRequired extends Error {}
-async function request<T>(path: string, method: string, body?: unknown): Promise<T> {
+export async function request<T>(path: string, method: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (!web && bearer) headers.authorization = 'Bearer ' + bearer;
@@ -32,47 +34,55 @@ async function request<T>(path: string, method: string, body?: unknown): Promise
       await clear();
       throw new SignInRequired('Your session has expired. Sign in again.');
     }
-    throw new Error(output.error?.message ?? 'The server could not complete this request.');
+    throw new SyncIssue(output.error?.code??String(response.status),output.error?.message??t("The server could not complete this request."));
   }
   return output as T;
 }
 async function clear() {
+  const {clearVehicle}=await import('./vehicle/driver');
+  await clearVehicle().catch(()=>{});
   bearer = undefined;
-  if (!web) await SecureStore.deleteItemAsync(key);
+  const {forgetLocation}=await import('./field/location-driver');
+  await forgetLocation().catch(()=>{});
+  if(web)sessionStorage.removeItem(key+'.viewer');else {await SecureStore.deleteItemAsync(key);await SecureStore.deleteItemAsync(key+'.viewer');}
 }
 export interface Viewer {
   memberId: string;
   tenantId: string;
   roleKey: string;
+  invitedLanguage?:'en'|'es'|null;
 }
-export async function restore() {
-  if (web && !(await request<{ authenticated: boolean }>('/session', 'GET')).authenticated) return null;
-  if (!web) {
-    bearer = (await SecureStore.getItemAsync(key)) ?? undefined;
-    if (!bearer) return null;
-  }
-  try {
-    return await request<Viewer>('/v1/me', 'GET');
-  } catch (e) {
-    if (e instanceof SignInRequired) return null;
-    throw e;
-  }
+async function loadViewer(){
+ const viewer=await request<Viewer>('/v1/me','GET');
+ const language=await request<{locale:'en'|'es'|null}>('/v1/session/invited-language','GET');
+ return {...viewer,invitedLanguage:language.locale};
 }
+async function remembered(){const raw=web?sessionStorage.getItem(key+'.viewer'):await SecureStore.getItemAsync(key+'.viewer');if(!raw)return null;const value=JSON.parse(raw) as {expiresAt:string;viewer:Viewer};return Date.parse(value.expiresAt)>Date.now()?value.viewer:null;}
+export async function restore(){
+ try{if(web&&!(await request<{authenticated:boolean}>('/session','GET')).authenticated){await clear();return null;}
+ if(!web){bearer=(await SecureStore.getItemAsync(key))??undefined;if(!bearer)return null;}
+ return await loadViewer();
+ }catch(e){if(e instanceof SignInRequired)return null;if(e instanceof TypeError){const saved=await remembered();if(saved)return saved;}throw e;}
+}
+export function fieldUploadHeaders(){return !web&&bearer?{authorization:'Bearer '+bearer}:{} as Record<string,string>;}
 export async function login(tenantId: string, email: string, password: string) {
-  const data = await request<{ accessToken?: string }>('/v1/session/login', 'POST', {
+  const data = await request<{ accessToken?: string;expiresAt:string }>('/v1/session/login', 'POST', {
     tenantId,
     email,
     password,
     deviceRef: 'fieldwork-' + Platform.OS,
   });
   if (!web) {
-    if (!data.accessToken) throw new Error('Missing session credential.');
+    if (!data.accessToken) throw new Error(t("Missing session credential."));
     await SecureStore.setItemAsync(key, data.accessToken, {
       keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
     });
     bearer = data.accessToken;
   }
-  return request<Viewer>('/v1/me', 'GET');
+  const record=await loadViewer();
+  const saved=JSON.stringify({viewer:record,expiresAt:data.expiresAt});
+  if(web)sessionStorage.setItem(key+'.viewer',saved);else await SecureStore.setItemAsync(key+'.viewer',saved,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+  return record;
 }
 export async function logout() {
   try {
@@ -93,7 +103,7 @@ export async function graph<T>(query: string, variables: Record<string, unknown>
     if (issue.extensions?.code === 'CONFLICT') throw new QuoteConflict(issue.message);
     throw new Error(issue.message);
   }
-  if (!response.data) throw new Error('No response received.');
+  if (!response.data) throw new Error(t("No response received."));
   return response.data;
 }
 export type MediaKind = 'line' | 'gallery' | 'intro' | 'attachment';

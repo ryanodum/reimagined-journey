@@ -12,7 +12,10 @@
     "scheme": "fieldwork",
     "ios": {
       "bundleIdentifier": "com.fieldwork.fsm",
-      "supportsTablet": true
+      "supportsTablet": true,
+      "entitlements": {
+        "com.apple.developer.proximity-reader.payment.acceptance": true
+      }
     },
     "android": {
       "package": "com.fieldwork.fsm"
@@ -24,7 +27,41 @@
     },
     "plugins": [
       "expo-secure-store",
-      "expo-document-picker"
+      "expo-document-picker",
+      [
+        "expo-sqlite",
+        {
+          "useSQLCipher": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Choose a photo for field work.",
+          "cameraPermission": "Capture a field service photo.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "@stripe/stripe-terminal-react-native",
+        {
+          "tapToPayCheck": true,
+          "appDelegate": true,
+          "locationWhenInUsePermission": "Verify the location of your enrolled payment terminal."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Record a location when you clock in, clock out or complete an assigned visit.",
+          "locationAlwaysAndWhenInUsePermission": "Start or remind you about timers at assigned service visits.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      "expo-notifications",
+      "./modules/fsm-vehicle/app.plugin.cjs"
     ]
   }
 }

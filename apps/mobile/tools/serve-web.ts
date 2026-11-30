@@ -2,7 +2,8 @@
 import { signedIngressHeaders } from '../../../packages/contracts/src/ingress.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { stat,readdir,readFile } from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import { isAbsolute, relative, resolve, extname } from 'node:path';
 import { URL, fileURLToPath } from 'node:url';
 import { Readable, Transform } from 'node:stream';
@@ -34,6 +35,7 @@ const mimes: Record<string, string> = {
   '.ttf': 'font/ttf',
   '.woff2': 'font/woff2',
   '.ico': 'image/x-icon',
+  '.wasm':'application/wasm',
 };
 function fail(res: ServerResponse, status: number, msg: string) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -55,9 +57,19 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     ['/v1/session/login', 'POST'],
     ['/v1/session/logout', 'POST'],
     ['/v1/me', 'GET'],
+    ['/v1/session/invited-language','GET'],
     ['/api/graphql/2026-11-01', 'POST'],
   ]);
   if (/^\/v1\/quotes\/[0-9a-f-]{36}\/document-logo$/i.test(path)) allowed.set(path, 'GET');
+  const fieldAsset=/^\/v1\/field-records\/visit\/[a-f0-9-]{36}\/assets$/i.test(path);
+  const fieldRead=/^\/v1\/field-records\/visit\/[a-f0-9-]{36}\/assets\/[a-f0-9-]{36}(?:\/preview)?$/i.test(path);
+  const libraryRead=/^\/v1\/media-library\/[0-9a-f-]{36}$/i.test(path);
+  const fieldInvoice=/^\/v1\/field\/visits\/[a-f0-9-]{36}\/collectible-invoices$/i.test(path);
+  const card=/^\/v1\/field\/visits\/[a-f0-9-]{36}\/card-present$/i.test(path);
+  const query=new URL(req.url??'/',origin).searchParams;
+  if(path==='/v1/field/snapshot'||path==='/v1/field/sync'||card||fieldAsset)allowed.set(path,'POST');if(fieldInvoice||fieldRead||libraryRead)allowed.set(path,'GET');
+  const forward=new URL(path,target);if(fieldAsset)forward.searchParams.set('purpose',query.get('purpose')??'note');if(fieldInvoice)forward.searchParams.set('deviceId',query.get('deviceId')??'');
+  if(libraryRead){forward.searchParams.set('origin',query.get('origin')??'');forward.searchParams.set('view',query.get('view')??'original');}
   const method = media ? (media[1].length === 36 ? 'GET' : 'POST') : allowed.get(path);
   if (!method || req.method !== method) return fail(res, 404, 'Unknown route.');
   if (
@@ -65,9 +77,9 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     (req.headers.origin !== origin.origin || req.headers['sec-fetch-site'] === 'cross-site')
   )
     return fail(res, 403, 'A same-origin request is required.');
-  if (method === 'POST' && !media && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? ''))
+  if (method === 'POST' && !media && !fieldAsset && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? ''))
     return fail(res, 415, 'Send a JSON request.');
-  const headers = new Headers({ accept: media ? '*/*' : 'application/json' });
+  const headers = new Headers({ accept: media||fieldRead||libraryRead ? '*/*' : 'application/json' });
   const source = signedIngressHeaders(
     {
       get(name) {
@@ -79,7 +91,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     path
   );
   for (const [name, value] of Object.entries(source)) headers.set(name, value);
-  for (const k of ['idempotency-key', 'content-type', 'x-file-name'])
+  for (const k of ['idempotency-key','content-type','x-file-name','x-command-id','x-field-filename','x-field-mime'])
     if (typeof req.headers[k] === 'string') headers.set(k, req.headers[k]);
   const bearer = (req.headers.cookie ?? '')
     .split('; ')
@@ -87,7 +99,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     ?.slice(cookie.length + 1);
   if (path !== '/v1/session/login' && !bearer) return fail(res, 401, 'Sign in to continue.');
   if (bearer) headers.set('authorization', 'Bearer ' + bearer);
-  const max = media ? (media[1] === 'line' || media[1] === 'attachment' ? 100 : 25) * 1000000 : 1024 * 1024;
+  const max = fieldAsset?(query.get('purpose')==='checklist'?49999999:500000000):media ? (media[1] === 'line' || media[1] === 'attachment' ? 100 : 25) * 1000000 : 1024 * 1024;
   if (Number(req.headers['content-length'] ?? 0) > max)
     return fail(res, 413, 'Request exceeds the upload limit.');
   let size = 0;
@@ -101,13 +113,13 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     method,
     headers,
     redirect: 'error',
-    signal: AbortSignal.timeout(media ? 120000 : 25000),
+    signal: AbortSignal.timeout(fieldAsset||fieldRead||libraryRead ? 300000 : media ? 120000 : 25000),
   };
   if (method === 'POST') {
     options.body = Readable.toWeb(req.pipe(limit)) as ReadableStream<Uint8Array>;
     options.duplex = 'half';
   }
-  const upstream = await fetch(new URL(path, target).href, options);
+  const upstream = await fetch(forward.href,options);
   res.setHeader('cache-control', 'private, no-store');
   if (path === '/v1/session/login' && upstream.ok) {
     const data = (await upstream.json()) as { accessToken: string; expiresAt: string };
@@ -116,7 +128,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
       cookie + '=' + data.accessToken + '; Expires=' + new Date(data.expiresAt).toUTCString() + cookieFlags
     );
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end('{}');
+    res.end(JSON.stringify({expiresAt:data.expiresAt}));
     return;
   }
   if (path === '/v1/session/logout' || (bearer && upstream.status === 401))
@@ -131,7 +143,13 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
 }
 createServer(async (req, res) => {
   try {
+    res.setHeader('cross-origin-embedder-policy','require-corp');res.setHeader('cross-origin-opener-policy','same-origin');
     const path = new URL(req.url ?? '/', origin).pathname;
+    if(req.method==='GET'&&path==='/field-shell.json'){
+      const files=['/',...(await readdir(root,{recursive:true})).filter(f=>typeof f==='string'&&/\.(?:js|wasm|css|woff2?|ttf|png|jpg)$/.test(f)&&!/(?:^|\/)(?:ios|android)(?:\/|$)/.test(f)&&f!=='field-sw.js').map(f=>'/'+f)];
+      const version=createHash('sha256').update(files.join(',')).update(await readFile(resolve(root,'index.html'))).digest('hex').slice(0,24);
+      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({version,files}));return;
+    }
     if (path.startsWith('/mobile-api/')) {
       await proxy(req, res, path.slice('/mobile-api'.length));
       return;

@@ -52,7 +52,7 @@ function uuid(value: string): string {
 // Caller owns BEGIN/COMMIT and binds fsm.tenant_id from a verified session.
 // Serialize changes on the tenant before rechecking active membership. The fresh
 // check also enforces immediate revocation when policy was read earlier in the request.
-async function requireAdmin(db: PoolClient, actor: TeamActor, capability: 'team' | 'settings', write: boolean) {
+export async function requireAdmin(db: PoolClient, actor: TeamActor, capability: 'team' | 'settings', write: boolean) {
   const tenant = await db.query(
     `SELECT id FROM tenants WHERE id=$1 AND id=fsm.tenant_id() AND access_state='open'
      ${write ? 'FOR UPDATE' : ''}`, [actor.tenantId]);

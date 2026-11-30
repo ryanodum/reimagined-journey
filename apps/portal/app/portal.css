@@ -12,3 +12,7 @@ label{display:grid;gap:7px;color:var(--ink);font-weight:600}input,select,textare
 .wallet,.wallet-panel{display:grid;gap:18px;align-items:start}.wallet>.secondary,.wallet-panel>.primary{justify-self:start}.wallet h3{margin:0;font-size:1.4rem}.wallet p{margin:0}.card-list{padding:0;margin:0;list-style:none;border:1px solid var(--line);border-radius:8px;background:#fffefa}.card-list li{padding:18px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.card-list li+li{border-top:1px solid var(--line)}.card-list p{color:var(--muted);font-size:.94rem}.wallet-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}.card-default{display:inline-block;margin-left:12px;color:var(--ink);background:var(--cream);border-radius:4px;padding:2px 6px;font-size:.85rem}.wallet-panel .choice{align-items:baseline}.wallet-panel input[type=checkbox]{flex:none}
 
 .draft [hidden]{display:none}.request-final{display:grid;gap:20px}.form-pages{display:flex;flex-wrap:wrap;align-items:center;gap:14px}.form-pages span{color:var(--muted)}
+.invoice-pay fieldset{display:grid;gap:.7rem;max-width:30rem;margin:1rem 0;padding:1rem;border:1px solid var(--line,#d8dfd9);border-radius:.5rem}
+.invoice-pay label{display:grid;gap:.25rem}
+.invoice-pay input{width:100%;padding:.5rem}
+.invoice-pay input:read-only{background:#f3f5f2}

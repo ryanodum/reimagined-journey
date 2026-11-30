@@ -7,6 +7,7 @@ interface Mail {
   recipient: string;
   subject: string;
   body: string;
+  attachments?: { filename: string; content: string }[];
 }
 function key(): Buffer {
   const v = process.env.FSM_HUB_MAIL_KEY ?? '';
@@ -23,13 +24,13 @@ export async function sendHubMail(
   t: string,
   contact: string,
   email: string,
-  challenge: string
+  challenge: string,
 ) {
   const production = process.env.FSM_HUB_MAIL_MODE === 'production';
   if (process.env.NODE_ENV === 'production' && !production)
     throw new Error('Production portal requires a production mail transport');
   const origin = new URL(
-    process.env.FSM_HUB_ORIGIN ?? process.env.FSM_PORTAL_ORIGIN ?? 'http://localhost:3102'
+    process.env.FSM_HUB_ORIGIN ?? process.env.FSM_PORTAL_ORIGIN ?? 'http://localhost:3102',
   );
   if (
     production &&
@@ -43,22 +44,31 @@ export async function sendHubMail(
     body:
       'Use this link within 30 minutes to verify your email and access your Client Hub.\n\n' +
       link.toString() +
-      '\n\nIf you did not request this message, you may ignore it.'
+      '\n\nIf you did not request this message, you may ignore it.',
   };
+  return sendHubNotification(db, t, contact, mail);
+}
+export async function sendHubNotification(db: PoolClient, t: string, contact: string, mail: Mail) {
+  const production = process.env.FSM_HUB_MAIL_MODE === 'production';
+  if (process.env.NODE_ENV === 'production' && !production)
+    throw new Error('Production portal requires a production mail transport');
   if (!production) {
     await db.query(
-      'INSERT INTO fsm_hub_mail.local_mailbox(tenant_id,id,contact_id,recipient,subject,body_text) VALUES($1,$2,$3,$4,$5,$6)',
-      [t, randomUUID(), contact, email, mail.subject, mail.body]
+      'INSERT INTO fsm_hub_mail.local_mailbox(tenant_id,id,contact_id,recipient,subject,body_text,attachments) VALUES($1,$2,$3,$4,$5,$6,$7)',
+      [t, randomUUID(), contact, mail.recipient, mail.subject, mail.body,JSON.stringify(mail.attachments??[])],
     );
     return;
   }
+  await enqueueEncryptedMail(db, t, mail);
+}
+export async function enqueueEncryptedMail(db: PoolClient, t: string, mail: Mail) {
   const iv = randomBytes(12),
     cipher = createCipheriv('aes-256-gcm', key(), iv);
   const bytes = Buffer.concat([cipher.update(JSON.stringify(mail), 'utf8'), cipher.final()]);
   await db.query('INSERT INTO fsm_hub_mail.deliveries(tenant_id,id,encrypted_envelope) VALUES($1,$2,$3)', [
     t,
     randomUUID(),
-    Buffer.concat([iv, cipher.getAuthTag(), bytes])
+    Buffer.concat([iv, cipher.getAuthTag(), bytes]),
   ]);
 }
 export async function deliverHubMail(pool: Pool, tenant: string): Promise<boolean> {
@@ -74,7 +84,7 @@ export async function deliverHubMail(pool: Pool, tenant: string): Promise<boolea
       await db.query<{ id: string; encrypted_envelope: Buffer }>(
         `SELECT id,encrypted_envelope FROM fsm_hub_mail.deliveries WHERE tenant_id=$1
      AND due_at<=now() AND acknowledged_at IS NULL AND dead_at IS NULL ORDER BY due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
-        [tenant]
+        [tenant],
       )
     ).rows[0];
     if (!row) {
@@ -89,10 +99,10 @@ export async function deliverHubMail(pool: Pool, tenant: string): Promise<boolea
         headers: {
           Authorization: 'Bearer ' + secret,
           'Content-Type': 'application/json',
-          'Idempotency-Key': row.id
+          'Idempotency-Key': row.id,
         },
-        body: JSON.stringify({ from, to: [mail.recipient], subject: mail.subject, text: mail.body }),
-        signal: AbortSignal.timeout(5000)
+        body: JSON.stringify({ from, to: [mail.recipient], subject: mail.subject, text: mail.body,attachments:mail.attachments }),
+        signal: AbortSignal.timeout(5000),
       });
       ok = response.ok;
     } catch {
@@ -102,7 +112,7 @@ export async function deliverHubMail(pool: Pool, tenant: string): Promise<boolea
       `UPDATE fsm_hub_mail.deliveries SET attempt_count=attempt_count+1,acknowledged_at=CASE WHEN $3 THEN now() END,
       dead_at=CASE WHEN NOT $3 AND attempt_count>=7 THEN now() END,due_at=now()+make_interval(secs=>power(2,attempt_count)::int),
       encrypted_envelope=CASE WHEN $3 THEN ''::bytea ELSE encrypted_envelope END WHERE tenant_id=$1 AND id=$2`,
-      [tenant, row.id, ok]
+      [tenant, row.id, ok],
     );
     await db.query('COMMIT');
     return true;

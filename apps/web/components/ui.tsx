@@ -1,5 +1,8 @@
 import { type ReactNode } from 'react';
 const paths = {
+  calendar:'M3 5h18v16H3z M3 10h18 M8 3v5 M16 3v5 M7 14h3 M13 14h3',
+  work:'M4 7h16v13H4z M8 7V4h8v3 M4 11c3 3 13 3 16 0 M10 12v3h4v-3',
+  clock:'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18 M12 6v6l4 2',
   users:
     'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M22 21v-2a4 4 0 0 0-3-3.87 M15 3.13a4 4 0 0 1 0 7.75 M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   form: 'M4 3h16v18H4z M7 8h2 M11 8h6 M7 13h2 M11 13h6',

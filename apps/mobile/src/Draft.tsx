@@ -1,3 +1,4 @@
+import { t } from './locale';
 import { useRef, useState } from 'react';
 import { Image, Text, View } from 'react-native';
 import type { QuoteSection } from '../../../packages/contracts/src/quote-proposal';
@@ -147,7 +148,7 @@ export function Draft({
       const id = await upload(q.id, kind);
       if (id) {
         accept(id);
-        setNotice('Upload complete. Save changes to include it in the quote.');
+        setNotice(t('Upload complete. Save changes to include it in the quote.'));
       }
     });
   }
@@ -161,13 +162,17 @@ export function Draft({
             !/^\d{1,10}(?:\.\d{1,6})?$/.test(l.quantity ?? '') ||
             Number(l.quantity) <= 0
           )
-            throw new Error('Each item needs a name and a positive quantity.');
+            throw new Error(t('Each item needs a name and a positive quantity.'));
           const { key: _, cost, price, markupRate, taxBps, discountBps, ...rest } = l;
           return {
             ...rest,
             name: rest.name?.trim(),
-            ...(q.canEditPrices ? { unitPriceMinor: fromMoney(price, q.currency), taxBps, discountBps } : {}),
-            ...(q.canEditCosts ? { unitCostMinor: fromMoney(cost || '0', q.currency), markupRate } : {}),
+            ...(q.canEditPrices
+              ? { unitPriceMinor: fromMoney(price, q.currency), taxBps, discountBps }
+              : {}),
+            ...(q.canEditCosts
+              ? { unitCostMinor: fromMoney(cost || '0', q.currency), markupRate }
+              : {}),
           };
         });
       if (changed.includes('terms')) payload.terms = terms;
@@ -178,7 +183,7 @@ export function Draft({
         payload.depositAmountMinor = mode === 'fixed' ? fromMoney(amount, q.currency) : null;
         payload.depositBps = mode === 'percent' ? Number(fromMoney(bps)) : null;
         if (payload.depositBps !== null && payload.depositBps > 10000)
-          throw new Error('Enter a deposit percentage from zero to 100.');
+          throw new Error(t('Enter a deposit percentage from zero to 100.'));
       }
       if (changed.includes('display')) Object.assign(payload, display);
       if (changed.includes('sections')) payload.sections = sections;
@@ -193,9 +198,9 @@ export function Draft({
       <Notice text={notice} />
       {page === 'Details' && (
         <>
-          <Heading small>Quote details</Heading>
+          <Heading small>{t('Quote details')}</Heading>
           <Input
-            label="Client message"
+            label={t('Client message')}
             value={msg}
             multiline
             editable={edit && !busy}
@@ -205,7 +210,7 @@ export function Draft({
             }}
           />
           <Input
-            label="Terms"
+            label={t('Terms')}
             value={terms}
             multiline
             editable={has('FIN-007') && !busy}
@@ -222,11 +227,11 @@ export function Draft({
               touch('signatureRequired');
             }}
           >
-            Require signature
+            {t('Require signature')}
           </Check>
           {q.canEditPrices && (
             <>
-              <Text style={s.strong}>Deposit</Text>
+              <Text style={s.strong}>{t('Deposit')}</Text>
               <View style={s.row}>
                 {(['none', 'fixed', 'percent'] as const).map((v) => (
                   <Button
@@ -238,13 +243,17 @@ export function Draft({
                       touch('deposit');
                     }}
                   >
-                    {v === 'none' ? 'No deposit' : v === 'fixed' ? 'Fixed amount' : 'Percentage'}
+                    {v === 'none'
+                      ? t('No deposit')
+                      : v === 'fixed'
+                        ? t('Fixed amount')
+                        : t('Percentage')}
                   </Button>
                 ))}
               </View>
               {mode === 'fixed' && (
                 <Input
-                  label="Deposit amount"
+                  label={t('Deposit amount')}
                   keyboardType="decimal-pad"
                   editable={edit && !busy}
                   value={amount}
@@ -256,7 +265,7 @@ export function Draft({
               )}
               {mode === 'percent' && (
                 <Input
-                  label="Deposit percent"
+                  label={t('Deposit percent')}
                   keyboardType="decimal-pad"
                   editable={edit && !busy}
                   value={bps}
@@ -268,7 +277,7 @@ export function Draft({
               )}
             </>
           )}
-          <Text style={s.strong}>Customer pricing display</Text>
+          <Text style={s.strong}>{t('Customer pricing display')}</Text>
           {(Object.keys(display) as Array<keyof typeof display>).map((k) => (
             <Check
               key={k}
@@ -281,30 +290,38 @@ export function Draft({
             >
               {
                 {
-                  showQuantity: 'Show quantity',
-                  showUnitPrice: 'Show unit price',
-                  showLineTotal: 'Show line totals',
-                  showTotal: 'Show total',
+                  showQuantity: t('Show quantity'),
+                  showUnitPrice: t('Show unit price'),
+                  showLineTotal: t('Show line totals'),
+                  showTotal: t('Show total'),
                 }[k]
               }
             </Check>
           ))}
           {admin && has('FIN-003') && (
             <>
-              <Input label="Template name" value={templateName} onChangeText={setTemplateName} />
+              <Input
+                label={t('Template name')}
+                value={templateName}
+                onChangeText={setTemplateName}
+              />
               <Button
                 disabled={busy || !!changed.length || !templateName.trim()}
                 onPress={() =>
                   work(async () => {
                     const name = templateName.trim();
-                    await saveTemplate(q, name, key.current([q.id, q.revision, 'save-template', name]));
+                    await saveTemplate(
+                      q,
+                      name,
+                      key.current([q.id, q.revision, 'save-template', name])
+                    );
                     setTemplateName('');
-                    setNotice('Quote template saved.');
+                    setNotice(t('Quote template saved.'));
                     setAvailable(await templates());
                   })
                 }
               >
-                Save as template
+                {t('Save as template')}
               </Button>
             </>
           )}
@@ -318,23 +335,27 @@ export function Draft({
                   })
                 }
               >
-                Browse templates
+                {t('Browse templates')}
               </Button>
-              {available?.length === 0 && <Text style={s.small}>No saved templates.</Text>}
-              {available?.map((t) => (
+              {available?.length === 0 && <Text style={s.small}>{t('No saved templates.')}</Text>}
+              {available?.map((template) => (
                 <Button
-                  key={t.id}
+                  key={template.id}
                   disabled={busy || changed.length > 0}
                   onPress={() =>
                     work(async () =>
                       adopt(
-                        await applyTemplate(q, t.id, key.current([q.id, q.revision, t.id])),
+                        await applyTemplate(
+                          q,
+                          template.id,
+                          key.current([q.id, q.revision, template.id])
+                        ),
                         'Template applied.'
                       )
                     )
                   }
                 >
-                  {'Apply ' + t.name}
+                  {t('Apply ') + template.name}
                 </Button>
               ))}
             </>
@@ -344,7 +365,7 @@ export function Draft({
       {page === 'Items' && (
         <>
           <View style={s.between}>
-            <Heading small>Line items</Heading>
+            <Heading small>{t('Line items')}</Heading>
             {edit && q.canEditPrices && (
               <Button
                 variant="text"
@@ -356,39 +377,44 @@ export function Draft({
                   setOpenLine(newLine.key);
                 }}
               >
-                Add item
+                {t('Add item')}
               </Button>
             )}
           </View>
-          {!lines.length && <Text style={s.small}>No line items yet.</Text>}
+          {!lines.length && <Text style={s.small}>{t('No line items yet.')}</Text>}
           {lines.map((l, i) => (
-            <View key={l.key} style={[s.panel, { backgroundColor: l.optional ? '#f1f5ef' : 'white' }]}>
+            <View
+              key={l.key}
+              style={[s.panel, { backgroundColor: l.optional ? '#f1f5ef' : 'white' }]}
+            >
               {openLine !== l.key ? (
                 <>
                   <View style={s.between}>
                     <View style={{ flex: 1, gap: 4 }}>
-                      <Text style={s.strong}>{l.name || 'Untitled item'}</Text>
+                      <Text style={s.strong}>{l.name || t('Untitled item')}</Text>
                       {l.optional && (
-                        <Text style={s.small}>{l.preselected ? 'Optional · Preselected' : 'Optional'}</Text>
+                        <Text style={s.small}>
+                          {l.preselected ? t('Optional · Preselected') : t('Optional')}
+                        </Text>
                       )}
                       {!!l.description && <Text style={s.p}>{l.description}</Text>}
                     </View>
                     {l.imageId && (
                       <Image
                         source={imageSource(q.id, l.imageId)}
-                        accessibilityLabel={'Item image ' + (i + 1)}
+                        accessibilityLabel={t('Item image ') + (i + 1)}
                         style={{ width: 48, height: 48, borderRadius: 6 }}
                       />
                     )}
                   </View>
                   <View style={s.row}>
                     <View style={{ flex: 1 }}>
-                      <Text style={s.small}>Quantity</Text>
+                      <Text style={s.small}>{t('Quantity')}</Text>
                       <Text style={s.p}>{l.quantity}</Text>
                     </View>
                     {q.canEditPrices && (
                       <View style={{ flex: 1 }}>
-                        <Text style={s.small}>Unit price</Text>
+                        <Text style={s.small}>{t('Unit price')}</Text>
                         <Text style={s.p}>
                           {q.currency} {l.price}
                         </Text>
@@ -396,12 +422,12 @@ export function Draft({
                     )}
                     {edit && (
                       <Button
-                        label={'Edit item ' + (i + 1)}
+                        label={t('Edit item ') + (i + 1)}
                         variant="text"
                         disabled={busy}
                         onPress={() => setOpenLine(l.key)}
                       >
-                        Edit
+                        {t('Edit')}
                       </Button>
                     )}
                   </View>
@@ -409,20 +435,20 @@ export function Draft({
               ) : (
                 <>
                   <Input
-                    label={'Item ' + (i + 1) + ' name'}
+                    label={t('Item ') + (i + 1) + t(' name')}
                     editable={edit && !busy}
                     value={l.name ?? ''}
                     onChangeText={(v) => line(i, { name: v })}
                   />
                   <Input
-                    label={'Description ' + (i + 1)}
+                    label={t('Description ') + (i + 1)}
                     editable={edit && !busy}
                     value={l.description ?? ''}
                     onChangeText={(v) => line(i, { description: v })}
                   />
                   <View style={s.row}>
                     <Input
-                      label={'Quantity ' + (i + 1)}
+                      label={t('Quantity ') + (i + 1)}
                       editable={edit && !busy}
                       keyboardType="decimal-pad"
                       value={l.quantity ?? ''}
@@ -430,7 +456,7 @@ export function Draft({
                     />
                     {q.canEditPrices && (
                       <Input
-                        label={'Unit price ' + (i + 1)}
+                        label={t('Unit price ') + (i + 1)}
                         editable={edit && !busy}
                         keyboardType="decimal-pad"
                         value={l.price}
@@ -441,15 +467,15 @@ export function Draft({
                   {q.canEditCosts && (
                     <>
                       <Input
-                        label={'Internal unit cost ' + (i + 1)}
+                        label={t('Internal unit cost ') + (i + 1)}
                         editable={edit && !busy}
                         keyboardType="decimal-pad"
                         value={l.cost}
                         onChangeText={(v) => line(i, { cost: v })}
                       />
                       <Input
-                        label={'Markup rate ' + (i + 1)}
-                        placeholder="0.25 for 25%"
+                        label={t('Markup rate ') + (i + 1)}
+                        placeholder={t('0.25 for 25%')}
                         editable={edit && !busy}
                         keyboardType="decimal-pad"
                         value={l.markupRate ?? ''}
@@ -463,7 +489,7 @@ export function Draft({
                       checked={!!l.optional}
                       onPress={() => line(i, { optional: !l.optional, preselected: false })}
                     >
-                      {'Optional item ' + (i + 1)}
+                      {t('Optional item ') + (i + 1)}
                     </Check>
                   )}
                   {has('FIN-017') && l.optional && (
@@ -472,13 +498,13 @@ export function Draft({
                       disabled={!edit || busy}
                       onPress={() => line(i, { preselected: !l.preselected })}
                     >
-                      {'Preselect item ' + (i + 1)}
+                      {t('Preselect item ') + (i + 1)}
                     </Check>
                   )}
                   {l.imageId && (
                     <Image
                       source={imageSource(q.id, l.imageId)}
-                      accessibilityLabel={'Item image ' + (i + 1)}
+                      accessibilityLabel={t('Item image ') + (i + 1)}
                       style={{ height: 100, width: '100%' }}
                       resizeMode="contain"
                     />
@@ -488,32 +514,36 @@ export function Draft({
                       {has('FIN-018') && (
                         <Button
                           disabled={busy}
-                          label={'Upload image for item ' + (i + 1)}
+                          label={t('Upload image for item ') + (i + 1)}
                           onPress={() => attach('line', (id) => line(i, { imageId: id }))}
                         >
-                          {l.imageId ? 'Replace image' : 'Add image'}
+                          {l.imageId ? t('Replace image') : t('Add image')}
                         </Button>
                       )}
                       {has('FIN-018') && l.imageId && (
-                        <Button variant="text" disabled={busy} onPress={() => line(i, { imageId: null })}>
-                          Remove image
+                        <Button
+                          variant="text"
+                          disabled={busy}
+                          onPress={() => line(i, { imageId: null })}
+                        >
+                          {t('Remove image')}
                         </Button>
                       )}
                       <Button
                         variant="text"
                         disabled={busy}
-                        label={'Remove item ' + (i + 1)}
+                        label={t('Remove item ') + (i + 1)}
                         onPress={() => {
                           touch('lines');
                           setLines(lines.filter((_, j) => j !== i));
                         }}
                       >
-                        Remove item
+                        {t('Remove item')}
                       </Button>
                     </View>
                   )}
                   <Button variant="text" onPress={() => setOpenLine(null)}>
-                    Close item editor
+                    {t('Close item editor')}
                   </Button>
                 </>
               )}
@@ -521,7 +551,7 @@ export function Draft({
           ))}
           {q.canEditCosts && q.marginMinor !== null && (
             <View style={s.between}>
-              <Text style={s.strong}>Internal margin</Text>
+              <Text style={s.strong}>{t('Internal margin')}</Text>
               <Text style={s.p}>
                 {money(q.marginMinor, q.currency)}
                 {q.marginBps !== null ? ' · ' + minorText(String(q.marginBps)) + '%' : ''}
@@ -532,19 +562,19 @@ export function Draft({
       )}
       {page === 'Proposal' && (
         <>
-          <Heading small>Proposal sections</Heading>
+          <Heading small>{t('Proposal sections')}</Heading>
           {sections.map((sec, i) => (
             <View key={sec.id} style={s.panel}>
               <Text style={s.strong}>{sec.kind[0].toUpperCase() + sec.kind.slice(1)}</Text>
               <Input
-                label={'Section ' + (i + 1) + ' title'}
+                label={t('Section ') + (i + 1) + t(' title')}
                 editable={sectionAllowed(sec.kind) && !busy}
                 value={sec.title ?? ''}
                 onChangeText={(v) => section(i, { title: v })}
               />
               {['intro', 'text'].includes(sec.kind) && (
                 <Input
-                  label={'Section ' + (i + 1) + ' text'}
+                  label={t('Section ') + (i + 1) + t(' text')}
                   editable={sectionAllowed(sec.kind) && !busy}
                   value={sec.body ?? ''}
                   multiline
@@ -554,7 +584,7 @@ export function Draft({
               {sec.headerImageId && (
                 <Image
                   source={imageSource(q.id, sec.headerImageId)}
-                  accessibilityLabel="Intro image"
+                  accessibilityLabel={t('Intro image')}
                   style={{ height: 100, width: '100%' }}
                   resizeMode="contain"
                 />
@@ -564,7 +594,7 @@ export function Draft({
                   disabled={busy}
                   onPress={() => attach('intro', (id) => section(i, { headerImageId: id }))}
                 >
-                  Upload intro image
+                  {t('Upload intro image')}
                 </Button>
               )}
               {(sec.kind === 'gallery' || sec.kind === 'attachments') && (
@@ -574,19 +604,24 @@ export function Draft({
                       {sec.kind === 'gallery' ? (
                         <Image
                           source={imageSource(q.id, id)}
-                          accessibilityLabel={'Gallery image ' + (j + 1)}
+                          accessibilityLabel={t('Gallery image ') + (j + 1)}
                           style={{ height: 110, width: '100%' }}
                           resizeMode="contain"
                         />
                       ) : (
-                        <Text style={s.small}>Attachment {j + 1}</Text>
+                        <Text style={s.small}>
+                          {t('Attachment ')}
+                          {j + 1}
+                        </Text>
                       )}
                       {sectionAllowed(sec.kind) && (
                         <Button
                           variant="text"
-                          onPress={() => section(i, { assetIds: sec.assetIds.filter((a) => a !== id) })}
+                          onPress={() =>
+                            section(i, { assetIds: sec.assetIds.filter((a) => a !== id) })
+                          }
                         >
-                          {'Remove ' + (j + 1)}
+                          {t('Remove ') + (j + 1)}
                         </Button>
                       )}
                     </View>
@@ -600,7 +635,7 @@ export function Draft({
                         )
                       }
                     >
-                      {sec.kind === 'gallery' ? 'Upload gallery image' : 'Upload attachment'}
+                      {sec.kind === 'gallery' ? t('Upload gallery image') : t('Upload attachment')}
                     </Button>
                   )}
                 </>
@@ -616,7 +651,7 @@ export function Draft({
                       touch('sections');
                     }}
                   >
-                    Move up
+                    {t('Move up')}
                   </Button>
                   <Button
                     variant="text"
@@ -626,7 +661,7 @@ export function Draft({
                       touch('sections');
                     }}
                   >
-                    Remove section
+                    {t('Remove section')}
                   </Button>
                 </View>
               )}
@@ -635,11 +670,13 @@ export function Draft({
           {edit && (
             <>
               <View style={s.row}>
-                {(['intro', 'text', 'gallery', 'attachments'] as const).filter(sectionAllowed).map((k) => (
-                  <Button disabled={busy} key={k} onPress={() => addSection(k)}>
-                    {'Add ' + k}
-                  </Button>
-                ))}
+                {(['intro', 'text', 'gallery', 'attachments'] as const)
+                  .filter(sectionAllowed)
+                  .map((k) => (
+                    <Button disabled={busy} key={k} onPress={() => addSection(k)}>
+                      {t('Add ') + t(k)}
+                    </Button>
+                  ))}
               </View>
               {has('FIN-024') && (
                 <Button
@@ -650,7 +687,7 @@ export function Draft({
                     })
                   }
                 >
-                  Choose Google reviews
+                  {t('Choose Google reviews')}
                 </Button>
               )}
             </>
@@ -662,7 +699,9 @@ export function Draft({
                 {r.author} · {r.rating}/5
               </Text>
             ))}
-          {choices?.length === 0 && <Text style={s.small}>No published Google reviews available.</Text>}
+          {choices?.length === 0 && (
+            <Text style={s.small}>{t('No published Google reviews available.')}</Text>
+          )}
           {choices?.map((r) => (
             <Check
               key={r.id}
@@ -671,7 +710,9 @@ export function Draft({
               onPress={() => {
                 touch('reviews');
                 setReviewIds(
-                  reviewIds.includes(r.id) ? reviewIds.filter((id) => id !== r.id) : [...reviewIds, r.id]
+                  reviewIds.includes(r.id)
+                    ? reviewIds.filter((id) => id !== r.id)
+                    : [...reviewIds, r.id]
                 );
               }}
             >
@@ -683,12 +724,12 @@ export function Draft({
       {page !== 'Approve' && (
         <>
           <View style={[s.between, s.line]}>
-            <Text style={s.strong}>Saved quote total</Text>
+            <Text style={s.strong}>{t('Saved quote total')}</Text>
             <Text style={s.strong}>{money(q.totalMinor, q.currency)}</Text>
           </View>
           {edit && (
             <Button variant="primary" disabled={busy || !changed.length} onPress={persist}>
-              Save changes
+              {t('Save changes')}
             </Button>
           )}
         </>

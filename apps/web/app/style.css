@@ -84,6 +84,8 @@ summary:focus-visible {
   color: var(--amber);
 }
 .rail nav {
+  min-height: 0;
+  overflow-y: auto;
   display: grid;
   gap: 6px;
 }

@@ -53,7 +53,7 @@ export async function hashPassword(password: string): Promise<string> {
   return [algorithm, salt.toString('hex'), hash.toString('hex')].join('$');
 }
 
-async function verifyPassword(password: string, encoded: string | null): Promise<boolean> {
+export async function verifyPassword(password: string, encoded: string | null): Promise<boolean> {
   const fields = encoded?.split('$') ?? [];
   const valid = fields.length === 3 && fields[0] === algorithm &&
     /^[0-9a-f]{32}$/.test(fields[1]!) && /^[0-9a-f]{64}$/.test(fields[2]!);

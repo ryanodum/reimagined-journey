@@ -5,8 +5,7 @@ cd "$(dirname "$0")/.."
 mode=${1:-}
 case "$mode" in test|worker-test|serve|workspace|browser-test|browser-run) ;; *) echo "Usage: $0 test|worker-test|serve|workspace|browser-test" >&2; exit 2 ;; esac
 
-# Every browser suite runs against the normal API rate limits. Give the two sets of
-# business workflows independent accounts, workers and databases.
+# Each set of browser workflows runs against its own fresh account under the normal API limits.
 if [[ "$mode" == browser-test ]]; then
   python -c 'import playwright' || { echo "Install tests/browser/requirements.txt first." >&2; exit 1; }
   export NEXT_TELEMETRY_DISABLED=1
@@ -14,12 +13,20 @@ if [[ "$mode" == browser-test ]]; then
     npm run build --prefix "apps/$app"
   done
   bash tools/core-database.sh browser-run customers
-  exec bash tools/core-database.sh browser-run sales
+  bash tools/core-database.sh browser-run sales
+  bash tools/core-database.sh browser-run dispatch
+  bash tools/core-database.sh browser-run field
+  bash tools/core-database.sh browser-run billing
+  exec bash tools/core-database.sh browser-run accounting
 fi
 if [[ "$mode" == browser-run ]]; then
   case "${2:-}" in
     customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/document_settings.py) ;;
     sales) suites=(tests/browser/quote_editor.py tests/browser/quote_approval.py tests/browser/pipeline.py tests/browser/seller_conversion.py tests/browser/pricebook.py) ;;
+    dispatch) suites=(tests/browser/dispatch.py tests/browser/dispatch_backlog.py tests/browser/calendar_tools.py) ;;
+    field) suites=(tests/browser/jobs.py tests/browser/workforce.py tests/browser/field_records.py tests/browser/field_terminals.py) ;;
+    billing) suites=(tests/browser/billing.py tests/browser/invoice_checkout.py tests/browser/invoice_imports.py) ;;
+    accounting) suites=(tests/browser/recurring_billing.py tests/browser/accounting.py) ;;
     *) echo "Unknown browser suite group" >&2; exit 2 ;;
   esac
   mode=browser-test

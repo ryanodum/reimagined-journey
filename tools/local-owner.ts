@@ -28,6 +28,7 @@ try {
     await db.query(`INSERT INTO payment_gateways(tenant_id,provider,country,credential_ref,merchant_ref,enabled)
       VALUES($1,'stripe_connect','US','simulator:wallet','acct_local',true)`,[id]);
   }
+  if(process.env.FSM_SEED_FIELD_DAY==='true')await (await import('../apps/mobile/tests/seed-field-day.ts')).seedFieldDay(db,id);
   await db.query('COMMIT');
   if(process.env.FSM_SEED_WORKSPACE === 'true') {
     const forms=await publishDemoBooking(id,email,password);

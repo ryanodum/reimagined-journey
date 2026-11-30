@@ -1,3 +1,4 @@
+import { t, stateLabel } from './locale';
 import { useEffect, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import {
@@ -39,32 +40,35 @@ export function Directory({ open }: { open: (id: string, quote?: StaffQuote) => 
   return (
     <View style={s.section}>
       <View style={s.between}>
-        <Heading>Quotes</Heading>
+        <Heading>{t('Quotes')}</Heading>
         <Button variant="primary" onPress={() => setNew(true)}>
-          New quote
+          {t('New quote')}
         </Button>
       </View>
       <Notice text={error} error />
-      {!rows.length && !busy && !error && <Text style={s.small}>No quotes yet.</Text>}
+      {!rows.length && !busy && !error && <Text style={s.small}>{t('No quotes yet.')}</Text>}
       {rows.map((q) => (
         <View key={q.id} style={[s.line, s.between]}>
           <View>
-            <Text style={s.strong}>Quote {q.number}</Text>
+            <Text style={s.strong}>
+              {t('Quote ')}
+              {q.number}
+            </Text>
             <Text style={s.small}>
-              {q.clientName} · {q.status.replaceAll('_', ' ')}
+              {q.clientName} · {stateLabel(q.status)}
             </Text>
           </View>
-          <Button label={'Open quote ' + q.number} onPress={() => open(q.id)}>
-            Open
+          <Button label={t('Open quote ') + q.number} onPress={() => open(q.id)}>
+            {t('Open')}
           </Button>
         </View>
       ))}
       {busy ? (
         <Loading />
       ) : error ? (
-        <Button onPress={() => load(rows.length)}>Try again</Button>
+        <Button onPress={() => load(rows.length)}>{t('Try again')}</Button>
       ) : more ? (
-        <Button onPress={() => load(rows.length)}>Load more quotes</Button>
+        <Button onPress={() => load(rows.length)}>{t('Load more quotes')}</Button>
       ) : null}
     </View>
   );
@@ -125,15 +129,15 @@ function Create({ done, cancel }: { done: (q: StaffQuote) => void; cancel: () =>
   }, [client]);
   return (
     <View style={s.section}>
-      <Heading>New quote</Heading>
+      <Heading>{t('New quote')}</Heading>
       <Notice text={error} error />
       {client ? (
         <View style={s.stack}>
           <View style={s.between}>
             <Text style={s.strong}>{client.displayName}</Text>
-            <Button onPress={() => setClient(null)}>Change client</Button>
+            <Button onPress={() => setClient(null)}>{t('Change client')}</Button>
           </View>
-          <Text style={s.small}>Service property</Text>
+          <Text style={s.small}>{t('Service property')}</Text>
           {places.map((p) => (
             <Button
               key={p.id}
@@ -158,18 +162,23 @@ function Create({ done, cancel }: { done: (q: StaffQuote) => void; cancel: () =>
               }
             }}
           >
-            Create draft
+            {t('Create draft')}
           </Button>
         </View>
       ) : (
         <>
-          <Input label="Find a client" value={search} onChangeText={setSearch} autoCapitalize="words" />
-          {!loading && !clients.length && <Text style={s.small}>No matching clients.</Text>}
+          <Input
+            label={t('Find a client')}
+            value={search}
+            onChangeText={setSearch}
+            autoCapitalize="words"
+          />
+          {!loading && !clients.length && <Text style={s.small}>{t('No matching clients.')}</Text>}
           {clients.map((c) => (
             <View key={c.id} style={[s.between, s.line]}>
               <Text style={[s.p, { flex: 1 }]}>{c.displayName}</Text>
-              <Button label={'Select ' + c.displayName} onPress={() => setClient(c)}>
-                Select
+              <Button label={t('Select ') + c.displayName} onPress={() => setClient(c)}>
+                {t('Select')}
               </Button>
             </View>
           ))}
@@ -177,7 +186,7 @@ function Create({ done, cancel }: { done: (q: StaffQuote) => void; cancel: () =>
       )}
       {loading && <Loading />}
       <Button onPress={cancel} disabled={busy}>
-        Cancel
+        {t('Cancel')}
       </Button>
     </View>
   );

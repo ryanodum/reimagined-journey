@@ -1,0 +1,348 @@
+import assert from 'node:assert/strict';
+import { simulatorTerminalReferences } from '../../packages/connectors/src/field-terminal.ts';
+import { test } from 'node:test';
+import { randomUUID, createHash } from 'node:crypto';
+import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Pool } from 'pg';
+import { buildServer } from '../../services/api/src/server.ts';
+import { hashPassword } from '../../packages/domains/src/identity.ts';
+import { seedFieldDay } from '../../apps/mobile/tests/seed-field-day.ts';
+import {
+  FieldDayStore,
+  SyncIssue,
+  onlineOnly,
+  type LocalSql,
+  type OfflineTransport,
+  type PhotoSpool,
+} from '../../packages/domains/src/field-sync-store.ts';
+import type { FieldAck, FieldSnapshot } from '../../packages/contracts/src/field-offline.ts';
+
+test('E2E-06 offline field day survives restart, replays files, checklists, timer, note and completion once, and separates online collection', async (t) => {
+  assert.ok(
+    process.env.FSM_TEST_DATABASE_URL &&
+      process.env.FSM_DATABASE_URL &&
+      process.env.FSM_IDENTITY_DATABASE_URL
+  );
+  const fixture = new Pool({ connectionString: process.env.FSM_TEST_DATABASE_URL }),
+    appPool = new Pool({ connectionString: process.env.FSM_DATABASE_URL }),
+    identityPool = new Pool({ connectionString: process.env.FSM_IDENTITY_DATABASE_URL });
+  const api = await buildServer({ appPool, identityPool });
+  const origin = await api.listen({ host: '127.0.0.1', port: 0 });
+  const dir = await mkdtemp(join(tmpdir(), 'fsm-field-day-')),
+    sqlFile = join(dir, 'device.sqlite');
+  t.after(async () => {
+    await api.close();
+    await Promise.all([fixture.end(), appPool.end(), identityPool.end()]);
+    await rm(dir, { recursive: true, force: true });
+  });
+  const tenant = randomUUID(),
+    identity = randomUUID(),
+    email = identity + '@example.test',
+    password = 'Field offline fixture password';
+  await fixture.query(
+    "INSERT INTO tenants(id,display_name,country,currency) VALUES($1,'Offline Operations','US','USD')",
+    [tenant]
+  );
+  await fixture.query(
+    "INSERT INTO subscriptions(tenant_id,plan,included_seats,state,commitment,valid_during,regular_monthly_equivalent) VALUES($1,'Plus',5,'paid','month_to_month',tstzrange(now()-interval '1 day',NULL,'[)'),49900)",
+    [tenant]
+  );
+  await fixture.query('INSERT INTO identities(id,email,password_hash) VALUES($1,$2,$3)', [
+    identity,
+    email,
+    await hashPassword(password),
+  ]);
+  await fixture.query(
+    "INSERT INTO members(tenant_id,identity_id,display_name,role_key,state) VALUES($1,$2,'Owner','owner','active')",
+    [tenant, identity]
+  );
+  const f = await seedFieldDay(fixture, tenant);
+  const sign = await fetch(origin + '/v1/session/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tenantId: tenant, email, password }),
+  });
+  assert.equal(sign.status, 200);
+  const token = ((await sign.json()) as { accessToken: string }).accessToken;
+  let online = true;
+  async function http<T>(path: string, body?: unknown): Promise<T> {
+    assert(online, 'An offline call reached transport');
+    const res = await fetch(origin + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = (await res.json()) as { error?: { code: string; message: string } };
+    if (!res.ok)
+      throw new SyncIssue(
+        data.error?.code ?? String(res.status),
+        data.error?.message ?? JSON.stringify(data)
+      );
+    return data as T;
+  }
+  const bytes = await readFile(new URL('./fixtures/inspection-flower.jpg', import.meta.url)),
+    hash = createHash('sha256').update(bytes).digest('hex');
+  const picture = { hash, size: bytes.length, name: 'valve.jpg', mimeType: 'image/jpeg' };
+  const spool: PhotoSpool = {
+    store: async (p) => writeFile(join(dir, p.hash), bytes),
+    keys: async () => (await readdir(dir)).filter((n) => /^[a-f0-9]{64}$/.test(n)),
+    remove: async (h) => rm(join(dir, h), { force: true }),
+  };
+  let sqlite: DatabaseSync;
+  async function openStore() {
+    sqlite = new DatabaseSync(sqlFile);
+    const sql: LocalSql = {
+      exec: async (q) => {
+        sqlite.exec(q);
+      },
+      run: async (q, ...p) => {
+        sqlite.prepare(q).run(...p);
+      },
+      all: async <T>(q: string, ...p: (string | number | null)[]) =>
+        sqlite.prepare(q).all(...p) as T[],
+    };
+    const store = new FieldDayStore(sql, spool, randomUUID);
+    await store.open();
+    return store;
+  }
+  let store = await openStore();
+  t.after(() => sqlite.close());
+  const installKey = await store.installKey();
+  const fresh = () =>
+    http<FieldSnapshot>('/v1/field/snapshot', { installKey, platform: 'ios', locale: 'en' });
+  const snapshot = await fresh();
+  assert.deepEqual(new Set(snapshot.visits.map((v) => v.id)), new Set([f.today.id, f.changed.id]));
+  assert(!snapshot.visits.some((v) => v.id === f.tomorrow.id || v.id === f.other.id));
+  const visit = snapshot.visits.find((v) => v.id === f.today.id)!;
+  assert.equal(visit.checklists[0].id, f.checklist);
+  assert.equal(visit.allowNotes, true);
+  assert.equal(visit.allowTimer, true);
+  assert.equal(visit.allowComplete, true);
+  await store.saveSnapshot(snapshot);
+  const t0 = new Date(Date.now() - 120000).toISOString(),
+    t1 = new Date(Date.now() - 20000).toISOString(),
+    timer = randomUUID();
+  online = false;
+  await store.enqueue(visit.id, {
+    kind: 'timer_event',
+    action: 'start',
+    instant: t0,
+    timerId: timer,
+  });
+  await store.enqueue(visit.id, { kind: 'add_note', body: 'Flushed the valve.', assetIds: [] }, [
+    picture,
+  ]);
+  await store.enqueue(
+    visit.id,
+    {
+      kind: 'save_checklist',
+      instanceId: f.checklist,
+      expectedRevision: 1,
+      answers: [
+        { questionId: f.question, value: 'Clean' },
+        { questionId: f.photoQuestion, value: ['local:' + hash] },
+      ],
+    },
+    [picture]
+  );
+  assert.equal(await store.cacheUsage(), bytes.length);
+  assert.equal((await spool.keys()).length, 1);
+  await store.enqueue(visit.id, {
+    kind: 'timer_event',
+    action: 'stop',
+    instant: t1,
+    timerId: timer,
+  });
+  await store.enqueue(visit.id, { kind: 'complete_visit', acceptWarnings: false });
+  await assert.rejects(
+    store.enqueue(f.changed.id, { kind: 'add_note', body: 'Over budget', assetIds: [] }, [
+      { ...picture, hash: '0'.repeat(64), size: 500000000 },
+    ]),
+    /cache limit/
+  );
+  const collectionKey = randomUUID();
+  const invoice = randomUUID(),
+    collect = () =>
+      http<{ status: string; id: string }>('/v1/field/visits/' + visit.id + '/card-present', {
+        deviceId: snapshot.deviceId,
+        invoiceId: invoice,
+        commandId: collectionKey,
+      });
+  assert.throws(() => onlineOnly(() => online, collect), /internet connection/);
+  assert.equal(
+    (
+      await fixture.query('SELECT count(*)::int n FROM terminal_sim_intents WHERE tenant_id=$1', [
+        tenant,
+      ])
+    ).rows[0].n,
+    0
+  );
+  const interrupted = await store.enqueue(f.changed.id, {
+    kind: 'add_note',
+    body: 'Verify moved assignment',
+    assetIds: [],
+  });
+  await fixture.query('UPDATE schedule_items SET version=version+1 WHERE tenant_id=$1 AND id=$2', [
+    tenant,
+    f.changed.item,
+  ]);
+  sqlite!.close();
+  store = await openStore();
+  assert.equal(await store.installKey(), installKey);
+  assert.equal((await store.queue()).length, 6);
+  assert.equal((await readFile(join(dir, hash))).length, bytes.length);
+  online = true;
+  let lostNote = true;
+  const remote: OfflineTransport = {
+    upload: async (v, p, file, key) => {
+      const res = await fetch(origin + '/v1/field-records/visit/' + v + '/assets?purpose=' + p, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-command-id': key,
+          'x-field-filename': encodeURIComponent(file.name),
+          'x-field-mime': file.mimeType,
+          authorization: 'Bearer ' + token,
+        },
+        body: await readFile(join(dir, file.hash)),
+      });
+      const data = (await res.json()) as { id: string; error?: { message: string } };
+      assert.equal(res.status, 201, JSON.stringify(data));
+      return data.id;
+    },
+    send: async (cmd) => {
+      const ack = await http<FieldAck>('/v1/field/sync', cmd);
+      if (lostNote && cmd.body.kind === 'add_note' && cmd.visitId === visit.id) {
+        lostNote = false;
+        throw new Error('Connection dropped after commit');
+      }
+      return ack;
+    },
+  };
+  await store.sync(remote, () => online, true);
+  const partial = await store.queue();
+  assert.equal(
+    partial.find((o) => o.visitId === visit.id && o.kind === 'add_note')?.status,
+    'retry',
+    JSON.stringify(partial.map((o) => [o.kind, o.status, o.error]))
+  );
+  assert.equal(partial.find((o) => o.id === interrupted)?.status, 'conflict');
+  await store.sync(remote, () => online, true);
+  const result = await store.queue();
+  assert(
+    result.filter((o) => o.visitId === visit.id).every((o) => o.status === 'done'),
+    JSON.stringify(result.map((o) => [o.kind, o.status, o.error]))
+  );
+  assert.equal(await store.cacheUsage(), 0);
+  assert.equal((await spool.keys()).length, 0);
+  await store.saveSnapshot(await fresh());
+  await store.rebase(interrupted);
+  await store.sync(remote, () => online, true);
+  assert.equal(
+    (
+      await fixture.query(
+        "SELECT count(*)::int n FROM field_notes WHERE tenant_id=$1 AND body='Flushed the valve.'",
+        [tenant]
+      )
+    ).rows[0].n,
+    1
+  );
+  assert.equal(
+    (
+      await fixture.query(
+        'SELECT count(*)::int n FROM checklist_photos WHERE tenant_id=$1 AND instance_id=$2',
+        [tenant, f.checklist]
+      )
+    ).rows[0].n,
+    1
+  );
+  assert.equal(
+    (
+      await fixture.query(
+        'SELECT frozen_hourly_minor::int rate FROM time_entries WHERE tenant_id=$1 AND id=$2',
+        [tenant, timer]
+      )
+    ).rows[0]?.rate,
+    2400
+  );
+  assert(
+    (
+      await fixture.query('SELECT completed_at FROM visits WHERE tenant_id=$1 AND id=$2', [
+        tenant,
+        visit.id,
+      ])
+    ).rows[0].completed_at
+  );
+  assert.equal(
+    (
+      await fixture.query('SELECT count(*)::int n FROM field_sync_receipts WHERE tenant_id=$1', [
+        tenant,
+      ])
+    ).rows[0].n,
+    6
+  );
+  const merchant = {
+    id: randomUUID(),
+    tenantId: tenant,
+    provider: 'stripe_connect',
+    merchantRef: 'acct_field_e2e06',
+    credentialRef: 'simulator:field',
+    country: 'US',
+  };
+  const { locationRef } = simulatorTerminalReferences(merchant);
+  await fixture.query(
+    'INSERT INTO payment_gateways(id,tenant_id,provider,country,credential_ref,merchant_ref,enabled) VALUES($1,$2,$3,$4,$5,$6,true)',
+    [
+      merchant.id,
+      tenant,
+      merchant.provider,
+      merchant.country,
+      merchant.credentialRef,
+      merchant.merchantRef,
+    ]
+  );
+  await fixture.query(
+    "INSERT INTO field_terminal_devices(tenant_id,device_id,gateway_id,location_ref,mode,model,os_version,nfc,approved) VALUES($1,$2,$3,$4,'tap','iPhone 15','18.0',true,true)",
+    [tenant, snapshot.deviceId, merchant.id, locationRef]
+  );
+  await fixture.query(
+    "INSERT INTO invoices(id,tenant_id,number,client_id,property_id,state,currency,issued_on,subtotal_minor) VALUES($1,$2,'FW-E2E06',$3,$4,'issued','USD',current_date,2500)",
+    [invoice, tenant, f.client, f.property]
+  );
+  await fixture.query(
+    "INSERT INTO invoice_sources(tenant_id,invoice_id,job_id,tax_fingerprint) VALUES($1,$2,$3,'local')",
+    [tenant, invoice, f.job]
+  );
+  const list = await http<{ eligible: boolean; invoices: { id: string }[] }>(
+    '/v1/field/visits/' + visit.id + '/collectible-invoices?deviceId=' + snapshot.deviceId
+  );
+  assert(list.eligible && list.invoices.some((i) => i.id === invoice));
+  const paid = await onlineOnly(() => online, collect);
+  assert.equal(paid.status, 'succeeded');
+  assert.equal((await onlineOnly(() => online, collect)).id, paid.id);
+  const applied = await fixture.query(
+    'SELECT amount_minor::int FROM payment_allocations WHERE tenant_id=$1 AND invoice_id=$2',
+    [tenant, invoice]
+  );
+  assert.deepEqual(applied.rows, [{ amount_minor: 2500 }]);
+  assert.equal(
+    (
+      await fixture.query('SELECT state FROM invoices WHERE tenant_id=$1 AND id=$2', [
+        tenant,
+        invoice,
+      ])
+    ).rows[0].state,
+    'paid'
+  );
+  assert.equal(
+    (
+      await fixture.query('SELECT count(*)::int n FROM terminal_sim_intents WHERE tenant_id=$1', [
+        tenant,
+      ])
+    ).rows[0].n,
+    1
+  );
+});

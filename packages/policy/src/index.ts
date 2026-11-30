@@ -186,8 +186,25 @@ function checkGuard(name:string, ctx:TrustedPolicyContext, req:PolicyRequest, bi
 
 /** Authorize one concrete command or read. Build context and target on the server,
  * and apply the returned filter and field paths before loading/serializing results. */
-interface NamedOperation {principal?:'member'|'portal_customer';feature:string; operation:'read'|'write'; resource:string; action:string; scopeClass:string}
+interface NamedOperation {principal?:'member'|'portal_customer'|'worker';feature:string; operation:'read'|'write'; resource:string; action:string; scopeClass:string}
 const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
+  ...Object.fromEntries(Object.entries({client:'clients',request:'requests',quote:'quotes',job:'jobs',visit:'schedule',assessment:'schedule',invoice:'invoices'}).map(([kind,resource])=>['fieldParent.'+kind,{feature:'OPS001',operation:'read',resource,action:'read',scopeClass:kind}])),
+  uploadLibraryAsset:{feature:'AP-108',operation:'write',resource:'media',action:'create',scopeClass:'media'},
+  myFieldMentions:{feature:'OPS071',operation:'read',resource:'notes',action:'acknowledge',scopeClass:'self'},
+  noteReaders:{feature:'OPS070',operation:'read',resource:'notes',action:'edit',scopeClass:'parent'},
+  checklistExport:{feature:'OPS077',operation:'read',resource:'checklists',action:'share',scopeClass:'visit'},
+  readFieldNotes:{feature:'OPS068',operation:'read',resource:'notes',action:'read',scopeClass:'parent'},
+  chooseChecklistToAssign:{feature:'OPS074',operation:'read',resource:'checklists',action:'assign',scopeClass:'visit'},
+  readFieldChecklists:{feature:'OPS073',operation:'read',resource:'checklists',action:'read',scopeClass:'visit'},
+  checklistCatalog:{feature:'OPS072',operation:'read',resource:'checklists',action:'configure',scopeClass:'tenant'},
+  treatmentChoices:{feature:'OPS079',operation:'read',resource:'chemicals',action:'log',scopeClass:'visit'},
+  chemicalCatalog:{feature:'OPS078',operation:'read',resource:'chemicals',action:'configure',scopeClass:'tenant'},
+  readCalendarPreferences:{feature:'OPS041',operation:'read',resource:'profile',action:'edit',scopeClass:'self'},
+  reorderBacklog:{feature:'OPS039',operation:'write',resource:'schedule',action:'edit',scopeClass:'schedule'},
+  masterRoute:{feature:'OPS049',operation:'read',resource:'schedule',action:'edit',scopeClass:'schedule'},
+  setDispatchHours:{feature:'OPS124',operation:'write',resource:'settings',action:'configure',scopeClass:'tenant'},
+  issueCalendarFeed:{feature:'OPS052',operation:'write',resource:'schedule',action:'read',scopeClass:'self'},
+  revokeCalendarFeed:{feature:'OPS052',operation:'write',resource:'schedule',action:'read',scopeClass:'self'},
   createPropertyAddressLookup:{feature:'OPS006',operation:'read',resource:'properties',action:'create',scopeClass:'client'},
   editPropertyAddressLookup:{feature:'OPS008',operation:'read',resource:'properties',action:'edit',scopeClass:'client'},
   customFieldDefinitions:{feature:'OPS018',operation:'read',resource:'settings',action:'configure',scopeClass:'tenant'},
@@ -196,13 +213,28 @@ const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
     return (['read','write'] as const).map(operation => [`customFields.${kind}.${operation}`,
       {feature:'OPS019',operation,resource,action:kind==='member'?'configure':operation==='read'?'read':'edit',scopeClass:kind==='member'?'tenant':kind}]);
   })),
+  accountingWorkspace:{feature:'OPS124',operation:'read',resource:'accounting',action:'configure',scopeClass:'tenant'},
+  configureAccounting:{feature:'OPS124',operation:'write',resource:'accounting',action:'configure',scopeClass:'tenant'},
+  accountingInvoiceSource:{feature:'OPS001',operation:'read',resource:'invoices',action:'read',scopeClass:'invoice'},
+  accountingItemSource:{feature:'OPS124',operation:'read',resource:'accounting',action:'configure',scopeClass:'tenant'},
+  xeroSyncRecord:{principal:'worker',feature:'FIN-089',operation:'write',resource:'accounting',action:'sync',scopeClass:'tenant'},
+  terminalEnrollments:{feature:'OPS124',operation:'read',resource:'settings',action:'configure',scopeClass:'tenant'},
+  saveTerminalEnrollment:{feature:'OPS124',operation:'write',resource:'settings',action:'configure',scopeClass:'tenant'},
+  revokeTerminalEnrollment:{feature:'OPS124',operation:'write',resource:'settings',action:'configure',scopeClass:'tenant'},
   saveHubSettings:{feature:'OPS124',operation:'write',resource:'settings',action:'configure',scopeClass:'tenant'},
   pricebookServiceEditAccess:{principal:'member',feature:'FIN-020',operation:'read',resource:'margin',action:'edit',scopeClass:'tenant'},
   pricebookAssemblyEditAccess:{principal:'member',feature:'GAP-001',operation:'read',resource:'margin',action:'edit',scopeClass:'tenant'},
+  crewClockSettings:{principal:'member',feature:'OPS094',operation:'write',resource:'settings',action:'configure',scopeClass:'tenant'},
+  workforceTime:{principal:'member',feature:'OPS082',operation:'read',resource:'timesheets',action:'read',scopeClass:'time'},
+  workforcePayroll:{principal:'member',feature:'OPS086',operation:'read',resource:'pay_periods',action:'prepare',scopeClass:'payroll'},
   pricebookCatalog:{principal:'member',feature:'GAP-001',operation:'read',resource:'margin',action:'read',scopeClass:'tenant'},
   quoteImportHistory:{principal:'member',feature:'FIN-027',operation:'read',resource:'quotes',action:'import',scopeClass:'tenant'},
+  recurringBillingHistory:{principal:'member',feature:'OPS059',operation:'read',resource:'invoices',action:'read',scopeClass:'job'},
+  createServiceJob:{principal:'member',feature:'OPS060',operation:'write',resource:'jobs',action:'create',scopeClass:'client'},
+  completeServiceVisit:{principal:'member',feature:'OPS055',operation:'write',resource:'visits',action:'complete',scopeClass:'visit'},
   convertQuoteToJob:{principal:'member',feature:'FIN-001',operation:'write',resource:'jobs',action:'create',scopeClass:'job'},
   quoteCatalogChoices:{principal:'member',feature:'FIN-001',operation:'read',resource:'quotes',action:'create',scopeClass:'client'},
+  invoiceImportHistory:{principal:'member',feature:'FIN-050',operation:'read',resource:'invoices',action:'import',scopeClass:'tenant'},
   listHubWallet:{principal:'portal_customer',feature:'CC-006',operation:'read',resource:'wallet',action:'manage',scopeClass:'client'},
   createClient:{feature:'OPS001',operation:'write',resource:'clients',action:'create',scopeClass:'client'},
   editClient:{feature:'OPS001',operation:'write',resource:'clients',action:'edit',scopeClass:'client'},
@@ -218,7 +250,7 @@ export function authorizeNamed(ctx:TrustedPolicyContext, operationName:string, r
   if (!Object.hasOwn(namedOperations,operationName)) return denial('unknown_operation');
   const variant=namedOperations[operationName];
   if (!variant || request.featureId!==variant.feature || request.operation!==variant.operation ||
-      ctx.principal.kind!==(variant.principal??'member') || (request.surface!=='api' && request.surface!=='ui')) return denial('operation_mismatch');
+      ctx.principal.kind!==(variant.principal??'member') || (variant.principal==='worker'?request.surface!=='worker':request.surface!=='api' && request.surface!=='ui')) return denial('operation_mismatch');
   return evaluate(ctx,request,variant);
 }
 

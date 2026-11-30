@@ -1,0 +1,53 @@
+import type { FieldChecklist } from './field-records.ts';
+export interface DayVisit {
+  id: string;
+  jobId: string;
+  title: string;
+  clientName: string;
+  address: string;
+  instructions: string;
+  version: number;
+  startsAt: string | null;
+  endsAt: string | null;
+  localDay: string;
+  timezone: string;
+  routePosition: number | null;
+  completed: boolean;
+  allowNotes: boolean;
+  allowTimer: boolean;
+  activeTimerId?: string | null;
+  allowComplete: boolean;
+  checklists: FieldChecklist[];
+}
+export interface FieldSnapshot {
+  tenantId: string;
+  memberId: string;
+  deviceId: string;
+  localDay: string;
+  timezone: string;
+  asOf: string;
+  visits: DayVisit[];
+}
+export type FieldCommandBody =
+  | { kind: 'add_note'; body: string; assetIds: string[] }
+  | {
+      kind: 'save_checklist';
+      instanceId: string;
+      expectedRevision: number;
+      answers: { questionId: string; value: unknown }[];
+    }
+  | { kind: 'timer_event'; timerId: string; action: 'start' | 'stop'; instant: string }
+  | { kind: 'complete_visit'; acceptWarnings: boolean };
+export interface FieldCommand {
+  operationId: string;
+  deviceId: string;
+  visitId: string;
+  baseVersion: number;
+  body: FieldCommandBody;
+}
+export interface FieldAck {
+  operationId: string;
+  kind: FieldCommandBody['kind'];
+  resourceId: string;
+  revision: number | null;
+}

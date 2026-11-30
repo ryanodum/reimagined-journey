@@ -25,6 +25,42 @@
       "runner": "pnpm test:core",
       "boundary": "Versioned staff GraphQL, customer HTTP, PostgreSQL, signed revision PDFs and deterministic delivery. The browser suites cover the staff editor, Client Hub and Expo web field app. Native binaries require a physical-device run.",
       "browserRegression": "tests/browser/quote_approval.py"
+    },
+    "E2E-03": {
+      "entryPoint": "tests/runtime/e2e-03.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Staff GraphQL and Client Hub HTTP on PostgreSQL. Electronic settlement posts immutable allocation and tip journals. Revised progress stages retain collected principal and lock customer partial payments.",
+      "browserRegression": "tests/browser/invoice_checkout.py"
+    },
+    "E2E-04": {
+      "entryPoint": "tests/runtime/e2e-04.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Restricted tenant worker issues independent calendar billing cycles. Verified customer consent, charge decline and recovered replacement method, duplicate signed callback, a single immutable receipt, and cancellation history.",
+      "browserRegression": "tests/browser/recurring_billing.py"
+    },
+    "E2E-05": {
+      "entryPoint": "tests/runtime/e2e-05.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Authenticated dispatch API, PostgreSQL/PostGIS, travel-time and distance simulators, immutable assignment history, Poppler verification of day-sheet PDF.",
+      "browserRegression": "tests/browser/dispatch.py"
+    },
+    "E2E-06": {
+      "entryPoint": "tests/runtime/e2e-06.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Durable SQLite and photo spool, real HTTP replay and a card-present simulator with an immutable PostgreSQL receipt. Expo Chromium runs the disconnected field day.",
+      "browserRegression": "apps/mobile/tests/field-day.py"
+    },
+    "E2E-07": {
+      "entryPoint": "tests/runtime/e2e-07.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "PostgreSQL/PostGIS time capture, rate and cost history, overtime, geo consent, payroll locks, and stateful local QBO and mail transports.",
+      "browserRegression": "tests/browser/workforce.py"
+    },
+    "E2E-08": {
+      "entryPoint": "tests/runtime/e2e-08.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Independent Connect tenants, real API and worker roles, scoped QBO/Xero OAuth simulator objects, signed settlement and accounting callbacks, retries, duplicate mapping and reconciled pre-tax amounts.",
+      "browserRegression": "tests/browser/accounting.py"
     }
   },
   "contracts": {
@@ -7008,7 +7044,20 @@
       "decisions": [
         "V-003"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Scoped calendar reads include direct and named crew assignments across day/week/month intervals, preserving historical membership.",
+        "entryPoints": [
+          "Query.schedule"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-read.ts",
+          "services/api/src/dispatch.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS038",
@@ -7057,7 +7106,20 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A move and duration resize update real reservations, reject stale edits, and replay the same command once.",
+        "entryPoints": [
+          "Mutation.moveScheduleItem"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-commands.ts",
+          "services/api/src/dispatch.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS039",
@@ -7108,7 +7170,23 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Staff can page and sort the full scoped backlog by date, customer, permitted job value, or persisted manual rank. Keyboard reordering survives reload. An unstaffed visit enters the queue and leaves after bulk scheduling.",
+        "entryPoints": [
+          "Query.backlogPage",
+          "Mutation.reorderBacklog"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-backlog.ts",
+          "services/api/src/dispatch.ts",
+          "apps/web/components/schedule/DispatchBacklog.tsx"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts",
+          "tests/browser/dispatch_backlog.py"
+        ]
+      }
     },
     {
       "id": "OPS040",
@@ -7157,7 +7235,20 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Visible geocoded dated and undated work appears in the schedule map. Other workers’ restricted work stays hidden.",
+        "entryPoints": [
+          "Query.scheduleMap"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-read.ts",
+          "services/api/src/dispatch.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS041",
@@ -7205,7 +7296,40 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Staff save their default month, week, day or map view, team and work-type filters, and appointment or staff color overrides. Each member has a separate revisioned preference record.",
+        "entryPoints": [
+          "Query.calendarPreferences",
+          "Mutation.saveCalendarPreferences"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-exports.ts",
+          "services/api/src/dispatch-exports.ts",
+          "db/127-dispatch-exports.sql",
+          "apps/web/components/CalendarTools.tsx",
+          "apps/web/components/schedule/DispatchBoard.tsx",
+          "apps/web/components/schedule/CalendarGrid.tsx"
+        ],
+        "tests": [
+          "tests/runtime/dispatch-exports.test.ts",
+          "tests/browser/calendar_tools.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/dispatch-exports.test.ts",
+            "case": "personal optimistic calendar preferences",
+            "proves": "Reload restores the layout, visible member, work-type filter and color. Identical update replay returns the existing revision. A stale change fails. Another user has independent preferences and cannot select a hidden worker."
+          }
+        ],
+        "surfaces": [
+          {
+            "route": "web:/schedule/preferences",
+            "test": "tests/browser/calendar_tools.py",
+            "proves": "Opens the saved calendar settings and verifies day layout, work-type and team filters, and the rendered appointment color after reload."
+          }
+        ]
+      }
     },
     {
       "id": "OPS042",
@@ -7255,7 +7379,20 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Bulk reassignment and date moves use a single transaction, reject a stale member of a selection, and retain unaffected appointments.",
+        "entryPoints": [
+          "Mutation.bulkChangeSchedule"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-commands.ts",
+          "services/api/src/dispatch.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS043",
@@ -7307,7 +7444,20 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Independent manual assignees survive crew membership changes. Removing the last assignee returns open work to the backlog.",
+        "entryPoints": [
+          "Mutation.assignWorkers"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-commands.ts",
+          "services/api/src/dispatch.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS044",
@@ -7460,7 +7610,20 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Find a Time intersects working windows and reservations across two workers, then checks inbound and outbound driving costs. Events leave availability open.",
+        "entryPoints": [
+          "Query.findTeamTime"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-time.ts",
+          "services/api/src/dispatch.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS047",
@@ -7514,7 +7677,22 @@
       "decisions": [
         "V-003"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Authorized administrators optimize up to seven days of assigned open anytime visits under directional road distances. Fixed appointments, completed stop ranks and day eight are preserved.",
+        "entryPoints": [
+          "Mutation.optimizeAnytimeRoutes"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-routes.ts",
+          "services/api/src/dispatch.ts",
+          "packages/domains/src/dispatch-routing.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts",
+          "tests/runtime/dispatch-routing.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS048",
@@ -7564,7 +7742,22 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "First and last endpoints are persisted and constrain the next road-distance optimization.",
+        "entryPoints": [
+          "Mutation.pinRouteEndpoint"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-routes.ts",
+          "services/api/src/dispatch.ts",
+          "packages/domains/src/dispatch-routing.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts",
+          "tests/runtime/dispatch-routing.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS049",
@@ -7615,7 +7808,24 @@
       "decisions": [
         "V-003"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "The staff route planner saves property order, rejects stale edits and replans remaining anytime work after a change without moving completed or fixed stop positions.",
+        "entryPoints": [
+          "Query.masterRoute",
+          "Mutation.saveMasterRoute",
+          "Mutation.replanRemainingStops"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-routes.ts",
+          "services/api/src/dispatch.ts",
+          "apps/web/components/schedule/MasterRoute.tsx"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts",
+          "tests/browser/dispatch_backlog.py"
+        ]
+      }
     },
     {
       "id": "OPS050",
@@ -7666,7 +7876,21 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "An administrator creates named crews and assigns their current active workers to visits under the Plus entitlement.",
+        "entryPoints": [
+          "Mutation.saveDispatchCrew",
+          "Mutation.assignCrew"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-commands.ts",
+          "services/api/src/dispatch.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS051",
@@ -7717,7 +7941,20 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Moving a worker between two named crews updates both sets of upcoming crew-bound visits and retains historical and independent assignments.",
+        "entryPoints": [
+          "Mutation.moveCrewMember"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-commands.ts",
+          "services/api/src/dispatch.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-05.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS052",
@@ -7765,7 +8002,48 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Bearer iCalendar subscriptions support staff-selected appointment types and Google, Apple, Outlook or generic clients. Rendering intersects the current schedule grant with its issue-time scope and excludes private job details.",
+        "entryPoints": [
+          "Query.calendarSubscription",
+          "Mutation.issueCalendarFeed",
+          "Mutation.revokeCalendarFeed",
+          "GET /calendar/feed/:tenantId/:feedId/:token"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-exports.ts",
+          "services/api/src/dispatch-exports.ts",
+          "db/127-dispatch-exports.sql",
+          "apps/web/components/CalendarTools.tsx",
+          "packages/domains/src/dispatch-read.ts",
+          "services/api/src/staff-context.ts",
+          "apps/web/app/calendar/feed/[tenantId]/[feedId]/[token]/route.ts"
+        ],
+        "tests": [
+          "tests/runtime/dispatch-exports.test.ts",
+          "tests/browser/calendar_tools.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/dispatch-exports.test.ts",
+            "case": "published iCal has stable read-only credentials, bounded horizon, live/grant ceilings and private event projection",
+            "proves": "The feed includes the two-weeks-back and twenty-weeks-ahead endpoints, emits escaped, UTF-8 folded, read-only events, excludes unauthorized work, rejects altered tokens and revocations, and narrows with account and member permissions."
+          },
+          {
+            "test": "tests/runtime/dispatch-exports.test.ts",
+            "case": "Google compatibility limit is distinct from generic iCal publication",
+            "proves": "From 1,112 eligible reminders, a Google subscription emits 1,111 while a generic client receives all 1,112."
+          }
+        ],
+        "surfaces": [
+          {
+            "route": "web:/schedule/calendar-feeds",
+            "test": "tests/browser/calendar_tools.py",
+            "proves": "Creates a Google-style subscription for selected work, opens the public iCal link without a staff cookie and verifies it stops working on revocation."
+          }
+        ]
+      }
     },
     {
       "id": "OPS053",
@@ -7820,7 +8098,40 @@
       "decisions": [
         "V-003"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "The current staff calendar generates a multi-page PDF with work for the selected local day, crew and worker. It prints route-ordered anytime visits, permitted job instructions and authorized prices.",
+        "entryPoints": [
+          "Query.printableDaySheet",
+          "GET /v1/schedule/day-sheet.pdf"
+        ],
+        "code": [
+          "packages/domains/src/dispatch-exports.ts",
+          "services/api/src/dispatch-exports.ts",
+          "db/127-dispatch-exports.sql",
+          "apps/web/components/CalendarTools.tsx",
+          "packages/domains/src/dispatch-read.ts",
+          "apps/web/app/api/staff/schedule/day-sheet/route.ts"
+        ],
+        "tests": [
+          "tests/runtime/dispatch-exports.test.ts",
+          "tests/browser/calendar_tools.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/dispatch-exports.test.ts",
+            "case": "day sheet prints selected day and crew in route order with permission-masked details and multipage text",
+            "proves": "Extraction from the served PDF confirms selected crew/date, route order, the last line of the multipage job instructions and authorized prices, plus field-crew masking, an empty day and unauthorized requests."
+          }
+        ],
+        "surfaces": [
+          {
+            "route": "web:/schedule/day-sheet",
+            "test": "tests/browser/calendar_tools.py",
+            "proves": "Selects a staff member at a mobile viewport and opens the genuine PDF through the authenticated staff link. An anonymous browser receives HTTP 401."
+          }
+        ]
+      }
     },
     {
       "id": "OPS054",
@@ -7870,7 +8181,33 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Scoped directory pagination and job counts support operating beyond a single page, including a batch of 1,000 jobs.",
+        "entryPoints": [
+          "Query.workCounts",
+          "Query.jobs"
+        ],
+        "code": [
+          "db/123-jobs.sql",
+          "services/api/src/jobs.ts",
+          "packages/domains/src/jobs.ts"
+        ],
+        "tests": [
+          "tests/runtime/jobs.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "imports CSV with atomic validation, exact customer/property reuse, recurring rows and the 1,000-job boundary",
+            "proves": "The directory offset of 995 returns the last five matched imports and the authorized job count includes all 1,000."
+          }
+        ],
+        "surfaces": [],
+        "limits": [
+          "Job count and directory were exercised on Connect. Creating unlimited quotes and invoices on Core has independent verification requirements."
+        ]
+      }
     },
     {
       "id": "OPS055",
@@ -7918,7 +8255,31 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A one-off job supports twenty visits with distinct slots, job lines and immutable completion earnings.",
+        "entryPoints": [
+          "Mutation.createJob",
+          "Mutation.addOneOffVisit",
+          "Mutation.completeJobVisit"
+        ],
+        "code": [
+          "db/123-jobs.sql",
+          "services/api/src/jobs.ts",
+          "packages/domains/src/jobs-visits.ts"
+        ],
+        "tests": [
+          "tests/runtime/jobs.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "permits twenty one-off visits, preserves job line IDs on edit, guards sibling instructions and field scope",
+            "proves": "The twenty-first visit is rejected. An assigned worker completes a visit twice with the same key and earns one frozen source amount."
+          }
+        ],
+        "surfaces": []
+      }
     },
     {
       "id": "OPS056",
@@ -7971,7 +8332,51 @@
       "decisions": [
         "V-047"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Staff schedule recurring visits in local calendar time or dispatch work as needed. A durable lookahead rechecks the authorizer, skips competing workers and backs off overlapping assignments.",
+        "entryPoints": [
+          "Mutation.configureVisitPattern",
+          "Mutation.extendRecurringJob",
+          "Mutation.dispatchServiceRound"
+        ],
+        "code": [
+          "db/123-jobs.sql",
+          "services/api/src/jobs.ts",
+          "packages/domains/src/jobs-schedules.ts",
+          "db/134-jobs-materialization.sql",
+          "packages/domains/src/jobs-worker.ts",
+          "services/worker/src/main.ts"
+        ],
+        "tests": [
+          "tests/runtime/jobs.test.ts",
+          "tests/browser/jobs.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "extends an authorized contract with a durable lookahead, backs off when permissions change and retries reservation collisions atomically",
+            "proves": "Two workers fill a 60-day horizon once. A removed grant denies both ordinary reconciliation and a direct worker procedure call. Confirmed closure of a conflicting visit permits the entire held batch to recover."
+          },
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "materializes weekly, monthly and annual wall-clock occurrences independently of periodic billing and real dispatch moves",
+            "proves": "Weekly dates retain local start time across DST; month-end and leap-year recurrences resolve to the last eligible day. An extension retains the rescheduled occurrence."
+          },
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "dispatches five as-needed contracts once and rolls back ineligible rounds",
+            "proves": "Five as-needed contracts each produce one visit after dispatch."
+          }
+        ],
+        "surfaces": [
+          {
+            "route": "web:/jobs/:id/schedule",
+            "test": "tests/browser/jobs.py",
+            "proves": "Create a weekly pattern and extend its horizon from three to five visits."
+          }
+        ]
+      }
     },
     {
       "id": "OPS057",
@@ -8024,7 +8429,45 @@
       "decisions": [
         "V-047"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Visit and billing patterns store different anchors, time zones and frequencies. Dispatch reassignments and occurrence generation preserve the next monthly billing date and fixed amount.",
+        "entryPoints": [
+          "Mutation.configureBillingSchedule",
+          "Mutation.moveScheduleItem"
+        ],
+        "code": [
+          "db/123-jobs.sql",
+          "services/api/src/jobs.ts",
+          "packages/domains/src/jobs-schedules.ts"
+        ],
+        "tests": [
+          "tests/runtime/jobs.test.ts",
+          "tests/browser/jobs.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "materializes weekly, monthly and annual wall-clock occurrences independently of periodic billing and real dispatch moves",
+            "proves": "Moving a weekly visit and extending the contract leave the 12,000-minor-unit monthly bill unchanged. Explicit collection setup succeeds only for the entitled account with an active mandate."
+          },
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "extends an authorized contract with a durable lookahead, backs off when permissions change and retries reservation collisions atomically",
+            "proves": "Generating sixty additional daily visits preserves the original monthly billing record."
+          }
+        ],
+        "surfaces": [
+          {
+            "route": "web:/jobs/:id/billing",
+            "test": "tests/browser/jobs.py",
+            "proves": "Set a monthly amount of USD 120 and verify the same May 1 due date after extending the weekly schedule."
+          }
+        ],
+        "limits": [
+          "Actual recurring invoice issuance, collection, failure recovery and refund reconciliation are separate financial operations."
+        ]
+      }
     },
     {
       "id": "OPS058",
@@ -8074,7 +8517,40 @@
       "decisions": [
         "V-046"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Individual visits inherit the job instructions until an authorized staff member saves a local override.",
+        "entryPoints": [
+          "Mutation.setVisitInstructions",
+          "Query.job"
+        ],
+        "code": [
+          "db/123-jobs.sql",
+          "services/api/src/jobs.ts",
+          "packages/domains/src/jobs-visits.ts"
+        ],
+        "tests": [
+          "tests/runtime/jobs.test.ts",
+          "tests/browser/jobs.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "permits twenty one-off visits, preserves job line IDs on edit, guards sibling instructions and field scope",
+            "proves": "One visit changes instructions and its sibling retains the job text. A field worker assigned to one sibling cannot read or edit the other sibling’s instructions."
+          }
+        ],
+        "surfaces": [
+          {
+            "route": "web:/jobs/:id/visits",
+            "test": "tests/browser/jobs.py",
+            "proves": "Save a visit override and check the next visit still displays the job’s original instructions."
+          }
+        ],
+        "limits": [
+          "Dedicated mobile editing and client-portal projection require their surface-specific assertions."
+        ]
+      }
     },
     {
       "id": "OPS059",
@@ -8123,7 +8599,30 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "The staff directory filters actionable work, required invoicing, late visits and soon-ending contracts and supports closure, reopening and archiving.",
+        "entryPoints": [
+          "Query.jobQueues",
+          "Mutation.setJobStatus"
+        ],
+        "code": [
+          "db/123-jobs.sql",
+          "services/api/src/jobs.ts",
+          "packages/domains/src/jobs.ts"
+        ],
+        "tests": [
+          "tests/runtime/jobs.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "moves jobs between actionable queues and preserves history and positive unique numbers",
+            "proves": "Queue memberships change after status transitions, closure releases the active visit and closed or archived work leaves active queues."
+          }
+        ],
+        "surfaces": []
+      }
     },
     {
       "id": "OPS060",
@@ -8173,7 +8672,45 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Incremental edits preserve numbered jobs and existing line identifiers while changing their property, amounts, assigned members and job details.",
+        "entryPoints": [
+          "Mutation.reviseJob",
+          "Query.job"
+        ],
+        "code": [
+          "db/123-jobs.sql",
+          "services/api/src/jobs.ts",
+          "packages/domains/src/jobs.ts"
+        ],
+        "tests": [
+          "tests/runtime/jobs.test.ts",
+          "tests/browser/jobs.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "permits twenty one-off visits, preserves job line IDs on edit, guards sibling instructions and field scope",
+            "proves": "Existing line IDs and the positive job number survive a property and price change; field staff cannot see hidden prices."
+          },
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "moves jobs between actionable queues and preserves history and positive unique numbers",
+            "proves": "Reusing an existing job number or supplying letters produces a validation error."
+          }
+        ],
+        "surfaces": [
+          {
+            "route": "web:/jobs/:id",
+            "test": "tests/browser/jobs.py",
+            "proves": "Create and open a recurring job for an existing customer and change its service instructions."
+          }
+        ],
+        "limits": [
+          "The mobile job editor is not covered by this staff browser test."
+        ]
+      }
     },
     {
       "id": "OPS061",
@@ -8223,7 +8760,36 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Admin CSV import validates the entire file atomically, matches or creates the client and property, and supports one-off, recurring and on-demand contracts.",
+        "entryPoints": [
+          "Mutation.importJobsCsv"
+        ],
+        "code": [
+          "db/123-jobs.sql",
+          "services/api/src/jobs.ts",
+          "packages/domains/src/jobs-import.ts"
+        ],
+        "tests": [
+          "tests/runtime/jobs.test.ts",
+          "tests/browser/jobs.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "imports CSV with atomic validation, exact customer/property reuse, recurring rows and the 1,000-job boundary",
+            "proves": "A 1,000-row batch commits and paginates. Row 1,001, a date older than ten years or malformed data invalidates the entire import. Field staff are denied."
+          }
+        ],
+        "surfaces": [
+          {
+            "route": "web:/jobs/import",
+            "test": "tests/browser/jobs.py",
+            "proves": "Upload a local CSV and find the newly imported job in the staff directory."
+          }
+        ]
+      }
     },
     {
       "id": "OPS062",
@@ -8272,7 +8838,36 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A service round creates one dated visit for each eligible contract within one transaction, preserving the original round on replay.",
+        "entryPoints": [
+          "Mutation.dispatchServiceRound"
+        ],
+        "code": [
+          "db/123-jobs.sql",
+          "services/api/src/jobs.ts",
+          "packages/domains/src/jobs-visits.ts"
+        ],
+        "tests": [
+          "tests/runtime/jobs.test.ts",
+          "tests/browser/jobs.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/jobs.test.ts",
+            "case": "dispatches five as-needed contracts once and rolls back ineligible rounds",
+            "proves": "Five eligible contracts produce exactly five visits across repeated delivery with the same command ID. An ineligible contract prevents the entire mixed round."
+          }
+        ],
+        "surfaces": [
+          {
+            "route": "web:/jobs/rounds",
+            "test": "tests/browser/jobs.py",
+            "proves": "Find an existing recurring contract, dispatch a dated round and verify the resulting sixth visit."
+          }
+        ]
+      }
     },
     {
       "id": "OPS063",
@@ -8425,7 +9020,25 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Assigned current-day work and checklist context persist in SQLite across a device restart, partitioned by the signed-in member.",
+        "entryPoints": [
+          "POST /v1/field/snapshot",
+          "POST /v1/field/sync",
+          "apps/mobile Field day"
+        ],
+        "code": [
+          "apps/mobile/src/App.tsx",
+          "packages/domains/src/field-sync-store.ts",
+          "packages/domains/src/field-sync.ts",
+          "db/124-field-sync.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-06.test.ts",
+          "apps/mobile/tests/field-day.py"
+        ]
+      }
     },
     {
       "id": "OPS066",
@@ -8477,7 +9090,25 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A worker saves a note and photo and completes a visit offline. Media bytes upload once and are released after acknowledgement.",
+        "entryPoints": [
+          "POST /v1/field/snapshot",
+          "POST /v1/field/sync",
+          "apps/mobile Field day"
+        ],
+        "code": [
+          "apps/mobile/src/App.tsx",
+          "packages/domains/src/field-sync-store.ts",
+          "packages/domains/src/field-sync.ts",
+          "db/124-field-sync.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-06.test.ts",
+          "apps/mobile/tests/field-day.py"
+        ]
+      }
     },
     {
       "id": "OPS067",
@@ -8526,7 +9157,25 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A visible sync queue persists pending actions, retries lost replies, records revision conflicts and supports deliberate rebase.",
+        "entryPoints": [
+          "POST /v1/field/snapshot",
+          "POST /v1/field/sync",
+          "apps/mobile Field day"
+        ],
+        "code": [
+          "apps/mobile/src/App.tsx",
+          "packages/domains/src/field-sync-store.ts",
+          "packages/domains/src/field-sync.ts",
+          "db/124-field-sync.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-06.test.ts",
+          "apps/mobile/tests/field-day.py"
+        ]
+      }
     },
     {
       "id": "OPS068",
@@ -8580,7 +9229,28 @@
       "decisions": [
         "V-042"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Staff append internal notes and upload chunked original files with a 500 MB per-file ceiling. Runtime tests stream a JPEG, retrieve the original, reject access by an unassigned worker, suppress a disallowed email and reject 10,000,001 bytes of email attachments. Local email delivery retries after a simulated transient failure. The maximum-size storage rule uses byte counts; the runtime fixture does not store a full 500 MB file.",
+        "entryPoints": [
+          "Mutation.appendFieldNote",
+          "POST /v1/field-records/:kind/:id/assets",
+          "GET /v1/field-records/:kind/:id/assets/:assetId",
+          "Mutation.queueFieldShare"
+        ],
+        "code": [
+          "packages/domains/src/field-records.ts",
+          "packages/domains/src/field-records-media.ts",
+          "packages/domains/src/field-records-export.ts",
+          "services/api/src/field-records-upload.ts",
+          "apps/web/components/field-records/Notes.tsx",
+          "services/worker/src/field-share.ts"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts",
+          "tests/browser/field_records.py"
+        ]
+      }
     },
     {
       "id": "OPS069",
@@ -8628,7 +9298,24 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Links and pins use the same note across authorized records belonging to one client. Tests verify that carried request notes reach a quote, job and visit, pinning preserves visible order, and a pinned note falls out after 100 newer notes.",
+        "entryPoints": [
+          "Mutation.linkOrPinNote",
+          "Query.fieldNotes"
+        ],
+        "code": [
+          "packages/domains/src/field-records.ts",
+          "db/126-field-records.sql",
+          "apps/web/components/field-records/Notes.tsx",
+          "apps/mobile/src/field/VisitRecords.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts",
+          "tests/browser/field_records.py"
+        ]
+      }
     },
     {
       "id": "OPS070",
@@ -8680,7 +9367,25 @@
       "decisions": [
         "V-008"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Specific-member, admin-group and assigned-team mentions expand into recipient notices under the recipient’s current record and note access. Runtime tests verify that an unassigned recipient receives no notice. Staff and online mobile can read the personal feed. Background device push is unverified.",
+        "entryPoints": [
+          "Mutation.mentionTeamMembers",
+          "Query.fieldMentionTargets",
+          "Query.fieldMentions"
+        ],
+        "code": [
+          "packages/domains/src/field-records.ts",
+          "packages/domains/src/field-records-access.ts",
+          "apps/web/components/field-records/Notes.tsx",
+          "apps/mobile/src/field/VisitRecords.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts",
+          "tests/browser/field_records.py"
+        ]
+      }
     },
     {
       "id": "OPS071",
@@ -8730,7 +9435,24 @@
       "decisions": [
         "V-008"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Only the addressed member can acknowledge their mention. An authorized user can see the named readers and receipt timestamps on the source note. The staff browser and online visit screen expose a personal mentions feed.",
+        "entryPoints": [
+          "Query.fieldMentions",
+          "Mutation.markMentionRead",
+          "Query.noteReaders"
+        ],
+        "code": [
+          "packages/domains/src/field-records.ts",
+          "apps/web/components/field-records/Notes.tsx",
+          "apps/mobile/src/field/VisitRecords.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts",
+          "tests/browser/field_records.py"
+        ]
+      }
     },
     {
       "id": "AP-106",
@@ -8985,7 +9707,27 @@
       "decisions": [
         "V-039"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "On a paid Core tenant, a consenting enrolled native phone receives its worker’s open visits for the tenant’s current local day. Web, other workers, revoked devices, expired sessions and unrelated visits are denied. Native modules register protected driver templates, display a scoped itinerary and hide it when the phone locks.",
+        "entryPoints": [
+          "POST /v1/field/vehicle/enable",
+          "POST /v1/field/vehicle/disable",
+          "GET /v1/vehicle/itinerary"
+        ],
+        "code": [
+          "apps/mobile/src/vehicle/VehicleControls.native.tsx",
+          "apps/mobile/modules/fsm-vehicle/ios/FieldworkCarScene.swift",
+          "apps/mobile/modules/fsm-vehicle/android/src/main/java/com/fieldwork/vehicle/FieldworkCarService.kt",
+          "packages/domains/src/vehicle.ts",
+          "services/api/src/vehicle.ts"
+        ],
+        "tests": [
+          "apps/mobile/tests/vehicle-config.cjs",
+          "tests/runtime/vehicle.test.ts"
+        ],
+        "limitations": "Expo generated both native projects and discovered their modules. Swift syntax parsing and AndroidX host compilation passed. Signed iOS builds, head-unit pairing, OS handoff and physical vehicle testing require external Apple and Android environments."
+      }
     },
     {
       "id": "EXT-008",
@@ -9036,7 +9778,29 @@
       "decisions": [
         "V-039"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Android Auto and CarPlay implement map and dialer handoff for the assigned visit. A driver explicitly selects an arrival time before notifying the customer. The API rechecks authorization and communication consent, prevents duplicate arrivals, and records an asynchronous signed simulator delivery callback. The typed Twilio adapter submits form-encoded requests and verifies its actual signature format under a mocked production transport.",
+        "entryPoints": [
+          "POST /v1/vehicle/action",
+          "POST /webhooks/vehicle/:tenant/:id"
+        ],
+        "code": [
+          "apps/mobile/src/vehicle/VehicleControls.native.tsx",
+          "apps/mobile/modules/fsm-vehicle/ios/FieldworkCarScene.swift",
+          "apps/mobile/modules/fsm-vehicle/android/src/main/java/com/fieldwork/vehicle/FieldworkCarService.kt",
+          "packages/domains/src/vehicle.ts",
+          "services/api/src/vehicle.ts",
+          "packages/connectors/src/vehicle-sms.ts",
+          "services/worker/src/vehicle-sms.ts"
+        ],
+        "tests": [
+          "apps/mobile/tests/vehicle-config.cjs",
+          "tests/runtime/vehicle.test.ts",
+          "tests/runtime/vehicle-sms.test.ts"
+        ],
+        "limitations": "Expo generated both native projects and discovered their modules. Swift syntax parsing and AndroidX host compilation passed. Signed iOS builds, head-unit pairing, OS handoff and physical vehicle testing require external Apple and Android environments. No live chargeable SMS or physical in-car call was placed."
+      }
     },
     {
       "id": "EXT-009",
@@ -9132,7 +9896,36 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A worker can receive a Spanish invitation, verify a new or existing password, activate only the invited membership, and enter that workspace. The mobile app opens in the invitation language or device language, supports an independently persisted override, and preserves authored text. Browser coverage exercises the quote editor, field day, acceptance page and membership's first mobile sign-in.",
+        "entryPoints": [
+          "POST /v1/team/invitations",
+          "POST /v1/team/invitations/list",
+          "POST /v1/team/invitations/preview",
+          "POST /v1/team/invitations/accept",
+          "GET /v1/session/invited-language",
+          "web:/settings/team",
+          "web:/join",
+          "mobile:Language"
+        ],
+        "code": [
+          "db/146-staff-invitations.sql",
+          "packages/domains/src/staff-invitations.ts",
+          "services/api/src/staff-invitations.ts",
+          "apps/web/components/StaffJoin.tsx",
+          "apps/web/components/TeamInvitations.tsx",
+          "apps/mobile/src/locale.ts",
+          "apps/mobile/src/es.json",
+          "apps/mobile/src/LanguageMenu.tsx"
+        ],
+        "tests": [
+          "tests/runtime/staff-invitations.test.ts",
+          "apps/mobile/tests/staff-invite.py",
+          "apps/mobile/tests/field-day.py",
+          "apps/mobile/tests/quote-mobile.py"
+        ]
+      }
     },
     {
       "id": "OPS-SUP12",
@@ -9186,7 +9979,25 @@
       "decisions": [
         "V-042"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "The staff web and Expo visit editor support bounded freehand strokes, rectangles, ellipses and escaped text on note and checklist photos. Original bytes remain intact and each saved overlay produces a separately downloadable PNG. Scoped runtime tests verify text, versioned rendering and original bytes. Markup directly inside quote proposals, intake uploads and expense entry is outside this verified scope.",
+        "entryPoints": [
+          "Mutation.annotateFieldPhoto",
+          "Query.fieldAnnotation",
+          "GET /v1/field-records/:kind/:id/assets/:assetId/preview"
+        ],
+        "code": [
+          "packages/domains/src/field-records-markup.ts",
+          "packages/domains/src/field-records-heif.ts",
+          "apps/web/components/field-records/Markup.tsx",
+          "apps/mobile/src/field/VisitRecords.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts",
+          "tests/browser/field_records.py"
+        ]
+      }
     },
     {
       "id": "OPS072",
@@ -9234,7 +10045,23 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Admins publish versioned templates containing named sections and typed, required questions. Authorized users see the correct template library. Two concurrent attempts at template slot 100 produce one successful publication.",
+        "entryPoints": [
+          "Mutation.publishChecklistTemplate",
+          "Query.checklistCatalog"
+        ],
+        "code": [
+          "packages/domains/src/field-records-checklists.ts",
+          "db/126-field-records.sql",
+          "apps/web/components/field-records/Checklists.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts",
+          "tests/browser/field_records.py"
+        ]
+      }
     },
     {
       "id": "OPS073",
@@ -9288,7 +10115,23 @@
       "decisions": [
         "V-042"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Visit responses preserve a drawn signature, numeric reading, selected options and uploaded photo. The answer service validates dates, booleans and supported image types, caps at ten distinct photos and rejects files of 50,000,000 bytes or more. Tests verify persistence, version conflict rollback and rejection of an eleventh entry.",
+        "entryPoints": [
+          "Mutation.saveChecklistAnswers",
+          "POST /v1/field-records/:kind/:id/assets"
+        ],
+        "code": [
+          "packages/domains/src/field-records-checklists.ts",
+          "packages/domains/src/field-records-media.ts",
+          "apps/web/components/field-records/Checklists.tsx",
+          "apps/mobile/src/field/ChecklistForm.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS074",
@@ -9337,7 +10180,23 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Assignments support jobs, individual visits and assessments, latest published defaults for new work and frozen template versions for previously assigned instances. Tests cover manual job assignment to a future visit and a new job/visit inheriting the next published revision.",
+        "entryPoints": [
+          "Query.assignableFieldChecklists",
+          "Mutation.assignChecklist",
+          "Mutation.publishChecklistTemplate"
+        ],
+        "code": [
+          "packages/domains/src/field-records-checklists.ts",
+          "db/126-field-records.sql",
+          "apps/web/components/field-records/Checklists.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS075",
@@ -9389,7 +10248,23 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Required questions return visible missing-field identifiers before visit completion. Explicit acknowledgement creates one durable audit entry and repeated acknowledgement does not duplicate it. Saving the completed checklist clears the warnings.",
+        "entryPoints": [
+          "Query.fieldChecklists",
+          "Mutation.completeJobVisit",
+          "Mutation.saveChecklistAnswers"
+        ],
+        "code": [
+          "packages/domains/src/field-records-checklists.ts",
+          "packages/domains/src/jobs-visits.ts",
+          "apps/web/components/field-records/Checklists.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS076",
@@ -9440,7 +10315,23 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "The field sync service calls the visit-scoped checklist domain using the member’s current permissions and records idempotent answer receipts. Runtime tests replay the same offline response ID and reject conflicting stale revisions.",
+        "entryPoints": [
+          "POST /v1/field/sync",
+          "Mutation.saveChecklistAnswers"
+        ],
+        "code": [
+          "packages/domains/src/field-records-checklists.ts",
+          "packages/domains/src/field-sync.ts",
+          "apps/mobile/src/field/ChecklistForm.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts",
+          "tests/runtime/e2e-06.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS077",
@@ -9489,7 +10380,23 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A saved response is required before checklist export. A PDF includes question text, captured photos and rendered drawn signatures. The share queue binds each document to its customer and permitted contact, rechecks access before sending, and supports local simulation and Resend. The runtime suite verifies the checklist PDF and the worker’s shared delivery path.",
+        "entryPoints": [
+          "GET /v1/field-records/checklists/:id/pdf",
+          "Mutation.queueFieldShare"
+        ],
+        "code": [
+          "packages/domains/src/field-records-export.ts",
+          "services/worker/src/field-share.ts",
+          "services/api/src/field-records.ts",
+          "apps/web/components/field-records/Checklists.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS078",
@@ -9539,7 +10446,25 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Authorized admins manage product registrations, ingredients, concentration units, tank mixtures and individual or company licenses. Runtime tests configure an eligible mixture and license and retain the original registration after a catalog edit.",
+        "entryPoints": [
+          "Mutation.saveChemicalProduct",
+          "Mutation.saveChemicalMixture",
+          "Mutation.saveApplicatorLicense",
+          "Query.chemicalCatalog"
+        ],
+        "code": [
+          "packages/domains/src/field-records-chemicals.ts",
+          "services/api/src/field-records.ts",
+          "apps/web/components/field-records/Chemicals.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts",
+          "tests/browser/field_records.py"
+        ]
+      }
     },
     {
       "id": "OPS079",
@@ -9590,7 +10515,22 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Web treatment entry validates the scoped job, applicator, license ownership and local-date validity. Logs freeze the property address, license, mixture, product registration, quantity, units, method, weather and application details. Tests verify that later catalog changes preserve the application-time record.",
+        "entryPoints": [
+          "Mutation.logChemicalApplication",
+          "Query.treatmentChoices"
+        ],
+        "code": [
+          "packages/domains/src/field-records-chemicals.ts",
+          "services/api/src/field-records.ts",
+          "apps/web/components/field-records/Chemicals.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS080",
@@ -9639,7 +10579,24 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Row-scoped treatment reports apply date, job and order filters. CSV uses escaped cells and the frozen treatment figures. Tests verify a selected-day result, exclusion of an out-of-window log, and delivery of just the selected customer treatment.",
+        "entryPoints": [
+          "Query.chemicalReport",
+          "GET /v1/field-records/treatments/csv",
+          "Mutation.queueFieldShare"
+        ],
+        "code": [
+          "packages/domains/src/field-records-chemicals.ts",
+          "packages/domains/src/field-records-export.ts",
+          "services/worker/src/field-share.ts",
+          "apps/web/components/field-records/Chemicals.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS081",
@@ -9688,7 +10645,22 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Staff open the property address in Google Maps, record an externally measured area or distance into a matching typed property custom field and retain the measured units and provenance. Runtime verification covers area, units, idempotent replay and stale revision protection.",
+        "entryPoints": [
+          "Query.propertyMeasurementFields",
+          "Mutation.recordMapMeasurement"
+        ],
+        "code": [
+          "packages/domains/src/field-records-chemicals.ts",
+          "packages/domains/src/custom-fields.ts",
+          "apps/web/components/field-records/Chemicals.tsx"
+        ],
+        "tests": [
+          "tests/runtime/field-records.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS082",
@@ -9739,7 +10711,37 @@
         "V-006",
         "V-041"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Workers and authorized managers can log and edit unpaid manual time and approve stopped entries from scoped timesheets.",
+        "entryPoints": [
+          "Mutation.saveManualTime",
+          "Query.workforceTime",
+          "Mutation.deleteManualTime"
+        ],
+        "code": [
+          "packages/domains/src/workforce.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts",
+          "tests/browser/workforce.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "Manual work, a separate half-hour unpaid break and four hours on a job are persisted, and a change to an already paid entry is rejected."
+          },
+          {
+            "test": "tests/browser/workforce.py",
+            "case": "Exercise the staff time, payroll and job-cost surfaces over real authenticated GraphQL.",
+            "proves": "A signed-in operator logs and approves four hours, prepares a pay period with the real total, confirms externally paid payroll, and creates an expense category."
+          }
+        ]
+      }
     },
     {
       "id": "OPS083",
@@ -9788,7 +10790,30 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Workers start and stop classified general timers. Assigned-visit timer persistence is shared with the geofence and mobile replay services.",
+        "entryPoints": [
+          "Mutation.workTimer",
+          "Query.workforceTime"
+        ],
+        "code": [
+          "packages/domains/src/workforce.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "An authenticated operator starts and stops a named pay activity and break. A real arrival and departure on an assigned visit starts and stops its timer."
+          }
+        ]
+      }
     },
     {
       "id": "OPS084",
@@ -9839,7 +10864,25 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Visit timer start and stop survive a disconnected device restart. Replay freezes the applicable wage at stop.",
+        "entryPoints": [
+          "POST /v1/field/snapshot",
+          "POST /v1/field/sync",
+          "apps/mobile Field day"
+        ],
+        "code": [
+          "apps/mobile/src/App.tsx",
+          "packages/domains/src/field-sync-store.ts",
+          "packages/domains/src/field-sync.ts",
+          "db/124-field-sync.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-06.test.ts",
+          "apps/mobile/tests/field-day.py"
+        ]
+      }
     },
     {
       "id": "OPS085",
@@ -9890,7 +10933,36 @@
       "decisions": [
         "V-041"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Authorized staff approve stopped worker entries before payroll preparation.",
+        "entryPoints": [
+          "Mutation.approveWorkTime",
+          "Mutation.prepareWorkPayPeriod"
+        ],
+        "code": [
+          "packages/domains/src/workforce-payroll.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/PayrollPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts",
+          "tests/browser/workforce.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "Preparation rejects unapproved hours and succeeds after approval. Historic paid time rejects edits."
+          },
+          {
+            "test": "tests/browser/workforce.py",
+            "case": "Exercise the staff time, payroll and job-cost surfaces over real authenticated GraphQL.",
+            "proves": "A signed-in operator logs and approves four hours, prepares a pay period with the real total, confirms externally paid payroll, and creates an expense category."
+          }
+        ]
+      }
     },
     {
       "id": "OPS086",
@@ -9942,7 +11014,37 @@
       "decisions": [
         "V-006"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Payroll preparation computes local-date pay periods, overtime buckets, tips and reimbursements. Weekly and biweekly confirmation opens the next cycle when it does not overlap an existing period.",
+        "entryPoints": [
+          "Mutation.createWorkPayPeriod",
+          "Query.workforcePayroll",
+          "Mutation.prepareWorkPayPeriod"
+        ],
+        "code": [
+          "packages/domains/src/workforce-payroll.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/PayrollPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts",
+          "tests/browser/workforce.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "A Monday-to-Sunday cycle calculates regular, overtime, double time and unpaid break totals. Confirming it creates the next weekly cycle and open-period preview classifies the seventh-day shift."
+          },
+          {
+            "test": "tests/browser/workforce.py",
+            "case": "Exercise the staff time, payroll and job-cost surfaces over real authenticated GraphQL.",
+            "proves": "A signed-in operator logs and approves four hours, prepares a pay period with the real total, confirms externally paid payroll, and creates an expense category."
+          }
+        ]
+      }
     },
     {
       "id": "OPS087",
@@ -9992,7 +11094,32 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A posted payment’s tip can be divided among its assigned workers, and an approved reimbursable expense follows its originating employee.",
+        "entryPoints": [
+          "Mutation.allocateWorkTip",
+          "Mutation.approveJobExpense",
+          "Query.workforcePayroll"
+        ],
+        "code": [
+          "packages/domains/src/workforce-payroll.ts",
+          "packages/domains/src/workforce-costs.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/PayrollPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "Both assigned workers receive 500 minor units from the 1000-unit tip. A single 8000-unit expense reimbursement reconciles to Alice."
+          }
+        ]
+      }
     },
     {
       "id": "OPS088",
@@ -10042,7 +11169,35 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Confirmation locks an externally paid period, all included time and attributable payroll extras.",
+        "entryPoints": [
+          "Mutation.confirmWorkPayrollPaid"
+        ],
+        "code": [
+          "packages/domains/src/workforce-payroll.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/PayrollPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts",
+          "tests/browser/workforce.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "A subsequent edit fails and the only payment record is the seeded customer payment. Repeating the export creates no new QBO activities."
+          },
+          {
+            "test": "tests/browser/workforce.py",
+            "case": "Exercise the staff time, payroll and job-cost surfaces over real authenticated GraphQL.",
+            "proves": "A signed-in operator logs and approves four hours, prepares a pay period with the real total, confirms externally paid payroll, and creates an expense category."
+          }
+        ]
+      }
     },
     {
       "id": "OPS089",
@@ -10091,7 +11246,31 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Online boundary events from a registered, consenting device use PostGIS distance and accuracy, create one automatic assigned-visit timer, and stop it on departure.",
+        "entryPoints": [
+          "Mutation.recordWorkLocation",
+          "Query.workLocationSettings"
+        ],
+        "code": [
+          "packages/domains/src/workforce-location.ts",
+          "packages/domains/src/workforce.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "The same enter command replays, a second enter callback is ignored, and departure stops the original timer. Revoked permission blocks further GPS submission."
+          }
+        ]
+      }
     },
     {
       "id": "OPS090",
@@ -10141,7 +11320,30 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "An administrator configures the workspace’s boundary radius and reminder, automatic, or disabled location-timer behavior.",
+        "entryPoints": [
+          "Mutation.configureWorkLocation",
+          "Query.workLocationSettings"
+        ],
+        "code": [
+          "packages/domains/src/workforce-location.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "An arrival and departure in reminder mode prompt without recording time. A subsequent automatic-mode arrival records hours on the assigned visit."
+          }
+        ]
+      }
     },
     {
       "id": "OPS091",
@@ -10190,7 +11392,30 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Timestamped action waypoints require a registered device, location consent and a matching recent field operation. Authorized staff can review coordinates for their scoped workers and jobs.",
+        "entryPoints": [
+          "Mutation.recordWorkLocation",
+          "Query.workActionWaypoints"
+        ],
+        "code": [
+          "packages/domains/src/workforce-location.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "A second report of the same visit-start creates no duplicate, a stopped timer anchors a clock-out point, idle movement is rejected and a worker cannot read a colleague’s history."
+          }
+        ]
+      }
     },
     {
       "id": "OPS092",
@@ -10239,7 +11464,31 @@
       "decisions": [
         "V-006"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Plus activity codes classify work with a frozen display label on each entry.",
+        "entryPoints": [
+          "Mutation.workTimer",
+          "Mutation.saveManualTime",
+          "Query.workforceTime"
+        ],
+        "code": [
+          "packages/domains/src/workforce.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "Driving and office time count toward payroll. A custom activity’s original label remains on its stopped timer after the category is renamed and disabled."
+          }
+        ]
+      }
     },
     {
       "id": "OPS093",
@@ -10290,7 +11539,32 @@
       "decisions": [
         "V-006"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Plus unpaid breaks exclude time from labor/overtime and can create a timed break reminder.",
+        "entryPoints": [
+          "Mutation.workTimer",
+          "Mutation.saveManualTime",
+          "Query.workforceHome"
+        ],
+        "code": [
+          "packages/domains/src/workforce.ts",
+          "packages/domains/src/workforce-payroll.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "A half-hour break has zero paid seconds; a real break timer creates a reminder due thirty minutes later and stops as a nonpayable entry."
+          }
+        ]
+      }
     },
     {
       "id": "OPS094",
@@ -10339,7 +11613,30 @@
       "decisions": [
         "V-006"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "An authorized administrator can create, rename and disable custom activity labels, up to six available slots.",
+        "entryPoints": [
+          "Mutation.configureWorkCategory",
+          "Mutation.workTimer"
+        ],
+        "code": [
+          "packages/domains/src/workforce.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "The administrator creates an activity, records a timer against it, renames/deactivates the activity, and still reads its original historical entry label."
+          }
+        ]
+      }
     },
     {
       "id": "OPS095",
@@ -10392,7 +11689,31 @@
       "decisions": [
         "V-007"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Daily, weekly, double-time and seventh-day thresholds partition payable hours without pyramiding.",
+        "entryPoints": [
+          "Mutation.setWorkOvertimeRule",
+          "Query.workforcePayroll",
+          "Mutation.prepareWorkPayPeriod"
+        ],
+        "code": [
+          "packages/domains/src/workforce-payroll.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/PayrollPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "The 13-hour fifth day yields weekly totals of 40 regular, 4 overtime and 1 double; a separate seventh consecutive workday has 8 overtime hours and 1 double-time hour."
+          }
+        ]
+      }
     },
     {
       "id": "OPS-SUP08",
@@ -10442,7 +11763,31 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Eligible mobile operators clock selected workers in or out together with independent entries and an account-level enable switch.",
+        "entryPoints": [
+          "Query.workCrewClockChoices",
+          "Mutation.workCrewClock",
+          "Mutation.configureWorkCrewClock"
+        ],
+        "code": [
+          "packages/domains/src/workforce.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "Two selected workers start independent timers. Stopping one leaves the other running. Disabling the setting and a field user lacking all-time authority both prevent use."
+          }
+        ]
+      }
     },
     {
       "id": "OPS096",
@@ -10493,7 +11838,30 @@
       "decisions": [
         "V-005"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Staff can post expenses against jobs and workers, retain a receipt reference, and flag a repeated reimbursement before posting money.",
+        "entryPoints": [
+          "Mutation.recordJobExpense",
+          "Query.workforceJobMargin"
+        ],
+        "code": [
+          "packages/domains/src/workforce-costs.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/CostPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "Current job expenses enter the correct reporting windows. A duplicate receipt at a paid pay-period boundary produces an error before any second reimbursement."
+          }
+        ]
+      }
     },
     {
       "id": "OPS097",
@@ -10544,7 +11912,36 @@
       "decisions": [
         "V-005"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Authorized staff can set up chart-backed expense categories by name and accounting code.",
+        "entryPoints": [
+          "Mutation.saveExpenseCategory",
+          "Mutation.recordJobExpense"
+        ],
+        "code": [
+          "packages/domains/src/workforce-costs.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/CostPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts",
+          "tests/browser/workforce.py"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "A saved field-purchases accounting category is used for three job expenses and appears in the staff workspace."
+          },
+          {
+            "test": "tests/browser/workforce.py",
+            "case": "Exercise the staff time, payroll and job-cost surfaces over real authenticated GraphQL.",
+            "proves": "A signed-in operator logs and approves four hours, prepares a pay period with the real total, confirms externally paid payroll, and creates an expense category."
+          }
+        ]
+      }
     },
     {
       "id": "OPS098",
@@ -10646,7 +12043,31 @@
       "decisions": [
         "V-005"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Reimbursable expenses move from approval to employee payroll extras and a locked paid period.",
+        "entryPoints": [
+          "Mutation.approveJobExpense",
+          "Mutation.confirmWorkPayrollPaid"
+        ],
+        "code": [
+          "packages/domains/src/workforce-costs.ts",
+          "packages/domains/src/workforce-payroll.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/PayrollPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "The approved purchase creates one reimbursement assigned to the original worker, and a second expense submission with the same receipt is rejected."
+          }
+        ]
+      }
     },
     {
       "id": "OPS100",
@@ -10749,7 +12170,29 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "One-off job margins use lifetime job-line revenue, materials, stopped frozen-rate labor and expenses. Recurring margins use a trailing thirty-local-date window and frozen earned visits.",
+        "entryPoints": [
+          "Query.workforceJobMargin"
+        ],
+        "code": [
+          "packages/domains/src/workforce-costs.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/CostPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "The one-off job has 60000 minor-unit profit at 60%. The recurring job yields 22500 after a 7500-unit recent expense, excluding the 5000-unit older expense."
+          }
+        ]
+      }
     },
     {
       "id": "OPS102",
@@ -10798,7 +12241,31 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Worker labor costing uses a dated hourly rate and freezes it on the stopped time entry.",
+        "entryPoints": [
+          "Mutation.setWorkforceLaborRate",
+          "Query.workforceJobMargin"
+        ],
+        "code": [
+          "packages/domains/src/workforce.ts",
+          "packages/domains/src/workforce-costs.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/TimePanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "Four stopped hours accrue 12000 minor units at 3000 per hour. Raising the worker’s cost to 4000 per hour leaves the historical labor total intact."
+          }
+        ]
+      }
     },
     {
       "id": "OPS103",
@@ -10851,7 +12318,31 @@
       "decisions": [
         "V-001"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Profit thresholds resolve in job, job-type, then account order. Alerts are deduplicated by job and local date.",
+        "entryPoints": [
+          "Mutation.setWorkProfitThreshold",
+          "Query.workforceJobMargin",
+          "Mutation.runWorkProfitDigest"
+        ],
+        "code": [
+          "packages/domains/src/workforce-costs.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/CostPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "A 55% override suppresses the 60% job alert. Removing it triggers the 65% rule. The 70% fallback still generates only one alert."
+          }
+        ]
+      }
     },
     {
       "id": "OPS104",
@@ -10902,7 +12393,31 @@
       "decisions": [
         "V-001"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "The worker evaluates and delivers a tenant-local daily margin digest to eligible administrators, rechecking their grants before delivery.",
+        "entryPoints": [
+          "Mutation.runWorkProfitDigest",
+          "worker:flushWorkforceWorker"
+        ],
+        "code": [
+          "packages/domains/src/workforce-costs.ts",
+          "packages/domains/src/workforce-worker.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/CostPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "Only one message is delivered for the alert day. Scheduled evaluation waits for 18:00 local, executes once, and suppresses delivery if the recipient loses pricing permission."
+          }
+        ]
+      }
     },
     {
       "id": "EXT-001",
@@ -12330,7 +13845,26 @@
       "decisions": [
         "V-014"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Upload historical invoice lines through staff HTTP or GraphQL. A 5,000-row parser enforces 100 items per invoice, matches customers and preserves total line price. A failed group rolls back the entire transaction. Reverting an unchanged batch posts balancing reversals once. A changed invoice blocks the whole reversal.",
+        "entryPoints": [
+          "Mutation.importInvoiceCsv",
+          "Mutation.revertInvoiceImport",
+          "Query.invoiceImports",
+          "POST /v1/invoice-imports/:command/file"
+        ],
+        "code": [
+          "packages/domains/src/invoice-imports.ts",
+          "packages/domains/src/financial-invoices.ts",
+          "services/api/src/invoice-imports.ts",
+          "apps/web/components/billing/InvoiceImports.tsx",
+          "db/144-invoice-imports.sql"
+        ],
+        "tests": [
+          "tests/runtime/invoice-imports.test.ts"
+        ]
+      }
     },
     {
       "id": "OPS-SUP10",
@@ -12538,7 +14072,29 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A verified billing contact can open connected-account Stripe Checkout for a delivered invoice, or complete the equivalent stateful local checkout. A signed payment event settles the reservation once.",
+        "entryPoints": [
+          "GET /hub/invoices/:invoice/payment-options",
+          "POST /hub/invoices/:invoice/checkout",
+          "POST /hub/invoices/:invoice/refresh",
+          "POST /v1/payments/callback/:tenant"
+        ],
+        "code": [
+          "services/api/src/invoice-checkout.ts",
+          "packages/domains/src/invoice-checkout.ts",
+          "packages/domains/src/financial-payments.ts",
+          "packages/connectors/src/invoice-payments.ts",
+          "apps/portal/components/InvoicePayment.tsx"
+        ],
+        "tests": [
+          "tests/runtime/e2e-03.test.ts",
+          "tests/runtime/invoice-checkout.test.ts",
+          "tests/runtime/invoice-rail.test.ts",
+          "tests/browser/invoice_checkout.py"
+        ]
+      }
     },
     {
       "id": "FIN-052",
@@ -12691,7 +14247,36 @@
         "V-015",
         "V-047"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A Connect recurring job retains a monthly charge when a weekly visit moves. The restricted worker issues one invoice, records a declined collection, retries against the same invoice using the replacement method and publishes one paid receipt.",
+        "entryPoints": [
+          "Mutation.enableRecurringCollection",
+          "Mutation.retryRecurringCharge",
+          "Query.recurringBillingStatus"
+        ],
+        "code": [
+          "db/141-recurring-billing.sql",
+          "packages/domains/src/recurring-billing.ts",
+          "packages/domains/src/recurring-billing-worker.ts",
+          "services/api/src/recurring-billing.ts",
+          "packages/connectors/src/invoice-payments.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-04.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-04.test.ts",
+            "case": "E2E-04 | Independent visits and monthly invoices, customer mandate, declined charge, replacement retry, duplicate settlement and contract cancellation",
+            "proves": "Competing issuance workers produce one $120 invoice. Duplicate signed processor deliveries leave one settled payment, one posted payment journal and one downloadable Hub receipt PDF. Closing the contract suppresses the next billing occurrence while preserving past attempts."
+          }
+        ],
+        "surfaces": [],
+        "limits": [
+          "The acceptance workflow uses the local card processor. Real provider credentials and ACH provisioning were not exercised."
+        ]
+      }
     },
     {
       "id": "FIN-055",
@@ -12743,7 +14328,36 @@
       "decisions": [
         "V-015"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Staff email a consent request to an eligible billing contact. The verified contact selects a vaulted method and approves the recurring terms; a different contact on the same account cannot approve.",
+        "entryPoints": [
+          "Mutation.requestPaymentMandate",
+          "GET /hub/recurring-payments",
+          "POST /hub/recurring-payments/consent"
+        ],
+        "code": [
+          "db/141-recurring-billing.sql",
+          "packages/domains/src/recurring-billing.ts",
+          "packages/domains/src/recurring-billing-worker.ts",
+          "services/api/src/recurring-billing.ts",
+          "packages/connectors/src/invoice-payments.ts"
+        ],
+        "tests": [
+          "tests/runtime/e2e-04.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-04.test.ts",
+            "case": "E2E-04 | Independent visits and monthly invoices, customer mandate, declined charge, replacement retry, duplicate settlement and contract cancellation",
+            "proves": "Mail reaches the designated contact. The other contact has an empty request list and a forbidden request cannot be approved. The correct verified contact must provide affirmative consent and receives the frozen $120 contract terms."
+          }
+        ],
+        "surfaces": [],
+        "limits": [
+          "This test covers email delivery via the local mailbox. SMS delivery is not covered by this evidence."
+        ]
+      }
     },
     {
       "id": "FIN-056",
@@ -12989,7 +14603,29 @@
       "decisions": [
         "V-017"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Ordinary invoices permit customer partial amounts when enabled. Progress and full-balance invoices reject partial checkout before the processor is contacted. Outstanding and reserved principal are accounted for separately.",
+        "entryPoints": [
+          "GET /hub/invoices/:invoice/payment-options",
+          "POST /hub/invoices/:invoice/checkout",
+          "POST /hub/invoices/:invoice/refresh",
+          "POST /v1/payments/callback/:tenant"
+        ],
+        "code": [
+          "services/api/src/invoice-checkout.ts",
+          "packages/domains/src/invoice-checkout.ts",
+          "packages/domains/src/financial-payments.ts",
+          "packages/connectors/src/invoice-payments.ts",
+          "apps/portal/components/InvoicePayment.tsx"
+        ],
+        "tests": [
+          "tests/runtime/e2e-03.test.ts",
+          "tests/runtime/invoice-checkout.test.ts",
+          "tests/runtime/invoice-rail.test.ts",
+          "tests/browser/invoice_checkout.py"
+        ]
+      }
     },
     {
       "id": "FIN-061",
@@ -13089,7 +14725,33 @@
         "acceptanceScenarios": []
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A scoped enrolled device can collect an issued visit invoice online. Verified simulator success, decline, retry, duplicate callback and delayed settlement, plus the live Stripe API request contract.",
+        "entryPoints": [
+          "GET /v1/field/visits/:visitId/collectible-invoices",
+          "POST /v1/field/visits/:visitId/card-present",
+          "POST /v1/field/terminal/callback/:tenantId"
+        ],
+        "code": [
+          "db/128-field-terminal.sql",
+          "packages/domains/src/field-terminal.ts",
+          "packages/connectors/src/field-terminal.ts",
+          "services/api/src/field-terminal.ts",
+          "services/worker/src/terminal-callbacks.ts",
+          "apps/mobile/src/terminal/TapPresentation.native.tsx",
+          "services/api/src/terminal-enrollment.ts",
+          "db/135-terminal-enrollment.sql"
+        ],
+        "tests": [
+          "tests/runtime/field-terminal-rail.test.ts",
+          "tests/runtime/field-terminal-callback.test.ts",
+          "tests/runtime/e2e-06.test.ts",
+          "tests/runtime/terminal-enrollment.test.ts",
+          "tests/browser/field_terminals.py"
+        ],
+        "verificationLimit": "Native hardware and live merchant certification require an enrolled handset or reader."
+      }
     },
     {
       "id": "FIN-063",
@@ -13138,7 +14800,33 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Device eligibility distinguishes supported iPhone models, Android OS/NFC, region and enrolled reader. Native presentation requests an online connection and rejects unsupported networks before confirmation.",
+        "entryPoints": [
+          "GET /v1/field/visits/:visitId/collectible-invoices",
+          "POST /v1/field/visits/:visitId/card-present",
+          "POST /v1/field/terminal/callback/:tenantId"
+        ],
+        "code": [
+          "db/128-field-terminal.sql",
+          "packages/domains/src/field-terminal.ts",
+          "packages/connectors/src/field-terminal.ts",
+          "services/api/src/field-terminal.ts",
+          "services/worker/src/terminal-callbacks.ts",
+          "apps/mobile/src/terminal/TapPresentation.native.tsx",
+          "services/api/src/terminal-enrollment.ts",
+          "db/135-terminal-enrollment.sql"
+        ],
+        "tests": [
+          "tests/runtime/field-terminal-rail.test.ts",
+          "tests/runtime/field-terminal-callback.test.ts",
+          "tests/runtime/e2e-06.test.ts",
+          "tests/runtime/terminal-enrollment.test.ts",
+          "tests/browser/field_terminals.py"
+        ],
+        "verificationLimit": "Native hardware and live merchant certification require an enrolled handset or reader."
+      }
     },
     {
       "id": "FIN-064",
@@ -13187,7 +14875,33 @@
       "decisions": [
         "V-020"
       ],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "Enrolled US reader collections use an idempotent connected-account PaymentIntent and the Stripe Terminal reader action. Verified request contracts, processor-side amount validation and local ledger posting.",
+        "entryPoints": [
+          "GET /v1/field/visits/:visitId/collectible-invoices",
+          "POST /v1/field/visits/:visitId/card-present",
+          "POST /v1/field/terminal/callback/:tenantId"
+        ],
+        "code": [
+          "db/128-field-terminal.sql",
+          "packages/domains/src/field-terminal.ts",
+          "packages/connectors/src/field-terminal.ts",
+          "services/api/src/field-terminal.ts",
+          "services/worker/src/terminal-callbacks.ts",
+          "apps/mobile/src/terminal/TapPresentation.native.tsx",
+          "services/api/src/terminal-enrollment.ts",
+          "db/135-terminal-enrollment.sql"
+        ],
+        "tests": [
+          "tests/runtime/field-terminal-rail.test.ts",
+          "tests/runtime/field-terminal-callback.test.ts",
+          "tests/runtime/e2e-06.test.ts",
+          "tests/runtime/terminal-enrollment.test.ts",
+          "tests/browser/field_terminals.py"
+        ],
+        "verificationLimit": "Native hardware and live merchant certification require an enrolled handset or reader."
+      }
     },
     {
       "id": "FIN-065",
@@ -21021,7 +22735,31 @@
         ]
       },
       "decisions": [],
-      "coverage": "specified"
+      "coverage": "specified",
+      "verifiedRuntimeSubset": {
+        "verified": "A matched active QuickBooks Payroll connection queues approved payable time once per employee entry and local date. The deterministic sandbox persists the same dated TimeActivity request used by the live REST transport.",
+        "entryPoints": [
+          "Mutation.exportWorkPayrollToQbo",
+          "worker:flushWorkforceWorker"
+        ],
+        "code": [
+          "packages/domains/src/workforce-qbo.ts",
+          "packages/domains/src/workforce-worker.ts",
+          "services/api/src/workforce-api.ts",
+          "apps/web/components/workforce/PayrollPanel.tsx",
+          "db/125-workforce.sql"
+        ],
+        "tests": [
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "assertions": [
+          {
+            "test": "tests/runtime/e2e-07.test.ts",
+            "case": "E2E-07 | Frozen labor, trailing job margins, overtime and irreversible payroll confirmation",
+            "proves": "The sandbox receives seven activities totaling 49 hours with matched employee identifiers, exact dates and notes. An original receipt replay and a new command after payroll confirmation create no additional export."
+          }
+        ]
+      }
     },
     {
       "id": "FIN-087",

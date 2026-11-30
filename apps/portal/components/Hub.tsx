@@ -1,4 +1,5 @@
 'use client';
+import {InvoicePayment} from './InvoicePayment';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Appointment, DocumentSummary, HubRequest, Overview } from './model';
 import { displayState, errorText, hubApi, stamp } from './model';
@@ -200,6 +201,9 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
           if (verify) await hubApi('exchange', { token: verify });
           else if (preview) await hubApi('preview', { token: preview });
           await fetchHub();
+          const returnTo=sessionStorage.getItem('fsm_requested_mandate');
+          if(returnTo && !preview && /^\/recurring\?[A-Za-z0-9=&_-]+$/.test(returnTo)){sessionStorage.removeItem('fsm_requested_mandate');window.location.replace(returnTo);return;}
+          if(url.searchParams.get('tab')==='Wallet' && !preview)setTab('Wallet');
           if (url.searchParams.get('wallet') === 'cancelled') {
             setNotice('Card setup was cancelled.');
             url.searchParams.delete('wallet');
@@ -494,7 +498,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
             )}
           </div>
         )}
-        {tab === 'Wallet' && hub.walletAvailable && !hub.preview && <Wallet />}
+        {tab === 'Wallet' && hub.walletAvailable && !hub.preview && <><Wallet /><p><a href="/recurring">Automatic payments</a></p></>}
         {tab === 'Appointments' && (
           <div className="timeline">
             <section>
@@ -587,6 +591,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
                       }).format(Number(doc.item.totalMinor) / 100)}
                     </strong>
                   )}
+                  {doc.kind==='invoice'&&!hub.preview&&<InvoicePayment key={doc.item.id} invoice={doc.item.id} paid={async()=>{await fetchHub();setDoc({kind:'invoice',item:await hubApi<DocumentSummary>('document?kind=invoice&id='+doc.item.id)});}}/>}
                   <p>
                     <a
                       target="_blank"

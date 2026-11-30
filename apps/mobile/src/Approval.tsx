@@ -1,3 +1,4 @@
+import { t } from './locale';
 import { useEffect, useRef, useState } from 'react';
 import { Image, Text, View } from 'react-native';
 import { money, preview, reusableCommand, sign, type PublicQuote, type StaffQuote } from './quotes';
@@ -15,11 +16,15 @@ export function Approval({
   drawing: (b: boolean) => void;
   reload: () => Promise<void>;
 }) {
-  const [ids, setIds] = useState(q.lines.filter((l) => l.optional && l.preselected).map((l) => l.id)),
+  const [ids, setIds] = useState(
+      q.lines.filter((l) => l.optional && l.preselected).map((l) => l.id)
+    ),
     [proposal, setProposal] = useState<PublicQuote | null>(null),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(''),
-    [method, setMethod] = useState<'typed' | 'drawn' | 'none'>(q.signatureRequired ? 'typed' : 'none'),
+    [method, setMethod] = useState<'typed' | 'drawn' | 'none'>(
+      q.signatureRequired ? 'typed' : 'none'
+    ),
     [name, setName] = useState(''),
     [strokes, setStrokes] = useState<Point[][]>([]),
     [consent, setConsent] = useState(false),
@@ -67,7 +72,7 @@ export function Approval({
     !loading;
   return (
     <View style={s.section}>
-      <Heading small>Approve quote</Heading>
+      <Heading small>{t('Approve quote')}</Heading>
       <Notice text={error} error />
       {stale && (
         <Button
@@ -83,12 +88,12 @@ export function Approval({
           }}
           disabled={busy}
         >
-          Reload latest revision
+          {t('Reload latest revision')}
         </Button>
       )}
       {q.lines.some((l) => l.optional) && (
         <View style={s.stack}>
-          <Text style={s.strong}>Optional items</Text>
+          <Text style={s.strong}>{t('Optional items')}</Text>
           {q.lines
             .filter((l) => l.optional)
             .map((l) => (
@@ -97,7 +102,9 @@ export function Approval({
                 disabled={busy}
                 checked={ids.includes(l.id)}
                 onPress={() =>
-                  setIds((prev) => (prev.includes(l.id) ? prev.filter((id) => id !== l.id) : [...prev, l.id]))
+                  setIds((prev) =>
+                    prev.includes(l.id) ? prev.filter((id) => id !== l.id) : [...prev, l.id]
+                  )
                 }
               >
                 {l.name}
@@ -109,37 +116,43 @@ export function Approval({
         <Loading />
       ) : proposal ? (
         <>
-          <View style={[s.panel, { borderTopWidth: 3, borderTopColor: proposal.brand.headerColor }]}>
+          <View
+            style={[s.panel, { borderTopWidth: 3, borderTopColor: proposal.brand.headerColor }]}
+          >
             {proposal.brand.logoAssetId && (
               <Image
-                accessibilityLabel={proposal.brand.businessName + ' logo'}
+                accessibilityLabel={proposal.brand.businessName + t(' logo')}
                 source={imageSource(q.id, proposal.brand.logoAssetId, true)}
                 style={{ width: 110, height: 48 }}
                 resizeMode="contain"
               />
             )}
             <Text style={s.strong}>{proposal.brand.businessName}</Text>
-            {!!proposal.brand.publicContact && <Text style={s.small}>{proposal.brand.publicContact}</Text>}
+            {!!proposal.brand.publicContact && (
+              <Text style={s.small}>{proposal.brand.publicContact}</Text>
+            )}
           </View>
           <View style={s.panel}>
-            <Text style={s.strong}>Selected items</Text>
+            <Text style={s.strong}>{t('Selected items')}</Text>
             {proposal.lines
               .filter((l) => !l.optional || l.selected)
               .map((l) => (
                 <View key={l.id} style={s.between}>
                   <Text style={[s.p, { flex: 1 }]}>{l.name}</Text>
-                  {l.totalMinor !== null && <Text style={s.p}>{money(l.totalMinor, q.currency)}</Text>}
+                  {l.totalMinor !== null && (
+                    <Text style={s.p}>{money(l.totalMinor, q.currency)}</Text>
+                  )}
                 </View>
               ))}
             {proposal.showTotal && (
               <View style={s.between}>
-                <Text style={s.strong}>Total</Text>
+                <Text style={s.strong}>{t('Total')}</Text>
                 <Text style={s.strong}>{money(proposal.totalMinor, q.currency)}</Text>
               </View>
             )}
             {proposal.depositMinor !== null && (
               <View style={s.between}>
-                <Text style={s.p}>Deposit</Text>
+                <Text style={s.p}>{t('Deposit')}</Text>
                 <Text style={s.p}>{money(proposal.depositMinor, q.currency)}</Text>
               </View>
             )}
@@ -156,7 +169,7 @@ export function Approval({
                 <Image
                   key={id + i}
                   source={imageSource(q.id, id)}
-                  accessibilityLabel={sec.title ?? 'Proposal image'}
+                  accessibilityLabel={sec.title ?? t('Proposal image')}
                   style={{ height: 140, width: '100%', borderRadius: 6 }}
                   resizeMode="contain"
                 />
@@ -173,14 +186,14 @@ export function Approval({
           ))}
           {(proposal.terms || proposal.brand.standardTerms) && (
             <View style={s.stack}>
-              <Text style={s.strong}>Terms</Text>
+              <Text style={s.strong}>{t('Terms')}</Text>
               <Text style={s.p}>{proposal.terms || proposal.brand.standardTerms}</Text>
             </View>
           )}
           {!!proposal.brand.footer && <Text style={s.small}>{proposal.brand.footer}</Text>}
           {['draft', 'awaiting_response'].includes(q.status) && (
             <>
-              <Text style={s.strong}>Signature</Text>
+              <Text style={s.strong}>{t('Signature')}</Text>
               <View style={s.row}>
                 {!q.signatureRequired && (
                   <Button
@@ -191,7 +204,7 @@ export function Approval({
                       invalidate();
                     }}
                   >
-                    No signature
+                    {t('No signature')}
                   </Button>
                 )}
                 <Button
@@ -202,7 +215,7 @@ export function Approval({
                     invalidate();
                   }}
                 >
-                  Type signature
+                  {t('Type signature')}
                 </Button>
                 <Button
                   disabled={busy}
@@ -212,12 +225,12 @@ export function Approval({
                     invalidate();
                   }}
                 >
-                  Draw signature
+                  {t('Draw signature')}
                 </Button>
               </View>
               {method !== 'none' && (
                 <Input
-                  label="Full name"
+                  label={t('Full name')}
                   value={name}
                   editable={!busy}
                   onChangeText={(v) => {
@@ -244,12 +257,12 @@ export function Approval({
                       invalidate();
                     }}
                   >
-                    Clear drawing
+                    {t('Clear drawing')}
                   </Button>
                 </>
               )}
               <Check checked={consent} disabled={busy} onPress={() => setConsent(!consent)}>
-                I approve this quote and agree to its terms.
+                {t('I approve this quote and agree to its terms.')}
               </Check>
               <Button
                 variant="primary"
@@ -282,13 +295,13 @@ export function Approval({
                   }
                 }}
               >
-                {method === 'none' ? 'Approve quote' : 'Approve and sign'}
+                {method === 'none' ? t('Approve quote') : t('Approve and sign')}
               </Button>
             </>
           )}
         </>
       ) : (
-        <Button onPress={() => setRefresh((i) => i + 1)}>Retry preview</Button>
+        <Button onPress={() => setRefresh((i) => i + 1)}>{t('Retry preview')}</Button>
       )}
     </View>
   );

@@ -1,11 +1,13 @@
 'use client';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { staffPost, message } from '../lib/staff';
 import { Alert, Icon } from './ui';
 export function Login() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
   const router = useRouter();
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -38,7 +40,7 @@ export function Login() {
         <div>
           <h1>Sign in</h1>
           <p className="subtitle">Use your staff account to open your workspace.</p>
-          <form className="form" onSubmit={submit}>
+          <form method="post" className="form" onSubmit={submit}>
             <label>
               Workspace ID
               <input required name="workspace" autoComplete="organization" spellCheck={false} />
@@ -52,7 +54,7 @@ export function Login() {
               <input type="password" name="password" autoComplete="current-password" required />
             </label>
             <Alert>{error}</Alert>
-            <button className="primary" disabled={busy}>
+            <button className="primary" disabled={busy || !hydrated}>
               {busy ? 'Signing in…' : 'Sign in'}
               <Icon name="arrow" />
             </button>

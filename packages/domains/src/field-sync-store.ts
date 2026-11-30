@@ -1,0 +1,446 @@
+import type {
+  DayVisit,
+  FieldAck,
+  FieldCommand,
+  FieldCommandBody,
+  FieldSnapshot,
+} from '../../contracts/src/field-offline.ts';
+type SqlValue = string | number | null;
+export interface LocalSql {
+  exec(sql: string): Promise<void>;
+  run(sql: string, ...args: SqlValue[]): Promise<void>;
+  all<T>(sql: string, ...args: SqlValue[]): Promise<T[]>;
+}
+export interface StoredPhoto {
+  hash: string;
+  size: number;
+  name: string;
+  mimeType: string;
+}
+export interface PhotoSpool {
+  release?(hash: string): void;
+  store(p: StoredPhoto): Promise<void>;
+  remove(hash: string): Promise<void>;
+  keys(): Promise<string[]>;
+}
+export class SyncIssue extends Error {
+  code: string;
+  constructor(code: string, msg: string) {
+    super(msg);
+    this.code = code;
+  }
+}
+export function onlineOnly<T>(active: () => boolean, run: () => Promise<T>) {
+  if (!active()) throw new SyncIssue('OFFLINE', 'This action requires an internet connection.');
+  return run();
+}
+export interface OfflineTransport {
+  send(c: FieldCommand): Promise<FieldAck>;
+  upload(
+    visit: string,
+    purpose: 'note' | 'checklist',
+    photo: StoredPhoto,
+    commandId: string
+  ): Promise<string>;
+}
+export type QueueEntry = {
+  sequence: number;
+  id: string;
+  visitId: string;
+  version: number;
+  kind: FieldCommandBody['kind'];
+  body: FieldCommandBody;
+  status: 'pending' | 'sending' | 'retry' | 'conflict' | 'done' | 'superseded';
+  attempts: number;
+  error: string | null;
+  nextAttempt: number;
+  photoHashes: string[];
+  result: FieldAck | null;
+};
+/** Overlay unacknowledged device commands on the most recently confirmed visit timer. */
+export function currentVisitTimer(visit: DayVisit, operations: QueueEntry[]) {
+  let active = visit.activeTimerId ?? null;
+  for (const entry of operations) {
+    if (
+      entry.visitId !== visit.id ||
+      entry.status === 'superseded' ||
+      entry.status === 'done' ||
+      entry.body.kind !== 'timer_event'
+    )
+      continue;
+    if (entry.body.action === 'start') active = entry.body.timerId;
+    else if (active === entry.body.timerId) active = null;
+  }
+  return active;
+}
+export const mediaBudget = 500000000;
+const schema = `PRAGMA foreign_keys=ON;
+ PRAGMA busy_timeout=3000;
+ CREATE TABLE IF NOT EXISTS installation(k TEXT PRIMARY KEY,v TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS local_snapshot(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS field_ops(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,visit_id TEXT NOT NULL,
+    version INTEGER NOT NULL,body TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,error TEXT,next_attempt INTEGER NOT NULL DEFAULT 0,result TEXT);
+ CREATE TABLE IF NOT EXISTS spool_files(hash TEXT PRIMARY KEY,length INTEGER NOT NULL CHECK(length BETWEEN 1 AND 500000000),name TEXT NOT NULL,mime TEXT NOT NULL);
+ CREATE TRIGGER IF NOT EXISTS enforce_spool_size BEFORE INSERT ON spool_files WHEN (SELECT coalesce(sum(length),0) FROM spool_files WHERE hash<>NEW.hash)+NEW.length>500000000 BEGIN SELECT RAISE(ABORT,'Device attachment cache limit reached');END;
+ CREATE TABLE IF NOT EXISTS op_photos(id TEXT NOT NULL REFERENCES field_ops(id),hash TEXT NOT NULL REFERENCES spool_files(hash),PRIMARY KEY(id,hash));
+ CREATE TABLE IF NOT EXISTS remote_photos(visit_id TEXT NOT NULL,hash TEXT NOT NULL,purpose TEXT NOT NULL,upload_id TEXT NOT NULL,asset_id TEXT,PRIMARY KEY(visit_id,hash,purpose));
+ CREATE INDEX IF NOT EXISTS queue_read ON field_ops(status,next_attempt,sequence);`;
+export function dayAt(date: Date, timezone: string) {
+  const p = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  return ['year', 'month', 'day'].map((n) => p.find((t) => t.type === n)?.value).join('-');
+}
+interface OpsRow {
+  sequence: number;
+  id: string;
+  visit_id: string;
+  version: number;
+  body: string;
+  status: QueueEntry['status'];
+  attempts: number;
+  error: string | null;
+  next_attempt: number;
+  result: string | null;
+  photos: string;
+}
+export class FieldDayStore {
+  private lock: Promise<unknown> = Promise.resolve();
+  private flight: Promise<void> | null = null;
+  private sql: LocalSql;
+  private spool: PhotoSpool;
+  private uuid: () => string;
+  private clock: () => Date;
+  constructor(
+    sql: LocalSql,
+    spool: PhotoSpool,
+    uuid: () => string,
+    clock: () => Date = () => new Date()
+  ) {
+    this.sql = sql;
+    this.spool = spool;
+    this.uuid = uuid;
+    this.clock = clock;
+  }
+  private serialize<T>(fn: () => Promise<T>) {
+    const next = this.lock.then(fn, fn);
+    this.lock = next.catch(() => {});
+    return next;
+  }
+  private tx<T>(fn: () => Promise<T>) {
+    return this.serialize(async () => {
+      await this.sql.exec('BEGIN IMMEDIATE');
+      try {
+        const r = await fn();
+        await this.sql.exec('COMMIT');
+        return r;
+      } catch (e) {
+        await this.sql.exec('ROLLBACK');
+        throw e;
+      }
+    });
+  }
+  async open() {
+    await this.sql.exec(schema);
+    await this.sql.run("UPDATE field_ops SET status='retry',next_attempt=0 WHERE status='sending'");
+    await this.cleanup();
+  }
+  async installKey() {
+    return this.tx(async () => {
+      await this.sql.run("INSERT OR IGNORE INTO installation VALUES('install',?)", this.uuid());
+      return (await this.sql.all<{ v: string }>("SELECT v FROM installation WHERE k='install'"))[0]
+        .v;
+    });
+  }
+  async saveSnapshot(snapshot: FieldSnapshot) {
+    await this.tx(async () => {
+      const old = await this.snapshot();
+      if (
+        old &&
+        (snapshot.tenantId !== old.tenantId ||
+          snapshot.memberId !== old.memberId ||
+          snapshot.deviceId !== old.deviceId)
+      )
+        throw new Error('Snapshot belongs to another device or staff account.');
+      await this.sql.run(
+        'INSERT OR REPLACE INTO local_snapshot VALUES(1,?)',
+        JSON.stringify(snapshot)
+      );
+    });
+  }
+  async snapshot() {
+    const r = await this.sql.all<{ data: string }>('SELECT data FROM local_snapshot WHERE id=1');
+    return r.length ? (JSON.parse(r[0].data) as FieldSnapshot) : null;
+  }
+  async queue(): Promise<QueueEntry[]> {
+    const r = await this.sql.all<OpsRow>(
+      `SELECT o.*,coalesce((SELECT json_group_array(hash) FROM op_photos p WHERE p.id=o.id),'[]') photos FROM field_ops o ORDER BY sequence`
+    );
+    return r.map((v) => {
+      const body = JSON.parse(v.body) as FieldCommandBody;
+      return {
+        sequence: v.sequence,
+        id: v.id,
+        visitId: v.visit_id,
+        version: v.version,
+        kind: body.kind,
+        body,
+        status: v.status,
+        attempts: v.attempts,
+        error: v.error,
+        nextAttempt: v.next_attempt,
+        photoHashes: JSON.parse(v.photos),
+        result: v.result ? (JSON.parse(v.result) as FieldAck) : null,
+      };
+    });
+  }
+  async cacheUsage() {
+    return Number(
+      (
+        await this.sql.all<{ size: number }>('SELECT coalesce(sum(length),0) size FROM spool_files')
+      )[0].size
+    );
+  }
+  async enqueue(visitId: string, body: FieldCommandBody, photos: StoredPhoto[] = []) {
+    return this.tx(async () => {
+      const snap = await this.snapshot(),
+        v = snap?.visits.find((x) => x.id === visitId);
+      if (!v || dayAt(this.clock(), v.timezone) !== v.localDay)
+        throw new Error('Open today’s assigned visit online before recording work.');
+      const old = (await this.queue()).filter(
+        (o) => o.visitId === visitId && o.status !== 'superseded'
+      );
+      if (v.completed || old.some((o) => o.kind === 'complete_visit'))
+        throw new Error('The visit already has a completion recorded.');
+      if (body.kind === 'add_note' && (!v.allowNotes || (!body.body.trim() && !photos.length)))
+        throw new Error('Enter a note or attach a photo.');
+      if (body.kind === 'timer_event') {
+        if (!v.allowTimer) throw new Error('Timers are unavailable.');
+        const current = currentVisitTimer(v, old);
+        if (body.action === 'stop' && current !== body.timerId)
+          throw new Error('Timer state has changed.');
+        if (body.action === 'start') {
+          const operations = await this.queue();
+          if (snap?.visits.some((visit) => currentVisitTimer(visit, operations)))
+            throw new Error('Stop the running timer first.');
+        }
+      }
+      if (body.kind === 'complete_visit' && !v.allowComplete)
+        throw new Error('Visit completion is unavailable.');
+      if (body.kind === 'save_checklist' && !v.checklists.some((f) => f.id === body.instanceId))
+        throw new Error('This form is unavailable on the cached visit.');
+      const id = this.uuid();
+      await this.sql.run(
+        'INSERT INTO field_ops(id,visit_id,version,body) VALUES(?,?,?,?)',
+        id,
+        v.id,
+        v.version,
+        JSON.stringify(body)
+      );
+      const toWrite: StoredPhoto[] = [];
+      for (const p of new Map(photos.map((file) => [file.hash, file])).values()) {
+        if (!/^[a-f0-9]{64}$/.test(p.hash) || !Number.isSafeInteger(p.size) || p.size < 1)
+          throw new Error('Invalid photo.');
+        const exists = (await this.sql.all('SELECT hash FROM spool_files WHERE hash=?', p.hash))
+          .length;
+        if (!exists) {
+          await this.sql.run(
+            'INSERT INTO spool_files VALUES(?,?,?,?)',
+            p.hash,
+            p.size,
+            p.name,
+            p.mimeType
+          );
+          toWrite.push(p);
+        }
+        await this.sql.run('INSERT INTO op_photos VALUES(?,?)', id, p.hash);
+      }
+      for (const p of toWrite) await this.spool.store(p);
+      return id;
+    })
+      .then((id) => {
+        for (const file of photos) this.spool.release?.(file.hash);
+        return id;
+      })
+      .catch(async (e) => {
+        await this.cleanup();
+        throw e;
+      });
+  }
+  private async cleanup() {
+    return this.serialize(async () => {
+      const keep = new Set(
+        (await this.sql.all<{ hash: string }>('SELECT hash FROM spool_files')).map((p) => p.hash)
+      );
+      for (const f of await this.spool.keys()) if (!keep.has(f)) await this.spool.remove(f);
+    });
+  }
+  async sync(remote: OfflineTransport, online: () => boolean, force = false) {
+    if (!online()) throw new SyncIssue('OFFLINE', 'Reconnect to sync field work.');
+    if (this.flight) return this.flight;
+    this.flight = this.replay(remote, online, force).finally(() => {
+      this.flight = null;
+    });
+    return this.flight;
+  }
+  private async replay(remote: OfflineTransport, online: () => boolean, force: boolean) {
+    const snap = await this.snapshot();
+    if (!snap) return;
+    const blocked = new Set<string>();
+    for (const op of await this.queue()) {
+      if (op.status === 'done' || op.status === 'superseded') continue;
+      if (op.status === 'conflict' || (!force && op.nextAttempt > this.clock().getTime())) {
+        blocked.add(op.visitId);
+        continue;
+      }
+      if (!online()) break;
+      if (blocked.has(op.visitId)) continue;
+      await this.tx(() =>
+        this.sql.run("UPDATE field_ops SET status='sending',attempts=attempts+1 WHERE id=?", op.id)
+      );
+      try {
+        let body = JSON.parse(JSON.stringify(op.body)) as FieldCommandBody;
+        const uploaded = new Map<string, string>();
+        for (const hash of op.photoHashes) {
+          const purpose = op.kind === 'save_checklist' ? 'checklist' : 'note';
+          const record = await this.sql.all<{
+            hash: string;
+            size: number;
+            name: string;
+            mimeType: string;
+          }>('SELECT hash,length size,name,mime mimeType FROM spool_files WHERE hash=?', hash);
+          await this.tx(() =>
+            this.sql.run(
+              'INSERT OR IGNORE INTO remote_photos(visit_id,hash,purpose,upload_id) VALUES(?,?,?,?)',
+              op.visitId,
+              hash,
+              purpose,
+              this.uuid()
+            )
+          );
+          const ref = (
+            await this.sql.all<{ upload_id: string; asset_id: string | null }>(
+              'SELECT upload_id,asset_id FROM remote_photos WHERE visit_id=? AND hash=? AND purpose=?',
+              op.visitId,
+              hash,
+              purpose
+            )
+          )[0];
+          const asset =
+            ref.asset_id ?? (await remote.upload(op.visitId, purpose, record[0], ref.upload_id));
+          uploaded.set(hash, asset);
+          await this.tx(() =>
+            this.sql.run(
+              'UPDATE remote_photos SET asset_id=? WHERE visit_id=? AND hash=? AND purpose=?',
+              asset,
+              op.visitId,
+              hash,
+              purpose
+            )
+          );
+        }
+        if (body.kind === 'add_note')
+          body = { ...body, assetIds: [...new Set([...body.assetIds, ...uploaded.values()])] };
+        if (body.kind === 'save_checklist') {
+          const instanceId = body.instanceId;
+          const previous = (await this.queue())
+            .filter(
+              (o) =>
+                o.sequence < op.sequence &&
+                o.kind === 'save_checklist' &&
+                o.status === 'done' &&
+                o.result?.resourceId === instanceId
+            )
+            .at(-1);
+          const remoteFiles = await this.sql.all<{ hash: string; asset_id: string }>(
+            "SELECT hash,asset_id FROM remote_photos WHERE visit_id=? AND purpose='checklist' AND asset_id IS NOT NULL",
+            op.visitId
+          );
+          for (const file of remoteFiles) uploaded.set(file.hash, file.asset_id);
+          const resolved = (value: unknown) => {
+            if (typeof value !== 'string' || !value.startsWith('local:')) return value;
+            const asset = uploaded.get(value.slice(6));
+            if (!asset)
+              throw new SyncIssue(
+                'CONFLICT',
+                'A selected photo is unavailable. Review the checklist before replay.'
+              );
+            return asset;
+          };
+          body = {
+            ...body,
+            expectedRevision: Math.max(body.expectedRevision, previous?.result?.revision ?? 0),
+            answers: body.answers.map((a) => ({
+              ...a,
+              value: Array.isArray(a.value) ? a.value.map(resolved) : a.value,
+            })),
+          };
+        }
+        if (!online()) throw new SyncIssue('OFFLINE', 'Connection interrupted.');
+        const ack = await remote.send({
+          deviceId: snap.deviceId,
+          baseVersion: op.version,
+          operationId: op.id,
+          visitId: op.visitId,
+          body,
+        });
+        if (ack.operationId !== op.id) throw new Error('Invalid sync acknowledgement.');
+        await this.tx(async () => {
+          await this.sql.run(
+            "UPDATE field_ops SET status='done',result=?,error=NULL,next_attempt=0 WHERE id=?",
+            JSON.stringify(ack),
+            op.id
+          );
+          await this.sql.run('DELETE FROM op_photos WHERE id=?', op.id);
+          await this.sql.run(
+            'DELETE FROM spool_files WHERE NOT EXISTS(SELECT 1 FROM op_photos p WHERE p.hash=spool_files.hash)'
+          );
+        });
+        await this.cleanup();
+      } catch (e) {
+        const conflict =
+          e instanceof SyncIssue &&
+          ['CONFLICT', 'FORBIDDEN', 'NOT_FOUND', 'INVALID_INPUT'].includes(e.code);
+        blocked.add(op.visitId);
+        await this.tx(() =>
+          this.sql.run(
+            'UPDATE field_ops SET status=?,error=?,next_attempt=? WHERE id=?',
+            conflict ? 'conflict' : 'retry',
+            e instanceof Error ? e.message : 'Sync failed.',
+            this.clock().getTime() + Math.min(60000, 2000 * 2 ** Math.min(op.attempts, 5)),
+            op.id
+          )
+        );
+      }
+    }
+  }
+  async rebase(id: string) {
+    await this.tx(async () => {
+      const op = (await this.queue()).find((o) => o.id === id && o.status === 'conflict');
+      if (!op) throw new Error('This operation is not awaiting review.');
+      const v = (await this.snapshot())?.visits.find((v) => v.id === op.visitId);
+      if (!v || v.completed) throw new Error('Visit is no longer assigned or already completed.');
+      const b = op.body;
+      if (b.kind === 'save_checklist') {
+        const form = v.checklists.find((f) => f.id === b.instanceId);
+        if (!form) throw new Error('The form is no longer assigned.');
+        b.expectedRevision = form.revision;
+      }
+      // Retain local order so completion can never overtake unresolved work.
+      const next = this.uuid();
+      await this.sql.run('PRAGMA defer_foreign_keys=ON');
+      await this.sql.run(
+        'UPDATE field_ops SET id=?,version=?,body=?,status=?,attempts=0,error=NULL,next_attempt=0 WHERE id=?',
+        next,
+        v.version,
+        JSON.stringify(b),
+        'pending',
+        id
+      );
+      await this.sql.run('UPDATE op_photos SET id=? WHERE id=?', next, id);
+    });
+  }
+}

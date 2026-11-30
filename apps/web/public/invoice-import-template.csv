@@ -1,0 +1,2 @@
+invoiceNumber,clientName,issuedOn,dueOn,currency,description,quantity,lineTotalMinor,taxable
+HIST-001,Avery Morgan,2026-09-01,2026-10-01,USD,Preventive maintenance,2,15000,false

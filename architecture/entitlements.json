@@ -1184,8 +1184,7 @@
         ]
       ],
       "requiresAll": [
-        "channel.online",
-        "device.location_allowed"
+        "channel.online"
       ]
     },
     "OPS091": {

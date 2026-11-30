@@ -95,7 +95,13 @@
       "The original $300 milestone and $200 deposit are preserved. The final stage is $700; issued milestones plus the applied deposit reconcile to $1,200.",
       "The portal rejects the progress-invoice partial before a charge. The ordinary invoice accepts both allocations and has $250 outstanding.",
       "The project statement shows $700 left to collect, with one credit for the deposit. Each posted journal balances."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-03.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Staff GraphQL and Client Hub HTTP on PostgreSQL. Electronic settlement posts immutable allocation and tip journals. Revised progress stages retain collected principal and lock customer partial payments.",
+      "browserRegression": "tests/browser/invoice_checkout.py"
+    }
   },
   {
     "id": "E2E-04",
@@ -119,7 +125,13 @@
       "The visit move preserves the billing day. One invoice and one initial attempt exist for the cycle; the decline leaves $120 due.",
       "One replacement attempt settles. The original and retry retain their distinct outcomes; the balance is zero with one receipt and one successful collection journal.",
       "Cancellation suppresses future visits and unissued invoices. The visit history, failed attempt, prior mandate and successful receipt remain available."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-04.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Restricted tenant worker issues independent calendar billing cycles. Verified customer consent, charge decline and recovered replacement method, duplicate signed callback, a single immutable receipt, and cancellation history.",
+      "browserRegression": "tests/browser/recurring_billing.py"
+    }
   },
   {
     "id": "E2E-05",
@@ -146,7 +158,13 @@
       "The proposed gap accommodates both schedules and travel time. The crew user's optimization is denied. Only eligible anytime visits in the seven-day interval reorder, with each day's endpoints pinned; timed work and day eight keep their assigned order.",
       "Future crew-bound visits follow membership. The historical visit and independent multi-assignment retain their original members.",
       "The unstaffed visit appears for dispatch, the bulk change preserves unaffected work, and the day-sheet PDF matches the final crew and visit times."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-05.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Authenticated dispatch API, PostgreSQL/PostGIS, travel-time and distance simulators, immutable assignment history, Poppler verification of day-sheet PDF.",
+      "browserRegression": "tests/browser/dispatch.py"
+    }
   },
   {
     "id": "E2E-06",
@@ -172,7 +190,13 @@
       "Unsynced media, checklist values, annotation revision, timer, and completion survive restart. Cache pressure evicts acknowledged media before pending uploads.",
       "Uncached details show the need for connectivity. Offline payment collection stops before a provider call.",
       "Replaying the unacknowledged batch creates one note, one time interval, one completion, one checklist version, and one stored object per distinct content digest. The queue clears only after durable acknowledgement."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-06.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Durable SQLite and photo spool, real HTTP replay and a card-present simulator with an immutable PostgreSQL receipt. Expo Chromium runs the disconnected field day.",
+      "browserRegression": "apps/mobile/tests/field-day.py"
+    }
   },
   {
     "id": "E2E-07",
@@ -201,7 +225,13 @@
       "One-off labor remains $120, profit $600 and margin 60%. Recurring trailing profit is $225; the $50 older expense is excluded. The first evaluation suppresses the one-off alert at 55%; removing that override raises one at 65%. Falling back to 70% keeps the job below threshold, with at most one digest entry per job and day.",
       "The fifth day's 13 paid hours split into 8 regular, 4 overtime and 1 double. The week totals 40 regular, 4 overtime and 1 double with no duplicate overtime minutes. The $10 tip and $80 reimbursement reconcile to their sources.",
       "Approved matched payroll hours export once. Paid records reject edits, payroll confirmation makes no employee payout, and the duplicate expense is flagged before any second reimbursement."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-07.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "PostgreSQL/PostGIS time capture, rate and cost history, overtime, geo consent, payroll locks, and stateful local QBO and mail transports.",
+      "browserRegression": "tests/browser/workforce.py"
+    }
   },
   {
     "id": "E2E-08",
@@ -229,7 +259,13 @@
       "QBO resolves one customer and backfills the historical invoice exactly once. Xero rejects initial import and historical backfill without outbound writes. Neither remote-only customer edit overwrites CRM.",
       "The capture reconciles $90 gross minus $3 fee minus $20 refund to $67 paid out. Tip and principal are tracked separately. QBO records supported reconciliation lines; Xero records the refund and flags tip/manual reconciliation work explicitly.",
       "The corrected object has one remote ID and a successful sync state. The old callback does not regress it."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-08.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Independent Connect tenants, real API and worker roles, scoped QBO/Xero OAuth simulator objects, signed settlement and accounting callbacks, retries, duplicate mapping and reconciled pre-tax amounts.",
+      "browserRegression": "tests/browser/accounting.py"
+    }
   },
   {
     "id": "E2E-09",

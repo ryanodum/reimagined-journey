@@ -1,0 +1,476 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomUUID as uuid } from 'node:crypto';
+import { Pool } from 'pg';
+import { hashPassword } from '../../packages/domains/src/identity.ts';
+import { drainInvoiceCallback } from '../../services/worker/src/invoice-callbacks.ts';
+import { buildServer } from '../../services/api/src/server.ts';
+
+test('E2E-03 | Progress scope revision, isolated deposit credit, customer partial lock and balanced AR', async () => {
+  const env = (k: string) => {
+    assert(process.env[k]);
+    return process.env[k];
+  };
+  const admin = new Pool({ connectionString: env('FSM_TEST_DATABASE_URL') }),
+    app = new Pool({ connectionString: env('FSM_DATABASE_URL') }),
+    ident = new Pool({ connectionString: env('FSM_IDENTITY_DATABASE_URL') });
+  const worker = new Pool({
+    connectionString: env('FSM_TEST_DATABASE_URL'),
+    options: '-c role=fsm_worker_runtime',
+  });
+  const t = uuid(),
+    owner = uuid(),
+    ownerIdentity = uuid(),
+    email = 'owner-' + t + '@example.test',
+    pass = uuid() + uuid(),
+    job = uuid(),
+    gateway = uuid(),
+    when = '2026-09-12',
+    sql = (q: string, v: unknown[]) => admin.query(q, v);
+  const customer = [
+    {
+      id: uuid(),
+      contact: uuid(),
+      property: uuid(),
+      mail: 'project-' + t + '@example.test',
+      name: 'Project customer',
+    },
+    {
+      id: uuid(),
+      contact: uuid(),
+      property: uuid(),
+      mail: 'ordinary-' + t + '@example.test',
+      name: 'Ordinary customer',
+    },
+  ];
+  const [project, ordinary] = customer;
+  let server: Awaited<ReturnType<typeof buildServer>> | undefined;
+  try {
+    await sql(
+      "INSERT INTO tenants(id,display_name,country,currency,timezone) VALUES($1,'Evergreen Construction','US','USD','UTC')",
+      [t]
+    );
+    await sql('INSERT INTO identities(id,email,password_hash) VALUES($1,$2,$3)', [
+      ownerIdentity,
+      email,
+      await hashPassword(pass),
+    ]);
+    await sql(
+      "INSERT INTO members(tenant_id,id,identity_id,display_name,role_key,state,activated_at) VALUES($1,$2,$3,'Operator','owner','active',now())",
+      [t, owner, ownerIdentity]
+    );
+    await sql(
+      "INSERT INTO subscriptions(tenant_id,plan,included_seats,state,commitment,valid_during,regular_monthly_equivalent) VALUES($1,'Plus',5,'paid','month_to_month',tstzrange(now()-interval '1 day',null,'[)'),59900)",
+      [t]
+    );
+    await sql(
+      "INSERT INTO portal_settings(tenant_id,public_business_name) VALUES($1,'Evergreen Construction')",
+      [t]
+    );
+    await sql(
+      "INSERT INTO payment_gateways(tenant_id,id,provider,country,credential_ref,merchant_ref,enabled) VALUES($1,$2,'stripe_connect','US','simulator:invoice','acct_project',true)",
+      [t, gateway]
+    );
+    for (const c of customer) {
+      await sql(
+        "INSERT INTO clients(tenant_id,id,kind,display_name,lifecycle,converted_at,created_by) VALUES($1,$2,'person',$3,'client',now(),$4)",
+        [t, c.id, c.name, owner]
+      );
+      await sql(
+        "INSERT INTO properties(tenant_id,id,client_id,address_line,city,country_code) VALUES($1,$2,$3,'10 Main Street','Boston','US')",
+        [t, c.property, c.id]
+      );
+      await sql(
+        'INSERT INTO contacts(tenant_id,id,client_id,display_name,hub_access,billing_contact) VALUES($1,$2,$3,$4,true,true)',
+        [t, c.contact, c.id, c.name]
+      );
+      await sql(
+        "INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,is_primary) VALUES($1,$2,'email',$3,true)",
+        [t, c.contact, c.mail]
+      );
+      await sql(
+        "INSERT INTO payment_methods(tenant_id,client_id,gateway_id,type,provider_token,last_four,brand,consented_at) VALUES($1,$2,$3,'card',$4,'4242','visa',now())",
+        [t, c.id, gateway, 'pm_' + c.id]
+      );
+    }
+    await sql(
+      "INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,status,currency,created_by) VALUES($1,$2,$3,$4,1,'one_off','Deck construction','active','USD',$5)",
+      [t, job, project.id, project.property, owner]
+    );
+    await sql(
+      "INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor) VALUES($1,$2,0,'Approved deck construction',1,100000,25000)",
+      [t, job]
+    );
+    server = await buildServer({ appPool: app, identityPool: ident });
+    const base = await server.listen({ host: '127.0.0.1', port: 0 });
+    const call = (path: string, body?: unknown, token?: string) =>
+      fetch(base + path, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: {
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...(token ? { authorization: 'Bearer ' + token } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const json = async (r: Response, code = 200) => {
+      const data = await r.text();
+      assert.equal(r.status, code, data);
+      return JSON.parse(data);
+    };
+    const bearer = (await json(await call('/v1/session/login', { email, password: pass, tenantId: t })))
+      .accessToken;
+    const graph = async (name: string, type: string, input: Record<string, unknown>, error?: RegExp) => {
+      const r = await json(
+        await call(
+          '/api/graphql/2026-11-01',
+          {
+            query: 'mutation($i:' + type + '!){' + name + '(input:$i)}',
+            variables: { i: { commandId: uuid(), ...input } },
+          },
+          bearer
+        )
+      );
+      if (error) {
+        assert.match(JSON.stringify(r.errors ?? []), error);
+        return;
+      }
+      assert.equal(r.errors, undefined, JSON.stringify(r.errors));
+      return r.data[name];
+    };
+    const read = async (q: string, v = {}) => {
+      const r = await json(await call('/api/graphql/2026-11-01', { query: q, variables: v }, bearer));
+      assert.equal(r.errors, undefined, JSON.stringify(r.errors));
+      return r.data;
+    };
+    async function hub(mail: string) {
+      await json(await call('/hub/access/request', { tenantId: t, email: mail }), 202);
+      const message = (
+        await sql(
+          'SELECT body_text FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND recipient=$2 ORDER BY delivered_at DESC LIMIT 1',
+          [t, mail]
+        )
+      ).rows[0];
+      const proof = /#verify=([^\s]+)/.exec(message.body_text)?.[1];
+      assert(proof);
+      return (await json(await call('/hub/access/exchange', { token: proof }))).sessionToken;
+    }
+    const credit = await graph('recordFinancialDeposit', 'FinancialDeposit', {
+      jobId: job,
+      clientId: project.id,
+      currency: 'USD',
+      amountMinor: '20000',
+      receivedOn: when,
+      method: 'check',
+      reference: 'Deposit receipt 17',
+    });
+    const plan = await graph('createFinancialProgress', 'FinancialCreatePlan', {
+      jobId: job,
+      issuedOn: when,
+      depositCreditId: credit.creditId,
+      stages: [
+        { label: 'Framing approved', kind: 'fixed', amountMinor: '30000' },
+        { label: 'Complete construction', kind: 'remainder' },
+      ],
+    });
+    assert.deepEqual(
+      plan.stages.map((s: { amountMinor: string }) => s.amountMinor),
+      ['20000', '30000', '50000']
+    );
+    assert.equal(plan.stages[0].status, 'paid');
+    assert.equal(plan.stages[0].outstandingMinor, '0');
+    const milestone = await graph('issueFinancialStage', 'FinancialIssueStage', {
+      jobId: job,
+      stageId: plan.stages[1].id,
+      issuedOn: when,
+    });
+    assert.equal(milestone.totalMinor, '30000');
+    const full = await graph('issueFinancialInvoice', 'FinancialIssue', {
+      clientId: ordinary.id,
+      propertyId: ordinary.property,
+      issuedOn: when,
+      dueOn: when,
+      currency: 'USD',
+      allowPartial: true,
+      lines: [{ description: 'Service call', quantity: '1', unitPriceMinor: '40000', taxable: false }],
+    });
+    const projectHub = await hub(project.mail),
+      ordinaryHub = await hub(ordinary.mail);
+    const options = (inv: string, token: string) =>
+      call('/hub/invoices/' + inv + '/payment-options', undefined, token);
+    const checkout = (inv: string, token: string, amount: string, k = uuid(), tipMinor = '0') =>
+      call('/hub/invoices/' + inv + '/checkout', { commandId: k, amountMinor: amount, tipMinor }, token);
+    const simulate = (inv: string, token: string, k: string) =>
+      call('/hub/invoices/' + inv + '/simulate', { attemptId: k, choice: 'approve' }, token);
+    const ack = (inv: string, token: string, k: string) =>
+      call('/hub/invoices/' + inv + '/refresh', { attemptId: k }, token);
+    const first = await json(await checkout(milestone.id, projectHub, '30000'));
+    assert(first.attemptId);
+    await json(await simulate(milestone.id, projectHub, first.attemptId));
+    await json(await ack(milestone.id, projectHub, first.attemptId));
+    assert.equal((await json(await options(milestone.id, projectHub))).outstandingMinor, '0');
+    const revised = await graph('reviseFinancialProgress', 'FinancialRevision', {
+      jobId: job,
+      expectedVersion: 1,
+      changeMinor: '20000',
+      taxable: false,
+      reason: 'Approved larger deck',
+      approvedOn: when,
+    });
+    assert.equal(revised.version, 2);
+    assert.equal(revised.totalMinor, '120000');
+    assert.deepEqual(revised.stages.slice(0, 2), [
+      plan.stages[0],
+      {
+        ...plan.stages[1],
+        issuedAt: revised.stages[1].issuedAt,
+        invoiceId: milestone.id,
+        number: milestone.number,
+        status: 'paid',
+        outstandingMinor: '0',
+      },
+    ]);
+    const tail = await graph('issueFinancialStage', 'FinancialIssueStage', {
+      jobId: job,
+      stageId: revised.stages[2].id,
+      issuedOn: when,
+    });
+    assert.equal(tail.totalMinor, '70000');
+    assert.equal(tail.isProgress, true);
+    const baseline = (await sql('SELECT count(*)::int n FROM invoice_sim_intents WHERE tenant_id=$1', [t]))
+      .rows[0].n;
+    const partial = await checkout(tail.id, projectHub, '10000');
+    assert(partial.status >= 400 && partial.status < 500, await partial.text());
+    assert.equal(
+      (await sql('SELECT count(*)::int n FROM invoice_sim_intents WHERE tenant_id=$1', [t])).rows[0].n,
+      baseline
+    );
+    assert.equal((await options(tail.id, ordinaryHub)).status, 404);
+    const opts = await json(await options(tail.id, projectHub));
+    assert.equal(opts.outstandingMinor, '70000');
+    assert.equal(opts.allowPartial, false);
+    const opKey = uuid();
+    const paid = await json(await checkout(full.id, ordinaryHub, '10000', opKey, '700'));
+    const retry = await json(await checkout(full.id, ordinaryHub, '10000', opKey, '700'));
+    assert.equal(paid.attemptId, retry.attemptId);
+    await json(await simulate(full.id, ordinaryHub, paid.attemptId));
+    await json(await ack(full.id, ordinaryHub, paid.attemptId));
+    await graph('recordFinancialPayment', 'FinancialRecordPayment', {
+      invoiceId: full.id,
+      receivedOn: when,
+      method: 'cash',
+      reference: 'Receipt 18',
+      amountMinor: '5000',
+    });
+    const ordinaryBalance = await json(await options(full.id, ordinaryHub));
+    assert.equal(ordinaryBalance.outstandingMinor, '25000');
+    assert.equal(ordinaryBalance.allowPartial, true);
+    const statement = (
+      await read('query($c:ID!){financialStatement(clientId:$c,currency:"USD")}', { c: project.id })
+    ).financialStatement;
+    assert.equal(statement.balanceMinor, '70000');
+    assert.equal(statement.lines.filter((l: { event: string }) => l.event === 'deposit.collected').length, 1);
+    assert.equal(
+      statement.lines.find((l: { event: string }) => l.event === 'deposit.collected').changeMinor,
+      '-20000'
+    );
+    assert.equal(statement.lines.find((l: { event: string }) => l.event === 'credit.applied').changeMinor, '0');
+    const totals = (await read('{receivablesTrialBalance}')).receivablesTrialBalance;
+    assert.equal(totals.length, 1);
+    assert.equal(totals[0].debitsMinor, totals[0].creditsMinor);
+    for (let n = 0; n < 3; n++) await drainInvoiceCallback(worker, t, base);
+    const callbacks = (
+      await sql(
+        'SELECT count(*)::int n FROM invoice_sim_intents WHERE tenant_id=$1 AND callback_at IS NOT NULL',
+        [t]
+      )
+    ).rows[0];
+    assert.equal(callbacks.n, 2);
+    assert.equal(
+      (await sql('SELECT count(*)::int n FROM payments WHERE tenant_id=$1 AND attempt_id IS NOT NULL', [t]))
+        .rows[0].n,
+      2
+    );
+    const receipts = (
+      await sql(
+        `SELECT f.receipt_id,f.pdf,f.customer_copy,m.sha256,m.byte_length,p.client_id,p.attempt_id
+       FROM financial_receipt_files f JOIN payments p ON(p.tenant_id,p.id)=(f.tenant_id,f.payment_id)
+       JOIN media_assets m ON(m.tenant_id,m.id)=(f.tenant_id,f.asset_id) WHERE f.tenant_id=$1`,
+        [t]
+      )
+    ).rows;
+    assert.equal(receipts.length, 4);
+    for (const item of receipts) {
+      const projectReceipt = item.client_id === project.id;
+      const path = '/hub/documents/receipt/' + item.receipt_id;
+      const ownToken = projectReceipt ? projectHub : ordinaryHub;
+      const otherToken = projectReceipt ? ordinaryHub : projectHub;
+      assert.equal((await call(path, undefined, otherToken)).status, 404);
+      assert.equal((await call(path + '/pdf', undefined, otherToken)).status, 404);
+      assert.equal((await call(path, undefined, ownToken)).status, 200);
+      const download = await call(path + '/pdf', undefined, ownToken);
+      assert.equal(download.status, 200);
+      const body = Buffer.from(await download.arrayBuffer());
+      assert.equal(body.subarray(0, 5).toString(), '%PDF-');
+      assert.deepEqual(body, item.pdf);
+      assert.equal(Number(item.byte_length), body.length);
+      assert.deepEqual(createHash('sha256').update(body).digest(), item.sha256);
+    }
+    const tipReceipt = receipts.find((x) => x.attempt_id === paid.attemptId);
+    assert(tipReceipt);
+    assert.equal(tipReceipt.customer_copy.principalMinor, '10000');
+    assert.equal(tipReceipt.customer_copy.tipMinor, '700');
+    assert.equal(tipReceipt.customer_copy.totalMinor, '10700');
+    assert.equal(tipReceipt.customer_copy.processorFeeMinor, undefined);
+    const anotherProperty = uuid(),
+      projectReceipt = receipts.find((x) => x.attempt_id === first.attemptId);
+    assert(projectReceipt);
+    await sql(
+      "INSERT INTO properties(tenant_id,id,client_id,address_line,city,country_code) VALUES($1,$2,$3,'82 Main Street','Boston','US')",
+      [t, anotherProperty, project.id]
+    );
+    await sql(
+      'INSERT INTO property_contacts(tenant_id,property_id,contact_id,client_id,billing_contact) VALUES($1,$2,$3,$4,true)',
+      [t, anotherProperty, project.contact, project.id]
+    );
+    assert.equal(
+      (await call('/hub/documents/receipt/' + projectReceipt.receipt_id + '/pdf', undefined, projectHub))
+        .status,
+      404
+    );
+    await sql('DELETE FROM property_contacts WHERE tenant_id=$1 AND property_id=$2 AND contact_id=$3', [
+      t,
+      anotherProperty,
+      project.contact,
+    ]);
+    const unbalanced = await sql(
+      'SELECT j.id FROM journal_entries j JOIN journal_lines l ON(l.tenant_id,l.entry_id)=(j.tenant_id,j.id) WHERE j.tenant_id=$1 AND j.posted GROUP BY j.id HAVING sum(l.debit_minor-l.credit_minor)<>0',
+      [t]
+    );
+    assert.equal(unbalanced.rowCount, 0);
+    await assert.rejects(
+      sql('UPDATE invoices SET subtotal_minor=0 WHERE tenant_id=$1 AND id=$2', [t, milestone.id]),
+      /immutable/
+    );
+    await assert.rejects(
+      sql("UPDATE invoice_lines SET description='rewrite' WHERE tenant_id=$1 AND invoice_id=$2", [
+        t,
+        milestone.id,
+      ]),
+      /cannot change/
+    );
+    await assert.rejects(
+      sql('UPDATE progress_stages SET amount_minor=40000 WHERE tenant_id=$1 AND id=$2', [t, plan.stages[1].id]),
+      /issued/i
+    );
+
+    // Each tax region chooses how a fixed document discount is allocated; preserve the rounding remainder.
+    const profile = uuid(),
+      rateId = uuid();
+    await sql(
+      "INSERT INTO tax_profiles(tenant_id,id,name,region,discount_order) VALUES($1,$2,'Local sales tax','US-MA','exempt_first')",
+      [t, profile]
+    );
+    await sql(
+      "INSERT INTO tax_rates(tenant_id,id,name,jurisdiction,rate,effective_on) VALUES($1,$2,'Sales tax','US-MA',0.1,'2025-01-01')",
+      [t, rateId]
+    );
+    await sql('INSERT INTO tax_components(tenant_id,tax_profile_id,tax_rate_id) VALUES($1,$2,$3)', [
+      t,
+      profile,
+      rateId,
+    ]);
+    const taxableLines = [
+      { description: 'Taxable labor', quantity: '1.000001', unitPriceMinor: '10000', taxable: true },
+      {
+        description: 'Exempt parts',
+        quantity: '1',
+        unitPriceMinor: '10000',
+        taxable: false,
+        discountMinor: '2000',
+      },
+    ];
+    const discountDoc = {
+      clientId: ordinary.id,
+      propertyId: ordinary.property,
+      issuedOn: when,
+      dueOn: when,
+      currency: 'USD',
+      discountMinor: '5000',
+      taxProfileId: profile,
+      lines: taxableLines,
+      allowPartial: true,
+    };
+    const exempt = await graph('issueFinancialInvoice', 'FinancialIssue', discountDoc);
+    assert.equal(exempt.totalMinor, '14000');
+    await sql("UPDATE tax_profiles SET discount_order='proportional' WHERE tenant_id=$1 AND id=$2", [
+      t,
+      profile,
+    ]);
+    const prorated = await graph('issueFinancialInvoice', 'FinancialIssue', discountDoc);
+    assert.equal(prorated.totalMinor, '13722');
+    const prepayment = await graph('recordFinancialDeposit', 'FinancialDeposit', {
+      clientId: ordinary.id,
+      amountMinor: '2000',
+      currency: 'USD',
+      method: 'cash',
+      receivedOn: when,
+    });
+    const appCredit = await graph('applyFinancialCredit', 'FinancialCredit', {
+      invoiceId: prorated.id,
+      creditId: prepayment.creditId,
+      amountMinor: '1000',
+      appliedOn: when,
+    });
+    assert.equal(appCredit.outstandingMinor, '12722');
+    const before = (await sql('SELECT count(*) n FROM journal_entries WHERE tenant_id=$1', [t])).rows[0].n;
+    await graph(
+      'applyFinancialCredit',
+      'FinancialCredit',
+      { invoiceId: prorated.id, creditId: prepayment.creditId, amountMinor: '2000', appliedOn: when },
+      /insufficient available funds/i
+    );
+    assert.equal(
+      (await sql('SELECT count(*) n FROM journal_entries WHERE tenant_id=$1', [t])).rows[0].n,
+      before
+    );
+    // Exact per-stage tax allocation reconciles a non-divisible gross amount and held invoice snapshots.
+    const taxedJob = uuid();
+    await sql(
+      "INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,status,currency,created_by) VALUES($1,$2,$3,$4,23,'one_off','Taxed project','active','USD',$5)",
+      [t, taxedJob, ordinary.id, ordinary.property, owner]
+    );
+    await sql(
+      "INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,quote_line_tax_bps) VALUES($1,$2,0,'Signed taxable service',1,101,0,1000)",
+      [t, taxedJob]
+    );
+    const taxPlan = await graph('createFinancialProgress', 'FinancialCreatePlan', {
+      jobId: taxedJob,
+      issuedOn: when,
+      stages: [
+        { label: 'Start', kind: 'percentage', basisPoints: 5000 },
+        { label: 'Completion', kind: 'remainder' },
+      ],
+    });
+    assert.equal(taxPlan.totalMinor, '111');
+    assert.deepEqual(
+      taxPlan.stages.map((p: { amountMinor: string }) => p.amountMinor),
+      ['56', '55']
+    );
+    for (const stage of taxPlan.stages)
+      await graph('issueFinancialStage', 'FinancialIssueStage', {
+        jobId: taxedJob,
+        stageId: stage.id,
+        issuedOn: when,
+      });
+    const taxTotals = (
+      await sql(
+        'SELECT sum(i.subtotal_minor)::text sub,sum(i.tax_minor)::text tax,sum(i.total_minor)::text gross FROM invoices i JOIN invoice_sources s ON(s.tenant_id,s.invoice_id)=(i.tenant_id,i.id) WHERE i.tenant_id=$1 AND s.job_id=$2',
+        [t, taxedJob]
+      )
+    ).rows[0];
+    assert.deepEqual(taxTotals, { sub: '101', tax: '10', gross: '111' });
+  } finally {
+    await server?.close();
+    await Promise.all([admin.end(), app.end(), ident.end(), worker.end()]);
+  }
+});

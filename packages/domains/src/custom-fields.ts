@@ -88,17 +88,20 @@ async function recordTarget(db: Db, ctx: Context, key: RecordKey): Promise<Targe
     if (!(await db.query('SELECT FROM members WHERE tenant_id=$1 AND id=$2', [t, rid])).rowCount) missing();
     return base;
   }
+  if(k==='job'){
+    const job=(await db.query<{owner_id:string|null;member_ids:string[];crew_ids:string[];status:string}>(`SELECT a.owner_id,a.member_ids,a.crew_ids,j.status FROM fsm.job_access a
+      JOIN jobs j ON(j.tenant_id,j.id)=(a.tenant_id,a.id) WHERE a.tenant_id=$1 AND a.id=$2`,[t,rid])).rows[0]??missing();
+    return {...base,ownerId:job.owner_id??undefined,memberIds:job.member_ids,crewIds:job.crew_ids,locked:['closed','archived'].includes(job.status)};
+  }
   const owner = k === 'quote' ? 'src.salesperson_id' : k === 'property' ? 'c.created_by' : 'NULL::uuid';
   const state =
-    k === 'quote' ? 'src.status' : k === 'invoice' ? 'src.state' : k === 'job' ? 'src.status' : 'NULL::text';
+    k === 'quote' ? 'src.status' : k === 'invoice' ? 'src.state' : 'NULL::text';
   const jobRelation =
     k === 'property'
       ? 'j.property_id=src.id'
       : k === 'quote'
         ? 'j.quote_id=src.id'
-        : k === 'job'
-          ? 'j.id=src.id'
-          : 'EXISTS(SELECT FROM invoice_sources s WHERE s.tenant_id=src.tenant_id AND s.invoice_id=src.id AND s.job_id=j.id)';
+        : 'EXISTS(SELECT FROM invoice_sources s WHERE s.tenant_id=src.tenant_id AND s.invoice_id=src.id AND s.job_id=j.id)';
   const work = 'FROM jobs j JOIN visits v ON (v.tenant_id,v.job_id)=(j.tenant_id,j.id)';
   const filter = ' WHERE j.tenant_id=src.tenant_id AND j.client_id=src.client_id AND ' + jobRelation;
   const result = await db.query<{
@@ -117,8 +120,7 @@ async function recordTarget(db: Db, ctx: Context, key: RecordKey): Promise<Targe
   const row = result.rows[0] ?? missing();
   const locked =
     (k === 'quote' && !['draft', 'changes_requested'].includes(row.state)) ||
-    (k === 'invoice' && row.state !== 'draft') ||
-    (k === 'job' && ['archived', 'closed'].includes(row.state));
+    (k === 'invoice' && row.state !== 'draft');
   return { ...base, locked, ownerId: row.owner ?? undefined, memberIds: row.memberIds, crewIds: row.crewIds };
 }
 async function access(db: Db, ctx: Context, key: RecordKey, write: boolean, transfer = false) {

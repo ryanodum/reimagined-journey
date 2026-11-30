@@ -4689,6 +4689,16 @@
             "member.active"
           ],
           "projection": "staff"
+        },
+        {
+          "principal": "worker",
+          "surfaces": [
+            "worker"
+          ],
+          "guards": [
+            "worker.lineage"
+          ],
+          "projection": "machine"
         }
       ],
       "additionalGrants": []
@@ -5365,6 +5375,16 @@
             "member.active"
           ],
           "projection": "staff"
+        },
+        {
+          "principal": "worker",
+          "surfaces": [
+            "worker"
+          ],
+          "guards": [
+            "worker.lineage"
+          ],
+          "projection": "machine"
         }
       ],
       "additionalGrants": []
@@ -8400,6 +8420,16 @@
             "member.active"
           ],
           "projection": "staff"
+        },
+        {
+          "principal": "worker",
+          "surfaces": [
+            "worker"
+          ],
+          "guards": [
+            "worker.lineage"
+          ],
+          "projection": "machine"
         }
       ],
       "additionalGrants": []

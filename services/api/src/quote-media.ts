@@ -129,15 +129,10 @@ export function registerQuoteMedia(
               current_crews: string[];
             }>(
               `
-          SELECT j.quote_id,ql.image_asset_id,coalesce(j.salesperson_id,q.created_by,c.created_by) AS owner_id,
-           ARRAY(SELECT DISTINCT a.member_id FROM visits v JOIN schedule_assignments a ON(a.tenant_id,a.schedule_item_id)=(v.tenant_id,v.schedule_item_id)
-             WHERE v.tenant_id=j.tenant_id AND v.job_id=j.id) AS members,
-           ARRAY(SELECT DISTINCT a.crew_id FROM visits v JOIN schedule_crews a ON(a.tenant_id,a.schedule_item_id)=(v.tenant_id,v.schedule_item_id)
-             WHERE v.tenant_id=j.tenant_id AND v.job_id=j.id) AS crews,
+          SELECT j.quote_id,ql.image_asset_id,access.owner_id,access.member_ids AS members,access.crew_ids AS crews,
            ARRAY(SELECT cm.crew_id FROM fsm.current_crew_memberships cm WHERE cm.tenant_id=j.tenant_id AND cm.member_id=$4) AS current_crews
-           FROM jobs j JOIN job_lines jl ON(jl.tenant_id,jl.job_id)=(j.tenant_id,j.id)
-           JOIN quotes q ON(q.tenant_id,q.id)=(j.tenant_id,j.quote_id)
-           JOIN clients c ON(c.tenant_id,c.id)=(j.tenant_id,j.client_id)
+           FROM jobs j JOIN fsm.job_access access ON(access.tenant_id,access.id)=(j.tenant_id,j.id)
+           JOIN job_lines jl ON(jl.tenant_id,jl.job_id)=(j.tenant_id,j.id)
            JOIN quote_lines ql ON (ql.tenant_id,ql.quote_id,ql.id)=(j.tenant_id,j.quote_id,jl.source_quote_line_id)
            WHERE j.tenant_id=$1 AND j.id=$2 AND jl.id=$3 AND ql.image_asset_id IS NOT NULL`,
               [tenant, jobId, lineId, ctx.actor.memberId]

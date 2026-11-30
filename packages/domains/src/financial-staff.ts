@@ -1,0 +1,426 @@
+import type { PoolClient } from 'pg';
+import { authorize, authorizeNamed, type Target } from '../../policy/src/index.ts';
+import { grantedScope } from '../../policy/src/facts.ts';
+import { clientPolicyTarget } from './crm.ts';
+import { mayPrice, staffQuoteContext } from './quotes-access.ts';
+import { jobTarget } from './jobs-access.ts';
+import { WorkError, deny, type WorkContext } from './workforce-access.ts';
+import { bad, conflict, day, financeTenant, financialCommand, id, lost, note } from './financial-ledger.ts';
+import { issueInvoiceDocument, readInvoiceMoney, type InvoiceLine } from './financial-invoices.ts';
+import {
+  issueStage,
+  newProgress,
+  progressSchedule,
+  projectLines,
+  reviseProgress,
+  type StageSpec,
+} from './financial-progress.ts';
+import { applyDeposit, recordDeposit, recordInvoicePayment } from './financial-payments.ts';
+
+type Viewer = WorkContext;
+export async function financialViewer(db: PoolClient, c: Viewer): Promise<Viewer> {
+  const crewIds = (
+    await db.query('SELECT crew_id FROM fsm.current_crew_memberships WHERE tenant_id=$1 AND member_id=$2', [
+      c.actor.tenantId,
+      c.actor.memberId,
+    ])
+  ).rows.map((x) => x.crew_id);
+  return {
+    ...c,
+    policy: {
+      ...c.policy,
+      principal: { ...c.policy.principal, crewIds },
+      transaction: db,
+      evidence: { ...c.policy.evidence, payment: { transitionAllowed: true, postedImmutable: true } },
+    },
+  };
+}
+export function financialPermission(c: Viewer, featureId: string, target: Target, write: boolean, named?: string) {
+  if (!grantedScope(c.policy.grants, 'pricing', 'read') && write) return deny();
+  const scope = {
+    surface: 'api' as const,
+    operation: write ? ('write' as const) : ('read' as const),
+    featureId,
+    target,
+  };
+  const d = named ? authorizeNamed(c.policy, named, scope) : authorize(c.policy, scope);
+  if (!d.allowed) return deny();
+  return d;
+}
+const can = (fn: () => unknown) => {
+  try {
+    fn();
+    return true;
+  } catch (e) {
+    if (e instanceof WorkError) return false;
+    throw e;
+  }
+};
+export async function financialClientTarget(db: PoolClient, c: Viewer, k: string) {
+  return {
+    tenantId: c.actor.tenantId,
+    id: id(k),
+    customerId: k,
+    ...(await clientPolicyTarget(db, c.actor, k)),
+  };
+}
+async function invoTarget(db: PoolClient, c: Viewer, k: string) {
+  const row = (
+    await db.query('SELECT client_id,created_by FROM invoices WHERE tenant_id=$1 AND id=$2', [
+      c.actor.tenantId,
+      id(k),
+    ])
+  ).rows[0];
+  if (!row) return lost('Invoice unavailable.');
+  const sources = (
+    await db.query('SELECT job_id FROM invoice_sources WHERE tenant_id=$1 AND invoice_id=$2', [
+      c.actor.tenantId,
+      k,
+    ])
+  ).rows;
+  if (!sources.length) {
+    const a = await financialClientTarget(db, c, row.client_id);
+    return { ...a, id: k, ownerId: row.created_by ?? a.ownerId };
+  }
+  const targets = await Promise.all(sources.map((s) => jobTarget(db, c.actor.tenantId, s.job_id)));
+  return {
+    tenantId: c.actor.tenantId,
+    id: k,
+    customerId: row.client_id,
+    ownerId: row.created_by ?? targets[0].ownerId,
+    memberIds: targets.flatMap((x) => x.memberIds ?? []),
+    crewIds: targets.flatMap((x) => x.crewIds ?? []),
+  };
+}
+export async function staffBillingHome(db: PoolClient, c: Viewer) {
+  const t = c.actor.tenantId,
+    clients = [],
+    jobs = [],
+    invoices = [];
+  const cfg = (
+    await db.query(
+      "SELECT currency,to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') today FROM tenants WHERE id=$1",
+      [t]
+    )
+  ).rows[0];
+  const preview = {
+    ...c,
+    policy: {
+      ...c.policy,
+      evidence: {
+        ...c.policy.evidence,
+        transition: { expected: 'available', current: 'available', permitted: true },
+      },
+    },
+  };
+  for (const r of (
+    await db.query(
+      'SELECT id,display_name name FROM clients WHERE tenant_id=$1 AND archived_at IS NULL AND merged_into IS NULL ORDER BY display_name,id',
+      [t]
+    )
+  ).rows) {
+    const a = await financialClientTarget(db, c, r.id);
+    if (!can(() => financialPermission(c, 'OPS001', a, false))) continue;
+    const create = can(() => financialPermission(preview, 'FIN-028', a, true)),
+      statement = can(() => financialPermission(c, 'FIN-045', a, false)),
+      deposit = can(() => financialPermission(preview, 'FIN-040', a, true));
+    if (create || statement || deposit)
+      clients.push({ ...r, canCreate: create, canStatement: statement, canDeposit: deposit });
+  }
+  for (const j of (
+    await db.query(
+      'SELECT id,client_id AS "clientId",property_id AS "propertyId",title,kind FROM jobs WHERE tenant_id=$1 AND status<>\'archived\' ORDER BY job_number',
+      [t]
+    )
+  ).rows) {
+    const a = await jobTarget(db, t, j.id);
+    if (can(() => financialPermission(c, 'OPS059', a, false)) && can(() => financialPermission(c, 'FIN-037', a, false)))
+      jobs.push({
+        ...j,
+        canCreate: can(() => financialPermission(preview, 'FIN-028', a, true)),
+        canSchedule: can(() => financialPermission(preview, 'FIN-041', a, true)),
+        canDeposit: can(() => financialPermission(preview, 'FIN-040', a, true)),
+      });
+  }
+  for (const r of (
+    await db.query(
+      "SELECT id FROM invoices WHERE tenant_id=$1 AND state IN('issued','paid','written_off','void') ORDER BY issued_on DESC,number DESC",
+      [t]
+    )
+  ).rows) {
+    const a = await invoTarget(db, c, r.id);
+    if (!can(() => financialPermission(c, 'FIN-037', a, false)) || !grantedScope(c.policy.grants, 'pricing', 'read'))
+      continue;
+    invoices.push({
+      ...(await readInvoiceMoney(db, t, r.id)),
+      canRecord: can(() => financialPermission(preview, 'FIN-061', a, true)),
+      canCredit: can(() => financialPermission(preview, 'FIN-047', a, true)),
+    });
+  }
+  const eligible = clients.filter((client) => client.canStatement || client.canDeposit).map((c) => c.id);
+  const credits = (
+    await db.query(
+      `SELECT c.id,c.client_id AS "clientId",c.currency,c.kind, (c.original_minor-coalesce((SELECT sum(a.amount_minor) FROM credit_applications a WHERE a.tenant_id=c.tenant_id AND a.credit_id=c.id AND a.release_entry_id IS NULL),0)-coalesce((SELECT sum(r.principal_minor) FROM refunds r WHERE r.tenant_id=c.tenant_id AND r.credit_id=c.id AND r.state NOT IN('paused','failed')),0))::text AS "availableMinor"
+ FROM client_credits c WHERE c.tenant_id=$1 AND c.client_id=ANY($2::uuid[]) ORDER BY c.client_id,c.id`,
+      [t, eligible]
+    )
+  ).rows.filter((x) => BigInt(x.availableMinor) > 0n);
+  return { ...cfg, clients, jobs, invoices, credits };
+}
+export async function staffIssueInvoice(
+  db: PoolClient,
+  c: Viewer,
+  i: {
+    commandId: string;
+    clientId: string;
+    jobId?: string;
+    issuedOn: string;
+    dueOn: string;
+    currency: string;
+    lines?: InvoiceLine[];
+    propertyId?: string;
+    discountMinor?: string;
+    taxProfileId?: string;
+    allowPartial?: boolean;
+    allowCard?: boolean;
+    allowAch?: boolean;
+  }
+) {
+  const t = c.actor.tenantId,
+    a = i.jobId ? await jobTarget(db, t, id(i.jobId)) : await financialClientTarget(db, c, i.clientId);
+  financialPermission(c, 'FIN-028', a, true);
+  return financialCommand(db, c, 'invoice.issue', i, async () => {
+    const j = i.jobId
+      ? (
+          await db.query('SELECT client_id,property_id,currency FROM jobs WHERE tenant_id=$1 AND id=$2', [
+            t,
+            i.jobId,
+          ])
+        ).rows[0]
+      : null;
+    if (
+      i.jobId &&
+      (await db.query('SELECT FROM progress_contracts WHERE tenant_id=$1 AND job_id=$2', [t, i.jobId])).rowCount
+    )
+      return conflict('Issue this project through its progress schedule.');
+    return issueInvoiceDocument(db, {
+      tenantId: t,
+      clientId: i.clientId,
+      jobId: i.jobId,
+      memberId: c.actor.memberId,
+      propertyId: j?.property_id ?? i.propertyId,
+      currency: i.currency,
+      issuedOn: i.issuedOn,
+      dueOn: i.dueOn,
+      lines: i.lines ?? (i.jobId ? await projectLines(db, t, i.jobId) : []),
+      sourceKey: 'staff/' + i.commandId,
+      discountMinor: i.discountMinor,
+      taxProfileId: i.taxProfileId,
+      allowPartial: i.allowPartial,
+      allowCard: i.allowCard,
+      allowAch: i.allowAch,
+    });
+  });
+}
+export async function staffDeposit(
+  db: PoolClient,
+  c: Viewer,
+  i: {
+    commandId: string;
+    clientId: string;
+    jobId?: string;
+    quoteId?: string;
+    amountMinor: string;
+    currency: string;
+    receivedOn: string;
+    method: string;
+    reference?: string;
+  }
+) {
+  const t = c.actor.tenantId,
+    a = i.jobId ? await jobTarget(db, t, id(i.jobId)) : await financialClientTarget(db, c, i.clientId);
+  financialPermission(c, 'FIN-040', a, true);
+  if (i.quoteId) {
+    const quote = await staffQuoteContext(db, c, id(i.quoteId));
+    if (!mayPrice(quote)) return deny();
+    financialPermission(c, 'FIN-040', quote.target, true);
+  }
+  return financialCommand(db, c, 'deposit.record', i, async () => {
+    if (
+      i.jobId &&
+      !(
+        await db.query('SELECT FROM jobs WHERE tenant_id=$1 AND id=$2 AND client_id=$3 AND currency=$4', [
+          t,
+          i.jobId,
+          i.clientId,
+          i.currency,
+        ])
+      ).rowCount
+    )
+      return conflict('Deposit job and customer differ.');
+    if (
+      i.quoteId &&
+      !(
+        await db.query('SELECT FROM quotes WHERE tenant_id=$1 AND id=$2 AND client_id=$3 AND currency=$4', [
+          t,
+          id(i.quoteId),
+          i.clientId,
+          i.currency,
+        ])
+      ).rowCount
+    )
+      return conflict('Deposit quote and customer differ.');
+    return recordDeposit(db, { ...i, tenantId: t, memberId: c.actor.memberId });
+  });
+}
+export async function staffProgress(db: PoolClient, c: Viewer, key: string) {
+  const t = c.actor.tenantId,
+    a = await jobTarget(db, t, id(key));
+  financialPermission(c, 'FIN-037', a, false);
+  if (!grantedScope(c.policy.grants, 'pricing', 'read')) return deny();
+  const schedule = await progressSchedule(db, t, key);
+  const credits = (
+    await db.query(
+      `SELECT c.id,c.original_minor::text AS "amountMinor",c.currency,(c.original_minor-coalesce((SELECT sum(x.amount_minor) FROM credit_applications x WHERE x.tenant_id=c.tenant_id AND x.credit_id=c.id AND x.release_entry_id IS NULL),0)-coalesce((SELECT sum(r.principal_minor) FROM refunds r WHERE r.tenant_id=c.tenant_id AND r.credit_id=c.id AND r.state NOT IN('failed','paused')),0))::text AS "remainingMinor"
+ FROM client_credits c JOIN jobs j ON(j.tenant_id,j.client_id,j.currency)=(c.tenant_id,c.client_id,c.currency) WHERE j.tenant_id=$1 AND j.id=$2 AND c.kind='deposit' AND (c.quote_id IS NULL OR c.quote_id=j.quote_id)
+ AND NOT EXISTS (SELECT FROM progress_stages s WHERE s.tenant_id=c.tenant_id AND s.target_credit_id=c.id) ORDER BY c.id`,
+      [t, key]
+    )
+  ).rows.filter((r) => BigInt(r.remainingMinor) > 0n);
+  return { schedule, credits };
+}
+export async function staffCreateProgress(
+  db: PoolClient,
+  c: Viewer,
+  i: {
+    commandId: string;
+    jobId: string;
+    issuedOn: string;
+    depositCreditId?: string;
+    depositMinor?: string;
+    stages: StageSpec[];
+  }
+) {
+  const a = await jobTarget(db, c.actor.tenantId, id(i.jobId));
+  financialPermission(c, 'FIN-041', a, true);
+  financialPermission(c, 'FIN-028', a, true);
+  if (i.depositCreditId) financialPermission(c, 'FIN-040', a, true);
+  return financialCommand(db, c, 'progress.create', i, () =>
+    newProgress(db, c.actor.tenantId, c.actor.memberId, i)
+  );
+}
+export async function staffModifyProgress(
+  db: PoolClient,
+  c: Viewer,
+  i: Parameters<typeof reviseProgress>[3] & { commandId: string }
+) {
+  const a = await jobTarget(db, c.actor.tenantId, id(i.jobId));
+  financialPermission(c, 'FIN-042', a, true);
+  financialPermission(c, 'OPS060', a, true);
+  return financialCommand(db, c, 'progress.modify', i, () =>
+    reviseProgress(db, c.actor.tenantId, c.actor.memberId, i)
+  );
+}
+export async function staffIssueStage(
+  db: PoolClient,
+  c: Viewer,
+  i: { commandId: string; jobId: string; stageId: string; issuedOn: string }
+) {
+  const a = await jobTarget(db, c.actor.tenantId, id(i.jobId));
+  financialPermission(c, 'FIN-041', a, true);
+  financialPermission(c, 'FIN-028', a, true);
+  return financialCommand(db, c, 'progress.issue', i, () =>
+    issueStage(db, c.actor.tenantId, c.actor.memberId, i.jobId, i.stageId, i.issuedOn)
+  );
+}
+export async function staffPayment(
+  db: PoolClient,
+  c: Viewer,
+  i: Omit<Parameters<typeof recordInvoicePayment>[1], 'memberId' | 'tenantId'>
+) {
+  const a = await invoTarget(db, c, id(i.invoiceId));
+  financialPermission(c, 'FIN-061', a, true);
+  return financialCommand(db, c, 'payment.record', i, () =>
+    recordInvoicePayment(db, { ...i, tenantId: c.actor.tenantId, memberId: c.actor.memberId })
+  );
+}
+export async function staffStatement(db: PoolClient, c: Viewer, key: string, currency: string) {
+  const t = c.actor.tenantId,
+    a = await financialClientTarget(db, c, key);
+  const proof = financialPermission(c, 'FIN-045', a, false);
+  if (proof.scope !== 'all' && !can(() => financialPermission(c, 'OPS001', a, false))) return deny();
+  const entries = (
+    await db.query(
+      `SELECT je.id,je.document_key AS document,je.event_type AS event,to_char(je.effective_on,'YYYY-MM-DD') AS date,je.memo,
+  sum(l.debit_minor-l.credit_minor) FILTER(WHERE ca.control_role='accounts_receivable')::text AS "arChangeMinor",
+  coalesce(sum(l.debit_minor-l.credit_minor) FILTER(WHERE ca.control_role='client_credit_liability'),0)::text AS "creditChangeMinor",
+  sum(l.debit_minor-l.credit_minor)::text AS "changeMinor" FROM journal_lines l JOIN journal_entries je ON(je.tenant_id,je.id)=(l.tenant_id,l.entry_id)
+  JOIN chart_accounts ca ON(ca.tenant_id,ca.id)=(l.tenant_id,l.account_id) WHERE l.tenant_id=$1 AND l.client_id=$2 AND je.currency=$3 AND je.posted
+  AND ca.control_role IN('accounts_receivable','client_credit_liability') GROUP BY je.tenant_id,je.id ORDER BY je.effective_on,je.created_at,je.id`,
+      [t, key, currency]
+    )
+  ).rows;
+  let balance = 0n;
+  const lines = entries.map((e) => {
+    balance += BigInt(e.changeMinor);
+    return { ...e, balanceMinor: balance.toString() };
+  });
+  return { clientId: key, currency, balanceMinor: balance.toString(), lines };
+}
+export async function trialBalance(db: PoolClient, c: Viewer) {
+  if (
+    !['admin', 'owner'].includes(c.policy.principal.role ?? '') ||
+    grantedScope(c.policy.grants, 'accounting', 'reconcile') !== 'all' ||
+    grantedScope(c.policy.grants, 'ledger', 'read') !== 'all'
+  )
+    return deny();
+  financialPermission(c, 'FIN-045', { id: c.actor.tenantId, tenantId: c.actor.tenantId }, false);
+  return (
+    await db.query(
+      'SELECT j.currency,sum(l.debit_minor)::text AS "debitsMinor",sum(l.credit_minor)::text AS "creditsMinor" FROM journal_lines l JOIN journal_entries j ON(j.tenant_id,j.id)=(l.tenant_id,l.entry_id) WHERE j.tenant_id=$1 AND j.posted GROUP BY j.currency ORDER BY j.currency',
+      [c.actor.tenantId]
+    )
+  ).rows;
+}
+
+export async function staffApplyCredit(
+  db: PoolClient,
+  c: Viewer,
+  i: { commandId: string; invoiceId: string; creditId: string; amountMinor: string; appliedOn: string }
+) {
+  const t = c.actor.tenantId,
+    target = await invoTarget(db, c, id(i.invoiceId));
+  financialPermission(c, 'FIN-047', target, true);
+  return financialCommand(db, c, 'credit.apply', i, async () => {
+    const inv = await readInvoiceMoney(db, t, i.invoiceId),
+      credit = (
+        await db.query(
+          'SELECT client_id,currency,quote_id FROM client_credits WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+          [t, id(i.creditId)]
+        )
+      ).rows[0];
+    if (!credit || credit.client_id !== inv.clientId || credit.currency !== inv.currency)
+      return lost('Customer credit unavailable.');
+    const job =
+      (
+        await db.query(
+          `SELECT s.job_id FROM invoice_sources s JOIN jobs j ON(j.tenant_id,j.id)=(s.tenant_id,s.job_id)
+       WHERE s.tenant_id=$1 AND s.invoice_id=$2 AND ($3::uuid IS NULL OR j.quote_id=$3) ORDER BY s.job_id LIMIT 1`,
+          [t, inv.id, credit.quote_id]
+        )
+      ).rows[0]?.job_id ?? null;
+    if (credit.quote_id && !job) return conflict('This deposit belongs to work approved on another quote.');
+    await applyDeposit(
+      db,
+      t,
+      inv,
+      i.creditId,
+      job,
+      c.actor.memberId,
+      day(i.appliedOn),
+      i.amountMinor,
+      'credit/' + i.commandId
+    );
+    return readInvoiceMoney(db, t, inv.id);
+  });
+}

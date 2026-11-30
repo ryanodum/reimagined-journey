@@ -207,7 +207,7 @@ async function scopedClient(db: Db, actor: Actor, scope: Scope, clientId: string
 /** Server-only facts for a policy decision. Never return this metadata directly to a public client. */
 export async function clientPolicyTarget(
   db: Db,
-  actor: Actor,
+  actor: Pick<Actor,'tenantId'>,
   clientId: string,
   includeMerged = false,
 ): Promise<{ ownerId?: string; memberIds: string[]; crewIds: string[] }> {

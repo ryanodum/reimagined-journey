@@ -1,0 +1,46 @@
+"""Use local OAuth consent and verify actual accounting settings and import scope in Chromium."""
+import os
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright, expect
+
+web=os.environ['FSM_WEB_ORIGIN'].rstrip('/')
+assert urlparse(web).hostname in ('localhost','127.0.0.1','::1')
+expect.set_options(timeout=20000)
+with sync_playwright() as playwright:
+    browser=playwright.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
+    page=browser.new_page(viewport={'width':1280,'height':860})
+    page.goto(web+'/login')
+    for label,key in [('Workspace ID','FSM_TEST_TENANT'),('Email','FSM_TEST_EMAIL'),('Password','FSM_TEST_PASSWORD')]:
+        page.get_by_label(label,exact=True).fill(os.environ[key])
+    page.get_by_role('button',name='Sign in').click()
+    page.get_by_role('link',name='Accounting connections').click()
+    page.get_by_label('Connection mode').select_option('simulator')
+    page.get_by_role('button',name='Connect organization').click()
+    expect(page.get_by_role('heading',name='Authorize sandbox books')).to_be_visible()
+    page.get_by_role('button',name='Authorize connection').click()
+    expect(page.get_by_role('heading',name='QuickBooks Online settings')).to_be_visible()
+    page.get_by_label('Invoice synchronization').select_option('sent')
+    page.get_by_role('button',name='Save settings').click()
+    expect(page.get_by_label('Invoice synchronization')).to_have_value('sent')
+    page.reload()
+    expect(page.get_by_label('Invoice synchronization')).to_have_value('sent')
+    page.get_by_role('button',name='Import customers and items').click()
+    expect(page.get_by_role('button',name='Import customers and items')).to_be_disabled()
+    page.get_by_label('Historical records from').fill('2026-01-01')
+    page.get_by_role('button',name='Backfill records').click()
+    expect(page.get_by_text('Historical sync requested.')).to_be_visible()
+    page.get_by_label('Accounting provider').select_option('xero')
+    page.get_by_label('Connection mode').select_option('simulator')
+    page.get_by_role('button',name='Connect organization').click()
+    page.get_by_role('button',name='Authorize connection').click()
+    select=page.get_by_label('Connected organization')
+    value=select.locator('option').filter(has_text='Xero').get_attribute('value')
+    assert value
+    select.select_option(value)
+    expect(page.get_by_role('heading',name='Xero settings')).to_be_visible()
+    expect(page.get_by_role('button',name='Backfill records')).to_have_count(0)
+    expect(page.get_by_label('Invoice synchronization')).to_have_value('creation')
+    page.set_viewport_size({'width':390,'height':844})
+    page.get_by_label('Sync activity state').select_option('manual')
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+    browser.close()

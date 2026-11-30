@@ -16,7 +16,10 @@ ROLE_GRANTS = {
         r"^    \('([a-z_]+)','([a-z_]+)','([a-z_]+)','([a-z_]+)'\)", SEEDS, re.M
     )
 }
-SERVICE_GRANTS = set(re.findall(r"^    \('([a-z_]+)','([a-z_]+)','([a-z_]+)'\)", SEEDS, re.M))
+# Runtime increments may add service principals after the original authorization seed.
+SERVICE_SEEDS = "\n".join(match.group(1) for path in (ROOT / "db").glob("*.sql")
+                          for match in re.finditer(r"INSERT INTO principal_capabilities[^;]*?VALUES(.*?);", path.read_text(), re.S | re.I))
+SERVICE_GRANTS = set(re.findall(r"\('([a-z_]+)','([a-z_]+)','([a-z_]+)'\)", SERVICE_SEEDS, re.M))
 
 
 def member_allowed(feature_id, role, surface="api", *, toggles=(), satisfied=(), in_scope=True, entitled=True):
