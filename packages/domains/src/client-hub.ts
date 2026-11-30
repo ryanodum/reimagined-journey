@@ -671,7 +671,7 @@ async function documents(
      WHERE (d.tenant_id,d.invoice_id)=(i.tenant_id,i.id) AND d.state='sent'
        AND (d.recipient_ref=$3::text OR lower(d.recipient_ref)=$4)
      ORDER BY d.document_revision DESC,d.due_at DESC LIMIT 1) last_send ON true
-    WHERE i.tenant_id=$1 AND i.client_id=$2 AND i.state IN('issued','paid') AND ${propertyScope('i.property_id')} ORDER BY i.issued_on DESC NULLS LAST,i.id`,
+    WHERE i.tenant_id=$1 AND i.client_id=$2 AND i.state IN('issued','paid') AND fsm.invoice_property_scope(i.tenant_id,i.id,$3::uuid) ORDER BY i.issued_on DESC NULLS LAST,i.id`,
     receipt: `SELECT r.id,r.id::text AS number,CASE WHEN r.refund_id IS NULL THEN 'received' ELSE 'refunded' END AS status,
     p.currency,CASE WHEN r.refund_id IS NULL THEN (p.principal_minor+p.tip_minor)::text ELSE (f.principal_minor+f.tip_minor)::text END AS "totalMinor"
     FROM payment_receipts r JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id)
@@ -873,7 +873,7 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
   return withHub(pool, token, 'CC-001', false, async (db, c) => {
     const settings = (
       await db.query(
-        `SELECT coalesce(s.public_business_name,t.display_name) AS name,s.public_contact AS contact,s.logo_asset_id AS "logoId",coalesce((SELECT quote_term FROM document_styles b WHERE b.tenant_id=t.id),'Quote') AS "quoteLabel",
+        `SELECT coalesce(s.public_business_name,t.display_name) AS name,s.public_contact AS contact,s.logo_asset_id AS "logoId",s.brand_primary AS "brandPrimary",s.brand_accent AS "brandAccent",coalesce((SELECT quote_term FROM document_styles b WHERE b.tenant_id=t.id),'Quote') AS "quoteLabel",
    coalesce(s.show_quotes,true) AS show_quotes,coalesce(s.show_invoices,true) AS show_invoices,coalesce(s.show_referrals,false) AS show_referrals,s.referral_message
    FROM tenants t LEFT JOIN portal_settings s ON s.tenant_id=t.id WHERE t.id=$1`,
         [c.tenantId]
@@ -885,6 +885,8 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
           name: String(settings.name),
           contact: settings.contact as string | null,
           logoId: settings.logoId as string | null,
+          brandPrimary: settings.brandPrimary as string | null,
+          brandAccent: settings.brandAccent as string | null,
           quoteLabel: settings.quoteLabel as string
         },
         client: { id: c.clientId, name: c.clientName },
@@ -950,7 +952,9 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
         name: settings.name as string,
         contact: settings.contact as string | null,
         logoId: settings.logoId as string | null,
-        quoteLabel: settings.quoteLabel as string
+        brandPrimary: settings.brandPrimary as string | null,
+          brandAccent: settings.brandAccent as string | null,
+          quoteLabel: settings.quoteLabel as string
       },
       client: { id: c.clientId, name: c.clientName },
       contact: { id: c.contactId, name: c.contactName },

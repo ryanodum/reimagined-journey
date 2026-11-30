@@ -1,3 +1,4 @@
+import { randomUUID } from 'expo-crypto';
 import { useEffect, useState } from 'react';
 import { Text, View, Image } from 'react-native';
 import { Button, Input, colors, s } from '../ui';
@@ -226,8 +227,76 @@ export function ClientFiles({ visitId }: { visitId: string }) {
               >
                 {t('Download original')}
               </Button>
+              <LinkVisitFile visitId={visitId} asset={selected} />
             </View>
           )}
+          {!!err && (
+            <Text accessibilityRole="alert" style={{ color: colors.alert }}>
+              {err}
+            </Text>
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+
+function LinkVisitFile({ visitId, asset }: { visitId: string; asset: Asset }) {
+  const [open, setOpen] = useState(false),
+    [notes, setNotes] = useState<{ id: string; body: string }[]>([]),
+    [busy, setBusy] = useState(false),
+    [notice, setNotice] = useState(''),
+    [err, setErr] = useState('');
+  useEffect(() => {
+    let on = true;
+    setErr('');
+    setNotice('');
+    setNotes([]);
+    if (open)
+      graph<{ fieldNotes: typeof notes }>('query($p:WorkParent!){fieldNotes(parent:$p){id body}}', {
+        p: { kind: 'visit', id: visitId }
+      })
+        .then((r) => on && setNotes(r.fieldNotes))
+        .catch((e) => on && setErr(describe(e)));
+    return () => {
+      on = false;
+    };
+  }, [visitId, asset.originKey, open]);
+  return (
+    <View style={s.stack}>
+      <Button onPress={() => setOpen((v) => !v)}>{t('Link to a visit note')}</Button>
+      {open && (
+        <>
+          {!notes.length && !err && <Text style={s.small}>{t('No notes on this visit.')}</Text>}
+          {notes.map((n) => (
+            <Button
+              disabled={busy}
+              key={n.id}
+              onPress={async () => {
+                setBusy(true);
+                setErr('');
+                try {
+                  await graph('mutation($i:ReuseMediaInput!){reuseExistingAsset(input:$i){id}}', {
+                    i: {
+                      commandId: randomUUID(),
+                      assetId: asset.id,
+                      originKey: asset.originKey,
+                      noteId: n.id,
+                      parent: { kind: 'visit', id: visitId }
+                    }
+                  });
+                  setNotice(t('File linked to the note.'));
+                } catch (e) {
+                  setErr(describe(e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {n.body.slice(0, 90) || t('Photo note')}
+            </Button>
+          ))}
+          {!!notice && <Text style={s.small}>{notice}</Text>}
           {!!err && (
             <Text accessibilityRole="alert" style={{ color: colors.alert }}>
               {err}

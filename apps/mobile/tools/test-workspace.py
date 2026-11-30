@@ -31,10 +31,12 @@ def stop(process):
         process.wait()
 
 def run():
+    assistant="--assistant" in sys.argv
+    expenses="--expenses" in sys.argv
     field="--field" in sys.argv
     invitation="--invitation" in sys.argv
     env=os.environ.copy()
-    env.update(CI='1',EXPO_NO_TELEMETRY='1',FSM_HUB_MAIL_MODE='simulator',FSM_PROPERTY_MODE='simulator',FSM_SEED_FIELD_DAY='true' if field else 'false')
+    env.update(CI='1',EXPO_NO_TELEMETRY='1',FSM_HUB_MAIL_MODE='simulator',FSM_PROPERTY_MODE='simulator',FSM_SEED_FIELD_DAY='true' if field or expenses else 'false')
     with tempfile.TemporaryDirectory(prefix='fieldwork-expo-smoke-') as dirname:
         work=Path(dirname)
         export=work/'dist'
@@ -85,7 +87,7 @@ def run():
                     if 'FSM_TEST_PG_CONTAINER' not in env:raise RuntimeError('No local mail simulator found for invitation smoke.')
                 env.update(FSM_TEST_TENANT=match.group(1),FSM_TEST_EMAIL='owner@fsm.test',FSM_TEST_PASSWORD=env['FSM_DEMO_PASSWORD'])
                 frontend=subprocess.Popen(['node','tools/serve-web.ts'],cwd=APP,env=env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
-                staff=subprocess.Popen(['node','node_modules/next/dist/bin/next','dev','--webpack','--hostname','127.0.0.1','--port',str(staff_port)],cwd=web_source,env=env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True) if not field else None
+                staff=subprocess.Popen(['node','node_modules/next/dist/bin/next','dev','--webpack','--hostname','127.0.0.1','--port',str(staff_port)],cwd=web_source,env=env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True) if not field and not assistant else None
                 try:
                     for _ in range(100):
                         try:
@@ -107,10 +109,10 @@ def run():
                             raise RuntimeError('Staff Next workspace failed to start.')
                         time.sleep(.3)
                     # Login credentials stay in the disposable process environment.
-                    result=subprocess.run([sys.executable,'tests/staff-invite.py' if invitation else 'tests/field-day.py' if field else 'tests/quote-mobile.py'],cwd=APP,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+                    result=subprocess.run([sys.executable,'tests/assistant.py' if assistant else 'tests/expenses.py' if expenses else 'tests/staff-invite.py' if invitation else 'tests/field-day.py' if field else 'tests/quote-mobile.py'],cwd=APP,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
                     if result.returncode:
                         raise RuntimeError(result.stdout.replace(env['FSM_TEST_PASSWORD'],'[redacted]'))
-                    print('Passed Spanish invitation, first-login membership switch and mobile language override.' if invitation else 'Passed offline SQLite field day, file replay and reconnect.' if field else 'Passed Expo and staff web editing of the same quote, real images, revision conflict, renewed consent and job conversion.')
+                    print(result.stdout.strip() if assistant else 'Passed expense receipt OCR, field posting and staff journal correction.' if expenses else 'Passed Spanish invitation, first-login membership switch and mobile language override.' if invitation else 'Passed offline SQLite field day, file replay and reconnect.' if field else 'Passed Expo and staff web editing of the same quote, real images, revision conflict, renewed consent and job conversion.')
                 finally:
                     if staff:stop(staff)
                     stop(frontend)

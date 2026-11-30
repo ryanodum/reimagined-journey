@@ -16,20 +16,25 @@ erDiagram
   ai_quote_settings
   ai_sessions
   ai_tool_calls
+  api_usage_events
   api_usage_windows
   applicator_licenses
   appointment_confirmations
   appointment_notices
   assembly_components
   assessments
+  assistant_command_previews
   assistant_grants
+  assistant_local_keys
   assisted_imports
   audit_events
   auth_challenges
   automation_actions
   automation_conditions
   automation_definitions
+  automation_events
   automation_executions
+  automation_notices
   autopay_instructions
   bank_authorizations
   bank_feeds
@@ -37,9 +42,17 @@ erDiagram
   billing_reminders
   billing_schedules
   billing_terms
+  book_bank_items
+  book_commands
+  book_link_challenges
+  book_matches
   book_messages
+  book_notice_deliveries
+  book_notice_mailbox
   book_periods
   book_reconciliations
+  book_report_files
+  book_sim_changes
   book_tasks
   booking_commands
   booking_form_services
@@ -87,6 +100,11 @@ erDiagram
   client_tag_assignments
   client_tags
   clients
+  comms_image_bytes
+  comms_sim_inbound_media
+  comms_sim_sms_mailbox
+  comms_simulator_keys
+  comms_sms_queue
   communication_messages
   communication_settings
   communication_threads
@@ -113,7 +131,10 @@ erDiagram
   data_transfer_rows
   data_transfers
   deletion_events
+  developer_marketplace_reviewers
   developer_sandboxes
+  developer_sim_hook_receipts
+  developer_snapshots
   dispatch_commands
   dispatch_routes
   dispatch_stops
@@ -124,6 +145,9 @@ erDiagram
   equipment_history
   expense_categories
   expense_dropboxes
+  expense_edits
+  expense_file_chunks
+  expense_file_slots
   expenses
   field_asset_chunks
   field_asset_uploads
@@ -183,10 +207,13 @@ erDiagram
   lender_disclosures
   library_share_sources
   marketing_activities
+  marketing_draft_refreshes
   marketing_focus_lines
   marketing_plans
   marketing_priorities
   marketing_showcases
+  marketplace_provider_listings
+  marketplace_review_events
   master_route_properties
   material_reservations
   media_annotations
@@ -201,6 +228,9 @@ erDiagram
   membership_offers
   membership_properties
   membership_redemptions
+  merchant_sim_changes
+  merchant_sim_places
+  merchant_sim_reviews
   message_delivery_events
   message_media
   message_recipients
@@ -240,6 +270,7 @@ erDiagram
   pipeline_stage_events
   pipeline_stages
   policy_grant_scopes
+  portability_files
   portal_change_requests
   portal_grants
   portal_invoice_presentations
@@ -298,6 +329,7 @@ erDiagram
   quote_templates
   quote_value_alerts
   quotes
+  receptionist_audio_segments
   receptionist_callbacks
   receptionist_charges
   receptionist_conversations
@@ -307,8 +339,12 @@ erDiagram
   receptionist_knowledge
   receptionist_rules
   receptionist_settings
+  receptionist_test_challenges
   receptionist_test_numbers
+  receptionist_tool_results
+  receptionist_transfers
   receptionist_turns
+  receptionist_visit_changes
   recurring_charge_dispatch
   recurring_invoice_cycles
   recurring_mandate_messages
@@ -321,6 +357,7 @@ erDiagram
   regional_defaults
   reminder_rules
   reply_routing_rules
+  report_export_files
   report_exports
   report_presets
   report_revisions
@@ -330,6 +367,17 @@ erDiagram
   requested_services
   requests
   retail_rates
+  retention_callbacks
+  retention_consent_events
+  retention_deliveries
+  retention_events
+  retention_job_bookings
+  retention_mailbox
+  retention_primary_contacts
+  retention_receipts
+  retention_referrers
+  retention_sim_clock
+  retention_sim_locations
   revenue_goals
   review_asks
   review_competitors
@@ -351,14 +399,25 @@ erDiagram
   service_rounds
   services
   showcase_media
+  showcase_web_photos
+  site_chat_sessions
+  site_domain_events
   site_domains
+  site_editor_commands
+  site_image_assets
   site_pages
   site_releases
   site_sections
+  site_sim_dns
   site_visits
   social_accounts
+  social_consent_states
   social_post_media
   social_posts
+  social_public_photos
+  social_secrets
+  social_sim_codes
+  social_sim_publications
   spend_authorizations
   spend_cards
   staff_invitations
@@ -419,16 +478,24 @@ erDiagram
   applicator_licenses ||..o{ chemical_applications : "tenant_id,license_id"
   assistant_grants |o..o{ ai_tool_calls : "tenant_id,grant_id"
   audit_events ||..o{ deletion_events : "tenant_id,audit_id"
+  automation_actions ||..o{ automation_notices : "tenant_id,action_id"
   automation_definitions ||..o{ automation_actions : "tenant_id,definition_id"
   automation_definitions ||..o{ automation_conditions : "tenant_id,definition_id"
   automation_definitions ||..o{ automation_executions : "tenant_id,definition_id"
+  automation_events ||..o{ automation_executions : "tenant_id,source_event_id"
+  automation_executions ||..o{ automation_notices : "tenant_id,execution_id"
   autopay_instructions ||..o{ job_mandate_history : "tenant_id,instruction_id"
   bank_feeds ||..o{ bank_transactions : "tenant_id,feed_id"
   bank_feeds ||..o{ book_reconciliations : "tenant_id,feed_id"
+  bank_transactions ||..o{ book_matches : "tenant_id,transaction_id"
   bank_transactions |o..o{ book_tasks : "tenant_id,transaction_id"
   billing_schedules |o..o{ invoices : "tenant_id,billing_schedule_id"
   billing_schedules ||..o{ recurring_invoice_cycles : "tenant_id,schedule_id"
   billing_terms |o..o{ invoices : "tenant_id,billing_terms_id"
+  book_bank_items |o..o{ bank_feeds : "tenant_id,bank_item_id"
+  book_bank_items ||..o{ book_sim_changes : "tenant_id,bank_item_id"
+  book_messages ||..o{ book_notice_deliveries : "tenant_id,id"
+  book_notice_deliveries ||..o{ book_notice_mailbox : "tenant_id,id"
   book_periods ||..o{ book_reconciliations : "tenant_id,period_id"
   book_periods |o..o{ book_tasks : "tenant_id,period_id"
   booking_form_versions |o..o{ requests : "tenant_id,form_id,form_version"
@@ -443,17 +510,28 @@ erDiagram
   booking_forms |o..o{ site_sections : "tenant_id,form_id"
   booking_pages ||..o{ booking_questions : "tenant_id,page_id"
   bookkeeping_engagements ||..o{ bank_feeds : "tenant_id,engagement_id"
+  bookkeeping_engagements ||..o{ book_bank_items : "tenant_id,engagement_id"
+  bookkeeping_engagements ||..o{ book_commands : "tenant_id,engagement_id"
+  bookkeeping_engagements ||..o{ book_link_challenges : "tenant_id,engagement_id"
   bookkeeping_engagements ||..o{ book_messages : "tenant_id,engagement_id"
+  bookkeeping_engagements ||..o{ book_notice_deliveries : "tenant_id,engagement_id"
   bookkeeping_engagements ||..o{ book_tasks : "tenant_id,engagement_id"
   bookkeeping_engagements ||..o{ catchup_assignments : "tenant_id,engagement_id"
   brand_image_content |o..o{ portal_staff_portraits : "tenant_id,asset_id"
   brand_versions |o..o{ business_sites : "tenant_id,brand_version_id"
   brand_versions |o..o{ campaign_drafts : "tenant_id,brand_version_id"
+  brand_versions |o..o{ marketing_activities : "tenant_id,brand_version_id"
+  brand_versions ||..o{ marketing_draft_refreshes : "tenant_id,brand_id"
   brand_versions |o..o{ social_posts : "tenant_id,brand_version_id"
   business_profiles ||..o{ google_reviews : "tenant_id,profile_id"
+  business_profiles ||..o{ merchant_sim_changes : "tenant_id,profile_id"
+  business_profiles ||..o{ merchant_sim_reviews : "tenant_id,profile_id"
   business_profiles ||..o{ profile_photo_recommendations : "tenant_id,profile_id"
   business_profiles ||..o{ review_competitors : "tenant_id,profile_id"
+  business_profiles |o..o{ review_request_rules : "tenant_id,profile_id"
+  business_sites ||..o{ site_chat_sessions : "tenant_id,site_id"
   business_sites ||..o{ site_domains : "tenant_id,site_id"
+  business_sites ||..o{ site_image_assets : "tenant_id,site_id"
   business_sites ||..o{ site_releases : "tenant_id,site_id"
   business_sites ||..o{ site_visits : "tenant_id,site_id"
   campaign_drafts |o..o{ campaign_drafts : "tenant_id,copied_from"
@@ -461,8 +539,10 @@ erDiagram
   campaign_drafts ||..o{ campaign_filters : "tenant_id,campaign_id"
   campaign_drafts ||..o{ campaign_runs : "tenant_id,campaign_id"
   campaign_drafts |o..o{ marketing_activities : "tenant_id,campaign_id"
+  campaign_drafts |o..o{ marketing_showcases : "tenant_id,campaign_id"
   campaign_recipients ||..o{ campaign_attributions : "tenant_id,recipient_id"
   campaign_recipients ||..o{ campaign_receipts : "tenant_id,recipient_id"
+  campaign_recipients |o..o{ retention_deliveries : "tenant_id,campaign_recipient_id"
   campaign_runs ||..o{ campaign_recipients : "tenant_id,run_id"
   catalog_items ||..o{ assembly_components : "tenant_id,assembly_id"
   catalog_items ||..o{ assembly_components : "tenant_id,component_id"
@@ -503,6 +583,7 @@ erDiagram
   client_credits |o..o{ progress_stages : "tenant_id,target_credit_id"
   client_credits |o..o{ refunds : "tenant_id,payment_id,credit_id"
   client_tags ||..o{ client_tag_assignments : "tenant_id,tag_id"
+  clients ||..o{ automation_notices : "tenant_id,client_id"
   clients ||..o{ autopay_instructions : "tenant_id,client_id"
   clients ||..o{ bank_authorizations : "tenant_id,client_id"
   clients |o..o{ billing_terms : "tenant_id,client_id"
@@ -543,20 +624,28 @@ erDiagram
   clients ||..o{ referral_credits : "tenant_id,referred_id"
   clients ||..o{ referral_credits : "tenant_id,referrer_id"
   clients ||..o{ requests : "tenant_id,client_id"
+  clients ||..o{ retention_deliveries : "tenant_id,client_id"
+  clients ||..o{ retention_primary_contacts : "tenant_id,client_id"
+  clients ||..o{ retention_referrers : "tenant_id,client_id"
+  clients ||..o{ retention_referrers : "tenant_id,referrer_id"
   clients ||..o{ review_asks : "tenant_id,client_id"
   clients |o..o{ reward_referrals : "tenant_id,referred_client_id"
   clients ||..o{ reward_referrals : "tenant_id,referrer_id"
   clients ||..o{ satisfaction_surveys : "tenant_id,client_id"
   clients ||..o{ service_memberships : "tenant_id,client_id"
+  clients |o..o{ social_post_media : "tenant_id,source_client_id"
   clients |o..o{ statement_exports : "tenant_id,client_id"
   clients ||..o{ wallet_customers : "tenant_id,client_id"
   communication_messages |o..o{ appointment_notices : "tenant_id,message_id"
+  communication_messages ||..o{ comms_sim_sms_mailbox : "tenant_id,id"
+  communication_messages ||..o{ comms_sms_queue : "tenant_id,message_id"
   communication_messages ||..o{ message_delivery_events : "tenant_id,message_id"
   communication_messages ||..o{ message_media : "tenant_id,message_id"
   communication_messages ||..o{ message_recipients : "tenant_id,message_id"
   communication_messages |o..o{ missed_call_recoveries : "tenant_id,message_id"
   communication_messages |o..o{ review_asks : "tenant_id,initial_message_id"
   communication_messages ||..o{ satisfaction_surveys : "tenant_id,message_id"
+  communication_threads ||..o{ comms_image_bytes : "tenant_id,thread_id"
   communication_threads ||..o{ communication_messages : "tenant_id,thread_id"
   connector_connections ||..o{ connector_jobs : "tenant_id,connection_id"
   connector_connections ||..o{ connector_object_links : "tenant_id,connection_id"
@@ -564,6 +653,7 @@ erDiagram
   connector_connections ||..o{ partner_envelopes : "tenant_id,connection_id"
   connector_connections |o..o{ purchase_orders : "tenant_id,connection_id"
   connector_connections ||..o{ supplier_offers : "tenant_id,connection_id"
+  connector_jobs ||..o{ developer_snapshots : "tenant_id,job_id"
   contact_methods ||..o{ vehicle_arrival_messages : "tenant_id,recipient_method_id"
   contacts ||..o{ appointment_confirmations : "tenant_id,client_id,confirmed_by"
   contacts ||..o{ contact_methods : "tenant_id,contact_id"
@@ -579,8 +669,12 @@ erDiagram
   contacts ||..o{ quote_change_requests : "tenant_id,client_id,contact_id"
   contacts ||..o{ quote_contact_commands : "tenant_id,contact_id"
   contacts ||..o{ quote_deliveries : "tenant_id,client_id,contact_id"
+  contacts |o..o{ receptionist_conversations : "tenant_id,recognized_contact"
   contacts ||..o{ recurring_mandate_requests : "tenant_id,contact_id"
   contacts |o..o{ requests : "tenant_id,client_id,submitted_contact_id"
+  contacts ||..o{ retention_consent_events : "tenant_id,contact_id"
+  contacts ||..o{ retention_deliveries : "tenant_id,contact_id"
+  contacts ||..o{ retention_primary_contacts : "tenant_id,contact_id"
   contacts ||..o{ wallet_changes : "tenant_id,client_id,contact_id"
   contacts ||..o{ wallet_setups : "tenant_id,client_id,contact_id"
   crews ||..o{ crew_memberships : "tenant_id,crew_id"
@@ -592,12 +686,14 @@ erDiagram
   custom_field_values |o..o{ custom_field_values : "tenant_id,source_value_id"
   custom_field_values ||..o{ property_measurements : "tenant_id,field_value_id"
   custom_reports ||..o{ report_revisions : "tenant_id,report_id"
+  data_exports ||..o{ portability_files : "tenant_id,export_id"
   data_transfers ||..o{ crm_transfer_files : "tenant_id,transfer_id"
   data_transfers ||..o{ data_transfer_rows : "tenant_id,transfer_id"
   data_transfers |o..o{ quotes : "tenant_id,import_id"
   dispatch_routes ||..o{ dispatch_stops : "tenant_id,route_id"
   expense_categories ||..o{ expenses : "tenant_id,category_id"
   expense_dropboxes |o..o{ ocr_submissions : "tenant_id,dropbox_id"
+  expenses ||..o{ expense_edits : "tenant_id,expense_id"
   expenses |o..o{ stock_receipts : "tenant_id,expense_id"
   field_asset_uploads ||..o{ client_library_uploads : "tenant_id,id"
   field_asset_uploads ||..o{ field_asset_chunks : "tenant_id,asset_id"
@@ -619,8 +715,11 @@ erDiagram
   google_reviews |o..o{ quote_review_snapshots : "tenant_id,source_review_id"
   hub_referral_links |o..o{ requests : "tenant_id,referral_link_id"
   hub_referral_links ||..o{ reward_referrals : "tenant_id,link_id"
+  identities ||..o{ book_commands : "actor_identity"
   identities |o..o{ central_units : "consented_by"
   identities ||..o{ credential_recovery : "identity_id"
+  identities ||..o{ developer_marketplace_reviewers : "identity_id"
+  identities ||..o{ marketplace_review_events : "reviewer_identity"
   identities ||..o{ members : "identity_id"
   identities ||..o{ oauth_apps : "developer_id"
   identities |o..o{ onboarding_sessions : "specialist_id"
@@ -685,8 +784,10 @@ erDiagram
   jobs |o..o{ profit_thresholds : "tenant_id,job_id"
   jobs ||..o{ progress_contracts : "tenant_id,job_id"
   jobs |o..o{ purchase_orders : "tenant_id,job_id"
+  jobs ||..o{ receptionist_visit_changes : "tenant_id,job_id"
   jobs ||..o{ recurring_mandate_requests : "tenant_id,job_id"
   jobs ||..o{ referral_credits : "tenant_id,qualifying_job_id"
+  jobs ||..o{ retention_job_bookings : "tenant_id,job_id"
   jobs ||..o{ satisfaction_surveys : "tenant_id,job_id"
   jobs |o..o{ time_entries : "tenant_id,job_id"
   jobs ||..o{ visit_patterns : "tenant_id,job_id"
@@ -695,6 +796,8 @@ erDiagram
   journal_entries ||..o{ client_credits : "tenant_id,entry_id"
   journal_entries ||..o{ credit_applications : "tenant_id,entry_id"
   journal_entries |o..o{ credit_applications : "tenant_id,release_entry_id"
+  journal_entries ||..o{ expense_edits : "tenant_id,replacement_id"
+  journal_entries ||..o{ expense_edits : "tenant_id,reversal_id"
   journal_entries ||..o{ expenses : "tenant_id,entry_id"
   journal_entries ||..o{ funding_repayments : "tenant_id,entry_id"
   journal_entries |o..o{ invoice_changes : "tenant_id,entry_id"
@@ -711,6 +814,7 @@ erDiagram
   journal_entries |o..o{ refunds : "tenant_id,entry_id"
   journal_entries |o..o{ spend_authorizations : "tenant_id,entry_id"
   journal_entries |o..o{ treasury_transfers : "tenant_id,entry_id"
+  journal_lines ||..o{ book_matches : "tenant_id,entry_id,sequence"
   lead_sources |o..o{ client_attributions : "tenant_id,lead_source_id"
   lead_sources |o..o{ clients : "tenant_id,lead_source_id"
   marketing_focus_lines ||..o{ marketing_plans : "tenant_id,line_id"
@@ -718,15 +822,20 @@ erDiagram
   marketing_plans ||..o{ marketing_activities : "tenant_id,plan_id"
   marketing_showcases |o..o{ marketing_activities : "tenant_id,showcase_id"
   marketing_showcases ||..o{ showcase_media : "tenant_id,showcase_id"
+  marketing_showcases ||..o{ showcase_web_photos : "tenant_id,showcase_id"
   marketing_showcases |o..o{ social_posts : "tenant_id,showcase_id"
+  media_assets ||..o{ book_report_files : "tenant_id,asset_id"
   media_assets |o..o{ booking_forms : "tenant_id,logo_asset_id"
   media_assets ||..o{ brand_image_content : "tenant_id,id"
   media_assets |o..o{ brand_versions : "tenant_id,logo_id"
   media_assets |o..o{ catalog_items : "tenant_id,image_asset_id"
   media_assets ||..o{ checklist_photos : "tenant_id,asset_id"
+  media_assets ||..o{ comms_image_bytes : "tenant_id,id"
   media_assets |o..o{ communication_messages : "tenant_id,sent_document_asset_id"
   media_assets ||..o{ dispute_evidence : "tenant_id,asset_id"
   media_assets |o..o{ document_styles : "tenant_id,logo_asset_id"
+  media_assets ||..o{ expense_file_chunks : "tenant_id,asset_id"
+  media_assets |o..o{ expense_file_slots : "tenant_id,asset_id"
   media_assets |o..o{ expenses : "tenant_id,receipt_asset_id"
   media_assets ||..o{ field_asset_uploads : "tenant_id,id"
   media_assets ||..o{ field_attachments : "tenant_id,asset_id"
@@ -754,7 +863,9 @@ erDiagram
   media_assets |o..o{ quote_sections : "tenant_id,header_asset_id"
   media_assets ||..o{ request_uploads : "tenant_id,asset_id,byte_count,mime_type"
   media_assets ||..o{ showcase_media : "tenant_id,asset_id"
+  media_assets ||..o{ showcase_web_photos : "tenant_id,source_asset_id"
   media_assets ||..o{ social_post_media : "tenant_id,asset_id"
+  media_assets ||..o{ social_public_photos : "tenant_id,asset_id"
   media_assets |o..o{ statement_exports : "tenant_id,asset_id"
   members ||..o{ access_sessions : "tenant_id,member_id"
   members ||..o{ accounting_authorizations : "tenant_id,member_id"
@@ -764,20 +875,28 @@ erDiagram
   members ||..o{ ai_sessions : "tenant_id,member_id"
   members |o..o{ applicator_licenses : "tenant_id,member_id"
   members |o..o{ assessments : "tenant_id,assigned_to"
+  members ||..o{ assistant_command_previews : "tenant_id,member_id"
   members ||..o{ assistant_grants : "tenant_id,member_id"
   members |o..o{ assisted_imports : "tenant_id,approved_by"
   members |o..o{ audit_events : "tenant_id,actor_id"
   members ||..o{ automation_definitions : "tenant_id,configured_by"
   members |o..o{ bank_transactions : "tenant_id,reviewed_by"
   members |o..o{ billing_schedules : "tenant_id,authorized_by"
-  members ||..o{ book_messages : "tenant_id,author_id"
+  members |o..o{ book_bank_items : "tenant_id,authorized_by"
+  members ||..o{ book_link_challenges : "tenant_id,requested_by"
+  members |o..o{ book_messages : "tenant_id,author_id"
   members |o..o{ book_periods : "tenant_id,closed_by"
   members |o..o{ book_reconciliations : "tenant_id,reviewed_by"
+  members |o..o{ book_tasks : "tenant_id,answered_by"
   members ||..o{ booking_notifications : "tenant_id,recipient_id"
   members ||..o{ booking_work_windows : "tenant_id,member_id"
-  members ||..o{ bookkeeping_engagements : "tenant_id,assigned_member_id"
+  members |o..o{ bookkeeping_engagements : "tenant_id,assigned_member_id"
+  members |o..o{ brand_versions : "tenant_id,created_by"
   members ||..o{ calendar_feeds : "tenant_id,member_id"
   members ||..o{ calendar_preferences : "tenant_id,member_id"
+  members |o..o{ campaign_drafts : "tenant_id,approved_by"
+  members |o..o{ campaign_drafts : "tenant_id,created_by"
+  members |o..o{ catchup_assignments : "tenant_id,approved_by"
   members ||..o{ central_memberships : "tenant_id,invited_by"
   members ||..o{ central_memberships : "tenant_id,member_id"
   members ||..o{ central_units : "tenant_id,inviter_id"
@@ -785,6 +904,7 @@ erDiagram
   members ||..o{ chemical_applications : "tenant_id,applicator_id"
   members ||..o{ client_library_uploads : "tenant_id,uploaded_by"
   members |o..o{ clients : "tenant_id,created_by"
+  members |o..o{ comms_image_bytes : "tenant_id,uploader_id"
   members |o..o{ communication_messages : "tenant_id,staff_id"
   members ||..o{ connector_connections : "tenant_id,member_id"
   members ||..o{ crew_memberships : "tenant_id,member_id"
@@ -799,6 +919,7 @@ erDiagram
   members ||..o{ dispatch_routes : "tenant_id,member_id"
   members ||..o{ dispatch_worker_hours : "tenant_id,member_id"
   members |o..o{ equipment_history : "tenant_id,technician_id"
+  members |o..o{ expense_dropboxes : "tenant_id,owner_member_id"
   members |o..o{ expenses : "tenant_id,approved_by"
   members |o..o{ expenses : "tenant_id,worker_id"
   members ||..o{ field_asset_uploads : "tenant_id,author_id"
@@ -827,6 +948,8 @@ erDiagram
   members ||..o{ labor_rates : "tenant_id,member_id"
   members ||..o{ lender_disclosures : "tenant_id,consented_by"
   members |o..o{ marketing_activities : "tenant_id,approved_by"
+  members ||..o{ marketing_draft_refreshes : "tenant_id,member_id"
+  members |o..o{ marketing_showcases : "tenant_id,approved_by"
   members ||..o{ marketing_showcases : "tenant_id,author_id"
   members ||..o{ master_route_properties : "tenant_id,member_id"
   members ||..o{ media_annotations : "tenant_id,author_id"
@@ -872,9 +995,12 @@ erDiagram
   members ||..o{ receptionist_callbacks : "tenant_id,member_id"
   members |o..o{ receptionist_knowledge : "tenant_id,approved_by"
   members |o..o{ receptionist_rules : "tenant_id,member_id"
+  members |o..o{ receptionist_settings : "tenant_id,callback_owner"
+  members ||..o{ receptionist_test_challenges : "tenant_id,requested_by"
   members ||..o{ receptionist_test_numbers : "tenant_id,approved_by"
   members ||..o{ recurring_charge_dispatch : "tenant_id,authorized_by"
   members ||..o{ recurring_mandate_requests : "tenant_id,requested_by"
+  members |o..o{ referral_programs : "tenant_id,configured_by"
   members |o..o{ reply_routing_rules : "tenant_id,member_id"
   members ||..o{ report_exports : "tenant_id,requested_by"
   members ||..o{ report_presets : "tenant_id,owner_id"
@@ -882,7 +1008,11 @@ erDiagram
   members ||..o{ report_schedules : "tenant_id,owner_id"
   members ||..o{ report_snapshots : "tenant_id,requested_by"
   members |o..o{ requests : "tenant_id,recorded_by"
+  members ||..o{ retention_consent_events : "tenant_id,member_id"
+  members ||..o{ retention_deliveries : "tenant_id,requested_by"
+  members |o..o{ retention_referrers : "tenant_id,linked_by"
   members ||..o{ revenue_goals : "tenant_id,set_by"
+  members |o..o{ review_request_rules : "tenant_id,configured_by"
   members |o..o{ reward_referrals : "tenant_id,assigned_by"
   members ||..o{ royalty_rules : "tenant_id,changed_by"
   members ||..o{ schedule_assignments : "tenant_id,member_id"
@@ -890,11 +1020,18 @@ erDiagram
   members ||..o{ seat_contract_changes : "tenant_id,changed_by"
   members ||..o{ service_rounds : "tenant_id,created_by"
   members |o..o{ showcase_media : "tenant_id,usage_approved_by"
+  members |o..o{ site_domains : "tenant_id,authorized_by"
+  members ||..o{ site_editor_commands : "tenant_id,member_id"
+  members ||..o{ site_image_assets : "tenant_id,created_by"
+  members |o..o{ site_releases : "tenant_id,submitted_by"
+  members |o..o{ social_accounts : "tenant_id,authorized_by"
+  members ||..o{ social_consent_states : "tenant_id,member_id"
+  members |o..o{ social_posts : "tenant_id,approved_by"
   members ||..o{ social_posts : "tenant_id,author_id"
   members ||..o{ spend_cards : "tenant_id,holder_id"
   members ||..o{ staff_invitations : "tenant_id,issued_by"
   members ||..o{ staff_invitations : "tenant_id,member_id"
-  members ||..o{ statement_exports : "tenant_id,requested_by"
+  members |o..o{ statement_exports : "tenant_id,requested_by"
   members ||..o{ stock_receipts : "tenant_id,recorded_by"
   members ||..o{ support_cases : "tenant_id,requester_id"
   members ||..o{ support_grants : "tenant_id,authorized_by"
@@ -915,8 +1052,10 @@ erDiagram
   message_templates |o..o{ automation_actions : "tenant_id,template_id"
   message_templates |o..o{ communication_messages : "tenant_id,template_id"
   message_templates |o..o{ review_request_rules : "tenant_id,template_id"
+  oauth_apps ||..o{ api_usage_events : "app_id"
   oauth_apps ||..o{ api_usage_windows : "app_id"
   oauth_apps ||..o{ developer_sandboxes : "app_id"
+  oauth_apps ||..o{ marketplace_review_events : "app_id"
   oauth_apps ||..o{ oauth_grants : "app_id"
   oauth_grants ||..o{ assistant_grants : "tenant_id,oauth_grant_id,member_id"
   oauth_grants |o..o{ connector_connections : "tenant_id,grant_id"
@@ -924,8 +1063,10 @@ erDiagram
   oauth_grants ||..o{ oauth_tokens : "tenant_id,grant_id"
   oauth_grants ||..o{ webhook_subscriptions : "tenant_id,grant_id"
   ocr_documents |o..o{ expenses : "tenant_id,ocr_document_id"
+  ocr_submissions ||..o{ expense_file_slots : "tenant_id,batch_id"
   ocr_submissions ||..o{ ocr_documents : "tenant_id,submission_id"
   outbox_events ||..o{ consumer_receipts : "tenant_id,event_id"
+  outbox_events ||..o{ retention_events : "tenant_id,id"
   overtime_rules ||..o{ overtime_buckets : "tenant_id,rule_id"
   pay_periods |o..o{ expenses : "tenant_id,paid_period_id"
   pay_periods |o..o{ payroll_extras : "tenant_id,pay_period_id"
@@ -978,6 +1119,7 @@ erDiagram
   payments ||..o{ processor_fees : "tenant_id,payment_id"
   payments ||..o{ refunds : "tenant_id,payment_id"
   payouts ||..o{ payout_components : "tenant_id,payout_id"
+  phone_numbers ||..o{ comms_sms_queue : "tenant_id,local_number"
   phone_numbers |o..o{ communication_threads : "tenant_id,local_number_id"
   phone_numbers |o..o{ receptionist_conversations : "tenant_id,number_id"
   phone_numbers |o..o{ receptionist_settings : "tenant_id,number_id"
@@ -1065,12 +1207,18 @@ erDiagram
   quotes ||..o{ quote_sections : "tenant_id,quote_id"
   receptionist_conversations |o..o{ ai_tool_calls : "tenant_id,conversation_id"
   receptionist_conversations ||..o{ missed_call_recoveries : "tenant_id,conversation_id"
+  receptionist_conversations ||..o{ receptionist_audio_segments : "tenant_id,conversation_id"
   receptionist_conversations ||..o{ receptionist_callbacks : "tenant_id,conversation_id"
   receptionist_conversations ||..o{ receptionist_charges : "tenant_id,conversation_id"
+  receptionist_conversations ||..o{ receptionist_tool_results : "tenant_id,conversation_id"
+  receptionist_conversations ||..o{ receptionist_transfers : "tenant_id,conversation_id"
   receptionist_conversations ||..o{ receptionist_turns : "tenant_id,conversation_id"
+  receptionist_conversations ||..o{ receptionist_visit_changes : "tenant_id,conversation_id"
+  receptionist_conversations ||..o{ site_chat_sessions : "tenant_id,conversation_id"
   receptionist_cycles ||..o{ receptionist_charges : "tenant_id,cycle_id"
   receptionist_cycles |o..o{ receptionist_conversations : "tenant_id,cycle_id"
   receptionist_greetings ||..o{ receptionist_ivr_options : "tenant_id,greeting_id"
+  receptionist_rules ||..o{ receptionist_transfers : "tenant_id,rule_id"
   recurring_invoice_cycles ||..o{ recurring_charge_dispatch : "tenant_id,cycle_id"
   recurring_invoice_cycles ||..o{ recurring_payment_recoveries : "tenant_id,cycle_id"
   recurring_mandate_requests |o..o{ autopay_instructions : "tenant_id,request_id"
@@ -1084,6 +1232,7 @@ erDiagram
   refunds |o..o{ payout_components : "tenant_id,refund_id"
   regional_defaults ||..o{ tenants : "country,currency"
   reminder_rules |o..o{ appointment_notices : "tenant_id,rule_id"
+  report_exports ||..o{ report_export_files : "tenant_id,id"
   report_presets ||..o{ report_schedules : "tenant_id,preset_id"
   report_revisions |o..o{ custom_reports : "tenant_id,id,published_revision"
   report_revisions ||..o{ report_snapshots : "tenant_id,revision_id"
@@ -1100,9 +1249,14 @@ erDiagram
   requests |o..o{ receptionist_conversations : "tenant_id,intake_request_id"
   requests ||..o{ request_uploads : "tenant_id,request_id"
   requests ||..o{ requested_services : "tenant_id,request_id"
+  requests |o..o{ retention_referrers : "tenant_id,source_request_id"
   requests |o..o{ reward_referrals : "tenant_id,request_id"
   requests |o..o{ site_visits : "tenant_id,request_id"
   retail_rates ||..o{ promo_rates : "plan,included_seats"
+  retention_deliveries ||..o{ retention_callbacks : "tenant_id,id"
+  retention_deliveries ||..o{ retention_mailbox : "tenant_id,id"
+  retention_deliveries ||..o{ retention_receipts : "tenant_id,delivery_id"
+  review_asks |o..o{ retention_deliveries : "tenant_id,review_ask_id"
   review_competitors ||..o{ competitor_observations : "tenant_id,competitor_id"
   review_request_rules ||..o{ review_asks : "tenant_id,rule_id"
   royalty_assignments ||..o{ royalty_lines : "tenant_id,assignment_id"
@@ -1129,14 +1283,22 @@ erDiagram
   services ||..o{ marketing_priorities : "tenant_id,service_id"
   services ||..o{ membership_benefits : "tenant_id,service_id"
   services ||..o{ requested_services : "tenant_id,service_id"
+  site_domains ||..o{ site_domain_events : "tenant_id,domain_id"
+  site_domains ||..o{ site_sim_dns : "tenant_id,domain_id"
   site_pages |o..o{ site_pages : "tenant_id,release_id,parent_id"
   site_pages ||..o{ site_sections : "tenant_id,page_id"
+  site_releases ||..o{ site_chat_sessions : "tenant_id,release_id"
   site_releases ||..o{ site_pages : "tenant_id,release_id"
   social_accounts |o..o{ business_profiles : "tenant_id,social_account_id"
   social_accounts ||..o{ social_posts : "tenant_id,account_id"
+  social_accounts ||..o{ social_secrets : "tenant_id,id"
+  social_consent_states ||..o{ social_sim_codes : "tenant_id,id"
   social_posts |o..o{ marketing_activities : "tenant_id,post_id"
   social_posts ||..o{ social_post_media : "tenant_id,post_id"
+  social_posts ||..o{ social_public_photos : "tenant_id,post_id"
+  social_posts ||..o{ social_sim_publications : "tenant_id,id"
   spend_cards ||..o{ spend_authorizations : "tenant_id,card_id"
+  statement_exports ||..o{ book_report_files : "tenant_id,id"
   subscriptions ||..o{ seat_contract_changes : "tenant_id,subscription_id"
   supplier_offers ||..o{ material_reservations : "tenant_id,offer_id"
   supplier_offers |o..o{ purchase_order_lines : "tenant_id,offer_id"
@@ -1163,19 +1325,23 @@ erDiagram
   tenants ||..o{ ai_quote_settings : "tenant_id"
   tenants ||..o{ ai_sessions : "tenant_id"
   tenants ||..o{ ai_tool_calls : "tenant_id"
+  tenants ||..o{ api_usage_events : "tenant_id"
   tenants ||..o{ api_usage_windows : "tenant_id"
   tenants ||..o{ applicator_licenses : "tenant_id"
   tenants ||..o{ appointment_confirmations : "tenant_id"
   tenants ||..o{ appointment_notices : "tenant_id"
   tenants ||..o{ assembly_components : "tenant_id"
   tenants ||..o{ assessments : "tenant_id"
+  tenants ||..o{ assistant_command_previews : "tenant_id"
   tenants ||..o{ assistant_grants : "tenant_id"
+  tenants ||..o{ assistant_local_keys : "tenant_id"
   tenants ||..o{ assisted_imports : "tenant_id"
   tenants ||..o{ audit_events : "tenant_id"
   tenants ||..o{ auth_challenges : "tenant_id"
   tenants ||..o{ automation_actions : "tenant_id"
   tenants ||..o{ automation_conditions : "tenant_id"
   tenants ||..o{ automation_definitions : "tenant_id"
+  tenants ||..o{ automation_events : "tenant_id"
   tenants ||..o{ automation_executions : "tenant_id"
   tenants ||..o{ autopay_instructions : "tenant_id"
   tenants ||..o{ bank_authorizations : "tenant_id"
@@ -1184,9 +1350,17 @@ erDiagram
   tenants ||..o{ billing_reminders : "tenant_id"
   tenants ||..o{ billing_schedules : "tenant_id"
   tenants ||..o{ billing_terms : "tenant_id"
+  tenants ||..o{ book_bank_items : "tenant_id"
+  tenants ||..o{ book_commands : "tenant_id"
+  tenants ||..o{ book_link_challenges : "tenant_id"
+  tenants ||..o{ book_matches : "tenant_id"
   tenants ||..o{ book_messages : "tenant_id"
+  tenants ||..o{ book_notice_deliveries : "tenant_id"
+  tenants ||..o{ book_notice_mailbox : "tenant_id"
   tenants ||..o{ book_periods : "tenant_id"
   tenants ||..o{ book_reconciliations : "tenant_id"
+  tenants ||..o{ book_report_files : "tenant_id"
+  tenants ||..o{ book_sim_changes : "tenant_id"
   tenants ||..o{ book_tasks : "tenant_id"
   tenants ||..o{ booking_commands : "tenant_id"
   tenants ||..o{ booking_form_services : "tenant_id"
@@ -1234,6 +1408,11 @@ erDiagram
   tenants ||..o{ client_tag_assignments : "tenant_id"
   tenants ||..o{ client_tags : "tenant_id"
   tenants ||..o{ clients : "tenant_id"
+  tenants ||..o{ comms_image_bytes : "tenant_id"
+  tenants ||..o{ comms_sim_inbound_media : "tenant_id"
+  tenants ||..o{ comms_sim_sms_mailbox : "tenant_id"
+  tenants ||..o{ comms_simulator_keys : "tenant_id"
+  tenants ||..o{ comms_sms_queue : "tenant_id"
   tenants ||..o{ communication_messages : "tenant_id"
   tenants ||..o{ communication_settings : "tenant_id"
   tenants ||..o{ communication_threads : "tenant_id"
@@ -1259,7 +1438,10 @@ erDiagram
   tenants ||..o{ data_transfer_rows : "tenant_id"
   tenants ||..o{ data_transfers : "tenant_id"
   tenants ||..o{ deletion_events : "tenant_id"
+  tenants |o..o{ developer_sandboxes : "sandbox_tenant_id"
   tenants ||..o{ developer_sandboxes : "tenant_id"
+  tenants ||..o{ developer_sim_hook_receipts : "tenant_id"
+  tenants ||..o{ developer_snapshots : "tenant_id"
   tenants ||..o{ dispatch_commands : "tenant_id"
   tenants ||..o{ dispatch_routes : "tenant_id"
   tenants ||..o{ dispatch_stops : "tenant_id"
@@ -1270,6 +1452,9 @@ erDiagram
   tenants ||..o{ equipment_history : "tenant_id"
   tenants ||..o{ expense_categories : "tenant_id"
   tenants ||..o{ expense_dropboxes : "tenant_id"
+  tenants ||..o{ expense_edits : "tenant_id"
+  tenants ||..o{ expense_file_chunks : "tenant_id"
+  tenants ||..o{ expense_file_slots : "tenant_id"
   tenants ||..o{ expenses : "tenant_id"
   tenants ||..o{ field_asset_chunks : "tenant_id"
   tenants ||..o{ field_asset_uploads : "tenant_id"
@@ -1322,10 +1507,12 @@ erDiagram
   tenants ||..o{ lender_disclosures : "tenant_id"
   tenants ||..o{ library_share_sources : "tenant_id"
   tenants ||..o{ marketing_activities : "tenant_id"
+  tenants ||..o{ marketing_draft_refreshes : "tenant_id"
   tenants ||..o{ marketing_focus_lines : "tenant_id"
   tenants ||..o{ marketing_plans : "tenant_id"
   tenants ||..o{ marketing_priorities : "tenant_id"
   tenants ||..o{ marketing_showcases : "tenant_id"
+  tenants ||..o{ marketplace_review_events : "tenant_id"
   tenants ||..o{ master_route_properties : "tenant_id"
   tenants ||..o{ material_reservations : "tenant_id"
   tenants ||..o{ media_annotations : "tenant_id"
@@ -1340,6 +1527,9 @@ erDiagram
   tenants ||..o{ membership_offers : "tenant_id"
   tenants ||..o{ membership_properties : "tenant_id"
   tenants ||..o{ membership_redemptions : "tenant_id"
+  tenants ||..o{ merchant_sim_changes : "tenant_id"
+  tenants ||..o{ merchant_sim_places : "tenant_id"
+  tenants ||..o{ merchant_sim_reviews : "tenant_id"
   tenants ||..o{ message_delivery_events : "tenant_id"
   tenants ||..o{ message_media : "tenant_id"
   tenants ||..o{ message_recipients : "tenant_id"
@@ -1348,6 +1538,7 @@ erDiagram
   tenants ||..o{ mixture_ingredients : "tenant_id"
   tenants ||..o{ note_links : "tenant_id"
   tenants ||..o{ note_mentions : "tenant_id"
+  tenants |o..o{ oauth_apps : "registered_tenant"
   tenants ||..o{ oauth_codes : "tenant_id"
   tenants ||..o{ oauth_grants : "tenant_id"
   tenants ||..o{ oauth_tokens : "tenant_id"
@@ -1378,6 +1569,7 @@ erDiagram
   tenants ||..o{ pipeline_stage_events : "tenant_id"
   tenants ||..o{ pipeline_stages : "tenant_id"
   tenants ||..o{ policy_grant_scopes : "tenant_id"
+  tenants ||..o{ portability_files : "tenant_id"
   tenants ||..o{ portal_change_requests : "tenant_id"
   tenants ||..o{ portal_grants : "tenant_id"
   tenants ||..o{ portal_invoice_presentations : "tenant_id"
@@ -1426,6 +1618,7 @@ erDiagram
   tenants ||..o{ quote_templates : "tenant_id"
   tenants ||..o{ quote_value_alerts : "tenant_id"
   tenants ||..o{ quotes : "tenant_id"
+  tenants ||..o{ receptionist_audio_segments : "tenant_id"
   tenants ||..o{ receptionist_callbacks : "tenant_id"
   tenants ||..o{ receptionist_charges : "tenant_id"
   tenants ||..o{ receptionist_conversations : "tenant_id"
@@ -1435,8 +1628,12 @@ erDiagram
   tenants ||..o{ receptionist_knowledge : "tenant_id"
   tenants ||..o{ receptionist_rules : "tenant_id"
   tenants ||..o{ receptionist_settings : "tenant_id"
+  tenants ||..o{ receptionist_test_challenges : "tenant_id"
   tenants ||..o{ receptionist_test_numbers : "tenant_id"
+  tenants ||..o{ receptionist_tool_results : "tenant_id"
+  tenants ||..o{ receptionist_transfers : "tenant_id"
   tenants ||..o{ receptionist_turns : "tenant_id"
+  tenants ||..o{ receptionist_visit_changes : "tenant_id"
   tenants ||..o{ recurring_charge_dispatch : "tenant_id"
   tenants ||..o{ recurring_invoice_cycles : "tenant_id"
   tenants ||..o{ recurring_mandate_messages : "tenant_id"
@@ -1456,6 +1653,17 @@ erDiagram
   tenants ||..o{ request_uploads : "tenant_id"
   tenants ||..o{ requested_services : "tenant_id"
   tenants ||..o{ requests : "tenant_id"
+  tenants ||..o{ retention_callbacks : "tenant_id"
+  tenants ||..o{ retention_consent_events : "tenant_id"
+  tenants ||..o{ retention_deliveries : "tenant_id"
+  tenants ||..o{ retention_events : "tenant_id"
+  tenants ||..o{ retention_job_bookings : "tenant_id"
+  tenants ||..o{ retention_mailbox : "tenant_id"
+  tenants ||..o{ retention_primary_contacts : "tenant_id"
+  tenants ||..o{ retention_receipts : "tenant_id"
+  tenants ||..o{ retention_referrers : "tenant_id"
+  tenants ||..o{ retention_sim_clock : "tenant_id"
+  tenants ||..o{ retention_sim_locations : "tenant_id"
   tenants ||..o{ revenue_goals : "tenant_id"
   tenants ||..o{ review_asks : "tenant_id"
   tenants ||..o{ review_competitors : "tenant_id"
@@ -1476,14 +1684,25 @@ erDiagram
   tenants ||..o{ service_rounds : "tenant_id"
   tenants ||..o{ services : "tenant_id"
   tenants ||..o{ showcase_media : "tenant_id"
+  tenants ||..o{ showcase_web_photos : "tenant_id"
+  tenants ||..o{ site_chat_sessions : "tenant_id"
+  tenants ||..o{ site_domain_events : "tenant_id"
   tenants ||..o{ site_domains : "tenant_id"
+  tenants ||..o{ site_editor_commands : "tenant_id"
+  tenants ||..o{ site_image_assets : "tenant_id"
   tenants ||..o{ site_pages : "tenant_id"
   tenants ||..o{ site_releases : "tenant_id"
   tenants ||..o{ site_sections : "tenant_id"
+  tenants ||..o{ site_sim_dns : "tenant_id"
   tenants ||..o{ site_visits : "tenant_id"
   tenants ||..o{ social_accounts : "tenant_id"
+  tenants ||..o{ social_consent_states : "tenant_id"
   tenants ||..o{ social_post_media : "tenant_id"
   tenants ||..o{ social_posts : "tenant_id"
+  tenants ||..o{ social_public_photos : "tenant_id"
+  tenants ||..o{ social_secrets : "tenant_id"
+  tenants ||..o{ social_sim_codes : "tenant_id"
+  tenants ||..o{ social_sim_publications : "tenant_id"
   tenants ||..o{ spend_authorizations : "tenant_id"
   tenants ||..o{ spend_cards : "tenant_id"
   tenants ||..o{ staff_invitations : "tenant_id"
@@ -1541,9 +1760,11 @@ erDiagram
   visits ||..o{ job_visit_earnings : "tenant_id,visit_id"
   visits ||..o{ membership_redemptions : "tenant_id,visit_id"
   visits |o..o{ receptionist_conversations : "tenant_id,booking_visit_id"
+  visits ||..o{ receptionist_visit_changes : "tenant_id,visit_id"
   visits |o..o{ recurring_invoice_cycles : "tenant_id,job_id,visit_id"
   visits ||..o{ vehicle_arrival_messages : "tenant_id,visit_id"
   visits ||..o{ work_geofence_states : "tenant_id,visit_id"
   wallet_customers ||..o{ wallet_setups : "tenant_id,client_id,gateway_id"
+  webhook_subscriptions ||..o{ developer_sim_hook_receipts : "tenant_id,subscription_id"
   webhook_subscriptions ||..o{ webhook_deliveries : "tenant_id,subscription_id"
   workforce_notifications ||..o{ workforce_mailbox : "tenant_id,id"

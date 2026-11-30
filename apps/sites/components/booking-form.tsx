@@ -26,12 +26,13 @@ export function BookingForm({
   token,
   definition: form,
   utm,
-  referralCode
+  referralCode, submitRequest
 }: {
   token: string;
   definition: PublishedForm;
   utm: Record<string, string>;
   referralCode?: string;
+  submitRequest?: (data:unknown)=>Promise<Receipt>;
 }) {
   const [page, setPage] = useState(0),
     [name, setName] = useState(''),
@@ -176,10 +177,8 @@ export function BookingForm({
       const fingerprint = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('');
       if (attempt.current.fingerprint !== fingerprint)
         attempt.current = { fingerprint, key: crypto.randomUUID() };
-      const saved = await publicCommand<Receipt>(token, 'requests', {
-        ...data,
-        submissionKey: attempt.current.key
-      });
+      const submission={...data,submissionKey:attempt.current.key};
+      const saved=submitRequest?await submitRequest(submission):await publicCommand<Receipt>(token,'requests',submission);
       setReceipt(saved);
       requestAnimationFrame(() => heading.current?.focus());
     } catch (e) {

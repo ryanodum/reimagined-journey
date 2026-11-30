@@ -156,7 +156,7 @@ function checkGuard(name:string, ctx:TrustedPolicyContext, req:PolicyRequest, bi
       if (req.featureId==='AP-083') {
         const tool=e.tool;
         return !!tool && tool.permittedOperations.includes(tool.name) && nested('ai_command') &&
-          (e.requiredChecks ?? []).filter(c=>c.kind==='ai_command').every(c=>operationNames.get(c.featureId)?.has(tool.name));
+          (e.requiredChecks ?? []).filter(c=>c.kind==='ai_command').every(c=>(operationNames.get(c.featureId)?.has(tool.name) || namedOperations[tool.name]?.feature===c.featureId));
       }
       if (['AP-081','AP-084'].includes(req.featureId)) return nested('source') || nested('ai_command');
       if (req.featureId==='AP-082') return !e.tool || nested('ai_command');
@@ -189,6 +189,11 @@ function checkGuard(name:string, ctx:TrustedPolicyContext, req:PolicyRequest, bi
 interface NamedOperation {principal?:'member'|'portal_customer'|'worker';feature:string; operation:'read'|'write'; resource:string; action:string; scopeClass:string}
 const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
   ...Object.fromEntries(Object.entries({client:'clients',request:'requests',quote:'quotes',job:'jobs',visit:'schedule',assessment:'schedule',invoice:'invoices'}).map(([kind,resource])=>['fieldParent.'+kind,{feature:'OPS001',operation:'read',resource,action:'read',scopeClass:kind}])),
+  ...Object.fromEntries(['clients','jobs','schedule','invoices','requests','quotes','ledger','pricing','comms','timesheets','expenses','audit_deletions'].map(resource=>['reportSource.'+resource,{feature:'OPS001',operation:'read',resource,action:'read',scopeClass:'report'}])),
+  'reportSource.checklists':{feature:'OPS001',operation:'read',resource:'checklists',action:'complete',scopeClass:'report'},
+  'reportSource.waypoints':{feature:'OPS001',operation:'read',resource:'timesheets',action:'read',scopeClass:'time'},
+  ...Object.fromEntries(Object.entries({'OPS119':'create','OPS120':'publish','OPS121':'refresh'}).map(([feature,action])=>['readCustomReport.'+feature,{feature,operation:'read',resource:'custom_reports',action,scopeClass:'tenant'}])),
+  editFieldExpense:{feature:'OPS098',operation:'write',resource:'expenses',action:'edit',scopeClass:'expense'},
   uploadLibraryAsset:{feature:'AP-108',operation:'write',resource:'media',action:'create',scopeClass:'media'},
   myFieldMentions:{feature:'OPS071',operation:'read',resource:'notes',action:'acknowledge',scopeClass:'self'},
   noteReaders:{feature:'OPS070',operation:'read',resource:'notes',action:'edit',scopeClass:'parent'},
@@ -213,6 +218,13 @@ const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
     return (['read','write'] as const).map(operation => [`customFields.${kind}.${operation}`,
       {feature:'OPS019',operation,resource,action:kind==='member'?'configure':operation==='read'?'read':'edit',scopeClass:kind==='member'?'tenant':kind}]);
   })),
+  assistantSearchProperties:{feature:'OPS001',operation:'read',resource:'properties',action:'read',scopeClass:'client'},
+  assistantSearchRequests:{feature:'OPS001',operation:'read',resource:'requests',action:'read',scopeClass:'client'},
+  assistantSearchQuotes:{feature:'OPS001',operation:'read',resource:'quotes',action:'read',scopeClass:'quote'},
+  assistantSearchJobs:{feature:'OPS001',operation:'read',resource:'jobs',action:'read',scopeClass:'job'},
+  assistantSearchInvoices:{feature:'OPS001',operation:'read',resource:'invoices',action:'read',scopeClass:'invoice'},
+  createUnlinkedNote:{feature:'OPS001',operation:'write',resource:'notes',action:'create',scopeClass:'self'},
+  deleteUnlinkedNote:{feature:'OPS001',operation:'write',resource:'notes',action:'delete',scopeClass:'self'},
   accountingWorkspace:{feature:'OPS124',operation:'read',resource:'accounting',action:'configure',scopeClass:'tenant'},
   configureAccounting:{feature:'OPS124',operation:'write',resource:'accounting',action:'configure',scopeClass:'tenant'},
   accountingInvoiceSource:{feature:'OPS001',operation:'read',resource:'invoices',action:'read',scopeClass:'invoice'},

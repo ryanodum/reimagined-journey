@@ -53,5 +53,29 @@ with sync_playwright() as p:
     expect(page.get_by_role("heading",name="Balance $1,000.00")).to_be_visible()
     page.get_by_role("button",name="Check trial balance").click()
     expect(page.get_by_text("USD · Debits",exact=False)).to_be_visible()
+    with page.expect_download() as statement_download:
+        page.get_by_role("button",name="Export statement PDF").click()
+    assert statement_download.value.suggested_filename.startswith("Statement-")
+    from pathlib import Path
+    assert Path(statement_download.value.path()).read_bytes().startswith(b"%PDF-")
+    names=["Batch replacement "+uid()[:8],"Batch inspection "+uid()[:8]]
+    for title in names:
+        batch_job=create("createJob","CreateJobInput",{"clientId":customer,"propertyId":prop,"kind":"one_off","title":title,"lines":[{"description":"Inspection","quantity":"1","unitPriceMinor":"3000","unitCostMinor":"0"}]})
+        create("setJobStatus","JobStatusInput",{"jobId":batch_job,"expectedVersion":1,"status":"requires_invoicing"})
+    page.get_by_role("button",name="Batches",exact=True).click()
+    for title in names:
+        page.get_by_label(title,exact=False).check()
+    page.get_by_label("Combine selected jobs",exact=False).check()
+    page.get_by_role("button",name="Create drafts").click()
+    saved=page.get_by_text("saved as draft.",exact=False)
+    expect(saved).to_be_visible()
+    import re
+    number=re.search(r"INV-[0-9]+",saved.inner_text()).group(0)
+    page.get_by_label(number,exact=False).check()
+    page.get_by_role("button",name="Prepare print files").click()
+    for label in ["Download invoices","Download mailing labels"]:
+        with page.expect_download() as printed:
+            page.get_by_role("button",name=label).click()
+        assert Path(printed.value.path()).read_bytes().startswith(b"%PDF-")
     print("Staff billing browser passed deposit, scope revision, frozen installment and balanced statement.")
     browser.close()

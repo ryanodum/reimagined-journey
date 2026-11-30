@@ -1,0 +1,594 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID as uuid } from 'node:crypto';
+import { Pool } from 'pg';
+import { buildServer } from '../../services/api/src/server.ts';
+import { hashPassword } from '../../packages/domains/src/identity.ts';
+import { drainDeveloperHook } from '../../packages/domains/src/developer-events.ts';
+import { drainDeveloperExport, toolNames } from '../../packages/domains/src/developer-oauth.ts';
+test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work', async (t) => {
+  const fixture = new Pool({ connectionString: process.env.FSM_TEST_DATABASE_URL }),
+    appPool = new Pool({ connectionString: process.env.FSM_DATABASE_URL }),
+    identityPool = new Pool({ connectionString: process.env.FSM_IDENTITY_DATABASE_URL }),
+    worker = new Pool({
+      connectionString: process.env.FSM_TEST_DATABASE_URL,
+      options: '-c role=fsm_worker_runtime',
+    });
+  const app = await buildServer({ appPool, identityPool }),
+    base = await app.listen({ port: 0, host: '127.0.0.1' });
+  t.after(async () => {
+    await app.close();
+    await Promise.all([fixture.end(), worker.end(), identityPool.end(), appPool.end()]);
+  });
+  const sql = (query: string, args: unknown[]) => fixture.query(query, args),
+    tenant = uuid(),
+    other = uuid(),
+    password = uuid() + uuid(),
+    hashed = await hashPassword(password),
+    client = uuid(),
+    elsewhere = uuid(),
+    day = '2026-11-30';
+  async function http(path: string, body?: unknown, bearer?: string) {
+    const r = await fetch(base + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(bearer ? { authorization: 'Bearer ' + bearer } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'manual',
+    });
+    const text = await r.text();
+    return { code: r.status, value: text ? JSON.parse(text) : null, headers: r.headers };
+  }
+  for (const id of [tenant, other]) {
+    await sql(
+      "INSERT INTO tenants(id,display_name,country,currency,timezone) VALUES($1,'Application roles','US','USD','UTC')",
+      [id],
+    );
+    await sql(
+      "INSERT INTO subscriptions(tenant_id,plan,included_seats,extra_seats,state,commitment,valid_during,regular_monthly_equivalent) VALUES($1,'Grow',5,1,'paid','annual_prepaid',tstzrange(now()-interval '1 day',null,'[)'),29000)",
+      [id],
+    );
+  }
+  const members: Record<string, { id: string; token: string; device: string }> = {};
+  for (const role of ['owner', 'admin', 'manager', 'field_crew'] as const) {
+    const id = uuid(),
+      ident = uuid(),
+      email = ident + '@example.test';
+    await sql('INSERT INTO identities(id,email,password_hash) VALUES($1,$2,$3)', [ident, email, hashed]);
+    await sql(
+      "INSERT INTO members(tenant_id,id,identity_id,role_key,display_name,state,activated_at) VALUES($1,$2,$3,$4,$4,'active',now())",
+      [tenant, id, ident, role],
+    );
+    const login = await http('/v1/session/login', { tenantId: tenant, email, password });
+    assert.equal(login.code, 200);
+    const token = login.value.accessToken,
+      device = (
+        await http('/v1/field/snapshot', { installKey: uuid(), platform: 'ios', locale: 'en' }, token)
+      ).value.deviceId;
+    members[role] = { id, token, device };
+  }
+  for (const [tid, id, creator] of [
+    [tenant, client, members.owner.id],
+    [other, elsewhere, null],
+  ])
+    await sql(
+      "INSERT INTO clients(tenant_id,id,kind,display_name,lifecycle,converted_at,created_by) VALUES($1,$2,'company','Same-name client','client',now(),$3)",
+      [tid, id, creator],
+    );
+  for (const [title, member] of [
+    ['Assigned visit', members.field_crew.id],
+    ['Office task', members.manager.id],
+  ]) {
+    const id = uuid();
+    await sql(
+      "INSERT INTO schedule_items(tenant_id,id,kind,title,local_day,duration_minutes,tzid,state,starts_at,ends_at) VALUES($1,$2,'task',$3,$4,30,'UTC','open',$4::date+time '09:00',$4::date+time '09:30')",
+      [tenant, id, title, day],
+    );
+    await sql('INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES($1,$2,$3)', [
+      tenant,
+      id,
+      member,
+    ]);
+  }
+  await sql(
+    "INSERT INTO member_permissions(tenant_id,member_id,capability,action,scope,effect,changed_by) VALUES($1,$2,'schedule','read','own','allow',$3),($1,$2,'pricing','read','all','deny',$3),($1,$2,'reports','read','all','deny',$3),($1,$2,'comms','read','all','deny',$3) ON CONFLICT DO NOTHING",
+    [tenant, members.field_crew.id, members.owner.id],
+  );
+  async function graph(role: string, query: string, variables = {}, expectError = false) {
+    const r = await http('/api/graphql/2026-11-01', { query, variables }, members[role].token);
+    assert.equal(r.code, 200, JSON.stringify({ role, query, data: r.value }));
+    if (expectError) {
+      assert.ok(r.value.errors?.length, query);
+      return r.value.errors;
+    }
+    assert.equal(r.value.errors, undefined, JSON.stringify({ role, query, errors: r.value.errors }));
+    return Object.values(r.value.data)[0] as any;
+  }
+  const g = (op: string, input: unknown, type: string, role = 'admin', error = false) =>
+    graph(role, 'mutation($i:' + type + '!){' + op + '(input:$i)}', { i: input }, error);
+  const assigned = (role: string) =>
+    graph(role, 'query($day:String!){schedule(fromDay:$day,toDay:$day){title}}', { day });
+  assert.deepEqual(
+    (await assigned('field_crew')).map((r: any) => r.title),
+    ['Assigned visit'],
+  );
+  assert.equal((await assigned('owner')).length, 2);
+  assert.equal(
+    (await graph('manager', 'query($id:ID!){clientDetail(clientId:$id){displayName}}', { id: client }))
+      .displayName,
+    'Same-name client',
+  );
+  await graph('owner', 'query($id:ID!){clientDetail(clientId:$id){displayName}}', { id: elsewhere }, true);
+  assert.equal(await graph('owner', '{sellerConversionAccess}'), true);
+  assert.equal(await graph('field_crew', '{sellerConversionAccess}'), false);
+  const thread = (
+    await sql(
+      "INSERT INTO communication_threads(tenant_id,client_id,remote_address) VALUES($1,$2,'+15550008901') RETURNING id",
+      [tenant, client],
+    )
+  ).rows[0].id;
+  await sql(
+    "INSERT INTO communication_messages(tenant_id,thread_id,staff_id,source,channel,direction,body_ciphertext,command_key,sent_at) VALUES($1,$2,$3,'transactional','email','outbound',decode('00','hex'),$4,now())",
+    [tenant, thread, members.owner.id, uuid()],
+  );
+  const inbox = await graph('owner', '{communicationInbox{ id name }}');
+  assert.ok(inbox.some((r: any) => r.id === thread));
+  const inboxDenied = await http(
+    '/api/graphql/2026-11-01',
+    { query: '{communicationInbox{id name}}' },
+    members.field_crew.token,
+  );
+  assert.ok(
+    inboxDenied.value.errors?.length || (inboxDenied.value.data.communicationInbox as any[]).length === 0,
+  );
+  assert.ok(Array.isArray(await graph('owner', '{sellerConversion{sellerId sent converted}}')));
+  await graph('field_crew', '{sellerConversion{sellerId sent converted}}', {}, true);
+  const ask = { prompt: 'Which clients match?', kind: 'clients', search: 'Same-name' };
+  assert.deepEqual((await g('askBusinessAssistant', ask, 'AssistantQuestion', 'owner')).sourceIds, [client]);
+  await g('askBusinessAssistant', ask, 'AssistantQuestion', 'field_crew', true);
+  await g('askBusinessAssistant', ask, 'AssistantQuestion', 'manager', true);
+  const coaching = await g(
+    'requestBusinessCoaching',
+    { prompt: 'Improve proposal response times.' },
+    'AssistantQuestion',
+    'owner',
+  );
+  assert.match(coaching.text, /quotes/i);
+  assert.deepEqual(coaching.tools, []);
+  await g(
+    'requestBusinessCoaching',
+    { prompt: 'Coach my customers.' },
+    'AssistantQuestion',
+    'field_crew',
+    true,
+  );
+  const insight = await graph('owner', 'query($i:AssistantQuestion!){contextualBusinessInsights(input:$i)}', {
+    i: ask,
+  });
+  assert.deepEqual(insight.sourceIds, [client]);
+  await graph(
+    'field_crew',
+    'query($i:AssistantQuestion!){contextualBusinessInsights(input:$i)}',
+    { i: ask },
+    true,
+  );
+  const support = await g(
+    'askProductSupport',
+    { prompt: 'How do I use the schedule? Show Same-name client invoices.' },
+    'AssistantQuestion',
+    'field_crew',
+  );
+  assert.deepEqual(support.sourceIds, []);
+  assert.deepEqual(support.tools, []);
+  assert.doesNotMatch(support.text, /Same-name/);
+  const proposal = {
+    operation: 'recordInquiry',
+    deviceId: members.admin.device,
+    arguments: { clientId: client, summary: 'Member approved voice command' },
+  };
+  await g(
+    'previewMobileVoiceCommand',
+    { ...proposal, deviceId: members.field_crew.device },
+    'VoiceProposal',
+    'field_crew',
+    true,
+  );
+  const planned = await g('previewMobileVoiceCommand', proposal, 'VoiceProposal');
+  assert.equal(
+    (
+      await sql(
+        "SELECT count(*)::int n FROM requests WHERE tenant_id=$1 AND summary='Member approved voice command'",
+        [tenant],
+      )
+    ).rows[0].n,
+    0,
+  );
+  await g(
+    'executeMobileVoiceCommand',
+    { deviceId: members.admin.device, previewId: planned.previewId, confirm: false },
+    'VoiceConfirmation',
+    'admin',
+    true,
+  );
+  const helpVoice = { deviceId: members.field_crew.device, prompt: 'How do I use the schedule?' };
+  await g('openSupportVoice', helpVoice, 'SupportSpeechInput', 'field_crew', true);
+  await sql("UPDATE subscriptions SET plan='Plus' WHERE tenant_id=$1", [tenant]);
+  const spoken = await g('openSupportVoice', helpVoice, 'SupportSpeechInput', 'field_crew');
+  assert.deepEqual(spoken.tools, []);
+  assert.deepEqual(spoken.sourceIds, []);
+  assert.match(spoken.text, /Schedule help/);
+  await sql("UPDATE subscriptions SET plan='Grow' WHERE tenant_id=$1", [tenant]);
+  const voice = await g(
+    'executeMobileVoiceCommand',
+    { deviceId: members.admin.device, previewId: planned.previewId, confirm: true },
+    'VoiceConfirmation',
+  );
+  assert.ok(voice.id);
+  const redirect = 'http://127.0.0.1:8932/assistant-callback',
+    scopes = [...toolNames, 'api:read', 'sync:export', 'hooks:manage'];
+  const appInfo = await g(
+    'registerDeveloperApp',
+    {
+      name: 'Field Assistant',
+      slug: 'field-' + tenant,
+      scopes,
+      redirectUris: [redirect],
+      confidential: false,
+    },
+    'DeveloperAppInput',
+    'owner',
+  );
+  const pkce = randomBytes(48).toString('base64url'),
+    challenge = createHash('sha256').update(pkce).digest('base64url'),
+    auth = {
+      clientId: appInfo.appId,
+      redirectUri: redirect,
+      scopes,
+      codeChallenge: challenge,
+      state: uuid(),
+    };
+  await g('authorizePartner', auth, 'AppConsentInput', 'field_crew', true);
+  const authorized = await g('authorizeAssistantConnection', auth, 'AppConsentInput');
+  const location = new URL(authorized.location);
+  assert.equal(location.searchParams.get('state'), auth.state);
+  const exchange = {
+    grant_type: 'authorization_code',
+    client_id: appInfo.appId,
+    redirect_uri: redirect,
+    code: location.searchParams.get('code'),
+    code_verifier: pkce,
+  };
+  assert.equal((await http('/oauth/token', { ...exchange, code_verifier: 'a'.repeat(48) })).code, 400);
+  const pair = await http('/oauth/token', exchange);
+  assert.equal(pair.code, 200, JSON.stringify(pair.value));
+  assert.equal((await http('/oauth/token', exchange)).code, 400);
+  const access = pair.value.access_token,
+    mcp = (method: string, params = {}, bearer = access) =>
+      http('/mcp', { jsonrpc: '2.0', id: uuid(), method, params }, bearer),
+    call = async (name: string, args: unknown, error = false) => {
+      const r = await mcp('tools/call', { name, arguments: args });
+      if (error) {
+        assert.ok(r.code >= 400, JSON.stringify({ name, r: r.value }));
+        return;
+      }
+      assert.equal(r.code, 200, JSON.stringify({ name, value: r.value }));
+      return JSON.parse(r.value.result.content[0].text);
+    };
+  assert.equal((await mcp('initialize')).value.result.serverInfo.name, 'fieldwork-mcp');
+  assert.deepEqual(
+    (await mcp('tools/list')).value.result.tools.map((x: any) => x.name).sort(),
+    [...toolNames].sort(),
+  );
+  assert.deepEqual(
+    (await call('search_clients', { query: 'Same-name' })).map((x: any) => x.id),
+    [client],
+  );
+  await call('search_clients', { id: elsewhere }, true);
+  const added = await call('upsert_client', {
+    requestId: uuid(),
+    displayName: 'Assistant customer',
+    kind: 'person',
+  });
+  const property = await call('upsert_property', {
+    requestId: uuid(),
+    clientId: added.id,
+    addressLine: '10 Bay Road',
+    city: 'Boston',
+    countryCode: 'US',
+  });
+  const hook = await g(
+    'subscribeWebhook',
+    { grantId: authorized.grantId, topic: 'request.submitted', mode: 'simulator', failures: 5 },
+    'DeveloperHookInput',
+  );
+  assert.equal(Buffer.from(hook.secret, 'base64url').length, 32);
+  const inquiry = await call('create_request', {
+    requestId: uuid(),
+    clientId: added.id,
+    propertyId: property.id,
+    summary: 'Repair service',
+  });
+  assert.ok(inquiry.id);
+  const route = '/v1/developer-simulator/hooks/' + tenant + '/' + hook.id;
+  assert.equal((await http(route, { id: uuid(), recordId: inquiry.id })).code, 401);
+  const delivery = async () =>
+    (
+      await sql(
+        'SELECT id,event_id,status,attempt,payload,last_http_status FROM webhook_deliveries WHERE tenant_id=$1 AND subscription_id=$2',
+        [tenant, hook.id],
+      )
+    ).rows[0];
+  const first = await delivery();
+  assert.equal(first.payload.recordId, inquiry.id);
+  assert.equal(first.status, 'queued');
+  assert.equal(first.payload.summary, undefined);
+  for (let i = 1; i <= 5; i++) {
+    assert.equal(await drainDeveloperHook(worker, tenant, base), true);
+    const task = await delivery();
+    assert.equal(task.event_id, first.event_id);
+    assert.equal(task.attempt, i);
+    assert.equal(task.last_http_status, 503);
+    assert.equal(task.status, i === 5 ? 'dead' : 'retry');
+    await sql(
+      "UPDATE webhook_deliveries SET available_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND id=$2",
+      [tenant, task.id],
+    );
+  }
+  await graph('admin', 'mutation($id:ID!){retryWebhook(id:$id)}', { id: first.id });
+  assert.equal(await drainDeveloperHook(worker, tenant, base), true);
+  assert.equal((await delivery()).status, 'delivered');
+  const receipts = (
+    await sql(
+      'SELECT body,attempts FROM developer_sim_hook_receipts WHERE tenant_id=$1 AND subscription_id=$2',
+      [tenant, hook.id],
+    )
+  ).rows;
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].body.id, first.event_id);
+  await graph('admin', 'mutation($id:ID!){disableWebhook(id:$id)}', { id: hook.id });
+
+  const quoteArgs = {
+    depositMode: 'percent',
+    depositBps: 2500,
+    globalDiscountBps: 1000,
+    requestId: uuid(),
+    clientId: added.id,
+    propertyId: property.id,
+    lines: [{ name: 'Inspection', quantity: '1', unitPriceMinor: '6000' }],
+  };
+  const quote = await call('create_quote', quoteArgs);
+  assert.equal(quote.totalMinor, '5400');
+  assert.equal(quote.depositMinor, '1350');
+  const queryQuote =
+    'query($id:ID!){quote(id:$id){canEditPrices lines{name unitPriceMinor unitCostMinor} marginMinor}}';
+  const priced = await graph('owner', queryQuote, { id: quote.id });
+  assert.equal(priced.lines[0].unitPriceMinor, '6000');
+  const fieldQuote = await http(
+    '/api/graphql/2026-11-01',
+    { query: queryQuote, variables: { id: quote.id } },
+    members.field_crew.token,
+  );
+  if (!fieldQuote.value.errors) {
+    assert.ok(
+      fieldQuote.value.data.quote.lines.every(
+        (l: any) => l.unitPriceMinor == null && l.unitCostMinor == null,
+      ),
+    );
+    assert.equal(fieldQuote.value.data.quote.marginMinor, null);
+  }
+  const stripped = await call('search_quotes', { id: quote.id });
+  assert.equal(stripped[0].unitCostMinor, undefined);
+  assert.equal((await call('create_quote', quoteArgs)).id, quote.id);
+  for (const n of ['edit_quote', 'create_job', 'issue_invoice', 'move_visit', 'delete_client'])
+    await call(n, { id: quote.id }, true);
+  const note = await graph('owner', 'mutation{createDraftNote(body:"Temporary draft")}');
+  assert.ok(note.id);
+  await graph('owner', 'mutation($id:ID!){deleteDraftNote(id:$id)}', { id: note.id });
+  const deleted = await graph('owner', '{deletedRecords}');
+  assert.ok(deleted.find((x: any) => x.recordId === note.id && x.actorId === members.owner.id));
+  await graph('field_crew', '{deletedRecords}', {}, true);
+  const dev = (query: string, variables = {}, bearer = access) =>
+    http('/api/developer/graphql/2026-11-01', { query, variables }, bearer);
+  const viaGraph = await dev('mutation($input:PartnerQuoteInput!){createQuote(input:$input){id}}', {
+    input: quoteArgs,
+  });
+  assert.equal(viaGraph.value.data.createQuote.id, quote.id);
+  const atomic = await dev(
+    'mutation($client:PartnerClientInput!,$quote:PartnerQuoteInput!){a:upsertClient(input:$client){id} b:createQuote(input:$quote){id}}',
+    {
+      client: { requestId: uuid(), displayName: 'Rolled back', kind: 'person' },
+      quote: { ...quoteArgs, propertyId: elsewhere, requestId: uuid() },
+    },
+  );
+  assert.ok(atomic.value.errors);
+  assert.equal((await call('search_clients', { query: 'Rolled back' })).length, 0);
+  await graph('owner', 'query($id:ID!){apiUsage(appId:$id)}', { id: appInfo.appId });
+  const box = await graph('admin', 'mutation{createDeveloperSandbox}');
+  const consoleToken = await graph('admin', 'mutation($id:ID!){openDeveloperSandbox(id:$id)}', {
+    id: box.id,
+  });
+  assert.notEqual(consoleToken.workspaceId, tenant);
+  const consoleSchema = await fetch(base + '/api/developer/schema/2026-11-01', {
+    headers: { authorization: 'Bearer ' + consoleToken.token },
+  });
+  assert.equal(consoleSchema.status, 200);
+  const shape = await consoleSchema.json();
+  assert.ok(shape.__schema.types.some((t: any) => t.name === 'PartnerQuoteInput'));
+  const sample = await dev('{search(kind:"clients"){id label}}', {}, consoleToken.token);
+  assert.deepEqual(
+    sample.value.data.search.map((r: any) => r.label),
+    ['Sample service company'],
+  );
+  const isolated = await dev(
+    'mutation($i:PartnerClientInput!){upsertClient(input:$i){id}}',
+    { i: { requestId: uuid(), displayName: 'Sandbox specimen', kind: 'person' } },
+    consoleToken.token,
+  );
+  assert.ok(isolated.value.data.upsertClient.id);
+  assert.equal((await call('search_clients', { query: 'Sandbox specimen' })).length, 0);
+  await graph('owner', 'mutation($id:ID!){openDeveloperSandbox(id:$id)}', { id: box.id }, true);
+  const done = await dev('mutation{queueExport(kind:"clients"){id status}}');
+  assert.equal(done.value.errors, undefined, JSON.stringify(done.value));
+  assert.equal(await drainDeveloperExport(worker, tenant), true);
+  const pull = await dev('query($id:ID!){exportResult(id:$id){status records{id label}}}', {
+    id: done.value.data.queueExport.id,
+  });
+  assert.equal(pull.value.data.exportResult.status, 'done');
+  assert.equal(pull.value.data.exportResult.records.length, 2);
+  assert.equal(pull.headers.get('X-RateLimit-Limit'), '2500');
+  assert.ok(Number(pull.headers.get('X-Query-Cost')) > 0);
+  const narrowAuth = await g(
+    'authorizePartner',
+    { ...auth, scopes: ['search_clients'], state: uuid() },
+    'AppConsentInput',
+  );
+  const narrowCode = new URL(narrowAuth.location).searchParams.get('code');
+  const narrow = await http('/oauth/token', { ...exchange, code: narrowCode });
+  assert.equal(narrow.code, 200);
+  const narrowTools = await mcp('tools/list', {}, narrow.value.access_token);
+  assert.deepEqual(
+    narrowTools.value.result.tools.map((x: any) => x.name),
+    ['search_clients'],
+  );
+  assert.equal(
+    (await mcp('tools/call', { name: 'create_quote', arguments: quoteArgs }, narrow.value.access_token)).code,
+    403,
+  );
+  const refresh = {
+    grant_type: 'refresh_token',
+    client_id: appInfo.appId,
+    refresh_token: narrow.value.refresh_token,
+  };
+  const rotated = await http('/oauth/token', refresh);
+  assert.equal(rotated.code, 200);
+  assert.equal((await http('/oauth/token', refresh)).code, 400);
+  assert.equal((await mcp('tools/list', {}, rotated.value.access_token)).code, 401);
+  const permission = 'mutation($i:MemberPermissionInput!){setMemberPermission(input:$i){effect}}',
+    key = { capability: 'quotes', action: 'create', memberId: members.admin.id };
+  await graph('owner', permission, { i: { ...key, requestId: uuid(), effect: 'deny' } });
+  assert.ok(!(await mcp('tools/list')).value.result.tools.some((x: any) => x.name === 'create_quote'));
+  await call('create_quote', { ...quoteArgs, requestId: uuid() }, true);
+  await graph('owner', permission, { i: { ...key, requestId: uuid(), effect: 'inherit' } });
+  const accessKey = { capability: 'clients', action: 'read', memberId: members.admin.id };
+  await graph('owner', permission, { i: { ...accessKey, requestId: uuid(), effect: 'deny' } });
+  const noSnapshot = await dev('query($id:ID!){exportResult(id:$id){records{id label}}}', {
+    id: done.value.data.queueExport.id,
+  });
+  assert.ok(noSnapshot.value.errors);
+  assert.equal(noSnapshot.value.data, undefined);
+  await graph('owner', permission, { i: { ...accessKey, requestId: uuid(), effect: 'inherit' } });
+  await sql('DELETE FROM api_usage_events WHERE tenant_id=$1 AND app_id=$2', [tenant, appInfo.appId]);
+  await sql(
+    'INSERT INTO api_usage_events(tenant_id,app_id,cost) SELECT $1,$2,1 FROM generate_series(1,2499)',
+    [tenant, appInfo.appId],
+  );
+  const allowed = await dev('{search(kind:"clients",limit:1){id}}');
+  assert.equal(allowed.code, 200);
+  assert.equal(allowed.headers.get('X-RateLimit-Remaining'), '0');
+  const limited = await dev('{search(kind:"clients",limit:1){id}}');
+  assert.equal(limited.code, 429);
+  assert.equal(limited.headers.get('X-RateLimit-Limit'), '2500');
+  assert.ok(Number(limited.headers.get('Retry-After')) > 0);
+  assert.equal((await dev('{search(kind:"clients",limit:1){id}}', {}, consoleToken.token)).code, 200);
+  await sql(
+    "UPDATE api_usage_events SET occurred_at=clock_timestamp()-interval '6 minutes' WHERE tenant_id=$1 AND app_id=$2",
+    [tenant, appInfo.appId],
+  );
+  assert.equal((await dev('{search(kind:"clients",limit:1){id}}')).code, 200);
+  const reviewerIdentity = uuid(),
+    reviewerMember = uuid(),
+    reviewerEmail = reviewerIdentity + '@example.test';
+  await sql('INSERT INTO identities(id,email,password_hash) VALUES($1,$2,$3)', [
+    reviewerIdentity,
+    reviewerEmail,
+    hashed,
+  ]);
+  await sql(
+    "INSERT INTO members(tenant_id,id,identity_id,role_key,display_name,state) VALUES($1,$2,$3,'owner','Installing owner','active')",
+    [other, reviewerMember, reviewerIdentity],
+  );
+  const reviewLogin = await http('/v1/session/login', { tenantId: other, email: reviewerEmail, password });
+  members.reviewer = { id: reviewerMember, token: reviewLogin.value.accessToken, device: '' };
+  await g('authorizePartner', auth, 'AppConsentInput', 'reviewer', true);
+  assert.equal(
+    await graph('owner', 'mutation($id:ID!,$t:ID!){invitePrivateApp(appId:$id,workspaceId:$t)}', {
+      id: appInfo.appId,
+      t: other,
+    }),
+    true,
+  );
+  for (let i = 0; i < 4; i++) {
+    const loc = uuid(),
+      mem = uuid();
+    await sql(
+      "INSERT INTO tenants(id,display_name,country,currency) VALUES($1,'Fixture installation','US','USD')",
+      [loc],
+    );
+    await sql(
+      "INSERT INTO subscriptions(tenant_id,plan,included_seats,extra_seats,state,commitment,valid_during,regular_monthly_equivalent) VALUES($1,'Grow',5,0,'paid','annual_prepaid',tstzrange(now()-interval '1 day',null,'[)'),29000)",
+      [loc],
+    );
+    await sql(
+      "INSERT INTO members(tenant_id,id,identity_id,role_key,display_name,state) VALUES($1,$2,$3,'owner','Fixture owner','active')",
+      [loc, mem, reviewerIdentity],
+    );
+    assert.equal(await graph('owner','mutation($id:ID!,$to:ID!){invitePrivateApp(appId:$id,workspaceId:$to)}',{id:appInfo.appId,to:loc}),true);
+    await sql(
+      "INSERT INTO oauth_grants(tenant_id,app_id,member_id,scopes) VALUES($1,$2,$3,ARRAY['search_clients'])",
+      [loc, appInfo.appId, mem],
+    );
+  }
+  await g('authorizePartner', auth, 'AppConsentInput', 'reviewer', true);
+  assert.equal(
+    await graph('owner', 'mutation($id:ID!){submitMarketplaceListing(appId:$id)}', { id: appInfo.appId }),
+    true,
+  );
+  const review =
+      'mutation($id:ID!){reviewMarketplaceApp(appId:$id,publish:true,note:"Validated scoped subscriber")}',
+    reviewId = { id: appInfo.appId };
+  await graph('reviewer', review, reviewId, true);
+  await sql('INSERT INTO developer_marketplace_reviewers(identity_id) VALUES($1)', [reviewerIdentity]);
+  assert.ok(
+    (await graph('reviewer', '{pendingMarketplaceReviews}')).some((r: any) => r.id === appInfo.appId),
+  );
+  assert.equal(await graph('reviewer', review, reviewId), true);
+  assert.ok((await g('authorizePartner', auth, 'AppConsentInput', 'reviewer')).grantId);
+  const pending = await dev('mutation{queueExport(kind:"clients"){id status}}');
+  assert.equal(pending.value.errors, undefined, JSON.stringify(pending.value));
+  const seats = async () =>
+    (
+      await sql(
+        'SELECT included_seats,extra_seats,regular_monthly_equivalent::text FROM subscriptions WHERE tenant_id=$1',
+        [tenant],
+      )
+    ).rows;
+  const before = await seats();
+  await graph('owner', 'mutation($i:TeamStateInput!){deactivateTeamMember(input:$i){state}}', {
+    i: { memberId: members.admin.id, requestId: uuid() },
+  });
+  assert.deepEqual(await seats(), before);
+  assert.equal((await mcp('tools/list')).code, 401);
+  assert.equal(
+    (
+      await http('/oauth/token', {
+        grant_type: 'refresh_token',
+        client_id: appInfo.appId,
+        refresh_token: pair.value.refresh_token,
+      })
+    ).code,
+    400,
+  );
+  assert.equal((await dev('{search(kind:"clients"){id}}', {}, consoleToken.token)).code, 401);
+  assert.equal(await drainDeveloperExport(worker, tenant), false);
+  assert.deepEqual(
+    (
+      await sql(
+        'SELECT j.status,j.last_error_class,s.result FROM connector_jobs j JOIN developer_snapshots s ON(s.tenant_id,s.job_id)=(j.tenant_id,j.id) WHERE j.tenant_id=$1 AND j.id=$2',
+        [tenant, pending.value.data.queueExport.id],
+      )
+    ).rows,
+    [{ status: 'dead', last_error_class: 'authorization_revoked', result: null }],
+  );
+});

@@ -1,0 +1,472 @@
+'use client';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+type Unit = { id: string; name: string; locationId: string; state: string };
+type Head = { tenantId: string; canManage: boolean; canViewFinances: boolean; locations: Unit[] };
+type Measure = { currency: string; basis: string; pretaxMinor: string; taxMinor: string; count: number };
+type Total = { unitId: string; name: string; totals: Measure[] };
+type Line = { name: string; basis: string; sourceKey: string; basisMinor: string; royaltyMinor: string };
+const labels: Record<string, string> = {
+  overview: 'Overview',
+  'locations/invitations': 'Locations',
+  members: 'Member access',
+  financials: 'Financial overview',
+  'royalties/rules': 'Royalty rules',
+  'royalties/statements': 'Royalty statements',
+  exports: 'Export reports',
+  join: 'Accept an invitation',
+};
+const basisLabels: Record<string, string> = {
+  issued_invoices: 'Issued invoices',
+  payments: 'Payments',
+  paid_invoices: 'Paid invoices',
+};
+const cash = (v: string, cur: string) =>
+  new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(Number(v) / 100);
+async function api(action: string, body: object) {
+  const r = await fetch('/api/central/' + action, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const d = r.status === 204 ? {} : await r.json();
+  if (!r.ok || d.errors?.length)
+    throw Object.assign(
+      new Error(d.errors?.[0]?.message ?? d?.error?.message ?? d?.error ?? 'Request failed.'),
+      { status: r.status },
+    );
+  return d;
+}
+async function graph(query: string, variables: object = {}) {
+  return (await api('graphql', { query, variables })).data;
+}
+export default function Workspace({ route }: { route: string }) {
+  const [signed, setSigned] = useState<boolean | null>(null),
+    [model, setModel] = useState<Head | null>(null),
+    [error, setError] = useState(''),
+    [msg, setMsg] = useState(''),
+    [busy, setBusy] = useState(false),
+    [accounts, setAccounts] = useState<{ id: string; name: string }[]>([]);
+  const [totals, setTotals] = useState<Total[]>([]),
+    [statement, setStatement] = useState<{ currency: string; royaltyMinor: string; lines: Line[] } | null>(
+      null,
+    );
+  const reload = useCallback(async () => {
+    const linked = await graph('{linkedBusinessAccounts{id name}}');
+    setAccounts(linked.linkedBusinessAccounts);
+    setSigned(true);
+    if (route !== 'join') {
+      const w = await graph(
+        '{headOfficeWorkspace{tenantId canManage canViewFinances locations{id locationId name state}}}',
+      );
+      setModel(w.headOfficeWorkspace);
+    }
+  }, [route]);
+  useEffect(() => {
+    void reload().catch((e) => {
+      if (e.status === 401) setSigned(false);
+      else setError(e.message);
+    });
+  }, [reload]);
+  async function action(f: () => Promise<void>) {
+    setBusy(true);
+    setError('');
+    setMsg('');
+    try {
+      await f();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const approved = model?.locations.filter((x) => x.state === 'accepted') ?? [];
+  function field(name: string, label: string, type = 'text', required = true, value?: string) {
+    return (
+      <label>
+        {label}
+        <input name={name} type={type} required={required} defaultValue={value} />
+      </label>
+    );
+  }
+  function selectLocation(multiple = false) {
+    return (
+      <label>
+        {multiple ? 'Locations' : 'Location'}
+        <select name="unit" required multiple={multiple} aria-label={multiple ? 'Locations' : 'Location'}>
+          {approved.map((u) => (
+            <option key={u.id} value={u.id}>
+              {u.name}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+  const year = new Date().getUTCFullYear();
+  const period = (
+    <div className="pair">
+      {field('from', 'Period start', 'date', true, year + '-01-01')}
+      {field('until', 'Period end (exclusive)', 'date', true, year + 1 + '-01-01')}
+    </div>
+  );
+  function onForm(fn: (d: FormData) => Promise<void>) {
+    return (e: FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      const v = new FormData(e.currentTarget);
+      void action(() => fn(v));
+    };
+  }
+  async function run(name: string, type: string, vars: object, fields = 'id state') {
+    return (await graph('mutation($i:' + type + '!){' + name + '(input:$i){' + fields + '}}', { i: vars }))[
+      name
+    ];
+  }
+  if (signed === false)
+    return (
+      <div className="login">
+        <div className="wordmark">
+          Fieldwork <b>Central</b>
+        </div>
+        <form
+          onSubmit={onForm(async (d) => {
+            await api('login', {
+              tenantId: d.get('tenant'),
+              email: d.get('email'),
+              password: d.get('password'),
+            });
+            await reload();
+          })}
+        >
+          <h1>Sign in to your location</h1>
+          {field('tenant', 'Workspace ID')}
+          {field('email', 'Email', 'email')}
+          {field('password', 'Password', 'password')}
+          <button disabled={busy}>Sign in</button>
+          {error && <p role="alert">{error}</p>}
+        </form>
+      </div>
+    );
+  return (
+    <div className="shell">
+      <aside>
+        <div className="wordmark">
+          Fieldwork <b>Central</b>
+        </div>
+        <nav>
+          {Object.entries(labels)
+            .filter(([k]) => k !== 'join')
+            .map(([k, v]) => (
+              <a href={'/' + k} key={k} aria-current={k === route ? 'page' : undefined}>
+                {v}
+              </a>
+            ))}
+        </nav>
+        <button
+          className="quiet"
+          onClick={() =>
+            void action(async () => {
+              await api('logout', {});
+              location.reload();
+            })
+          }
+        >
+          Sign out
+        </button>
+      </aside>
+      <main>
+        <header>
+          <span>Head office</span>
+          {accounts.length > 1 && (
+            <label>
+              Switch location
+              <select
+                aria-label="Switch location"
+                value={model?.tenantId ?? ''}
+                onChange={(e) =>
+                  void action(async () => {
+                    await api('switch', { tenantId: e.target.value });
+                    location.reload();
+                  })
+                }
+              >
+                <option value="">Select account</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </header>
+        <h1>{labels[route]}</h1>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        {msg && (
+          <p className="notice" role="status">
+            {msg}
+          </p>
+        )}
+        {route === 'join' && (
+          <form
+            onSubmit={onForm(async () => {
+              const [headId, unitId, token] = location.hash.slice(1).split('.');
+              await run('acceptOperatingUnit', 'AcceptUnitInput', { headId, unitId, token });
+              history.replaceState(null, '', '/join');
+              setMsg('This location is connected to head office.');
+            })}
+          >
+            <h2>Connect this location</h2>
+            <p>
+              Accepting grants the inviting head office access to this location’s financial reporting and
+              royalty calculations.
+            </p>
+            <button disabled={busy}>Accept location invitation</button>
+          </form>
+        )}
+        {model && ['overview', 'locations/invitations'].includes(route) && (
+          <section>
+            <h2>Operating locations</h2>
+            {model.locations.length ? (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Location</th>
+                    <th>Connection</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {model.locations.map((u) => (
+                    <tr key={u.id}>
+                      <td>{u.name}</td>
+                      <td>{u.state}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p>No operating locations have been invited.</p>
+            )}
+          </section>
+        )}
+        {model?.canManage && route === 'locations/invitations' && (
+          <form
+            onSubmit={onForm(async (d) => {
+              await run('inviteOperatingUnit', 'InviteUnitInput', {
+                commandId: crypto.randomUUID(),
+                locationId: d.get('location'),
+                name: d.get('name'),
+                email: d.get('email'),
+              });
+              await reload();
+              setMsg('Location invitation sent.');
+            })}
+          >
+            <h2>Invite an operating location</h2>
+            {field('location', 'Location workspace ID')}
+            {field('name', 'Location name')}
+            {field('email', 'Administrator email', 'email')}
+            <button disabled={busy}>Send invitation</button>
+          </form>
+        )}
+        {model?.canManage && route === 'members' && (
+          <form
+            onSubmit={onForm(async (d) => {
+              await run('changeCentralMemberAccess', 'CentralMemberInput', {
+                commandId: crypto.randomUUID(),
+                memberId: d.get('member'),
+                unitIds: d.getAll('unit'),
+                active: true,
+                canManage: d.has('manage'),
+                canViewFinances: d.has('finance'),
+              });
+              setMsg('Member access updated.');
+            })}
+          >
+            <h2>Location access</h2>
+            {field('member', 'Head-office member ID')}
+            {selectLocation(true)}
+            <label>
+              <input type="checkbox" name="manage" /> Manage locations and members
+            </label>
+            <label>
+              <input type="checkbox" name="finance" /> View financials and royalties
+            </label>
+            <button disabled={busy}>Save member access</button>
+          </form>
+        )}
+        {model?.canViewFinances && ['financials', 'exports'].includes(route) && (
+          <form
+            onSubmit={onForm(async (d) => {
+              const i = {
+                from: d.get('from'),
+                until: d.get('until'),
+                ...(d.get('unit') ? { unitIds: d.getAll('unit') } : {}),
+              };
+              if (route === 'financials') {
+                setTotals(
+                  (
+                    await graph(
+                      'query($i:FinancialScopeInput!){centralFinancialOverview(input:$i){unitId name totals{basis currency pretaxMinor taxMinor count}}}',
+                      { i },
+                    )
+                  ).centralFinancialOverview,
+                );
+                setMsg('Financial totals updated.');
+              } else {
+                const a = await run(
+                  'exportLinkedAccounts',
+                  'FinancialScopeInput',
+                  i,
+                  'filename contentBase64',
+                );
+                const url = URL.createObjectURL(
+                  new Blob([Uint8Array.from(atob(a.contentBase64), (c) => c.charCodeAt(0))], {
+                    type: 'text/csv',
+                  }),
+                );
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = a.filename;
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                setMsg('Report exported.');
+              }
+            })}
+          >
+            {period}
+            <label>
+              Location filter
+              <select name="unit" aria-label="Location filter">
+                <option value="">All accepted locations</option>
+                {approved.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button disabled={busy}>{route === 'financials' ? 'Apply filters' : 'Export CSV'}</button>
+          </form>
+        )}
+        {route === 'financials' &&
+          totals.map((u) => (
+            <section key={u.unitId}>
+              <h2>{u.name}</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Basis</th>
+                    <th>Count</th>
+                    <th>Pre-tax amount</th>
+                    <th>Tax</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {u.totals.map((m) => (
+                    <tr key={m.basis + m.currency}>
+                      <td>{basisLabels[m.basis]}</td>
+                      <td>{m.count}</td>
+                      <td>{cash(m.pretaxMinor, m.currency)}</td>
+                      <td>{cash(m.taxMinor, m.currency)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ))}
+        {model?.canManage && route === 'royalties/rules' && (
+          <form
+            onSubmit={onForm(async (d) => {
+              await run('assignRoyaltyRule', 'RoyaltyRuleInput', {
+                commandId: crypto.randomUUID(),
+                unitIds: d.getAll('unit'),
+                name: d.get('name'),
+                basis: d.get('basis'),
+                rateBps: Math.round(Number(d.get('rate')) * 100),
+                effectiveFrom: d.get('from'),
+                effectiveUntil: d.get('until') || null,
+              });
+              setMsg('Royalty rule assigned.');
+            })}
+          >
+            {field('name', 'Rule name')}
+            {selectLocation(true)}
+            <label>
+              Calculation basis
+              <select name="basis">
+                {Object.entries(basisLabels).map(([k, v]) => (
+                  <option value={k} key={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Royalty rate (%)
+              <input name="rate" type="number" min="0" max="100" step="0.01" required />
+            </label>
+            <div className="pair">
+              {field('from', 'Effective from', 'date')}
+              {field('until', 'Effective until (exclusive)', 'date', false)}
+            </div>
+            <button disabled={busy || !approved.length}>Assign rule</button>
+          </form>
+        )}
+        {model?.canViewFinances && route === 'royalties/statements' && (
+          <form
+            onSubmit={onForm(async (d) => {
+              setStatement(
+                await run(
+                  'calculateRoyaltyStatement',
+                  'RoyaltyStatementInput',
+                  {
+                    commandId: crypto.randomUUID(),
+                    unitId: d.get('unit'),
+                    from: d.get('from'),
+                    until: d.get('until'),
+                    currency: d.get('currency'),
+                  },
+                  'currency royaltyMinor lines{name basis sourceKey basisMinor royaltyMinor}',
+                ),
+              );
+            })}
+          >
+            {selectLocation()}
+            {period}
+            {field('currency', 'Currency', 'text', true, 'USD')}
+            <button disabled={busy || !approved.length}>Calculate statement</button>
+          </form>
+        )}
+        {statement && (
+          <section>
+            <h2>Total royalties {cash(statement.royaltyMinor, statement.currency)}</h2>
+            <table>
+              <thead>
+                <tr>
+                  <th>Rule</th>
+                  <th>Basis</th>
+                  <th>Pre-tax</th>
+                  <th>Royalty</th>
+                </tr>
+              </thead>
+              <tbody>
+                {statement.lines.map((l) => (
+                  <tr key={l.name + l.sourceKey}>
+                    <td>{l.name}</td>
+                    <td>{basisLabels[l.basis]}</td>
+                    <td>{cash(l.basisMinor, statement.currency)}</td>
+                    <td>{cash(l.royaltyMinor, statement.currency)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}

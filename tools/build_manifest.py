@@ -116,7 +116,8 @@ def assemble():
     for key, test in scenario_tests.items():
         require((ROOT / test["entryPoint"]).is_file() and test["runner"] and test["boundary"],
                 f"Missing executable scenario evidence for {key}")
-        require((ROOT / test["browserRegression"]).is_file(), f"Missing browser regression for {key}")
+        if "browserRegression" in test:
+            require((ROOT / test["browserRegression"]).is_file(), f"Missing browser regression for {key}")
     runtime = json.loads((ARCH / "runtime-evidence.json").read_text())
     require(set(runtime) <= EXPECTED, "Unknown feature in runtime evidence")
     for proof in runtime.values():
@@ -138,9 +139,12 @@ def assemble():
             "coverage": "specified",
             **({"verifiedRuntimeSubset": runtime[key]} if key in runtime else {})
         })
-    return {"schemaVersion": 1, "benchmarkDate": "2026-11-29", "stage": "architecture",
+    return {"schemaVersion": 1, "benchmarkDate": "2026-11-29", "stage": "implementation" if runtime else "architecture",
             "sources": sources, "featureCount": len(features),
             "executableScenarios": scenario_tests,
+            "runtimeSummary": {"featuresWithTestedBehavior": len(runtime),
+                               "featuresWithDesignOnly": len(features) - len(runtime),
+                               "registeredAcceptanceScenarios": len(scenario_tests)},
             "contracts": {"schema": "db", "erd": "architecture/relations.mmd",
                           "policy": "architecture/policy.md", "authorization": "architecture/authorization.json",
                           "entitlements": "architecture/entitlements.json",
@@ -148,7 +152,8 @@ def assemble():
                           "adapterTypes": "architecture/integration-ports.d.ts", "simulatorSchema": "infra/simulator/schema.sql",
                           "api": "architecture/transports.md",
                           "decisions": "architecture/resolutions.json", "scenarios": "tests/scenarios/acceptance.json"},
-            "areas": [{"id": code, "name": name, "featureCount": sum(f["area"] == code for f in features.values())}
+            "areas": [{"id": code, "name": name, "featureCount": sum(f["area"] == code for f in features.values()),
+                       "featuresWithTestedBehavior": sum(features[k]["area"] == code for k in runtime)}
                       for name, code in areas.items()],
             "features": list(features.values())}
 

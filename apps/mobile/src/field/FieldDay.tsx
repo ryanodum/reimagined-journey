@@ -14,6 +14,7 @@ import { fieldStorage } from './local';
 import { snapshot, transport, collectible, collect, type CollectibleInvoice } from './field-api';
 import { photo } from './photo';
 import { ChecklistForm, checklistValues } from './ChecklistForm';
+import { JobReceipt } from '../Expenses';
 import { VisitRecords } from './VisitRecords';
 import { CrewClock } from './CrewClock';
 import { VehicleControls } from '../vehicle/VehicleControls';
@@ -362,6 +363,7 @@ function Visit({
       {!!v.instructions && <Text style={s.p}>{v.instructions}</Text>}
       <Notice text={error} error />
       {online && <VisitRecords visitId={v.id} online={online} />}
+      {online && <JobReceipt jobId={v.jobId}/>}
       <CrewClock visitId={v.id} deviceId={deviceId} online={online} />
       {v.allowTimer && (
         <Button

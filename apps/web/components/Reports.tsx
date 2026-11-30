@@ -1,0 +1,327 @@
+'use client';
+import Link from 'next/link';
+import ReportClientFilter from './ReportClientFilter';
+import { useEffect, useState } from 'react';
+import { graph, message, titleCase } from '../lib/staff';
+import { Alert } from './ui';
+import './workforce/workforce.css';
+interface Dataset {
+  key: string;
+  label: string;
+  columns: string[];
+  dateBases: string[];
+  canExport: boolean;
+}
+interface Metric {
+  currency: string | null;
+  count: number;
+  amountMinor: string | null;
+}
+interface Result {
+  columns: string[];
+  rows: Record<string, unknown>[];
+  summary: Metric[];
+  benchmark: Metric[] | null;
+  totalRows: number;
+}
+const heading = (s: string) =>
+  titleCase(
+    s
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replaceAll('Minor', ' (minor units)')
+      .replaceAll('Id', ' ID')
+  );
+const value = (x: unknown): string =>
+  x == null
+    ? '—'
+    : Array.isArray(x)
+      ? x.map(value).join(', ')
+      : typeof x === 'object'
+        ? JSON.stringify(x)
+        : String(x);
+function amount(m: Metric) {
+  return m.amountMinor == null
+    ? ''
+    : (m.currency ?? '') +
+        ' ' +
+        (BigInt(m.amountMinor) < 0n ? '-' : '') +
+        ((BigInt(m.amountMinor) < 0n ? -BigInt(m.amountMinor) : BigInt(m.amountMinor)) / 100n).toString() +
+        '.' +
+        (BigInt(m.amountMinor) < 0n ? -BigInt(m.amountMinor) % 100n : BigInt(m.amountMinor) % 100n)
+          .toString()
+          .padStart(2, '0');
+}
+export default function Reports({ initialKey }: { initialKey?: string }) {
+  const [exported, setExported] = useState<{ id: string; destination: string }>();
+  const [catalog, setCatalog] = useState<Dataset[]>([]),
+    [dataset, setDataset] = useState<Dataset>(),
+    [result, setResult] = useState<Result>(),
+    [columns, setColumns] = useState<string[]>([]),
+    [basis, setBasis] = useState(''),
+    [from, setFrom] = useState(''),
+    [to, setTo] = useState(''),
+    [status, setStatus] = useState(''),
+    [clientId, setClient] = useState(''),
+    [benchmark, setBenchmark] = useState(false),
+    [offset, setOffset] = useState(0),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    graph<{ reportWorkspace: Dataset[] }>('{reportWorkspace{key label columns dateBases canExport}}')
+      .then(({ reportWorkspace: c }) => {
+        if (!live) return;
+        setCatalog(c);
+        const d = c.find((r) => r.key === initialKey) ?? (!initialKey ? c[0] : undefined);
+        if (d) {
+          setDataset(d);
+          setBasis(d.dateBases[0]);
+          setColumns(
+            d.columns.filter((k) => !['id', 'clientId', 'jobId', 'actorId', 'objectId'].includes(k))
+          );
+        } else setError('No accessible report found.');
+      })
+      .catch((e) => {
+        if (live) setError(message(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [initialKey]);
+  async function load(start: number) {
+    if (!dataset || !columns.length) return;
+    setError('');
+    setBusy(true);
+    try {
+      const input = {
+        dataset: dataset.key,
+        from: from || null,
+        to: to || null,
+        status: status.trim() || null,
+        clientId: clientId.trim() || null,
+        columns,
+        dateBasis: basis,
+        includeAccountBenchmark: benchmark,
+        offset: start,
+        limit: 50
+      };
+      setExported(undefined);
+      setResult(
+        (
+          await graph<{ runBuiltInReport: Result }>(
+            'query($i:ReportSelection!){runBuiltInReport(input:$i)}',
+            { i: input }
+          )
+        ).runBuiltInReport
+      );
+      setOffset(start);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function exportCsv() {
+    if (!dataset) return;
+    setBusy(true);
+    setError('');
+    try {
+      const input = {
+        dataset: dataset.key,
+        from: from || null,
+        to: to || null,
+        dateBasis: basis,
+        status: status || null,
+        clientId: clientId || null,
+        columns
+      };
+      setExported(
+        (
+          await graph<{ exportReportOrDocument: { id: string; destination: string } }>(
+            'mutation($i:ReportSelection!){exportReportOrDocument(input:$i)}',
+            { i: input }
+          )
+        ).exportReportOrDocument
+      );
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    if (dataset && columns.length) {
+      void load(0);
+    }
+  }, [dataset]);
+  return (
+    <section className="wf-page">
+      <header>
+        <h1>Reports</h1>
+        <nav className="wf-tabs">
+          <Link href="/reports/insights">Business insights</Link>
+          <Link href="/reports/geography">Revenue by postal area</Link>
+          <Link href="/reports/custom">Custom reports</Link>
+        </nav>
+      </header>
+      <Alert>{error}</Alert>
+      {dataset && (
+        <>
+          <section className="wf-card">
+            <label>
+              Report
+              <select aria-label="Report"
+                value={dataset.key}
+                onChange={(e) => {
+                  const d = catalog.find((r) => r.key === e.target.value)!;
+                  setDataset(d);
+                  setColumns(
+                    d.columns.filter((k) => !['id', 'clientId', 'jobId', 'actorId', 'objectId'].includes(k))
+                  );
+                  setBasis(d.dateBases[0]);
+                  setResult(undefined);
+                  setStatus('');
+                  history.replaceState(null, '', '/reports/' + d.key);
+                }}
+              >
+                {catalog.map((d) => (
+                  <option key={d.key} value={d.key}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void load(0);
+              }}
+            >
+              <fieldset disabled={busy}>
+                <label>
+                  Date basis
+                  <select aria-label="Date basis" value={basis} onChange={(e) => setBasis(e.target.value)}>
+                    {dataset.dateBases.map((k) => (
+                      <option key={k} value={k}>
+                        {heading(k)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  From
+                  <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+                </label>
+                <label>
+                  Through
+                  <input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+                </label>
+                <ReportClientFilter value={clientId} onChange={setClient}/>
+                <label>
+                  Status
+                  <input value={status} onChange={(e) => setStatus(e.target.value)} />
+                </label>
+                <details>
+                  <summary>Choose columns</summary>
+                  {dataset.columns.map((k) => (
+                    <label key={k}>
+                      <input
+                        type="checkbox"
+                        checked={columns.includes(k)}
+                        onChange={(e) =>
+                          setColumns(e.target.checked ? [...columns, k] : columns.filter((v) => v !== k))
+                        }
+                      />
+                      {heading(k)}
+                    </label>
+                  ))}
+                </details>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={benchmark}
+                    onChange={(e) => setBenchmark(e.target.checked)}
+                  />
+                  Show account benchmark for these dates
+                </label>
+                <button type="submit" disabled={!columns.length}>
+                  Apply filters
+                </button>
+                {dataset.canExport && (
+                  <button type="button" disabled={!columns.length} onClick={exportCsv}>
+                    Email selected columns
+                  </button>
+                )}
+                {exported && (
+                  <p role="status">
+                    Queued for {exported.destination}.{' '}
+                    <a href={'/api/reports/exports/' + exported.id}>Download CSV</a>
+                  </p>
+                )}
+              </fieldset>
+            </form>
+          </section>
+          {result && (
+            <section className="wf-card">
+              <h2>{dataset.label}</h2>
+              <p>
+                {result.totalRows} matching {result.totalRows === 1 ? 'row' : 'rows'}
+              </p>
+              <dl>
+                {result.summary
+                  .filter((m) => m.amountMinor != null)
+                  .map((m) => (
+                    <div key={m.currency}>
+                      <dt>Filtered total</dt>
+                      <dd>{amount(m)}</dd>
+                    </div>
+                  ))}
+                {result.benchmark?.map((m) => (
+                  <div key={'bench' + m.currency}>
+                    <dt>Account benchmark</dt>
+                    <dd>
+                      {m.count} rows {amount(m)}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="wf-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      {result.columns.map((c) => (
+                        <th key={c}>{heading(c)}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.rows.map((row, i) => (
+                      <tr key={i}>
+                        {result.columns.map((c) => (
+                          <td key={c}>{value(row[c])}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {result.totalRows > 50 && (
+                <div>
+                  <button disabled={offset === 0 || busy} onClick={() => load(offset - 50)}>
+                    Previous 50
+                  </button>
+                  <button
+                    disabled={offset + 50 >= result.totalRows || busy}
+                    onClick={() => load(offset + 50)}
+                  >
+                    Next 50
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

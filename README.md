@@ -26,15 +26,17 @@ The running API accepts a JSON body with `tenantId`, `email` and `password` at `
 
 ## Run the staff workspace, booking site and Client Hub
 
-Run `pnpm dev:workspace` after installing dependencies. The launcher starts three Next.js applications, the API, the worker and disposable databases. It prints the staff credentials, booking links and a customer mailbox command. All demo customer messages stay in the local database.
+Run `pnpm dev:workspace` after installing dependencies. The launcher starts the staff workspace, public site, Client Hub, Central and bookkeeping workbench alongside the API, worker and disposable databases. It prints the staff credentials, booking links and a customer mailbox command. All demo customer messages stay in the local database.
 
 | Application | Local entry point | Try it |
 | --- | --- | --- |
 | Staff workspace | `http://127.0.0.1:3100/clients` | Find or add a customer, edit a property and contact, review a request, approve an assessment, and convert it to work. Publish a booking form, author a quote, send it for signature, and track the opportunity in Sales pipeline. |
 | Public booking | `http://127.0.0.1:3101` | Choose Lawn care and search for **1 Main Street** in Burlington. The simulator also contains **115 State Street** in Montpelier, outside the service polygon. |
 | Client Hub | Tenant link printed on startup, port 3102 | Enter **avery@example.test**. Run the printed mailbox command in another terminal, open the single-use sign-in link, then view or book work at Avery’s saved property. |
+| Central | `http://127.0.0.1:3103` | Invite a location, accept from that location, and open its permitted head-office dashboards. |
+| Bookkeeping workbench | `http://127.0.0.1:3105` | Operators sign in separately from field staff. An assignment grants access to one subscriber case. |
 
-In the demo each booking creates real database records. Stopping the launcher removes its data. Configure `FSM_WEB_PORT`, `FSM_SITES_PORT`, `FSM_PORTAL_PORT` and `FSM_PORT` to run another isolated instance.
+In the demo each booking creates real database records. Stopping the launcher removes its data. Configure `FSM_WEB_PORT`, `FSM_SITES_PORT`, `FSM_PORTAL_PORT`, `FSM_CENTRAL_PORT`, `FSM_BACKOFFICE_PORT` and `FSM_PORT` to run another isolated instance.
 
 To repeat the customer-browser regression, install Python Playwright and Chromium, then run the browser gate. It starts its own disposable workspace. It opens desktop and phone-sized browsers, rejects an out-of-area address, changes the date, races two submissions for one slot, and compares the stored appointment with the displayed receipt.
 
@@ -79,6 +81,12 @@ The [simulator design](architecture/simulation.md) and its [isolated database](i
 
 The [API guide](services/api/README.md) documents the supported routes, headers and local startup. The [runtime evidence register](architecture/runtime-evidence.json) links verified portions of features to running code and tests. The commercial policy engine evaluates the full 448-feature rule set. Staff GraphQL, public booking and Client Hub HTTP routes are available in the running workspace. Each runtime evidence entry describes the specific behavior its tests cover.
 
-## Verification boundary
+## Verification and coverage
 
-A feature marked `specified` has a traceable design contract. The PostgreSQL and SQLite suites exercise concrete invariants including journal balance and immutability, same-client relationships, tenant boundaries, capacity, offline state, credit application, payroll locks, metering and royalties. E2E-01 runs through the HTTP API on PostgreSQL and verifies lead-to-scheduled-work behavior. E2E-02 exercises quote pricing, media and review access, revised proposals, signatures, PDF evidence and conversion into jobs. E2E-03 verifies staged billing and its partial-payment lock. E2E-04 checks recurring collection, decline and recovery. E2E-05 verifies crew moves, bulk scheduling, route endpoints and printed day sheets. E2E-06 replays a disconnected device’s work and checks online card collection. E2E-07 verifies frozen wages, overtime, payroll locks and job profitability. E2E-08 checks independent QBO/Xero synchronization and settlement reconciliation. The manifest lists executable scenarios and the verified scope of each feature. External account certification, native device testing and the remaining end-to-end workflows require separate runtime evidence.
+Run `pnpm test:scenarios` for the numbered benchmark integration tests on disposable PostgreSQL. Run one case with `pnpm test:scenarios E2E-04`. The cases use local adapters, signed callbacks and separate application, identity and worker roles. The full runtime, policy and worker suites run with `pnpm check:core`. Browser and native checks exercise additional surfaces.
+
+The manifest indexes all 448 benchmark IDs across 29 areas. Its `runtimeSummary` gives the number of IDs with tested behavior and the number with design coverage alone. For each tested ID, `verifiedRuntimeSubset` lists the exact behavior, executable entry points and evidence files. Each scenario in `executableScenarios` identifies the tested boundary. Private partner access, live settlement, device entitlements and physical hardware need separate deployment validation.
+
+Open `/reports` for the 25 built-in datasets and `/reports/custom` for report generation and saved snapshots. Details, KPI cards and CSV exports use the same source predicates. The account benchmark keeps the selected dates and access rules. Each currency has its own total.
+
+The subscriber bookkeeping workspace and the assigned operator workbench share case records, feeds and monthly close reports. Read the [financial architecture](architecture/finance.md) and [policy specification](architecture/policy.md) for the accounting and access rules.

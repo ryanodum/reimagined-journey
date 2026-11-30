@@ -3,6 +3,7 @@ import { randomUUID as id } from 'node:crypto';
 import { test } from 'node:test';
 import { Pool } from 'pg';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
+import { drainMandateSms, drainMandateSmsCallback } from '../../packages/domains/src/recurring-sms.ts';
 import { drainRecurringBilling } from '../../packages/domains/src/recurring-billing-worker.ts';
 import { drainInvoiceCallback } from '../../services/worker/src/invoice-callbacks.ts';
 import { buildServer } from '../../services/api/src/server.ts';
@@ -141,6 +142,80 @@ test('E2E-04 | Independent visits and monthly invoices, customer mandate, declin
         billing: bill,
       },
       jobFields,
+    );
+    const phone = '+15185550181';
+    await admin.query(
+      "UPDATE contacts SET communication_preferences=jsonb_set(communication_preferences,'{smsAllowed}','true') WHERE tenant_id=$1 AND id=$2",
+      [t, contact],
+    );
+    await admin.query(
+      "INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,is_primary) VALUES($1,$2,'phone',$3,true)",
+      [t, contact, phone],
+    );
+    const askSms = () =>
+      command(
+        'requestPaymentMandate',
+        'RecurringMandateRequestInput',
+        { commandId: id(), jobId: job.id, contactId: contact, channel: 'sms' },
+        'id state',
+      );
+    const sms = await askSms();
+    assert(await drainMandateSms(worker, t));
+    assert.equal(
+      (
+        await admin.query('SELECT state FROM recurring_mandate_messages WHERE tenant_id=$1 AND id=$2', [
+          t,
+          sms.id,
+        ])
+      ).rows[0].state,
+      'accepted',
+    );
+    // Neither an unsigned receipt nor an unrelated message can mark the SMS as delivered.
+    await rest(
+      '/webhooks/recurring/simulator/' + t + '/' + sms.id,
+      { reference: 'sim-mandate-' + sms.id, state: 'delivered' },
+      undefined,
+      403,
+    );
+    assert(await drainMandateSmsCallback(worker, t, origin));
+    const delivered = (
+      await admin.query(
+        'SELECT state,recipient,body FROM recurring_mandate_messages WHERE tenant_id=$1 AND id=$2',
+        [t, sms.id],
+      )
+    ).rows[0];
+    assert.equal(delivered.state, 'delivered');
+    assert.equal(delivered.recipient, phone);
+    assert(delivered.body.includes('request=' + sms.id));
+    const replaced = await askSms();
+    await admin.query(
+      "INSERT INTO channel_suppressions(tenant_id,address,channel,scope,suppressed_at,reason) VALUES($1,$2,'sms','all',now(),'STOP')",
+      [t, phone],
+    );
+    assert(await drainMandateSms(worker, t));
+    assert(!(await drainMandateSmsCallback(worker, t, origin)));
+    assert.equal(
+      (
+        await admin.query(
+          'SELECT state,last_error FROM recurring_mandate_messages WHERE tenant_id=$1 AND id=$2',
+          [t, replaced.id],
+        )
+      ).rows[0].last_error,
+      'authorization_changed',
+    );
+    const denied = await rest(
+      GRAPHQL_PATH,
+      {
+        query: 'mutation($i:RecurringMandateRequestInput!){requestPaymentMandate(input:$i){id}}',
+        variables: { i: { commandId: id(), jobId: job.id, contactId: contact, channel: 'sms' } },
+      },
+      access,
+    );
+    assert(denied.errors);
+    assert.equal(
+      (await admin.query('SELECT count(*)::int n FROM recurring_mandate_messages WHERE tenant_id=$1', [t]))
+        .rows[0].n,
+      2,
     );
     const mandate = await command(
       'requestPaymentMandate',

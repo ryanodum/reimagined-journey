@@ -105,7 +105,7 @@ def check_billing():
         customer.get_by_role("button", name="Complete simulation").click()
         expect(customer.get_by_text("Your card was saved.")).to_be_visible()
         customer.goto(mandate_link)
-        customer.get_by_label("Payment method").select_option(index=1)
+        customer.get_by_role("combobox", name="Payment method", exact=True).select_option(index=1)
         customer.get_by_role("checkbox").check()
         customer.get_by_role("button", name="Authorize automatic payments").click()
         expect(customer.get_by_text("Automatic payments authorized.")).to_be_visible()

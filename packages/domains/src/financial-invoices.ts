@@ -25,6 +25,9 @@ export interface InvoiceLine {
   discountMinor?: string;
 }
 export interface IssueInput {
+  draftOnly?: boolean;
+  consolidatedJobIds?: string[];
+  lineJobIds?: string[];
   importId?: string | null;
   importNumber?: string;
   publish?: boolean;
@@ -49,6 +52,9 @@ export interface IssueInput {
   progressStageId?: string | null;
 }
 export interface InvoiceSummary {
+  revision: number;
+  dueOn: string;
+  pastDue: boolean;
   id: string;
   number: string;
   clientId: string;
@@ -64,8 +70,8 @@ export interface InvoiceSummary {
   allowPartial: boolean;
   isProgress: boolean;
 }
-const invoiceColumns = `SELECT i.id,i.number,i.client_id AS "clientId",i.property_id AS "propertyId",i.currency,i.total_minor::text AS "totalMinor",bal.due::text AS "outstandingMinor",hold.reserved::text AS "reservedMinor",greatest(0,bal.due-hold.reserved)::text AS "availableMinor",i.state,i.allow_card AS "allowCard",i.allow_ach AS "allowAch",(i.allow_customer_partial AND i.progress_stage_id IS NULL) AS "allowPartial",(i.progress_stage_id IS NOT NULL) AS "isProgress"
- FROM invoices i CROSS JOIN LATERAL(SELECT invoice_unallocated(i.tenant_id,i.id) due) bal CROSS JOIN LATERAL(SELECT coalesce(sum(a.principal_minor),0) reserved FROM payment_attempts a WHERE a.tenant_id=i.tenant_id AND a.invoice_id=i.id AND (a.reservation_kind IS NOT NULL OR a.channel IN('tap','reader')) AND a.state IN('created','requires_action','processing')) hold WHERE i.tenant_id=$1 AND i.id=$2`;
+const invoiceColumns = `SELECT i.id,i.number,i.revision,to_char(i.due_on,'YYYY-MM-DD') AS "dueOn",(i.state='issued' AND i.due_on < (SELECT (now() AT TIME ZONE timezone)::date FROM tenants WHERE id=i.tenant_id)) AS "pastDue",i.client_id AS "clientId",i.property_id AS "propertyId",i.currency,i.total_minor::text AS "totalMinor",bal.due::text AS "outstandingMinor",hold.reserved::text AS "reservedMinor",greatest(0,bal.due-hold.reserved)::text AS "availableMinor",i.state,i.allow_card AS "allowCard",i.allow_ach AS "allowAch",(i.allow_customer_partial AND i.progress_stage_id IS NULL) AS "allowPartial",(i.progress_stage_id IS NOT NULL) AS "isProgress"
+ FROM invoices i CROSS JOIN LATERAL(SELECT CASE WHEN i.state IN('void','written_off','reverted') THEN 0 ELSE invoice_unallocated(i.tenant_id,i.id) END due) bal CROSS JOIN LATERAL(SELECT coalesce(sum(a.principal_minor),0) reserved FROM payment_attempts a WHERE a.tenant_id=i.tenant_id AND a.invoice_id=i.id AND (a.reservation_kind IS NOT NULL OR a.channel IN('tap','reader')) AND a.state IN('created','requires_action','processing')) hold WHERE i.tenant_id=$1 AND i.id=$2`;
 export async function readInvoiceMoney(db: PoolClient, t: string, key: string): Promise<InvoiceSummary> {
   return (await db.query<InvoiceSummary>(invoiceColumns, [t, id(key)])).rows[0] ?? lost('Invoice unavailable.');
 }
@@ -114,7 +120,10 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
     const qty = scaled(l.quantity, 6, true),
       price = scaled(l.unitPriceMinor, 4);
     if (l.unitCostMinor != null) scaled(l.unitCostMinor, 4);
-    const gross = i.importId && l.importedLineTotalMinor !== undefined ? money(l.importedLineTotalMinor) : rounded(qty * price, 10000000000n),
+    const gross =
+        i.importId && l.importedLineTotalMinor !== undefined
+          ? money(l.importedLineTotalMinor)
+          : rounded(qty * price, 10000000000n),
       lineDiscount = money(l.discountMinor ?? '0');
     if (lineDiscount > gross) return bad('Line discount exceeds its gross amount.');
     return {
@@ -236,7 +245,7 @@ export async function publishInvoiceToHub(db: PoolClient, t: string, invoiceId: 
     `INSERT INTO invoice_deliveries(tenant_id,invoice_id,channel,recipient_ref,document_revision,kind,due_at,state,attempt_key)
  SELECT $1,$2,'portal',c.id::text,$4,'delivery',now(),'sent','hub/'||$2::uuid||'/'||c.id||'/'||$4::int FROM contacts c
  WHERE c.tenant_id=$1 AND c.client_id=$3 AND c.hub_access AND(c.billing_contact OR EXISTS(SELECT FROM property_contacts pc WHERE(pc.tenant_id,pc.contact_id,pc.property_id)=(c.tenant_id,c.id,$5) AND pc.billing_contact))
- AND($5::uuid IS NULL OR NOT EXISTS(SELECT FROM property_contacts pc WHERE(pc.tenant_id,pc.contact_id)=(c.tenant_id,c.id)) OR EXISTS(SELECT FROM property_contacts pc WHERE(pc.tenant_id,pc.contact_id,pc.property_id)=(c.tenant_id,c.id,$5))) ON CONFLICT DO NOTHING`,
+ AND fsm.invoice_property_scope($1,$2,c.id) ON CONFLICT DO NOTHING`,
     [t, invoiceId, row.client_id, row.revision, row.property_id]
   );
 }
@@ -276,6 +285,28 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
     if (!j || j.client_id !== i.clientId || j.property_id !== i.propertyId || j.currency !== i.currency)
       return conflict('Invoice job or currency does not match its customer and property.');
   }
+  if (i.consolidatedJobIds) {
+    const all = i.consolidatedJobIds;
+    if (
+      i.jobId ||
+      i.visitId ||
+      i.progressStageId ||
+      all.length < 2 ||
+      all.length > 100 ||
+      new Set(all).size !== all.length ||
+      i.lineJobIds?.length !== i.lines.length ||
+      i.lineJobIds.some((j) => !all.includes(j))
+    )
+      return bad('Invalid consolidated invoice sources.');
+    const jobs = (
+      await db.query(
+        'SELECT id,client_id,currency FROM jobs WHERE tenant_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE',
+        [t, all]
+      )
+    ).rows;
+    if (jobs.length !== all.length || jobs.some((j) => j.client_id !== i.clientId || j.currency !== i.currency))
+      return conflict('Consolidated jobs require the same customer and currency.');
+  } else if (i.lineJobIds) return bad('Unknown invoice line source.');
   if (
     i.visitId &&
     !(
@@ -334,7 +365,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
         )
       ).rows[0].number
     );
-  const number = i.importId && i.importNumber ? note(i.importNumber,100) : 'INV-' + num.padStart(6, '0');
+  const number = i.importId && i.importNumber ? note(i.importNumber, 100) : 'INV-' + num.padStart(6, '0');
   await db.query(
     `INSERT INTO invoices(tenant_id,id,number,client_id,property_id,progress_stage_id,state,currency,issued_on,due_on,tax_profile_id,discount_order,subtotal_minor,discount_minor,tax_minor,allow_card,allow_ach,allow_customer_partial,financial_source_key,issue_hash,created_by,billing_schedule_id,billing_cycle_on,import_id)
  VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
@@ -364,10 +395,10 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       i.importId ?? null,
     ]
   );
-  if (i.jobId)
+  for (const source of i.consolidatedJobIds ?? (i.jobId ? [i.jobId] : []))
     await db.query(
       'INSERT INTO invoice_sources(tenant_id,invoice_id,job_id,tax_fingerprint,visit_id) VALUES($1,$2,$3,$4,$5)',
-      [t, invoice, i.jobId, priced.fingerprint, i.visitId ?? null]
+      [t, invoice, source, priced.fingerprint, i.visitId ?? null]
     );
   for (const [n, line] of priced.lines.entries()) {
     await db.query(
@@ -383,7 +414,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
         line.item.unitCostMinor ?? null,
         line.item.taxable,
         (line.base - line.global).toString(),
-        i.jobId ?? null,
+        i.lineJobIds?.[n] ?? i.jobId ?? null,
       ]
     );
     for (const [label, q] of [
@@ -410,31 +441,61 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
         ]
       );
   }
-  const dims = { clientId: i.clientId, jobId: i.jobId },
-    entry = await postJournal(db, {
-      tenantId: t,
-      key: 'invoice/' + invoice,
-      document: 'invoice/' + invoice,
-      event: 'invoice.issued',
-      date: i.issuedOn,
-      currency: i.currency,
-      memo: number,
-      actor: i.memberId,
-      lines: [
-        { ...dims, account: 'accounts_receivable', amount: priced.total },
-        { ...dims, account: 'sales_revenue', amount: -priced.subtotal },
-        ...priced.lines.flatMap((line) =>
-          [line.lineDiscount, line.global].map((amount) => ({
-            ...dims,
-            account: 'sales_discounts' as const,
-            amount,
-          }))
-        ),
-        ...priced.lines.flatMap((line) =>
-          line.taxes.map((part) => ({ ...dims, account: 'sales_tax_payable' as const, amount: -part.amount }))
-        ),
-      ],
-    });
+  if (i.draftOnly) return readInvoiceMoney(db, t, invoice);
+  return postInvoiceDraft(db, t, invoice, i.memberId ?? null, i.publish !== false);
+}
+/** Issuance always uses the saved commercial, tax and job snapshots, including a batch-created draft. */
+export async function postInvoiceDraft(
+  db: PoolClient,
+  t: string,
+  invoice: string,
+  member: string | null,
+  publish = true
+) {
+  await financeTenant(db, t);
+  const row = (
+    await db.query(
+      "SELECT i.client_id,i.number,i.state,i.currency,i.financial_source_key,to_char(i.issued_on,'YYYY-MM-DD') AS issued,EXISTS(SELECT FROM progress_stages s WHERE(s.tenant_id,s.id)=(i.tenant_id,i.progress_stage_id) AND s.target_credit_id IS NOT NULL) AS collected_deposit FROM invoices i WHERE i.tenant_id=$1 AND i.id=$2 FOR UPDATE OF i",
+      [t, invoice]
+    )
+  ).rows[0];
+  if (!row) return lost('Invoice unavailable.');
+  if (row.state === 'issued' || row.state === 'paid') return readInvoiceMoney(db, t, invoice);
+  if (row.state !== 'draft') return conflict('Only a draft can be issued.');
+  const items = (
+    await db.query(
+      `SELECT l.job_id,round(l.quantity*l.unit_price_minor)::text gross,l.net_minor::text net,
+  COALESCE((SELECT jsonb_agg(d.applied_minor::text ORDER BY d.id) FROM invoice_discounts d WHERE(d.tenant_id,d.invoice_line_id)=(l.tenant_id,l.id)),'[]'::jsonb) discounts,
+  COALESCE((SELECT jsonb_agg(tax.tax_minor::text ORDER BY tax.id) FROM invoice_tax_lines tax WHERE(tax.tenant_id,tax.invoice_line_id)=(l.tenant_id,l.id)),'[]'::jsonb) taxes
+  FROM invoice_lines l WHERE l.tenant_id=$1 AND l.invoice_id=$2 ORDER BY l.sequence`,
+      [t, invoice]
+    )
+  ).rows;
+  const entry = await postJournal(db, {
+    tenantId: t,
+    key: 'invoice/' + invoice,
+    document: 'invoice/' + invoice,
+    event: 'invoice.issued',
+    date: row.issued,
+    currency: row.currency,
+    memo: row.number,
+    actor: member,
+    lines: items.flatMap((l) => {
+      const dims = { clientId: row.client_id, jobId: l.job_id },
+        taxes: bigint[] = l.taxes.map(BigInt),
+        discounts: bigint[] = l.discounts.map(BigInt);
+      return [
+        {
+          ...dims,
+          account: 'accounts_receivable' as const,
+          amount: BigInt(l.net) + taxes.reduce((a, b) => a + b, 0n),
+        },
+        { ...dims, account: 'sales_revenue' as const, amount: -BigInt(l.gross) },
+        ...discounts.map((amount) => ({ ...dims, account: 'sales_discounts' as const, amount })),
+        ...taxes.map((amount) => ({ ...dims, account: 'sales_tax_payable' as const, amount: -amount })),
+      ];
+    }),
+  });
   await db.query("UPDATE invoices SET state='issued',issue_entry_id=$3 WHERE tenant_id=$1 AND id=$2", [
     t,
     invoice,
@@ -442,13 +503,25 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
   ]);
   await db.query(
     "INSERT INTO invoice_changes(tenant_id,invoice_id,revision,reason,actor_id,entry_id,previous_state,new_state) VALUES($1,$2,1,'Issued invoice',$3,$4,'draft','issued')",
-    [t, invoice, i.memberId ?? null, entry]
+    [t, invoice, member, entry]
   );
-  if (i.publish !== false) await publishInvoiceToHub(db, t, invoice);
+  if (publish) await publishInvoiceToHub(db, t, invoice);
   await emitMoneyEvent(db, t, 'invoice.issued', 'invoice', invoice, 1, {
     invoiceId: invoice,
     revision: 1,
     journalId: entry,
   });
+  if (!row.collected_deposit) {
+    const { applyAutomaticReferral } = await import('./retention-rewards.ts');
+    await applyAutomaticReferral(db, {
+      tenantId: t,
+      invoiceId: invoice,
+      clientId: row.client_id,
+      memberId: member,
+      eligibleManualReferral: member !== null && /^(staff|stage)\//.test(row.financial_source_key ?? ''),
+      issuedOn: row.issued,
+      currency: row.currency,
+    });
+  }
   return readInvoiceMoney(db, t, invoice);
 }

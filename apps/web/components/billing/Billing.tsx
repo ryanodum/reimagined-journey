@@ -4,6 +4,9 @@ import { graph, message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
 import '../workforce/workforce.css';
 import ProgressBilling from './ProgressBilling';
+import StatementExport from './StatementExport';
+import InvoiceHistory from './InvoiceHistory';
+import InvoiceBatches from './InvoiceBatches';
 import { amount, minor, mutate, val, type Home, type Run, type Statement } from './model';
 export default function Billing() {
   const [home, setHome] = useState<Home>(),
@@ -46,14 +49,16 @@ export default function Billing() {
       {home && (
         <>
           <nav className="wf-tabs" aria-label="Billing sections">
-            {['Invoices', 'Progress billing', 'Statements'].map((s) => (
+            {['Invoices', 'Progress billing', 'Statements', 'Batches'].map((s) => (
               <button key={s} aria-current={section === s ? 'page' : undefined} onClick={() => setSection(s)}>
                 {s}
               </button>
             ))}
           </nav>
           <fieldset className="wf-body" disabled={busy}>
-            {section === 'Invoices' ? (
+            {section === 'Batches' ? (
+              <InvoiceBatches h={home} />
+            ) : section === 'Invoices' ? (
               <Invoices h={home} run={run} />
             ) : section === 'Progress billing' ? (
               <ProgressBilling h={home} run={run} revision={rev} />
@@ -70,13 +75,35 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
   const [source, setSource] = useState('manual'),
     [client, setClient] = useState(h.clients.find((x) => x.canCreate)?.id ?? ''),
     [job, setJob] = useState(''),
-    [selected, setSelected] = useState('');
+    [selected, setSelected] = useState(''),
+    [search, setSearch] = useState(''),
+    [filter, setFilter] = useState('all');
   const [lines, setLines] = useState([{ description: '', quantity: '1', price: '', taxable: false }]);
   const invoice = h.invoices.find((i) => i.id === selected);
   return (
     <>
       <section className="wf-card">
         <h2>Issued invoices</h2>
+        <div className="wf-fields">
+          <label>
+            Find invoice
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Invoice number or customer"
+            />
+          </label>
+          <label>
+            Status
+            <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+              {['all', 'issued', 'past due', 'paid', 'written_off', 'void'].map((x) => (
+                <option value={x} key={x}>
+                  {x.replace('_', ' ')}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         {h.invoices.length ? (
           <div className="wf-scroll">
             <table>
@@ -90,20 +117,28 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
                 </tr>
               </thead>
               <tbody>
-                {h.invoices.map((i) => (
-                  <tr key={i.id}>
-                    <td>
-                      <button onClick={() => setSelected(i.id)}>{i.number}</button>
-                    </td>
-                    <td>{h.clients.find((c) => c.id === i.clientId)?.name}</td>
-                    <td>{amount(i.totalMinor, i.currency)}</td>
-                    <td>{amount(i.outstandingMinor, i.currency)}</td>
-                    <td>
-                      {i.state}
-                      {i.isProgress ? ' · Progress' : ''}
-                    </td>
-                  </tr>
-                ))}
+                {h.invoices
+                  .filter(
+                    (i) =>
+                      (filter === 'all' || (filter === 'past due' ? i.pastDue : i.state === filter)) &&
+                      (i.number + ' ' + (h.clients.find((c) => c.id === i.clientId)?.name ?? ''))
+                        .toLowerCase()
+                        .includes(search.toLowerCase())
+                  )
+                  .map((i) => (
+                    <tr key={i.id}>
+                      <td>
+                        <button onClick={() => setSelected(i.id)}>{i.number}</button>
+                      </td>
+                      <td>{h.clients.find((c) => c.id === i.clientId)?.name}</td>
+                      <td>{amount(i.totalMinor, i.currency)}</td>
+                      <td>{amount(i.outstandingMinor, i.currency)}</td>
+                      <td>
+                        {i.state}
+                        {i.isProgress ? ' · Progress' : ''}
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
@@ -111,6 +146,7 @@ function Invoices({ h, run }: { h: Home; run: Run }) {
           <p>No issued invoices are visible.</p>
         )}
       </section>
+      {invoice && <InvoiceHistory invoice={invoice} today={h.today} run={run} />}
       {invoice?.state === 'issued' && invoice.canRecord && (
         <form
           className="wf-card"
@@ -482,6 +518,7 @@ function Statements({ h, revision }: { h: Home; revision: number }) {
         {statement && (
           <>
             <h3>Balance {amount(statement.balanceMinor, statement.currency)}</h3>
+            <StatementExport key={key} clientId={key} today={h.today} currency={statement.currency} />
             <div className="wf-scroll">
               <table>
                 <thead>

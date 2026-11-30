@@ -1,0 +1,78 @@
+export type ReceiptChannel = 'supplier_upload' | 'mobile' | 'job' | 'email';
+export type ReceiptFile = { name: string; mime: string; size: number };
+export type SubmitExpenses = {
+  commandId: string;
+  channel: Exclude<ReceiptChannel, 'email'>;
+  jobId?: string;
+  mode: 'auto' | 'manual';
+  files: ReceiptFile[];
+};
+export type ExtractedExpense = {
+  supplier: string | null;
+  invoiceReference: string | null;
+  poReference: string | null;
+  date: string | null;
+  amountMinor: string | null;
+  currency: string | null;
+  jobNumbers: string[];
+  confidence: number;
+  warnings: string[];
+};
+export type ExpenseDraft = {
+  id: string;
+  revision: number;
+  batchId: string;
+  name: string;
+  state: 'queued' | 'extracted' | 'needs_manual' | 'approved' | 'rejected';
+  channel: ReceiptChannel;
+  supplier: string | null;
+  invoiceReference: string | null;
+  poReference: string | null;
+  date: string | null;
+  amountMinor: string | null;
+  currency: string | null;
+  proposedJobId: string | null;
+  sourceJobId: string | null;
+  matchReason: string | null;
+  reviewNote: string | null;
+  files: { id: string; name: string; mime: string }[];
+};
+export type ExpenseView = {
+  id: string;
+  revision: number;
+  title: string;
+  supplier: string | null;
+  date: string;
+  amountMinor: string;
+  currency: string;
+  jobId: string | null;
+  workerId: string;
+  categoryId: string;
+  reimbursable: boolean;
+  paid: boolean;
+  receiptReference: string | null;
+  receiptAssetId: string | null;
+};
+export type ExpenseWorkspace = {
+  canScan: boolean;
+  canForward: boolean;
+  jobs: { id: string; title: string; number: string }[];
+  categories: { id: string; name: string }[];
+  drafts: ExpenseDraft[];
+  expenses: ExpenseView[];
+  currency: string;
+  forwardAddress: string | null;
+};
+export type ExpenseReview = {
+  commandId: string;
+  revision: number;
+  action: 'approve' | 'reject' | 'save';
+  supplier?: string;
+  reference?: string;
+  date?: string;
+  amountMinor?: string;
+  jobId?: string | null;
+  categoryId?: string;
+  title?: string;
+  reimbursable?: boolean;
+};

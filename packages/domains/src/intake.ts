@@ -24,14 +24,13 @@ async function staffScope(db:PoolClient,actor:TeamActor,resource:string,action:s
   const row=(await db.query<{scope:Scope|null}>(
     `SELECT CASE WHEN p.effect='deny' THEN NULL WHEN p.effect='allow' THEN p.scope ELSE r.scope END AS scope
       FROM members m JOIN tenants t ON t.id=m.tenant_id
-      JOIN access_sessions s ON (s.tenant_id,s.member_id)=(m.tenant_id,m.id)
       LEFT JOIN role_capabilities r ON (r.role_key,r.capability,r.action)=(m.role_key,$4,$5)
       LEFT JOIN member_permissions p ON (p.tenant_id,p.member_id,p.capability,p.action)=(m.tenant_id,m.id,$4,$5)
       WHERE m.tenant_id=$1 AND m.tenant_id=fsm.tenant_id() AND m.id=$2 AND m.state='active'
-      AND t.access_state='open' AND s.id=$3 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+      AND t.access_state='open' AND fsm.domain_credential_permits(m.tenant_id,m.id,$3,$4,$5)
       AND (NOT $6::boolean OR m.role_key IN ('admin','owner'))
       AND EXISTS(SELECT 1 FROM subscriptions z WHERE z.tenant_id=t.id AND z.state IN ('trial','paid') AND z.valid_during @> statement_timestamp())
-      FOR SHARE OF m,s`,[actor.tenantId,actor.memberId,actor.sessionId,resource,action,admin])).rows[0];
+      FOR SHARE OF m`,[actor.tenantId,actor.memberId,actor.sessionId,resource,action,admin])).rows[0];
   if(!row?.scope)throw new IntakeError('FORBIDDEN','This operation requires an active authorized member.');
   return row.scope;
 }
@@ -137,7 +136,10 @@ export async function decodeIntakePhoto(photo:Pick<StoredPhoto,'mimeType'|'bytes
   } catch { invalid('The photo could not be decoded. Use a supported image without corruption.'); }
 }
 export async function submitIntake(pool:Pool,token:string,input:SubmissionInput):Promise<Receipt> {
-  return withPublishedIntake(pool,token,async(db,form)=>{
+  return withPublishedIntake(pool,token,(db,form)=>submitPublishedIntake(db,form,input));
+}
+export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,input:SubmissionInput):Promise<Receipt>{
+    await tenantLock(db,form.tenantId);
     const t=form.tenantId,key=uuid(input.submissionKey);
     const hash=digest({...input,photos:input.photos?.map(p=>({
       questionId:p.questionId,name:p.name,mimeType:p.mimeType,
@@ -198,7 +200,6 @@ export async function submitIntake(pool:Pool,token:string,input:SubmissionInput)
     const result:Receipt={requestId,receiptToken:receipt_token,status:booking?.status??'new',...(booking?{booking}:{})};
     await db.query('UPDATE intake_submissions SET result=$3 WHERE tenant_id=$1 AND request_id=$2',[t,requestId,result]);
     return result;
-  });
 }
 
 interface RequestSummary {id:string;summary:string;status:string;clientId:string;propertyId:string|null;createdAt:string;duplicateCandidateCount:number}

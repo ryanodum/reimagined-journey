@@ -1,0 +1,99 @@
+import {randomUUID} from 'node:crypto';
+import type {PoolClient} from 'pg';
+import {bookCheck,bookCommand,type BookContext} from './bookkeeping-access.ts';
+import {id,day,note,bad,conflict,lost,deny} from './workforce-access.ts';
+
+const seeds=[['BK-SALES','Service income','income','operating'],['BK-SUP','Supplies and materials','expense','operating'],['BK-RENT','Rent and occupancy','expense','operating'],['BK-OPEN','Opening equity','equity','financing']];
+export async function setupBooks(db:PoolClient,c:BookContext,i:{commandId:string;accounts?:{code:string;name:string;kind:string;cashFlow:string}[]}){
+ bookCheck(c,'BK-01',true);return bookCommand(db,c,'engagement.setup',i,async()=>{
+ const extra=i.accounts??[];if(extra.length>100)return bad('Too many chart accounts.');
+ for(const a of extra){if(!/^[A-Z\d_-]{1,24}$/.test(a.code)||!['asset','liability','equity','income','expense'].includes(a.kind)||!['operating','investing','financing','cash'].includes(a.cashFlow)||!note(a.name,100))return bad('Invalid chart account.');
+ if((await db.query('SELECT FROM chart_accounts WHERE tenant_id=$1 AND code=$2',[c.tenant,a.code])).rowCount)return conflict('Chart code already exists.');
+ await db.query('INSERT INTO chart_accounts(tenant_id,code,name,kind,cash_flow_category) VALUES($1,$2,$3,$4,$5)',[c.tenant,a.code,a.name,a.kind,a.cashFlow]);}
+ for(const a of seeds)await db.query('INSERT INTO chart_accounts(tenant_id,code,name,kind,cash_flow_category) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,code) DO NOTHING',[c.tenant,...a]);
+ await db.query("UPDATE bookkeeping_engagements SET setup_state='ready',kickoff_at=coalesce(kickoff_at,statement_timestamp()) WHERE tenant_id=$1 AND id=$2",[c.tenant,c.engagement]);
+ return {engagementId:c.engagement,state:'ready'};});
+}
+async function bookTxn(db:PoolClient,c:BookContext,transactionId:string){
+ const row=(await db.query(`SELECT b.*,f.account_id AS bank_account,f.currency,e.id engagement FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id)
+ JOIN bookkeeping_engagements e ON(e.tenant_id,e.id)=(f.tenant_id,f.engagement_id) WHERE b.tenant_id=$1 AND b.id=$2 AND e.id=$3 FOR UPDATE OF b`,[c.tenant,id(transactionId),c.engagement])).rows[0];return row??lost('Bank transaction unavailable.');
+}
+async function entry(db:PoolClient,c:BookContext,args:{key:string;event:string;date:string;currency:string;memo:string;accounts:{id:string;amount:bigint}[];ref:string;reversal?:string}){
+ const eid=randomUUID(),t=c.tenant;if(args.accounts.length<2||args.accounts.reduce((a,x)=>a+x.amount,0n)!==0n||args.accounts.every(x=>x.amount===0n))return bad('Book entry must balance.');
+ await db.query('INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by,book_operator,reversal_of) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[t,eid,args.ref,args.event,args.key,day(args.date),args.currency,note(args.memo,1000),c.member,c.operator,args.reversal??null]);
+ for(const [n,a] of args.accounts.entries())if(a.amount!==0n)await db.query('INSERT INTO journal_lines(tenant_id,entry_id,sequence,account_id,debit_minor,credit_minor) VALUES($1,$2,$3,$4,$5,$6)',[t,eid,n+1,a.id,a.amount>0n?a.amount.toString():'0',a.amount<0n?(-a.amount).toString():'0']);
+ await db.query('UPDATE journal_entries SET posted=true WHERE tenant_id=$1 AND id=$2',[t,eid]);return eid;
+}
+export async function categorizeBankTransaction(db:PoolClient,c:BookContext,i:{commandId:string;transactionId:string;accountId:string;match?:{entryId:string;sequence:number};amendOn?:string}){
+ bookCheck(c,'BK-03',true);if(!c.operator)return deny();return bookCommand(db,c,'transaction.categorize',i,async()=>{
+ const v=await bookTxn(db,c,i.transactionId),acc=(await db.query('SELECT id,kind FROM chart_accounts WHERE tenant_id=$1 AND id=$2 AND active',[c.tenant,id(i.accountId)])).rows[0];
+ if(!acc||acc.id===v.bank_account)return bad('Choose an active counter-account.');
+ if((v.state==='posted'||v.state==='matched')&&!v.needs_amendment)return conflict('This transaction is already posted.');
+ let amount=BigInt(v.amount_minor),effective=v.effective_on instanceof Date?v.effective_on.toISOString().slice(0,10):v.effective_on;
+ if(v.needs_amendment){
+  if(!i.amendOn||v.state!=='posted')return conflict('A posted correction needs an open adjustment date; matched transactions require source-document reconciliation.');
+  if(!(await db.query('SELECT FROM journal_entries WHERE tenant_id=$1 AND id=$2 AND posted AND book_operator IS NOT NULL',[c.tenant,v.entry_id])).rowCount)return conflict('Only a bank-posted journal may be corrected here.');
+  await entry(db,c,{key:'bank-undo/'+i.commandId,event:'bank.correction_reversal',ref:'bank/'+v.id,date:day(i.amendOn),currency:v.currency,memo:'Correct bank transaction '+v.memo,reversal:v.entry_id,accounts:[{id:v.bank_account,amount:-amount},{id:v.approved_category_id,amount}]});effective=i.amendOn;
+  if(v.removed_at){
+   await db.query("UPDATE bank_transactions SET needs_amendment=false,state='imported',entry_id=NULL WHERE tenant_id=$1 AND id=$2",[c.tenant,v.id]);
+   await db.query("UPDATE book_tasks SET state='resolved',resolved_at=now() WHERE tenant_id=$1 AND transaction_id=$2 AND state<>'resolved'",[c.tenant,v.id]);return {id:v.id,state:'removed'};
+  }
+  amount=BigInt(v.source_snapshot.amountMinor);
+ }else if(v.removed_at)return conflict('The institution removed this transaction.');
+ let posted:string,state:string;
+ if(i.match){
+ const match=(await db.query(`SELECT l.entry_id FROM journal_lines l JOIN journal_entries j ON(j.tenant_id,j.id)=(l.tenant_id,l.entry_id)
+ WHERE l.tenant_id=$1 AND l.entry_id=$2 AND l.sequence=$3 AND l.account_id=$4 AND l.debit_minor-l.credit_minor=$5 AND j.posted AND j.currency=$6 AND j.effective_on=$7`,[c.tenant,id(i.match.entryId),i.match.sequence,v.bank_account,amount.toString(),v.currency,effective])).rows[0];if(!match)return conflict('The proposed ledger match differs in date, account, currency or amount.');
+ await db.query('INSERT INTO book_matches(tenant_id,transaction_id,entry_id,sequence) VALUES($1,$2,$3,$4)',[c.tenant,v.id,match.entry_id,i.match.sequence]);posted=match.entry_id;state='matched';
+ }else{
+ posted=await entry(db,c,{key:'bank-post/'+i.commandId,event:'bank.categorized',ref:'bank/'+v.id,date:effective,currency:v.currency,memo:v.memo,accounts:[{id:v.bank_account,amount},{id:acc.id,amount:-amount}]});state='posted';
+ }
+ await db.query('UPDATE bank_transactions SET state=$3,approved_category_id=$4,entry_id=$5,reviewed_operator=$6,amount_minor=$7,needs_amendment=false WHERE tenant_id=$1 AND id=$2',[c.tenant,v.id,state,acc.id,posted,c.operator,amount.toString()]);
+ await db.query("UPDATE book_tasks SET state='resolved',resolved_at=now() WHERE tenant_id=$1 AND transaction_id=$2 AND state<>'resolved'",[c.tenant,v.id]);return {id:v.id,state,entryId:posted};});
+}
+export async function escalateBankTransaction(db:PoolClient,c:BookContext,i:{commandId:string;transactionId:string;question:string;dueOn?:string}){
+ bookCheck(c,'BK-03',true);if(!c.operator)return deny();const question=note(i.question,1500);if(!question)return bad('A customer question is required.');
+ return bookCommand(db,c,'bank.escalate',i,async()=>{
+ const v=await bookTxn(db,c,i.transactionId);if(v.removed_at||['posted','matched'].includes(v.state))return conflict('Only an unresolved transaction can be escalated.');
+ if((await db.query("SELECT FROM book_tasks WHERE tenant_id=$1 AND transaction_id=$2 AND audience='client' AND state<>'resolved'",[c.tenant,v.id])).rowCount)return conflict('A customer task already exists.');
+ const r=(await db.query("INSERT INTO book_tasks(tenant_id,engagement_id,period_id,transaction_id,audience,description,state,due_on) SELECT $1,$2,(SELECT id FROM book_periods WHERE tenant_id=$1 AND $6::date BETWEEN starts_on AND ends_on),$3,'client',$4,'open',$5 RETURNING id",[c.tenant,c.engagement,v.id,question,i.dueOn?day(i.dueOn):null,v.effective_on])).rows[0];
+ await db.query("UPDATE bank_transactions SET state='escalated' WHERE tenant_id=$1 AND id=$2",[c.tenant,v.id]);return r;});
+}
+export async function answerBookTask(db:PoolClient,c:BookContext,i:{commandId:string;taskId:string;answer:string}){
+ bookCheck(c,'BK-03',true);const answer=note(i.answer,3000);if(!c.member||!answer)return bad('An authorized customer reply is required.');
+ return bookCommand(db,c,'task.answer',i,async()=>{const r=(await db.query("UPDATE book_tasks SET answer=$4,answered_by=$5,state='answered' WHERE tenant_id=$1 AND engagement_id=$2 AND id=$3 AND audience='client' AND state='open' RETURNING id,state",[c.tenant,c.engagement,id(i.taskId),answer,c.member])).rows[0];return r??conflict('The customer task is closed or has changed.');});
+}
+export async function sendBookMessage(db:PoolClient,c:BookContext,i:{commandId:string;body:string;channel?:'in_app'|'email'|'sms'}){
+ bookCheck(c,'BK-09',true);const content=note(i.body,5000),channel=i.channel??'in_app';if(!content||!['in_app','email','sms'].includes(channel))return bad('Enter a message and select a supported channel.');
+ if(channel==='sms'&&content.length>1600)return bad('Text messages have a 1,600-character maximum.');
+ return bookCommand(db,c,'case.message',i,async()=>{
+ const msg=(await db.query('INSERT INTO book_messages(tenant_id,engagement_id,author_id,author_operator,channel,body,sent_at) VALUES($1,$2,$3,$4,$5,$6,statement_timestamp()) RETURNING id,sent_at AS "sentAt"',[c.tenant,c.engagement,c.member,c.operator,channel,content])).rows[0];
+ if(channel!=='in_app'){
+ const recipient=(await db.query('SELECT fsm.book_destination($1,$2,$3,$4) AS recipient',[c.tenant,c.engagement,!c.operator,channel])).rows[0]?.recipient;
+ if(!recipient)return conflict('No verified destination or channel consent exists for this engagement.');
+ await db.query('INSERT INTO book_notice_deliveries(tenant_id,id,engagement_id,recipient,channel,to_operator) VALUES($1,$2,$3,$4,$5,$6)',[c.tenant,msg.id,c.engagement,recipient,channel,!c.operator]);}
+ return msg;});
+}
+export async function beginBookMonth(db:PoolClient,c:BookContext,i:{commandId:string;month:string}){
+ bookCheck(c,'BK-04',true);const first=day(i.month+'-01');return bookCommand(db,c,'month.open',i,async()=>{
+ const r=(await db.query("INSERT INTO book_periods(tenant_id,starts_on,ends_on,state,review_due_at) VALUES($1,$2,($2::date+interval '1 month - 1 day')::date,'open',($2::date+interval '1 month 5 days')::date) RETURNING id",[c.tenant,first])).rows[0];return r;});
+}
+export async function reconcileBookFeed(db:PoolClient,c:BookContext,i:{commandId:string;periodId:string;feedId:string;statementMinor:string}){
+ bookCheck(c,'BK-04',true);if(!/^-?\d{1,18}$/.test(i.statementMinor))return bad('Enter a signed statement balance in minor units.');
+ return bookCommand(db,c,'feed.reconcile',i,async()=>{
+ const b=(await db.query("SELECT p.id,p.ends_on,f.account_id,f.currency FROM book_periods p JOIN bank_feeds f ON f.tenant_id=p.tenant_id AND f.engagement_id=$4 WHERE p.tenant_id=$1 AND p.id=$2 AND f.id=$3 AND p.state<>'closed' FOR UPDATE OF p",[c.tenant,id(i.periodId),id(i.feedId),c.engagement])).rows[0];if(!b)return lost('Open bookkeeping period or bank feed unavailable.');
+ const bal=(await db.query('SELECT coalesce(sum(l.debit_minor-l.credit_minor),0)::text AS balance FROM journal_lines l JOIN journal_entries j ON(j.tenant_id,j.id)=(l.tenant_id,l.entry_id) WHERE l.tenant_id=$1 AND l.account_id=$2 AND j.posted AND j.currency=$3 AND j.effective_on<=$4',[c.tenant,b.account_id,b.currency,b.ends_on])).rows[0].balance;
+ if(BigInt(bal)!==BigInt(i.statementMinor))return conflict('Bank statement does not match the ledger closing balance.');
+ await db.query(`INSERT INTO book_reconciliations(tenant_id,period_id,feed_id,statement_minor,ledger_minor,reviewed_operator,reviewed_at) VALUES($1,$2,$3,$4,$5,$6,now())
+ ON CONFLICT(tenant_id,period_id,feed_id) DO UPDATE SET statement_minor=EXCLUDED.statement_minor,ledger_minor=EXCLUDED.ledger_minor,reviewed_operator=EXCLUDED.reviewed_operator,reviewed_at=now()`,[c.tenant,b.id,i.feedId,i.statementMinor,bal,c.operator]);
+ await db.query("UPDATE book_periods SET state='reconciling' WHERE tenant_id=$1 AND id=$2",[c.tenant,b.id]);return {periodId:b.id,ledgerMinor:bal};});
+}
+export async function closeBookMonth(db:PoolClient,c:BookContext,i:{commandId:string;periodId:string}){
+ bookCheck(c,'BK-04',true);return bookCommand(db,c,'month.close',i,async()=>{
+ const p=(await db.query("SELECT id,starts_on,ends_on FROM book_periods WHERE tenant_id=$1 AND id=$2 AND state<>'closed' AND ends_on<current_date FOR UPDATE",[c.tenant,id(i.periodId)])).rows[0];if(!p)return conflict('Only a completed calendar month can be closed.');
+ const unresolved=await db.query(`SELECT FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id) WHERE b.tenant_id=$1 AND f.engagement_id=$2 AND b.effective_on BETWEEN $3 AND $4 AND ((b.removed_at IS NULL AND b.state NOT IN('posted','matched')) OR b.needs_amendment)
+ UNION ALL SELECT FROM book_tasks WHERE tenant_id=$1 AND engagement_id=$2 AND period_id=$5 AND state<>'resolved'`,[c.tenant,c.engagement,p.starts_on,p.ends_on,p.id]);if(unresolved.rowCount)return conflict('Resolve open tasks and uncategorized bank entries before closing.');
+ const stale=await db.query(`SELECT FROM bank_feeds f LEFT JOIN book_reconciliations r ON(r.tenant_id,r.feed_id,r.period_id)=(f.tenant_id,f.id,$3)
+ WHERE f.tenant_id=$1 AND f.engagement_id=$2 AND f.disconnected_at IS NULL AND (r.reviewed_at IS NULL OR r.statement_minor<>(SELECT coalesce(sum(l.debit_minor-l.credit_minor),0) FROM journal_lines l JOIN journal_entries j ON(j.tenant_id,j.id)=(l.tenant_id,l.entry_id) WHERE l.tenant_id=f.tenant_id AND l.account_id=f.account_id AND j.posted AND j.currency=f.currency AND j.effective_on<=$4))`,[c.tenant,c.engagement,p.id,p.ends_on]);if(stale.rowCount)return conflict('Every connected account needs a current reconciliation.');
+ await db.query("UPDATE book_periods SET state='closed',closed_at=now(),closed_operator=$3 WHERE tenant_id=$1 AND id=$2",[c.tenant,p.id,c.operator]);return {id:p.id,state:'closed'};});
+}

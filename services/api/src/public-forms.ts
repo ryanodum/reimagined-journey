@@ -25,7 +25,7 @@ const params=object({token:{type:'string',minLength:64,maxLength:64,pattern:'^[a
 const point=object({latitude:lat,longitude:lon},['latitude','longitude']);
 const slotsBody=object({fromDay:string,days:{type:'integer',minimum:1,maximum:31},latitude:lat,longitude:lon,
   services:serviceList,memberId:uuid},['fromDay','days','latitude','longitude','services']);
-const submission=object({
+export const submission=object({
   submissionKey:uuid, version:{type:'integer',minimum:1},name:string,email:string,phone:string,summary:{type:'string',maxLength:5000},
   address:object({line:string,city:string,region:string,postalCode:string,country:string,latitude:lat,longitude:lon},['line','city','country','latitude','longitude']),
   referralCode:{type:'string',maxLength:128},answers:{type:'object',maxProperties:10000},utm:object({source:string,medium:string,campaign:string,term:string,content:string},[]),
@@ -38,7 +38,7 @@ type PublishedLink={id:string;tenantId:string};
 const featureInputs: Record<PublicFeature,string[]>={
   OPS024:Object.keys(submission.properties),OPS028:Object.keys(submission.properties),OPS030:Object.keys(slotsBody.properties),OPS031:Object.keys(point.properties)
 };
-async function allowPublic(db:PoolClient,form:PublishedLink,feature:PublicFeature,inputs:string[]) {
+export async function allowPublic(db:PoolClient,form:PublishedLink,feature:PublicFeature,inputs:string[]) {
   const {rows}=await db.query<{country:string;channel:AccountState['channel'];asOf:Date;subscription:AccountState['subscription'];grants:Grant[]}>(
     `SELECT t.country,t.channel,statement_timestamp() AS "asOf",
        jsonb_build_object('status',s.state,'plan',s.plan,'startsAt',lower(s.valid_during),'endsAt',upper(s.valid_during),

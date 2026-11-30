@@ -1,9 +1,20 @@
+import { drainSitePublications } from './websites.ts';
+import { drainManagedBooks } from './bookkeeping.ts';
+import { drainMarketing } from './marketing.ts';
+import { drainReportExport } from '../../../packages/domains/src/report-exports.ts';
+import { drainRetention } from './retention.ts';
+import { drainDeveloperHook } from '../../../packages/domains/src/developer-events.ts';
+import { drainDeveloperExport } from '../../../packages/domains/src/developer-oauth.ts';
+import { drainAutomation,drainAutomationNotice,drainAutomationCallback } from './automations.ts';
+import { drainCommunicationTexts } from './communications.ts';
+import { drainExpenseOcr } from './expense-ocr.ts';
 import { drainInvoiceCallback } from './invoice-callbacks.ts';
 import { drainVehicleArrivals } from './vehicle-sms.ts';
 import { drainMediaIndex } from './media-index.ts';
 import { drainAccounting, drainBookCallback } from '../../../packages/domains/src/accounting-sync.ts';
 import { drainSimulatedSettlement } from '../../../packages/domains/src/processor-settlement.ts';
 import { drainRecurringBilling } from '../../../packages/domains/src/recurring-billing-worker.ts';
+import { drainMandateSms, drainMandateSmsCallback } from '../../../packages/domains/src/recurring-sms.ts';
 import { drainJobRecurrence } from '../../../packages/domains/src/jobs-worker.ts';
 import { flushWorkforceWorker } from '../../../packages/domains/src/workforce-worker.ts';
 import { drainTerminalCallback } from './terminal-callbacks.ts';
@@ -80,6 +91,54 @@ try {
           console.error('Arrival notice delivery failed', tenantId);
         }
         try {
+          await drainExpenseOcr(pool, tenantId);
+        } catch {
+          console.error('Expense OCR processing failed', tenantId);
+        }
+        try {
+          await drainCommunicationTexts(pool, tenantId);
+        } catch {
+          console.error('Communication delivery failed', tenantId);
+        }
+        try {
+          await drainAutomation(pool, tenantId);
+          await drainAutomationNotice(pool, tenantId);
+          await drainAutomationCallback(pool, tenantId);
+        } catch {
+          console.error('Automation processing failed', tenantId);
+        }
+        try {
+          await drainDeveloperExport(pool, tenantId);
+          await drainDeveloperHook(pool, tenantId,process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:'+(process.env.FSM_PORT ?? 4000));
+        } catch {
+          console.error('Developer export processing failed', tenantId);
+        }
+        try {
+          await drainRetention(pool, tenantId);
+        } catch {
+          console.error('Marketing delivery failed', tenantId);
+        }
+        try {
+          await drainReportExport(pool, tenantId);
+        } catch {
+          console.error('Report export delivery failed', tenantId);
+        }
+        try {
+          await drainMarketing(pool, tenantId);
+        } catch {
+          console.error('Marketing schedule processing failed', tenantId);
+        }
+        try {
+          await drainManagedBooks(pool, tenantId);
+        } catch {
+          console.error('Bookkeeping feed and notice processing failed', tenantId);
+        }
+        try {
+          await drainSitePublications(pool, tenantId);
+        } catch {
+          console.error('Site publication failed', tenantId);
+        }
+        try {
           await drainMediaIndex(pool, tenantId);
         } catch {
           console.error('Media index update failed', tenantId);
@@ -105,6 +164,8 @@ try {
         }
         try {
           await drainRecurringBilling(pool, tenantId);
+          await drainMandateSms(pool, tenantId);
+          await drainMandateSmsCallback(pool, tenantId);
         } catch {
           console.error('Recurring invoice reconciliation failed', tenantId);
         }

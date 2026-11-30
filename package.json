@@ -28,7 +28,8 @@
     "build:sites": "pnpm --filter @fsm/sites build",
     "build:portal": "pnpm --filter @fsm/portal build",
     "dev:field": "FSM_SEED_FIELD_DAY=true bash tools/core-database.sh workspace",
-    "test:field-mobile": "pnpm --filter @fsm/mobile test:field"
+    "test:field-mobile": "pnpm --filter @fsm/mobile test:field",
+    "test:scenarios": "bash tools/core-database.sh scenario"
   },
   "devDependencies": {
     "typescript": "5.8.3",

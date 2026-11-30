@@ -5,7 +5,7 @@ export interface Envelope {
   tenantId: string;
   id: string;
   channel: Channel;
-  callbackKind?: 'quotes' | 'recurring';
+  callbackKind?: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books';
   recipient: string;
   subject: string;
   body: string;
@@ -186,7 +186,7 @@ function equal(a: string, b: string) {
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
 }
-export function verifyTwilioDelivery(t: string, id: string, values: URLSearchParams, signature: string, kind: 'quotes' | 'recurring' = 'quotes') {
+export function verifyTwilioDelivery(t: string, id: string, values: URLSearchParams, signature: string, kind: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' = 'quotes') {
   if (!production()) return false;
   const account = config(t);
   if (!account?.twilioAuthToken || account.twilioAccountSid !== values.get('AccountSid')) return false;

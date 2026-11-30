@@ -13,8 +13,12 @@ import {
   fieldRecipients
 } from '../../../packages/domains/src/field-records-export.ts';
 import { memberPolicyColumns, policyFromMemberRow, type LiveRow } from '../../api/src/staff-context.ts';
-import {libraryOrigin,authorizeLibraryOrigin} from '../../../packages/domains/src/media-library.ts';
-import {mediaEmbeddings} from '../../../packages/connectors/src/media-embeddings.ts';
+import {
+  libraryOrigin,
+  authorizeLibraryOrigin,
+  permittedLibraryRecipients
+} from '../../../packages/domains/src/media-library.ts';
+import { mediaEmbeddings } from '../../../packages/connectors/src/media-embeddings.ts';
 type Share = {
   id: string;
   requested_by: string;
@@ -71,11 +75,20 @@ async function authorized(db: PoolClient, t: string, m: Share) {
     const b = await fieldParent(db, ctx, parent);
     if (b.clientId !== m.client_id) return false;
     if (m.kind === 'asset') {
-      const row=(await db.query<{origin_key:string}>('SELECT origin_key FROM library_share_sources WHERE tenant_id=$1 AND id=$2 AND asset_id=$3',[t,m.id,m.document_id])).rows[0];
-      if(!row)return false;
-      const r=await libraryOrigin(db,t,m.document_id,row.origin_key,mediaEmbeddings().revision);
-      if(r.parentKind!==parent.kind || r.parentId!==parent.id || r.clientId!==m.client_id)return false;
-      await authorizeLibraryOrigin(db,ctx,r,'AP-108','write');
+      const row = (
+        await db.query<{ origin_key: string }>(
+          'SELECT origin_key FROM library_share_sources WHERE tenant_id=$1 AND id=$2 AND asset_id=$3',
+          [t, m.id, m.document_id]
+        )
+      ).rows[0];
+      if (!row) return false;
+      const r = await libraryOrigin(db, t, m.document_id, row.origin_key, mediaEmbeddings().revision);
+      if (r.parentKind !== parent.kind || r.parentId !== parent.id || r.clientId !== m.client_id)
+        return false;
+      await authorizeLibraryOrigin(db, ctx, r, 'AP-108', 'write');
+      return (await permittedLibraryRecipients(db, ctx, r)).some(
+        (c) => c.id === m.contact_id && c.email === m.destination
+      );
     } else if (m.kind === 'checklist') {
       const p = await authorizeChecklistExport(db, ctx, m.document_id);
       if (p.kind !== parent.kind || p.id !== parent.id) return false;

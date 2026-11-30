@@ -44,7 +44,7 @@ export interface LibraryItem extends FieldAsset {
   score: number | null;
 }
 const columns = `m.id,m.display_name name,m.mime_type AS "mimeType",m.byte_length::int AS "byteCount",
- o.origin_key AS "originKey",o.original_key AS "originalKey",(m.storage_key LIKE 'quote/%' OR EXISTS(SELECT FROM quote_asset_parts qa WHERE qa.tenant_id=m.tenant_id AND qa.asset_id=m.id AND qa.part=0)) AS "quoteBinary",o.source_type source,o.parent_kind AS "parentKind",o.parent_id AS "parentId",o.document_id AS "documentId",
+ o.origin_key AS "originKey",o.original_key AS "originalKey",(m.storage_key LIKE 'quote/%') AS "quoteBinary",o.source_type source,o.parent_kind AS "parentKind",o.parent_id AS "parentId",o.document_id AS "documentId",
  o.client_id AS "clientId",o.property_id AS "propertyId",o.title,o.source_author AS "sourceAuthor",m.created_by AS "uploadedBy",
  to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
  author.display_name AS "sourceAuthorName",uploader.display_name AS "uploaderName",
@@ -472,6 +472,29 @@ export async function reusedNoteFiles(
   }
   return items;
 }
+export async function permittedLibraryRecipients(db: PoolClient, c: FieldScopeContext, r: LibraryItem) {
+  const current = await fieldRecipients(db, c, { kind: r.parentKind, id: r.parentId }, r.propertyId);
+  if (!r.originalKey) return current;
+  const source = await libraryOrigin(db, c.actor.tenantId, r.id, r.originalKey, mediaEmbeddings().revision);
+  if (source.clientId !== r.clientId) return [];
+  const originContacts = await fieldRecipients(
+    db,
+    c,
+    { kind: source.parentKind, id: source.parentId },
+    source.propertyId
+  );
+  return current.filter((contact) =>
+    originContacts.some((original) => original.id === contact.id && original.email === contact.email)
+  );
+}
+export async function libraryContacts(
+  db: PoolClient,
+  c: FieldScopeContext,
+  i: { assetId: string; originKey: string }
+) {
+  const r = await clientFileDetails(db, c, i);
+  return permittedLibraryRecipients(db, c, r);
+}
 export async function shareLibraryFile(
   db: PoolClient,
   c: FieldRecordContext,
@@ -482,7 +505,7 @@ export async function shareLibraryFile(
   await authorizeLibraryOrigin(db, c, r, 'AP-108', 'write');
   if (r.byteCount > 10000000) fail('INVALID_INPUT', 'Email attachments must total at most 10 MB.');
   const dest = { kind: r.parentKind, id: r.parentId },
-    recipient = (await fieldRecipients(db, c, dest)).find((x) => x.id === uuid(i.contactId));
+    recipient = (await permittedLibraryRecipients(db, c, r)).find((x) => x.id === uuid(i.contactId));
   if (!recipient) fail('FORBIDDEN', 'Choose a permitted contact for the source record.');
   return fieldCommand(db, c, i.commandId, 'library.email', i, async () => {
     const parts = [];

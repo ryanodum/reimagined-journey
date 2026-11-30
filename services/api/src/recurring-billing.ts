@@ -1,3 +1,5 @@
+import { verifyTwilioDelivery } from '../../../packages/connectors/src/quote-messenger.ts';
+import { recordMandateSms } from '../../../packages/domains/src/recurring-sms.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { GraphQLError } from 'graphql';
 import type { Pool, PoolClient } from 'pg';
@@ -20,8 +22,8 @@ export const recurringBillingSchema = `
  type RecurringBillingContact {id:ID!,name:String!}
  type RecurringChargeAttempt {id:ID!,state:String!,lastFour:String,error:String}
  type RecurringInvoiceCycle {id:ID!,invoiceId:ID!,cycleOn:String!,number:String!,currency:String!,totalMinor:String!,outstandingMinor:String!,needsRecovery:Boolean!,recoveryReason:String,attempts:[RecurringChargeAttempt!]!}
- type RecurringBillingStatus {mandateState:String,error:String,contacts:[RecurringBillingContact!]!,cycles:[RecurringInvoiceCycle!]!}
- input RecurringMandateRequestInput {commandId:ID!,jobId:ID!,contactId:ID!}
+ type RecurringBillingStatus {mandateState:String,deliveryState:String,error:String,contacts:[RecurringBillingContact!]!,cycles:[RecurringInvoiceCycle!]!}
+ input RecurringMandateRequestInput {commandId:ID!,jobId:ID!,contactId:ID!,channel:String}
  input RetryRecurringChargeInput {commandId:ID!,cycleId:ID!}
  extend type Query {recurringBillingStatus(jobId:ID!):RecurringBillingStatus!}
  extend type Mutation {enableRecurringCollection(input:ConfigureBillingScheduleInput!):ServiceJob!,requestPaymentMandate(input:RecurringMandateRequestInput!):RecurringResult!,requestRecurringMandate(input:RecurringMandateRequestInput!):RecurringResult!,retryRecurringCharge(input:RetryRecurringChargeInput!):RecurringResult!}`;
@@ -77,6 +79,73 @@ function bearer(req: FastifyRequest) {
   return token;
 }
 export function registerRecurringHubRoutes(app: FastifyInstance, pool: Pool) {
+  const id = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+  app.register(async (api) => {
+    api.addContentTypeParser(
+      'application/x-www-form-urlencoded',
+      { parseAs: 'string', bodyLimit: 65536 },
+      (_r, v, cb) => cb(null, v),
+    );
+    api.post<{ Params: { tenant: string; id: string }; Body: string }>(
+      '/webhooks/recurring/twilio/:tenant/:id',
+      async (req, reply) => {
+        const p = req.params,
+          values = new URLSearchParams(req.body);
+        if (
+          !id.test(p.tenant) ||
+          !id.test(p.id) ||
+          !verifyTwilioDelivery(
+            p.tenant,
+            p.id,
+            values,
+            String(req.headers['x-twilio-signature'] ?? ''),
+            'recurring',
+          )
+        )
+          return reply.code(403).send();
+        const status = values.get('MessageStatus'),
+          reference = values.get('MessageSid');
+        if (!reference || !/^SM[a-f0-9]{32}$/i.test(reference)) return reply.code(400).send();
+        const state =
+          status === 'delivered'
+            ? 'delivered'
+            : status === 'failed' || status === 'undelivered'
+              ? 'failed'
+              : null;
+        if (!state) return reply.code(204).send();
+        return reply
+          .code((await recordMandateSms(pool, p.tenant, p.id, { reference, state })) ? 204 : 404)
+          .send();
+      },
+    );
+    api.post<{
+      Params: { tenant: string; id: string };
+      Body: { reference: string; state: 'delivered' | 'failed' };
+    }>(
+      '/webhooks/recurring/simulator/:tenant/:id',
+      {
+        schema: {
+          body: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              reference: { type: 'string', maxLength: 100 },
+              state: { enum: ['delivered', 'failed'] },
+            },
+            required: ['reference', 'state'],
+          },
+        },
+      },
+      async (req, reply) => {
+        if (!id.test(req.params.tenant) || !id.test(req.params.id)) return reply.code(400).send();
+        const ok = await recordMandateSms(pool, req.params.tenant, req.params.id, req.body, {
+          stamp: String(req.headers['x-fsm-mandate-timestamp'] ?? ''),
+          mac: String(req.headers['x-fsm-mandate-signature'] ?? ''),
+        });
+        return reply.code(ok ? 204 : 403).send();
+      },
+    );
+  });
   app.get('/hub/recurring-payments', (req) => listHubMandates(pool, bearer(req)));
   app.post<{ Body: Parameters<typeof changeHubMandate>[2] }>(
     '/hub/recurring-payments/consent',

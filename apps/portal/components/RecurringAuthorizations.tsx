@@ -94,7 +94,7 @@ export default function RecurringAuthorizations() {
               <>
                 <label>
                   Payment method
-                  <select required name="method">
+                  <select required name="method" aria-label="Payment method">
                     <option value="">Choose a saved method</option>
                     {model.methods.map((m) => (
                       <option key={m.id} value={m.id}>

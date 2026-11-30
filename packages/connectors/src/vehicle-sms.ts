@@ -23,7 +23,7 @@ export function smsMode() {
     throw new Error('Configure vehicle SMS delivery mode');
   return mode;
 }
-function settings(tenant: string) {
+export function twilioAccount(tenant: string) {
   return (
     JSON.parse(process.env.FSM_TWILIO_ACCOUNTS ?? '{}') as Record<
       string,
@@ -34,7 +34,7 @@ function settings(tenant: string) {
 export function arrivalSenderAvailable(tenant: string): boolean {
   if (smsMode() === 'simulator') return true;
   try {
-    const account = settings(tenant);
+    const account = twilioAccount(tenant);
     return (
       /^AC[0-9a-f]{32}$/i.test(account?.accountSid ?? '') &&
       !!account?.authToken &&
@@ -81,7 +81,7 @@ export function verifyVehicleSms(
   nonce: Buffer
 ) {
   const mode = smsMode(),
-    a = mode === 'production' ? settings(t) : null;
+    a = mode === 'production' ? twilioAccount(t) : null;
   if (mode === 'production' && (!a?.authToken || params.get('AccountSid') !== a.accountSid)) return false;
   if ([...params.keys()].some((key) => params.getAll(key).length !== 1)) return false;
   const url = origin() + path(t, id),
@@ -98,7 +98,7 @@ export function verifyVehicleSms(
 }
 export class TwilioArrivalSms implements ArrivalSms {
   async send(_db: PoolClient, m: ArrivalEnvelope): Promise<SmsResult> {
-    const a = settings(m.tenant);
+    const a = twilioAccount(m.tenant);
     if (!/^AC[0-9a-f]{32}$/i.test(a?.accountSid ?? '') || !a.authToken || !a.from) return { state: 'failed' };
     try {
       const res = await fetch(

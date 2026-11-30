@@ -13,7 +13,9 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Approval } from './Approval';
+import { Expenses } from './Expenses';
 import { Directory } from './Directory';
+import {MobileAssistant} from './Assistant';
 import { FieldDay } from './field/FieldDay';
 import { Draft, type Page } from './Draft';
 import {
@@ -24,7 +26,7 @@ import {
   type Place,
   type StaffQuote,
 } from './quotes';
-import { describe, login, logout, restore, type Viewer } from './transport';
+import { request, describe, login, logout, restore, type Viewer } from './transport';
 import { Button, Heading, Input, Loading, Notice, colors, s, serif } from './ui';
 
 export default function App() {
@@ -41,7 +43,7 @@ function Frame() {
       void navigator.serviceWorker.register('/field-sw.js').catch(() => {});
     }
   }, []);
-  const [workspace, setWorkspace] = useState<'quotes' | 'field'>(
+  const [workspace, setWorkspace] = useState<'quotes' | 'field' | 'expenses' | 'assistant'>(
     Platform.OS === 'web' && !navigator.onLine ? 'field' : 'quotes'
   );
   const [viewer, setViewer] = useState<Viewer | null>(null),
@@ -98,6 +100,8 @@ function Frame() {
     });
     return () => listener.remove();
   }, [viewer]);
+  const [showExpenses,setShowExpenses]=useState(false);
+  useEffect(()=>{let live=true;setShowExpenses(false);if(viewer)request<{available:boolean}>('/v1/expenses/access','GET').then(v=>{if(live)setShowExpenses(v.available)}).catch(()=>{});return ()=>{live=false};},[viewer?.memberId,viewer?.tenantId]);
   const clientId = quote?.clientId,
     propertyId = quote?.propertyId;
   useEffect(() => {
@@ -249,10 +253,12 @@ function Frame() {
                 >
                   {t('Field day')}
                 </Button>
+                <Button onPress={()=>setWorkspace('assistant')} variant={workspace==='assistant'?'primary':'text'}>{t('Assistant')}</Button>
+                {showExpenses&&<Button onPress={()=>setWorkspace('expenses')} variant={workspace==='expenses'?'primary':'text'}>{t('Expenses')}</Button>}
               </View>
               {workspace === 'quotes' ? (
                 <Directory open={open} />
-              ) : (
+              ) : workspace==='assistant'?<MobileAssistant viewer={viewer}/>:workspace==='expenses'?<Expenses/>: (
                 <FieldDay viewer={viewer} drawing={setInk} />
               )}
             </>

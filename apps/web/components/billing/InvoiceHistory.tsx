@@ -1,0 +1,101 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { graph, message } from '../../lib/staff';
+import { Alert } from '../ui';
+import { mutate, val, type Invoice, type Run } from './model';
+type Change = {
+  revision: number;
+  previousState: string;
+  newState: string;
+  reason: string;
+  changedAt: string;
+  actor: string | null;
+};
+export default function InvoiceHistory({ invoice, today, run }: { invoice: Invoice; today: string; run: Run }) {
+  const [history, setHistory] = useState<Change[]>([]),
+    [err, setErr] = useState('');
+  useEffect(() => {
+    let active = true;
+    setHistory([]);
+    setErr('');
+    graph<{ invoiceHistory: Change[] }>('query($id:ID!){invoiceHistory(invoiceId:$id)}', { id: invoice.id })
+      .then((r) => {
+        if (active) setHistory(r.invoiceHistory);
+      })
+      .catch((e) => {
+        if (active) setErr(message(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [invoice.id, invoice.revision]);
+  const actions =
+    invoice.state === 'issued'
+      ? [...(invoice.canVoid ? ['void'] : []), ...(invoice.canWriteOff ? ['write_off'] : [])]
+      : invoice.state === 'written_off' && invoice.canWriteOff
+        ? ['reopen']
+        : [];
+  return (
+    <section className="wf-card">
+      <h2>Invoice history · {invoice.number}</h2>
+      <Alert>{err}</Alert>
+      <p>
+        Due {invoice.dueOn}
+        {invoice.pastDue ? ' · Past due' : ''}
+      </p>
+      <ul>
+        {history.map((h) => (
+          <li key={h.revision}>
+            {h.changedAt.slice(0, 10)} · {h.newState.replace('_', ' ')} · {h.reason}
+            {h.actor ? ' · ' + h.actor : ''}
+          </li>
+        ))}
+      </ul>
+      {!!actions.length && (
+        <form
+          key={invoice.id + invoice.state}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            void run(
+              () =>
+                mutate('changeInvoiceStatus', 'InvoiceStatusInput', {
+                  invoiceId: invoice.id,
+                  expectedRevision: invoice.revision,
+                  action: val(f, 'action'),
+                  reason: val(f, 'reason'),
+                  effectiveOn: val(f, 'date'),
+                }),
+              'Invoice status updated.'
+            );
+          }}
+        >
+          <label>
+            Change status
+            <select name="action" required defaultValue="">
+              <option value="">Select an action</option>
+              {actions.map((a) => (
+                <option value={a} key={a}>
+                  {a === 'write_off'
+                    ? 'Write off unpaid balance'
+                    : a === 'reopen'
+                      ? 'Reopen invoice'
+                      : 'Void invoice and notify billing contacts'}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Reason
+            <input name="reason" maxLength={500} required />
+          </label>
+          <label>
+            Effective date
+            <input name="date" type="date" defaultValue={today} required />
+          </label>
+          <button>Confirm status change</button>
+        </form>
+      )}
+    </section>
+  );
+}

@@ -176,12 +176,11 @@ async function permission(
     await db.query<{ scope: Scope | null; role_key: string }>(
       `
     SELECT CASE WHEN mp.effect='deny' THEN NULL WHEN mp.effect='allow' THEN mp.scope ELSE rc.scope END scope,m.role_key
-    FROM members m JOIN access_sessions s ON (s.tenant_id,s.member_id)=(m.tenant_id,m.id)
+    FROM members m
     JOIN tenants t ON m.tenant_id=t.id
     LEFT JOIN role_capabilities rc ON rc.role_key=m.role_key AND rc.capability=$4 AND rc.action=$5
     LEFT JOIN member_permissions mp ON mp.tenant_id=m.tenant_id AND mp.member_id=m.id AND mp.capability=$4 AND mp.action=$5
-    WHERE m.tenant_id=fsm.tenant_id() AND m.tenant_id=$1 AND m.id=$2 AND s.id=$3 AND m.state='active'
-    AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND t.access_state='open'
+    WHERE m.tenant_id=fsm.tenant_id() AND m.tenant_id=$1 AND m.id=$2 AND m.state='active' AND fsm.domain_credential_permits(m.tenant_id,m.id,$3,$4,$5) AND t.access_state='open'
     AND EXISTS (SELECT FROM subscriptions sub WHERE sub.tenant_id=t.id AND sub.valid_during @> clock_timestamp()
         AND sub.state IN ('paid','trial'))`,
       [actor.tenantId, actor.memberId, actor.sessionId, resource, action],

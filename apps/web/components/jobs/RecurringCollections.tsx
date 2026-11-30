@@ -4,6 +4,7 @@ import { graph, message, titleCase } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
 type Status = {
   mandateState: string | null;
+  deliveryState: string | null;
   error: string | null;
   contacts: { id: string; name: string }[];
   cycles: {
@@ -26,7 +27,7 @@ export function RecurringCollections({ jobId, version }: { jobId: string; versio
     [busy, setBusy] = useState(false);
   const reload = useCallback(async () => {
     const r = await graph<{ recurringBillingStatus: Status }>(
-      'query($id:ID!){recurringBillingStatus(jobId:$id){mandateState error contacts{id name} cycles{id number invoiceId cycleOn currency totalMinor outstandingMinor needsRecovery recoveryReason attempts{id state lastFour error}}}}',
+      'query($id:ID!){recurringBillingStatus(jobId:$id){mandateState deliveryState error contacts{id name} cycles{id number invoiceId cycleOn currency totalMinor outstandingMinor needsRecovery recoveryReason attempts{id state lastFour error}}}}',
       { id: jobId },
     );
     setData(r.recurringBillingStatus);
@@ -71,6 +72,7 @@ export function RecurringCollections({ jobId, version }: { jobId: string; versio
               void command('requestPaymentMandate', {
                 jobId,
                 contactId: new FormData(e.currentTarget).get('contact'),
+                channel: new FormData(e.currentTarget).get('channel'),
               });
             }}
           >
@@ -85,6 +87,14 @@ export function RecurringCollections({ jobId, version }: { jobId: string; versio
                 ))}
               </select>
             </label>
+            <label>
+              Send request by
+              <select name="channel" defaultValue="email">
+                <option value="email">Email</option>
+                <option value="sms">Text message</option>
+              </select>
+            </label>
+            {data.deliveryState && <p>Text message {titleCase(data.deliveryState)}</p>}
             <button disabled={busy || !data.contacts.length}>Request payment authorization</button>
             {!data.contacts.length && (
               <p>Enable Client Hub and email on a billing contact for this property.</p>

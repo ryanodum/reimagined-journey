@@ -469,6 +469,228 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
       )
     ).rows[0];
     assert.deepEqual(taxTotals, { sub: '101', tax: '10', gross: '111' });
+    const batchProp = uuid(),
+      batchJobs = [uuid(), uuid(), uuid()];
+    await sql(
+      "INSERT INTO properties(tenant_id,id,client_id,address_line,city,country_code) VALUES($1,$2,$3,'45 Franklin Street','Boston','US')",
+      [t, batchProp, ordinary.id]
+    );
+    await sql('INSERT INTO property_tax_settings(tenant_id,property_id,tax_profile_id) VALUES($1,$2,$3)', [
+      t,
+      batchProp,
+      profile,
+    ]);
+    for (const [idx, j] of batchJobs.entries()) {
+      await sql(
+        "INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,status,currency,created_by) VALUES($1,$2,$3,$4,$5,'one_off',$6,'requires_invoicing','USD',$7)",
+        [t, j, ordinary.id, idx === 1 ? batchProp : ordinary.property, 8 + idx, 'Batch service ' + idx, owner]
+      );
+      await sql(
+        "INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,tax_code) VALUES($1,$2,0,'Installation',1,$3,0,'taxable')",
+        [t, j, 10000 * (idx + 1)]
+      );
+    }
+    const si = uuid(),
+      vs = uuid();
+    await sql(
+      "INSERT INTO schedule_items(tenant_id,id,kind,title,tzid,duration_minutes,state) VALUES($1,$2,'visit','Finish installation','UTC',60,'open')",
+      [t, si]
+    );
+    await sql('INSERT INTO visits(tenant_id,id,job_id,schedule_item_id,one_off_slot) VALUES($1,$2,$3,$4,1)', [
+      t,
+      vs,
+      batchJobs[0],
+      si,
+    ]);
+    const ready = (await read('{billingBatchWorkspace}')).billingBatchWorkspace;
+    const findReminder = (j: string) => ready.reminders.find((r: { jobId: string }) => r.jobId === j);
+    assert.equal(findReminder(batchJobs[0]).visits[0].id, vs);
+    const req = {
+      commandId: uuid(),
+      reminderIds: batchJobs.slice(0, 2).map((j) => findReminder(j).id),
+      consolidate: true,
+      issuedOn: when,
+      dueOn: when,
+      completeVisits: [{ id: vs, version: findReminder(batchJobs[0]).visits[0].version }],
+    };
+    await graph('prepareInvoiceBatch', 'InvoiceBatchInput', req, /tax rates differ/i);
+    assert.equal(
+      (await sql('SELECT completed_at FROM visits WHERE tenant_id=$1 AND id=$2', [t, vs])).rows[0].completed_at,
+      null
+    );
+    await sql('INSERT INTO property_tax_settings(tenant_id,property_id,tax_profile_id) VALUES($1,$2,$3)', [
+      t,
+      ordinary.property,
+      profile,
+    ]);
+    const prepared = await graph('prepareInvoiceBatch', 'InvoiceBatchInput', req);
+    assert.equal(prepared.invoices.length, 1);
+    const merged = prepared.invoices[0];
+    assert.equal(merged.state, 'draft');
+    assert.equal(merged.totalMinor, '33000');
+    assert.deepEqual(await graph('prepareInvoiceBatch', 'InvoiceBatchInput', req), prepared);
+    assert.equal(
+      (
+        await sql('SELECT count(*)::int n FROM invoice_sources WHERE tenant_id=$1 AND invoice_id=$2', [
+          t,
+          merged.id,
+        ])
+      ).rows[0].n,
+      2
+    );
+    assert.equal(
+      (await sql('SELECT issue_entry_id FROM invoices WHERE tenant_id=$1 AND id=$2', [t, merged.id])).rows[0]
+        .issue_entry_id,
+      null
+    );
+    assert(
+      (await sql('SELECT completed_at FROM visits WHERE tenant_id=$1 AND id=$2', [t, vs])).rows[0].completed_at
+    );
+    const single = await graph('prepareInvoiceBatch', 'InvoiceBatchInput', {
+      reminderIds: [findReminder(batchJobs[2]).id],
+      consolidate: false,
+      issuedOn: when,
+      dueOn: when,
+    });
+    const otherInv = single.invoices[0].id;
+    const emailKey = uuid(),
+      dispatchInput = {
+        commandId: emailKey,
+        invoiceIds: [merged.id, otherInv, milestone.id],
+        includePdf: true,
+        message: 'Thank you for choosing us.',
+      };
+    const sent = await graph('emailInvoiceBatch', 'InvoiceEmailInput', dispatchInput);
+    assert.equal(sent.filter((r: { state: string }) => r.state === 'sent').length, 2);
+    assert.equal(sent.find((r: { invoiceId: string }) => r.invoiceId === milestone.id).state, 'skipped');
+    assert.deepEqual(await graph('emailInvoiceBatch', 'InvoiceEmailInput', dispatchInput), sent);
+    assert.equal(
+      (
+        await sql(
+          "SELECT count(*)::int n FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND recipient=$2 AND body_text LIKE 'Thank you for choosing us.%' AND jsonb_array_length(attachments)=1",
+          [t, ordinary.mail]
+        )
+      ).rows[0].n,
+      2
+    );
+    const printed = await graph('printInvoiceBatch', 'InvoicePrintInput', {
+      invoiceIds: [merged.id, otherInv, milestone.id],
+      labels: true,
+    });
+    assert.equal(printed.invoiceIds.length, 2);
+    for (const doc of [printed.pdf, printed.labelsPdf])
+      assert.equal(Buffer.from(doc, 'base64').subarray(0, 5).toString(), '%PDF-');
+    assert.equal(
+      (await graph('printInvoiceBatch', 'InvoicePrintInput', { invoiceIds: [milestone.id], labels: false }))
+        .invoiceIds[0],
+      milestone.id
+    );
+    const allocKey = uuid(),
+      allocInput = {
+        commandId: allocKey,
+        clientId: ordinary.id,
+        currency: 'USD',
+        method: 'check',
+        receivedOn: when,
+        principalMinor: '10100',
+        tipMinor: '300',
+        allocations: [
+          { invoiceId: merged.id, amountMinor: '4000' },
+          { invoiceId: otherInv, amountMinor: '5000' },
+        ],
+      };
+    await graph(
+      'allocateInvoicePayment',
+      'InvoicePaymentBatchInput',
+      {
+        ...allocInput,
+        allocations: [
+          { invoiceId: merged.id, amountMinor: '4000' },
+          { invoiceId: tail.id, amountMinor: '5000' },
+        ],
+      },
+      /matching invoice/i
+    );
+    const allocated = await graph('allocateInvoicePayment', 'InvoicePaymentBatchInput', allocInput);
+    assert.deepEqual(await graph('allocateInvoicePayment', 'InvoicePaymentBatchInput', allocInput), allocated);
+    assert.equal(allocated.creditMinor, '1100');
+    assert.equal(
+      (
+        await sql(
+          'SELECT count(*)::int n,sum(amount_minor)::text amount FROM payment_allocations WHERE tenant_id=$1 AND payment_id=$2',
+          [t, allocated.paymentId]
+        )
+      ).rows[0].amount,
+      '9000'
+    );
+    assert.equal(
+      (await call('/hub/documents/receipt/' + allocated.receiptId + '/pdf', undefined, ordinaryHub)).status,
+      200
+    );
+    // The customer later delegates only one service address. Neither the combined bill nor its receipt is reachable.
+    await sql(
+      'INSERT INTO property_contacts(tenant_id,client_id,property_id,contact_id,billing_contact) VALUES($1,$2,$3,$4,true)',
+      [t, ordinary.id, ordinary.property, ordinary.contact]
+    );
+    for (const p of [
+      '/hub/documents/invoice/' + merged.id,
+      '/hub/documents/receipt/' + allocated.receiptId + '/pdf',
+    ])
+      assert.equal((await call(p, undefined, ordinaryHub)).status, 404);
+    const debt = await graph('changeInvoiceStatus', 'InvoiceStatusInput', {
+      invoiceId: full.id,
+      expectedRevision: 1,
+      action: 'write_off',
+      effectiveOn: when,
+      reason: 'Customer insolvent',
+    });
+    assert.equal(debt.state, 'written_off');
+    assert.equal(debt.outstandingMinor, '0');
+    assert.equal((await call('/hub/documents/invoice/' + full.id, undefined, ordinaryHub)).status, 404);
+    const reopen = await graph('changeInvoiceStatus', 'InvoiceStatusInput', {
+      invoiceId: full.id,
+      expectedRevision: debt.revision,
+      action: 'reopen',
+      effectiveOn: when,
+      reason: 'Payment arrangement confirmed',
+    });
+    assert.equal(reopen.state, 'issued');
+    assert.equal(reopen.outstandingMinor, '25000');
+    const undoInput = {
+      invoiceId: prorated.id,
+      expectedRevision: 1,
+      action: 'void',
+      effectiveOn: when,
+      reason: 'Duplicate scope',
+      commandId: uuid(),
+    };
+    const voided = await graph('changeInvoiceStatus', 'InvoiceStatusInput', undoInput);
+    assert.equal(voided.state, 'void');
+    assert.equal(voided.availableMinor, '0');
+    assert.deepEqual(voided, await graph('changeInvoiceStatus', 'InvoiceStatusInput', undoInput));
+    assert(
+      (
+        await sql('SELECT release_entry_id FROM credit_applications WHERE tenant_id=$1 AND invoice_id=$2', [
+          t,
+          prorated.id,
+        ])
+      ).rows[0].release_entry_id
+    );
+    const debtHistory = (await read('query($id:ID!){invoiceHistory(invoiceId:$id)}', { id: full.id }))
+      .invoiceHistory;
+    assert.deepEqual(
+      debtHistory.map((e: { newState: string }) => e.newState),
+      ['issued', 'written_off', 'issued']
+    );
+    assert.equal(
+      (
+        await sql(
+          "SELECT count(*)::int n FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND recipient=$2 AND subject LIKE '%voided'",
+          [t, ordinary.mail]
+        )
+      ).rows[0].n,
+      1
+    );
   } finally {
     await server?.close();
     await Promise.all([admin.end(), app.end(), ident.end(), worker.end()]);

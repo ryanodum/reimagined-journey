@@ -42,7 +42,7 @@ def main():
         page.get_by_label('Contract end', exact=True).fill('2028-06-30')
         page.get_by_role('button', name='Save visit pattern').click()
         expect(page.locator('.visit-row')).to_have_count(3)
-        page.get_by_role('link', name='Billing', exact=True).click()
+        page.get_by_role('navigation',name='Job sections').get_by_role('link',name='Billing',exact=True).click()
         page.get_by_label('Billing mode').select_option('periodic')
         page.get_by_label('Billing anchor').fill('2028-05-01')
         page.get_by_label('Billing frequency').select_option('MONTHLY')

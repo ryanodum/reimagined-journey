@@ -14,6 +14,11 @@ export interface Invoice {
   allowPartial: boolean;
   isProgress: boolean;
   canRecord: boolean;
+  revision: number;
+  dueOn: string;
+  pastDue: boolean;
+  canVoid: boolean;
+  canWriteOff: boolean;
   canCredit: boolean;
 }
 export interface Home {

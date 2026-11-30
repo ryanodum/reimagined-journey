@@ -237,7 +237,7 @@ export function Library({ clientId }: { clientId: string }) {
         </label>
         <label>
           File type
-          <select value={filter.mime ?? ''} onChange={(e) => change('mime', e.target.value)}>
+          <select aria-label="File type" value={filter.mime ?? ''} onChange={(e) => change('mime', e.target.value)}>
             <option value="">All files</option>
             <option value="image">Images</option>
             <option value="document">Documents</option>
@@ -342,11 +342,11 @@ function Details({ item: a, property, close }: { item: Item; property: string | 
     [busy, setBusy] = useState(false);
   useEffect(() => {
     let on = true;
-    graph<{ fieldRecipients: typeof contacts }>(
-      'query($p:WorkParent!){fieldRecipients(parent:$p){id name email}}',
-      { p: { kind: a.parentKind, id: a.parentId } }
+    graph<{ libraryContacts: typeof contacts }>(
+      'query($id:ID!,$origin:String!){libraryContacts(assetId:$id,originKey:$origin){id name email}}',
+      { id: a.id, origin: a.originKey }
     )
-      .then((r) => on && setContacts(r.fieldRecipients))
+      .then((r) => on && setContacts(r.libraryContacts))
       .catch(() => on && setContacts([]));
     return () => {
       on = false;

@@ -21,7 +21,10 @@ export function Login() {
         password: f.get('password'),
         deviceRef: 'staff-web',
       });
-      router.replace('/clients');
+      const value=new URLSearchParams(window.location.search).get('returnTo');
+      let destination='/clients';
+      if(value){const target=new URL(value,window.location.origin);if(target.origin===window.location.origin&&target.pathname==='/developers/consent')destination=target.pathname+target.search;}
+      router.replace(destination);
       router.refresh();
     } catch (e) {
       setError(message(e));

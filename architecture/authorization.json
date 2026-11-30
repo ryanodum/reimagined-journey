@@ -10012,6 +10012,16 @@
             "policy.settings"
           ],
           "projection": "staff"
+        },
+        {
+          "principal": "worker",
+          "surfaces": [
+            "worker"
+          ],
+          "guards": [
+            "worker.lineage"
+          ],
+          "projection": "machine"
         }
       ],
       "additionalGrants": []

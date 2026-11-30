@@ -70,14 +70,19 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   if(path==='/v1/field/snapshot'||path==='/v1/field/sync'||card||fieldAsset)allowed.set(path,'POST');if(fieldInvoice||fieldRead||libraryRead)allowed.set(path,'GET');
   const forward=new URL(path,target);if(fieldAsset)forward.searchParams.set('purpose',query.get('purpose')??'note');if(fieldInvoice)forward.searchParams.set('deviceId',query.get('deviceId')??'');
   if(libraryRead){forward.searchParams.set('origin',query.get('origin')??'');forward.searchParams.set('view',query.get('view')??'original');}
+  const expenseFile=/^\/v1\/expenses\/uploads\/[a-f0-9-]{36}\/files\/(?:[1-9]|1[0-9]|2[0-5])$/i.test(path);
+  if(path==='/v1/expenses/access')allowed.set(path,'GET');
+  if(path==='/v1/expenses/workspace'){allowed.set(path,'GET');for(const k of ['q','jobId','offset'])if(query.has(k))forward.searchParams.set(k,query.get(k)!);}
+  if(expenseFile||/^\/v1\/expenses\/(?:uploads|records|drafts\/[a-f0-9-]{36}|uploads\/[a-f0-9-]{36}\/submit)$/i.test(path))allowed.set(path,'POST');
+  if(/^\/v1\/expenses\/records\/[a-f0-9-]{36}$/i.test(path))allowed.set(path,'PATCH');
   const method = media ? (media[1].length === 36 ? 'GET' : 'POST') : allowed.get(path);
   if (!method || req.method !== method) return fail(res, 404, 'Unknown route.');
   if (
-    method === 'POST' &&
+    method !== 'GET' &&
     (req.headers.origin !== origin.origin || req.headers['sec-fetch-site'] === 'cross-site')
   )
     return fail(res, 403, 'A same-origin request is required.');
-  if (method === 'POST' && !media && !fieldAsset && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? ''))
+  if (method !== 'GET' && !expenseFile && !media && !fieldAsset && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? ''))
     return fail(res, 415, 'Send a JSON request.');
   const headers = new Headers({ accept: media||fieldRead||libraryRead ? '*/*' : 'application/json' });
   const source = signedIngressHeaders(
@@ -99,7 +104,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     ?.slice(cookie.length + 1);
   if (path !== '/v1/session/login' && !bearer) return fail(res, 401, 'Sign in to continue.');
   if (bearer) headers.set('authorization', 'Bearer ' + bearer);
-  const max = fieldAsset?(query.get('purpose')==='checklist'?49999999:500000000):media ? (media[1] === 'line' || media[1] === 'attachment' ? 100 : 25) * 1000000 : 1024 * 1024;
+  const max = expenseFile?500000000:fieldAsset?(query.get('purpose')==='checklist'?49999999:500000000):media ? (media[1] === 'line' || media[1] === 'attachment' ? 100 : 25) * 1000000 : 1024 * 1024;
   if (Number(req.headers['content-length'] ?? 0) > max)
     return fail(res, 413, 'Request exceeds the upload limit.');
   let size = 0;
@@ -113,9 +118,9 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     method,
     headers,
     redirect: 'error',
-    signal: AbortSignal.timeout(fieldAsset||fieldRead||libraryRead ? 300000 : media ? 120000 : 25000),
+    signal: AbortSignal.timeout(expenseFile||fieldAsset||fieldRead||libraryRead ? 300000 : media ? 120000 : 25000),
   };
-  if (method === 'POST') {
+  if (method !== 'GET') {
     options.body = Readable.toWeb(req.pipe(limit)) as ReadableStream<Uint8Array>;
     options.duplex = 'half';
   }

@@ -43,7 +43,7 @@ export interface DocumentSummary {
   totalMinor: string | null;
 }
 export interface Overview {
-  business: { name: string; contact: string | null; logoId: string | null; quoteLabel?: string };
+  business: { name: string; contact: string | null; logoId: string | null; brandPrimary?: string | null; brandAccent?: string | null; quoteLabel?: string };
   client: { id: string; name: string };
   contact: { id: string; name: string };
   preview: boolean;

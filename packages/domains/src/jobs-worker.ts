@@ -22,7 +22,14 @@ const due = `FROM visit_patterns p JOIN jobs j ON (j.tenant_id,j.id)=(p.tenant_i
     AND p.starts_on <= (statement_timestamp() AT TIME ZONE p.tzid)::date+60
     AND coalesce(p.materialized_until,p.starts_on-1) < least((statement_timestamp() AT TIME ZONE p.tzid)::date+60,coalesce(p.ends_on,'infinity'::date))`;
 
-export async function authorizeJobWorker(db:PoolClient,t:string,p:DuePattern,featureId:'OPS056'|'FIN-054'|'FIN-055',extra:Evidence={},invoiceCreate=false) {
+export async function authorizeJobWorker(
+  db: PoolClient,
+  t: string,
+  p: DuePattern,
+  featureId: 'OPS056' | 'FIN-054' | 'FIN-055',
+  extra: Evidence = {},
+  invoiceCreate = false,
+) {
   const context = (
     await db.query<{ as_of: Date; role: Role; account: AccountState; grants: Grant[]; crew_ids: string[] }>(
       `
@@ -40,10 +47,15 @@ export async function authorizeJobWorker(db:PoolClient,t:string,p:DuePattern,fea
     )
   ).rows[0];
   if (!context) return false;
-  const target = featureId === 'FIN-055' ? await clientTarget() : await jobTarget(db,t,p.job_id);
-  async function clientTarget(){
-    const id=(await db.query<{client_id:string}>('SELECT client_id FROM jobs WHERE tenant_id=$1 AND id=$2',[t,p.job_id])).rows[0].client_id;
-    return {id,tenantId:t,...await clientPolicyTarget(db,{tenantId:t},id)};
+  const target = featureId === 'FIN-055' ? await clientTarget() : await jobTarget(db, t, p.job_id);
+  async function clientTarget() {
+    const id = (
+      await db.query<{ client_id: string }>('SELECT client_id FROM jobs WHERE tenant_id=$1 AND id=$2', [
+        t,
+        p.job_id,
+      ])
+    ).rows[0].client_id;
+    return { id, tenantId: t, ...(await clientPolicyTarget(db, { tenantId: t }, id)) };
   }
   const staff: TrustedPolicyContext = {
     transport: 'authenticated_service',
@@ -60,14 +72,29 @@ export async function authorizeJobWorker(db:PoolClient,t:string,p:DuePattern,fea
       crewIds: context.crew_ids,
       expiresAt: new Date(context.as_of.getTime() + 60_000).toISOString(),
     },
-    evidence: { ...extra, transition: { current: String(p.revision), expected: String(p.revision), permitted: true } },
+    evidence: {
+      ...extra,
+      transition: { current: String(p.revision), expected: String(p.revision), permitted: true },
+    },
   };
   if (!authorize(staff, { featureId, operation: 'write', surface: 'api', target }).allowed) return false;
-  if(invoiceCreate){
-    const clientId=(await db.query<{client_id:string}>('SELECT client_id FROM jobs WHERE tenant_id=$1 AND id=$2',[t,p.job_id])).rows[0]?.client_id;
-    if(!clientId)return false;
-    const client={id:clientId,tenantId:t,...await clientPolicyTarget(db,{tenantId:t},clientId)};
-    if(!authorize(staff,{featureId:'FIN-028',operation:'write',surface:'api',target:client}).allowed)return false;
+  if (invoiceCreate) {
+    const clientId = (
+      await db.query<{ client_id: string }>('SELECT client_id FROM jobs WHERE tenant_id=$1 AND id=$2', [
+        t,
+        p.job_id,
+      ])
+    ).rows[0]?.client_id;
+    if (!clientId) return false;
+    const client = {
+      id: clientId,
+      tenantId: t,
+      ...(await clientPolicyTarget(db, { tenantId: t }, clientId)),
+    };
+    if (
+      !authorize(staff, { featureId: 'FIN-028', operation: 'write', surface: 'api', target: client }).allowed
+    )
+      return false;
   }
   const grants = (
     await db.query<Grant>(
@@ -129,7 +156,7 @@ export async function drainJobRecurrence(
         )
       ).rows[0];
       if (p) {
-        if (!(await authorizeJobWorker(db,tenantId,p,'OPS056'))) {
+        if (!(await authorizeJobWorker(db, tenantId, p, 'OPS056'))) {
           await defer(db, tenantId, p.id, 'permission');
           outcome = 'deferred';
         } else {

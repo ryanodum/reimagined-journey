@@ -3,13 +3,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-}
+if [[ "$mode" == scenario ]]; then
+  scenario_id=${2:-all}
+  if [[ "$scenario_id" != all && ! "$scenario_id" =~ ^E2E-(0[1-9]|1[0-2])$ ]]; then
+    echo "Choose E2E-01 through E2E-12, or all." >&2
+    exit 2
+  fi
+  mode=test
+fi
 case "$mode" in test|worker-test|serve|workspace|browser-test|browser-run) ;; *) echo "Usage: $0 test|worker-test|serve|workspace|browser-test" >&2; exit 2 ;; esac
 
 # Each set of browser workflows runs against its own fresh account under the normal API limits.
 if [[ "$mode" == browser-test ]]; then
   python -c 'import playwright' || { echo "Install tests/browser/requirements.txt first." >&2; exit 1; }
   export NEXT_TELEMETRY_DISABLED=1
-  for app in web sites portal; do
+  for app in web sites portal central backoffice; do
     npm run build --prefix "apps/$app"
   done
   bash tools/core-database.sh browser-run customers
@@ -17,20 +25,31 @@ if [[ "$mode" == browser-test ]]; then
   bash tools/core-database.sh browser-run dispatch
   bash tools/core-database.sh browser-run field
   bash tools/core-database.sh browser-run billing
-  exec bash tools/core-database.sh browser-run accounting
+  bash tools/core-database.sh browser-run accounting
+  bash tools/core-database.sh browser-run central
+  bash tools/core-database.sh browser-run backoffice
+  bash tools/core-database.sh browser-run developer
+  bash tools/core-database.sh browser-run reporting
+  exec bash tools/core-database.sh browser-run engagement
 fi
 if [[ "$mode" == browser-run ]]; then
   case "${2:-}" in
     customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/document_settings.py) ;;
     sales) suites=(tests/browser/quote_editor.py tests/browser/quote_approval.py tests/browser/pipeline.py tests/browser/seller_conversion.py tests/browser/pricebook.py) ;;
     dispatch) suites=(tests/browser/dispatch.py tests/browser/dispatch_backlog.py tests/browser/calendar_tools.py) ;;
-    field) suites=(tests/browser/jobs.py tests/browser/workforce.py tests/browser/field_records.py tests/browser/field_terminals.py) ;;
+    field) suites=(tests/browser/jobs.py tests/browser/workforce.py tests/browser/field_records.py tests/browser/field_terminals.py tests/browser/media_library.py) ;;
     billing) suites=(tests/browser/billing.py tests/browser/invoice_checkout.py tests/browser/invoice_imports.py) ;;
+    reporting) suites=(tests/browser/reports.py tests/browser/custom_reports.py) ;;
+    developer) suites=(tests/browser/assistant_access.py) ;;
+    engagement) suites=(tests/browser/automations.py tests/browser/receptionist.py tests/browser/retention.py) ;;
+    central) suites=(tests/browser/central.py) ;;
+    backoffice) suites=(tests/browser/bookkeeping.py) ;;
     accounting) suites=(tests/browser/recurring_billing.py tests/browser/accounting.py) ;;
     *) echo "Unknown browser suite group" >&2; exit 2 ;;
   esac
   mode=browser-test
   export FSM_PORT="${FSM_PORT:-4210}" FSM_WEB_PORT="${FSM_WEB_PORT:-3210}" FSM_SITES_PORT="${FSM_SITES_PORT:-3211}" FSM_PORTAL_PORT="${FSM_PORTAL_PORT:-3212}"
+  export FSM_CENTRAL_PORT="${FSM_CENTRAL_PORT:-3213}" FSM_BACKOFFICE_PORT="${FSM_BACKOFFICE_PORT:-3215}"
   export FSM_DEMO_PASSWORD
   FSM_DEMO_PASSWORD=$(openssl rand -hex 25)
 fi
@@ -89,17 +108,27 @@ fi
 if [[ "$mode" == "worker-test" ]]; then
   FSM_TEST_DATABASE_URL="$admin_url" node --test tests/worker/*.test.ts
 elif [[ "$mode" == "test" ]]; then
-  FSM_TEST_DATABASE_URL="$admin_url" node --test tests/runtime/*.test.ts packages/domains/test/*.test.ts
+
+  if [[ "${scenario_id:-}" == all ]]; then
+    cases=(tests/runtime/e2e-*.test.ts)
+  elif [[ -n "${scenario_id:-}" ]]; then
+    cases=("tests/runtime/${scenario_id,,}.test.ts")
+  else
+    cases=(tests/runtime/*.test.ts packages/domains/test/*.test.ts)
+  fi
+  FSM_TEST_DATABASE_URL="$admin_url" node --test "${cases[@]}"
 else
   if [[ "$local_workspace" == true ]]; then
     export FSM_SEED_WORKSPACE=true
     export FSM_HUB_ORIGIN="http://127.0.0.1:${FSM_PORTAL_PORT:-3102}"
     export FSM_PORTAL_ORIGIN="$FSM_HUB_ORIGIN"
+    export FSM_CENTRAL_ORIGIN="http://127.0.0.1:${FSM_CENTRAL_PORT:-3103}"
     export FSM_HUB_MAIL_MODE=simulator
     echo "Local Client Hub mailbox: bash tools/local-hub-mail.sh $container avery@example.test"
     echo "Local quote mailbox: bash tools/local-quote-messages.sh $container avery@example.test"
   fi
   FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-owner.ts
+  if [[ "$mode" == workspace || "${2:-}" == backoffice ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-books.ts; fi
   FSM_WORKER_TENANTS=$("${sql[@]}" -Atc "SELECT id FROM tenants ORDER BY id")
   export FSM_WORKER_TENANTS
   node services/worker/src/main.ts &
@@ -118,9 +147,12 @@ else
       (cd "apps/$app" && exec node node_modules/next/dist/bin/next "${next_args[@]}" --hostname 127.0.0.1 --port "$port") &
       ui_pids+=("$!")
     }
+    export FSM_BACKOFFICE_ORIGIN="http://127.0.0.1:${FSM_BACKOFFICE_PORT:-3105}"
+    if [[ "$mode" == workspace || "${2:-}" == backoffice ]]; then launch_ui backoffice "${FSM_BACKOFFICE_PORT:-3105}"; fi
     launch_ui web "${FSM_WEB_PORT:-3100}"
     launch_ui sites "${FSM_SITES_PORT:-3101}"
     launch_ui portal "${FSM_PORTAL_PORT:-3102}"
+    if [[ "$mode" != browser-test || "${2:-}" == central ]]; then launch_ui central "${FSM_CENTRAL_PORT:-3103}"; fi
     echo "Staff workspace http://127.0.0.1:${FSM_WEB_PORT:-3100}/clients"
   fi
   if [[ "$mode" == browser-test ]]; then
@@ -131,7 +163,10 @@ else
     api_pid=$!
     ui_pids+=("$api_pid")
     # Wait for all four listeners before driving either browser through a login or publication.
-    python - "$FSM_PORT" "$FSM_WEB_PORT" "$FSM_SITES_PORT" "$FSM_PORTAL_PORT" <<'PYREADY'
+    extra_ports=()
+    if [[ "${2:-}" == backoffice ]]; then extra_ports+=("$FSM_BACKOFFICE_PORT"); fi
+    if [[ "${2:-}" == central ]]; then extra_ports+=("$FSM_CENTRAL_PORT"); fi
+    python - "$FSM_PORT" "$FSM_WEB_PORT" "$FSM_SITES_PORT" "$FSM_PORTAL_PORT" "${extra_ports[@]}" <<'PYREADY'
 import socket, sys, time
 for port in map(int,sys.argv[1:]):
     until=time.monotonic()+90

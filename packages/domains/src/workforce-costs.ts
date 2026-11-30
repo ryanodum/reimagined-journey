@@ -60,7 +60,8 @@ export async function expenseCategory(
 }
 export interface ExpenseInput {
   commandId: string;
-  jobId: string;
+  jobId?: string | null;
+  ocrDocumentId?: string;
   workerId: string;
   categoryId: string;
   amountMinor: string;
@@ -75,7 +76,7 @@ export async function logExpense(db: PoolClient, c: WorkContext, i: ExpenseInput
   const date = day(i.expenseOn),
     m = id(i.workerId),
     bs = await memberTarget(db, c, m),
-    j = await workJob(db, c, i.jobId);
+    j = i.jobId ? await workJob(db, c, i.jobId) : {row: {currency:(await config(db,c.actor.tenantId)).currency,client_id:null}};
   access(bs.ctx, 'OPS096', bs.target);
   if (
     !/^-?\d{1,18}$/.test(i.amountMinor) ||
@@ -111,8 +112,9 @@ export async function logExpense(db: PoolClient, c: WorkContext, i: ExpenseInput
     if (i.receiptAssetId) {
       const permitted = await db.query(
         `SELECT FROM media_assets m WHERE m.tenant_id=$1 AND m.id=$2 AND m.scan_state='ready' AND
- (m.created_by=$3 OR EXISTS(SELECT FROM field_attachments f WHERE f.tenant_id=m.tenant_id AND f.asset_id=m.id AND f.record_kind='job' AND f.record_id=$4))`,
-        [t, i.receiptAssetId, c.actor.memberId, i.jobId]
+ (m.created_by=$3 OR EXISTS(SELECT FROM field_attachments f WHERE f.tenant_id=m.tenant_id AND f.asset_id=m.id AND f.record_kind='job' AND f.record_id=$4)
+ OR EXISTS(SELECT FROM ocr_documents d WHERE d.tenant_id=m.tenant_id AND d.id=$5 AND d.asset_id=m.id AND d.reviewer_id=$3 AND d.state='approved'))`,
+        [t, i.receiptAssetId, c.actor.memberId, i.jobId ?? null, i.ocrDocumentId ?? null]
       );
       if (!permitted.rowCount) return lost('Receipt unavailable on this job.');
     }
@@ -156,8 +158,8 @@ export async function logExpense(db: PoolClient, c: WorkContext, i: ExpenseInput
     );
     await db.query('UPDATE journal_entries SET posted=true WHERE tenant_id=$1 AND id=$2', [t, journal]);
     await db.query(
-      `INSERT INTO expenses(tenant_id,id,job_id,category_id,worker_id,receipt_asset_id,title,supplier,amount_minor,currency,expense_on,reimbursable,entry_id,receipt_reference)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+      `INSERT INTO expenses(tenant_id,id,job_id,category_id,worker_id,receipt_asset_id,title,supplier,amount_minor,currency,expense_on,reimbursable,entry_id,receipt_reference,ocr_document_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
       [
         t,
         expense,
@@ -173,6 +175,7 @@ export async function logExpense(db: PoolClient, c: WorkContext, i: ExpenseInput
         i.reimbursable,
         journal,
         ref || null,
+        i.ocrDocumentId ?? null,
       ]
     );
     const materialMatch = await db.query(

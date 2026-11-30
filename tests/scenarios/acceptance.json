@@ -293,7 +293,13 @@
       "The recognized caller hears the after-hours greeting. One timeline retains its request, appointment, transcript, transfer attempt and callback task when no human answers. A consumes conversation 100 and its human inbox remains inaccessible.",
       "Both new calls on paused A receive its configured fallback without a metered conversation. B records two distinct overages totaling $1.58. C records its two conversations with zero overage. Duplicate terminal callbacks change none of those counts.",
       "Only the first permitted recovery is sent to the first number. STOP suppresses further attempts even after the throttle expires; the second eligible number can receive its recovery text."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-09.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Three isolated accounts, signed localhost telephony callbacks, PCMU WebSocket audio, live booking, transfer, metered conversation admission and worker SMS delivery.",
+      "browserRegression": "tests/browser/receptionist.py"
+    }
   },
   {
     "id": "E2E-10",
@@ -323,7 +329,13 @@
       "Only the eligible opted-in contact receives the scheduled campaign. The client receives one initial review request within six months and at most two follow-ups. The inherited referrer survives conversion and exactly one new reward is earned.",
       "Only the last received campaign gets the day-29 booking. Day 31 is outside the attribution window and the update after the 90-day freeze leaves archived attribution intact.",
       "Exactly one full $20 credit is consumed and the invoice balance becomes $60. The other credit stays available. Earned credit counts and referral revenue reconcile across dashboard and ledger."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-10.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Fastify and restricted PostgreSQL roles, local signed campaign callbacks, review throttling, dated attribution, referred booking and reconciled invoice credit.",
+      "browserRegression": "tests/browser/retention.py"
+    }
   },
   {
     "id": "E2E-11",
@@ -353,7 +365,13 @@
       "Data and fields match each actor's grants across surfaces. Business AI is admin-only, support AI has no business tools, and cross-tenant IDs are denied. The deletion register preserves actor and record and is restricted to authorized admin roles.",
       "Allowed tools respect both OAuth scopes and current user grants. Prohibited operations are absent from discovery and rejected on direct invocation.",
       "Deactivation revokes the OAuth grant and refresh family; the queued outbound operation is suppressed. Purchased seats and their billing amount are unchanged."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-11.test.ts",
+      "runner": "pnpm test:core",
+      "boundary": "Fastify OAuth consent, scoped MCP discovery and writes, administrator business AI, staff support, visible prices, deactivated authorizer, worker export suppression and billed seats on isolated PostgreSQL accounts.",
+      "browserRegression": "tests/browser/assistant_access.py"
+    }
   },
   {
     "id": "E2E-12",
@@ -382,6 +400,12 @@
       "Seats are counted separately. Central excludes B until acceptance, then shows A and B. C stays outside all queries and exports. Each tenant switch selects its own authorized connector.",
       "Initially the 5% issued basis yields $5.00, pre-tax cash $2.50, and paid-invoice basis zero. Full settlement makes the original invoice's paid-invoice royalty $5.00. The new invoice's 2% line is $4.00 and the earlier issued statement remains reproducible.",
       "The portable export reproduces scoped job and invoice totals, ownership and document links. Every exported attachment resolves, and no third-location identifiers appear."
-    ]
+    ],
+    "runtime": {
+      "entryPoint": "tests/runtime/e2e-12.test.ts",
+      "runner": "pnpm test:scenarios E2E-12",
+      "browserRegression": "tests/browser/central.py",
+      "boundary": "Independently authenticated head office and two locations, QuickBooks/Xero, three royalty bases, effective-dated rule stacking, scoped aggregate CSV and SHA-256-verified ZIP rebuilt in independent SQLite."
+    }
   }
 ]

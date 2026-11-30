@@ -48,26 +48,28 @@ export async function sendHubMail(
   };
   return sendHubNotification(db, t, contact, mail);
 }
-export async function sendHubNotification(db: PoolClient, t: string, contact: string, mail: Mail) {
+export async function sendHubNotification(db: PoolClient, t: string, contact: string, mail: Mail, deliveryId?:string) {
   const production = process.env.FSM_HUB_MAIL_MODE === 'production';
   if (process.env.NODE_ENV === 'production' && !production)
     throw new Error('Production portal requires a production mail transport');
   if (!production) {
-    await db.query(
-      'INSERT INTO fsm_hub_mail.local_mailbox(tenant_id,id,contact_id,recipient,subject,body_text,attachments) VALUES($1,$2,$3,$4,$5,$6,$7)',
-      [t, randomUUID(), contact, mail.recipient, mail.subject, mail.body,JSON.stringify(mail.attachments??[])],
-    );
+    const fields=[t, deliveryId??randomUUID(), contact, mail.recipient, mail.subject, mail.body];
+    if(mail.attachments?.length){
+      await db.query('INSERT INTO fsm_hub_mail.local_mailbox(tenant_id,id,contact_id,recipient,subject,body_text,attachments) VALUES($1,$2,$3,$4,$5,$6,$7)',[...fields,JSON.stringify(mail.attachments)]);
+    } else {
+      await db.query('INSERT INTO fsm_hub_mail.local_mailbox(tenant_id,id,contact_id,recipient,subject,body_text) VALUES($1,$2,$3,$4,$5,$6)',fields);
+    }
     return;
   }
-  await enqueueEncryptedMail(db, t, mail);
+  await enqueueEncryptedMail(db, t, mail,deliveryId);
 }
-export async function enqueueEncryptedMail(db: PoolClient, t: string, mail: Mail) {
+export async function enqueueEncryptedMail(db: PoolClient, t: string, mail: Mail,deliveryId?:string) {
   const iv = randomBytes(12),
     cipher = createCipheriv('aes-256-gcm', key(), iv);
   const bytes = Buffer.concat([cipher.update(JSON.stringify(mail), 'utf8'), cipher.final()]);
   await db.query('INSERT INTO fsm_hub_mail.deliveries(tenant_id,id,encrypted_envelope) VALUES($1,$2,$3)', [
     t,
-    randomUUID(),
+    deliveryId ?? randomUUID(),
     Buffer.concat([iv, cipher.getAuthTag(), bytes]),
   ]);
 }

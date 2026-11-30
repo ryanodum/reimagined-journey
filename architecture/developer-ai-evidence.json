@@ -1,0 +1,373 @@
+{
+  "OPS127": {
+    "verified": "Deleting a temporary staff note preserves the record label, actor, time and note ID in the tenant deletion register. A field role is denied access.",
+    "entryPoints": [
+      "Mutation.createDraftNote",
+      "Mutation.deleteDraftNote",
+      "Query.deletedRecords"
+    ],
+    "code": [
+      "packages/domains/src/staff-assistant.ts",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/connectors/src/assistant-llm.ts",
+      "services/api/src/ai.ts",
+      "db/155-developer-ai.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "Deleting a temporary staff note preserves the record label, actor, time and note ID in the tenant deletion register. A field role is denied access."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-081": {
+    "verified": "Owner business chat retrieves visible tenant customers with record IDs. Managers and field workers cannot enter business chat.",
+    "entryPoints": [
+      "Mutation.askBusinessAssistant"
+    ],
+    "code": [
+      "packages/domains/src/staff-assistant.ts",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/connectors/src/assistant-llm.ts",
+      "services/api/src/ai.ts",
+      "db/155-developer-ai.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/runtime/assistant-connectors.test.ts",
+      "tests/browser/assistant_access.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "Owner business chat retrieves visible tenant customers with record IDs. Managers and field workers cannot enter business chat."
+      },
+      {
+        "test": "tests/runtime/assistant-connectors.test.ts",
+        "case": "Assistant providers receive only the authorized evidence and return text without executable tools",
+        "proves": "The stateful local chat path and the request shapes for OpenAI, Anthropic and Gemini accept text/evidence only. External responses are simulated in this contract test."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/ai",
+        "test": "tests/browser/assistant_access.py",
+        "proves": "The signed-in owner selects the customer dataset, supplies a question and receives a response."
+      }
+    ]
+  },
+  "AP-083": {
+    "verified": "An enrolled administrator previews a specific mobile command, confirms the proposed write and creates a customer through ordinary CRM permissions. Declining confirmation performs no write.",
+    "entryPoints": [
+      "Mutation.previewMobileVoiceCommand",
+      "Mutation.executeMobileVoiceCommand"
+    ],
+    "code": [
+      "packages/domains/src/staff-assistant.ts",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/connectors/src/assistant-llm.ts",
+      "services/api/src/ai.ts",
+      "db/155-developer-ai.sql",
+      "apps/mobile/src/Assistant.tsx"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "apps/mobile/tests/assistant.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "An enrolled administrator previews a specific mobile command, confirms the proposed write and creates a customer through ordinary CRM permissions. Declining confirmation performs no write."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "mobile:/ai/voice",
+        "test": "apps/mobile/tests/assistant.py",
+        "proves": "In Expo web at 390px, a deterministic speech result fills the customer name, the preview requires explicit approval, and the app displays the new record ID."
+      }
+    ]
+  },
+  "AP-085": {
+    "verified": "A field worker can ask for product help. The answer contains public schedule guidance, zero customer references and no operational tools.",
+    "entryPoints": [
+      "Mutation.askProductSupport"
+    ],
+    "code": [
+      "packages/domains/src/staff-assistant.ts",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/connectors/src/assistant-llm.ts",
+      "services/api/src/ai.ts",
+      "db/155-developer-ai.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/runtime/assistant-connectors.test.ts",
+      "tests/browser/assistant_access.py",
+      "apps/mobile/tests/assistant.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "A field worker can ask for product help. The answer contains public schedule guidance, zero customer references and no operational tools."
+      },
+      {
+        "test": "tests/runtime/assistant-connectors.test.ts",
+        "case": "Assistant providers receive only the authorized evidence and return text without executable tools",
+        "proves": "The stateful local chat path and the request shapes for OpenAI, Anthropic and Gemini accept text/evidence only. External responses are simulated in this contract test."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/ai",
+        "test": "tests/browser/assistant_access.py",
+        "proves": "Field users see Product support, submit a schedule question and receive guidance."
+      },
+      {
+        "route": "mobile:/help/chat",
+        "test": "apps/mobile/tests/assistant.py",
+        "proves": "The mobile support workspace answers the schedule question after the customer write."
+      }
+    ]
+  },
+  "AP-087": {
+    "verified": "Explicit OAuth consent captures a selected MCP scope set. Field staff cannot authorize an app. Current role grants constrain every call after authorization.",
+    "entryPoints": [
+      "Mutation.authorizeAssistantConnection",
+      "Mutation.authorizePartner",
+      "POST /oauth/token",
+      "POST /mcp"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/policy/src/index.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/browser/assistant_access.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "Explicit OAuth consent captures a selected MCP scope set. Field staff cannot authorize an app. Current role grants constrain every call after authorization."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/developers/consent",
+        "test": "tests/browser/assistant_access.py",
+        "proves": "A signed-out mobile session signs in, checks the one requested scope, explicitly authorizes and returns the bound code and state to a local application."
+      }
+    ]
+  },
+  "AP-088": {
+    "verified": "Tool discovery returns only the authorized tools. Searching a duplicate customer name returns the tenant record. Searching a foreign tenant ID fails.",
+    "entryPoints": [
+      "POST /mcp"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/policy/src/index.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/browser/assistant_access.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "Tool discovery returns only the authorized tools. Searching a duplicate customer name returns the tenant record. Searching a foreign tenant ID fails."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/developers/consent",
+        "test": "tests/browser/assistant_access.py",
+        "proves": "The consent flow produces a token with search_clients as its only discoverable tool."
+      }
+    ]
+  },
+  "AP-089": {
+    "verified": "Separately scoped upsert_client, upsert_property and create_request persist real customer, service address and inquiry records. Unknown names and undelegated writes are denied.",
+    "entryPoints": [
+      "POST /mcp"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/policy/src/index.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "Separately scoped upsert_client, upsert_property and create_request persist real customer, service address and inquiry records. Unknown names and undelegated writes are denied."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-090": {
+    "verified": "MCP creates one quote on replay, calculates a 10% discount and 25% deposit, conceals internal pricing, and rejects quote edits and job, invoice, schedule and delete commands.",
+    "entryPoints": [
+      "POST /mcp"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/policy/src/index.ts",
+      "packages/domains/src/quotes.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "MCP creates one quote on replay, calculates a 10% discount and 25% deposit, conceals internal pricing, and rejects quote edits and job, invoice, schedule and delete commands."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-110": {
+    "verified": "The marketplace lists registered apps and their scopes. The authorizing user\u2019s deactivation revokes tokens, suppresses a queued export and preserves purchased seats.",
+    "entryPoints": [
+      "Query.marketplaceListings",
+      "Query.connectedApplications",
+      "Mutation.revokePartner",
+      "Mutation.deactivateTeamMember"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/browser/assistant_access.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "The marketplace lists registered apps and their scopes. The authorizing user\u2019s deactivation revokes tokens, suppresses a queued export and preserves purchased seats."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/developers",
+        "test": "tests/browser/assistant_access.py",
+        "proves": "The owner registers an application and opens its resulting listing to read the client ID."
+      }
+    ]
+  },
+  "AP-111": {
+    "verified": "An application receives a tenant-bound authorization code only with a registered redirect, S256 challenge and explicit scopes. Refresh rotation detects reuse. Deactivating the signer invalidates access, refresh and queued sync.",
+    "entryPoints": [
+      "Mutation.authorizePartner",
+      "GET /oauth/authorize",
+      "POST /oauth/token",
+      "POST /oauth/revoke"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts",
+      "tests/browser/assistant_access.py"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "An application receives a tenant-bound authorization code only with a registered redirect, S256 challenge and explicit scopes. Refresh rotation detects reuse. Deactivating the signer invalidates access, refresh and queued sync."
+      }
+    ],
+    "surfaces": [
+      {
+        "route": "web:/developers/consent",
+        "test": "tests/browser/assistant_access.py",
+        "proves": "The browser checks exact scopes and state across login, consent and callback. The returned code exchanges successfully."
+      }
+    ]
+  },
+  "AP-137": {
+    "verified": "Versioned partner GraphQL applies current scope and source visibility to queries and transactional writes. A two-field mutation rolls back its first write when the second target fails. Previously generated exports cannot be retrieved after removal of the relevant grant.",
+    "entryPoints": [
+      "POST /api/developer/graphql/2026-11-01"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "packages/domains/src/assistant-tools.ts",
+      "packages/policy/src/index.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "Versioned partner GraphQL applies current scope and source visibility to queries and transactional writes. A two-field mutation rolls back its first write when the second target fails. Previously generated exports cannot be retrieved after removal of the relevant grant."
+      }
+    ],
+    "surfaces": []
+  },
+  "AP-138": {
+    "verified": "A subscribed request event emits its stable event ID and revision over HTTP to a local HMAC-verifying receiver. Five delivery failures produce a dead-letter item. Manual replay delivers the same event exactly once at the receiver, and invalid signatures fail.",
+    "entryPoints": [
+      "Mutation.subscribeWebhook",
+      "Mutation.retryWebhook",
+      "Mutation.disableWebhook",
+      "Query.developerHooks",
+      "POST /v1/developer-simulator/hooks/:t/:id"
+    ],
+    "code": [
+      "packages/domains/src/developer-oauth.ts",
+      "services/api/src/developer.ts",
+      "db/155-developer-ai.sql",
+      "packages/domains/src/developer-events.ts",
+      "packages/connectors/src/developer-events.ts",
+      "db/155-z-developer-events.sql",
+      "services/worker/src/main.ts"
+    ],
+    "tests": [
+      "tests/runtime/e2e-11.test.ts"
+    ],
+    "assertions": [
+      {
+        "test": "tests/runtime/e2e-11.test.ts",
+        "case": "E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactivation suppresses queued work",
+        "proves": "A subscribed request event emits its stable event ID and revision over HTTP to a local HMAC-verifying receiver. Five delivery failures produce a dead-letter item. Manual replay delivers the same event exactly once at the receiver, and invalid signatures fail."
+      }
+    ],
+    "surfaces": []
+  }
+}

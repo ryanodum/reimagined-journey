@@ -59,6 +59,7 @@ const controls = {
   processor_fees: ['PROCESSFEES', 'Processor fees', 'expense'],
   settlement_bank: ['SETTLEBANK', 'Settlement bank', 'asset'],
   disputed_funds: ['DISPUTED', 'Disputed funds', 'asset'],
+  referral_incentives: ['REFINC', 'Referral incentives', 'expense'],
   bad_debt_expense: ['BADDEBT', 'Uncollectible receivables', 'expense'],
 } as const;
 export interface Posting {
@@ -79,6 +80,7 @@ export async function postJournal(
     memo: string;
     actor?: string | null;
     lines: Posting[];
+    reversalOf?: string | null;
   }
 ) {
   const lines = i.lines.filter((l) => l.amount !== 0n);
@@ -86,8 +88,19 @@ export async function postJournal(
     return bad('Posting does not balance.');
   const entry = randomUUID();
   await db.query(
-    'INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-    [i.tenantId, entry, i.document, i.event, i.key, day(i.date), i.currency, i.memo, i.actor ?? null]
+    'INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by,reversal_of) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+    [
+      i.tenantId,
+      entry,
+      i.document,
+      i.event,
+      i.key,
+      day(i.date),
+      i.currency,
+      i.memo,
+      i.actor ?? null,
+      i.reversalOf ?? null,
+    ]
   );
   for (const [n, l] of lines.entries()) {
     const [code, name, kind] = controls[l.account];

@@ -181,7 +181,13 @@ export async function declineInvoiceCharge(
   );
   return { attemptId: r.attemptId, state: 'failed' };
 }
-async function updatePaid(db: PoolClient, t: string, invoice: string, entry: string, actor: string | null) {
+export async function updateInvoicePaid(
+  db: PoolClient,
+  t: string,
+  invoice: string,
+  entry: string,
+  actor: string | null
+) {
   const r = (
     await db.query(
       "UPDATE invoices SET state='paid',revision=revision+1 WHERE tenant_id=$1 AND id=$2 AND state='issued' AND invoice_unallocated(tenant_id,id)=0 RETURNING revision",
@@ -261,7 +267,7 @@ async function writePayment(db: PoolClient, i: PaymentWrite) {
       "INSERT INTO client_credits(tenant_id,client_id,payment_id,kind,currency,original_minor,entry_id) VALUES($1,$2,$3,'overpayment',$4,$5,$6)",
       [t, i.clientId, payment, inv.currency, excess.toString(), entry]
     );
-  await updatePaid(db, t, inv.id, entry, i.actor ?? null);
+  await updateInvoicePaid(db, t, inv.id, entry, i.actor ?? null);
   await storePaymentReceipt(db, t, payment);
   await emitMoneyEvent(db, t, 'payment.settled', 'payment', payment, 1, {
     paymentId: payment,
@@ -494,5 +500,5 @@ export async function applyDeposit(
     'INSERT INTO credit_applications(tenant_id,credit_id,invoice_id,client_id,currency,amount_minor,entry_id) VALUES($1,$2,$3,$4,$5,$6,$7)',
     [t, credit, inv.id, inv.clientId, inv.currency, amount.toString(), entry]
   );
-  await updatePaid(db, t, inv.id, entry, actor);
+  await updateInvoicePaid(db, t, inv.id, entry, actor);
 }

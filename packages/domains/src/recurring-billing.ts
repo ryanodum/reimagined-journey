@@ -110,20 +110,31 @@ async function eligibleStaff(
     forbidden();
   permit(c, target, 'OPS057');
 }
-export async function mandateRecipient(db:PoolClient,t:string,j:string,contact:string,channel:'email'|'sms'){
-  const sms=channel==='sms';
-  return (await db.query<{address:string;opted_out:boolean}>(`SELECT em.normalized_value address,
+export async function mandateRecipient(
+  db: PoolClient,
+  t: string,
+  j: string,
+  contact: string,
+  channel: 'email' | 'sms',
+) {
+  const sms = channel === 'sms';
+  return (
+    await db.query<{ address: string; opted_out: boolean }>(
+      `SELECT em.normalized_value address,
     EXISTS(SELECT FROM channel_suppressions z WHERE z.tenant_id=j.tenant_id AND z.address=em.normalized_value AND z.channel=$4 AND z.scope='all' AND z.resumed_at IS NULL) opted_out
     FROM jobs j JOIN contacts c ON(c.tenant_id,c.client_id)=(j.tenant_id,j.client_id)
     JOIN contact_methods em ON(em.tenant_id,em.contact_id)=(c.tenant_id,c.id) AND em.kind=$5
     WHERE j.tenant_id=$1 AND j.id=$2 AND c.id=$3 AND coalesce((c.communication_preferences->>$6)::boolean,$7)
     AND ($4='email' OR em.normalized_value ~ '^[+][1-9][0-9]{6,14}$') AND ${billingContact}
-    ORDER BY em.is_primary DESC,em.id LIMIT 1`,[t,j,contact,channel,sms?'phone':'email',sms?'smsAllowed':'emailAllowed',!sms])).rows[0];
+    ORDER BY em.is_primary DESC,em.id LIMIT 1`,
+      [t, j, contact, channel, sms ? 'phone' : 'email', sms ? 'smsAllowed' : 'emailAllowed', !sms],
+    )
+  ).rows[0];
 }
 export async function requestRecurringMandate(
   db: PoolClient,
   c: JobContext,
-  i: { commandId: string; jobId: string; contactId: string; channel?: 'email'|'sms' },
+  i: { commandId: string; jobId: string; contactId: string; channel?: 'email' | 'sms' },
 ) {
   const t = c.actor.tenantId,
     j = uuid(i.jobId);
@@ -132,12 +143,20 @@ export async function requestRecurringMandate(
     const terms =
       (await db.query(termsSql, [t, j])).rows[0] ??
       invalid('Configure periodic or per-visit billing on the open contract first.');
-    const channel=i.channel??'email';
-    if(channel!=='email' && channel!=='sms')invalid('Select email or SMS delivery.');
-    const recipient=await mandateRecipient(db,t,j,uuid(i.contactId),channel);
-    if(!recipient) invalid('Choose an opted-in billing contact with a usable address and Client Hub access to this property.');
-    await eligibleStaff(db,c,j,false,{
-      purposeAllowed:true,optedOut:recipient.opted_out,verifiedSender:channel==='sms'?quoteSenderAvailable(t,channel):process.env.FSM_HUB_MAIL_MODE !== 'production' || !!process.env.FSM_HUB_FROM_EMAIL,
+    const channel = i.channel ?? 'email';
+    if (channel !== 'email' && channel !== 'sms') invalid('Select email or SMS delivery.');
+    const recipient = await mandateRecipient(db, t, j, uuid(i.contactId), channel);
+    if (!recipient)
+      invalid(
+        'Choose an opted-in billing contact with a usable address and Client Hub access to this property.',
+      );
+    await eligibleStaff(db, c, j, false, {
+      purposeAllowed: true,
+      optedOut: recipient.opted_out,
+      verifiedSender:
+        channel === 'sms'
+          ? quoteSenderAvailable(t, channel)
+          : process.env.FSM_HUB_MAIL_MODE !== 'production' || !!process.env.FSM_HUB_FROM_EMAIL,
     });
     const id = randomUUID();
     await db.query(
@@ -159,13 +178,22 @@ export async function requestRecurringMandate(
     const link = new URL('/recurring', origin);
     link.searchParams.set('tenant', t);
     link.searchParams.set('request', id);
-    if(channel==='sms') {
-      await db.query('INSERT INTO recurring_mandate_messages(tenant_id,id,recipient,body) VALUES($1,$2,$3,$4)',[t,id,recipient.address,'Review your recurring service terms and authorize a saved payment method in Client Hub. '+link]);
-    } else await sendHubNotification(db, t, i.contactId, {
-      recipient: recipient.address,
-      subject: 'Automatic payment authorization requested',
-      body: `Sign in to Client Hub for ${terms.title} to review your recurring service terms and choose a saved payment method.\n\n${link}`,
-    });
+    if (channel === 'sms') {
+      await db.query(
+        'INSERT INTO recurring_mandate_messages(tenant_id,id,recipient,body) VALUES($1,$2,$3,$4)',
+        [
+          t,
+          id,
+          recipient.address,
+          'Review your recurring service terms and authorize a saved payment method in Client Hub. ' + link,
+        ],
+      );
+    } else
+      await sendHubNotification(db, t, i.contactId, {
+        recipient: recipient.address,
+        subject: 'Automatic payment authorization requested',
+        body: `Sign in to Client Hub for ${terms.title} to review your recurring service terms and choose a saved payment method.\n\n${link}`,
+      });
     return { id, state: 'requested' };
   });
 }
@@ -267,7 +295,7 @@ export async function recurringBillingStatus(db: PoolClient, c: JobContext, j: s
   permit(c, target, 'OPS059', 'read');
   const detail = (
     await db.query(
-      'SELECT b.billing_error,a.state FROM jobs j LEFT JOIN billing_schedules b ON(b.tenant_id,b.job_id)=(j.tenant_id,j.id) AND b.stopped_at IS NULL LEFT JOIN autopay_instructions a ON(a.tenant_id,a.job_id)=(j.tenant_id,j.id) WHERE j.tenant_id=$1 AND j.id=$2',
+      'SELECT b.billing_error,a.state,(SELECT m.state FROM recurring_mandate_messages m JOIN recurring_mandate_requests r ON(r.tenant_id,r.id)=(m.tenant_id,m.id) WHERE r.tenant_id=j.tenant_id AND r.job_id=j.id AND r.revoked_at IS NULL ORDER BY r.requested_at DESC LIMIT 1) delivery_state FROM jobs j LEFT JOIN billing_schedules b ON(b.tenant_id,b.job_id)=(j.tenant_id,j.id) AND b.stopped_at IS NULL LEFT JOIN autopay_instructions a ON(a.tenant_id,a.job_id)=(j.tenant_id,j.id) WHERE j.tenant_id=$1 AND j.id=$2',
       [t, j],
     )
   ).rows[0];
@@ -301,7 +329,13 @@ export async function recurringBillingStatus(db: PoolClient, c: JobContext, j: s
       [t, j],
     )
   ).rows;
-  return { mandateState: detail.state, error: detail.billing_error, contacts, cycles };
+  return {
+    mandateState: detail.state,
+    deliveryState: detail.delivery_state,
+    error: detail.billing_error,
+    contacts,
+    cycles,
+  };
 }
 export async function reserveCycle(
   db: PoolClient,

@@ -161,7 +161,7 @@ export function treatmentCsv(rows: Awaited<ReturnType<typeof chemicalReport>>) {
       .join('\r\n') + '\r\n'
   );
 }
-export async function fieldRecipients(db: PoolClient, ctx: FieldScopeContext, parent: FieldParent) {
+export async function fieldRecipients(db: PoolClient, ctx: FieldScopeContext, parent: FieldParent, clientProperty?: string|null) {
   const b = await fieldParent(db, ctx, parent);
   if(parent.kind!=='client')await fieldParent(db,ctx,{kind:'client',id:b.clientId});
   return (
@@ -171,7 +171,7 @@ export async function fieldRecipients(db: PoolClient, ctx: FieldScopeContext, pa
  AND (NOT EXISTS(SELECT FROM property_contacts pc WHERE(pc.tenant_id,pc.contact_id)=(c.tenant_id,c.id)) OR EXISTS(SELECT FROM property_contacts pc WHERE(pc.tenant_id,pc.contact_id,pc.property_id)=(c.tenant_id,c.id,$3)))
  AND NOT EXISTS(SELECT FROM channel_suppressions s WHERE s.tenant_id=c.tenant_id AND s.channel='email' AND s.address=m.normalized_value AND s.scope='all' AND s.resumed_at IS NULL)
  ORDER BY c.id,m.is_primary DESC,m.id`,
-      [ctx.actor.tenantId, b.clientId, b.propertyId]
+      [ctx.actor.tenantId, b.clientId, parent.kind==='client' ? clientProperty??null : b.propertyId]
     )
   ).rows;
 }

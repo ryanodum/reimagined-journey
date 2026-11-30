@@ -395,7 +395,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
       history.replaceState(null, '', url.pathname + url.search);
     });
   return (
-    <>
+    <div style={{'--ink':hub.business.brandPrimary??'#17392e','--brass':hub.business.brandAccent??'#785817'} as React.CSSProperties}>
       <Header
         business={hub.business.name}
         logo={!!hub.business.logoId}
@@ -635,6 +635,6 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
             </div>
           ))}
       </main>
-    </>
+    </div>
   );
 }

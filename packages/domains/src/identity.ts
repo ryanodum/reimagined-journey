@@ -236,3 +236,14 @@ export async function resetPassword(identityPool: Pool, resetToken: string, newP
     );
   });
 }
+
+/** The new bearer is capped at the source session's expiry and independently bound to the destination seat. */
+export async function switchLocationSession(identityPool:Pool,source:IdentityPrincipal,destination:string){
+  if(!tenantFormat.test(destination))throw new IdentityError();
+  const target=destination.toLowerCase(),accessToken='fs1.'+target+'.'+randomBytes(32).toString('base64url');
+  return transaction(identityPool,source.tenantId,async db=>{
+    const row=(await db.query<{expires_at:Date}>('SELECT expires_at FROM fsm.switch_location_session($1,$2,$3)',[source.sessionId,target,tokenDigest(accessToken)])).rows[0];
+    if(!row)throw new IdentityError();
+    return {accessToken,tenantId:target,expiresAt:row.expires_at.toISOString()};
+  });
+}

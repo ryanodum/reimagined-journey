@@ -1,3 +1,15 @@
+import {websiteSchema,websiteResolvers,registerWebsites} from './websites.ts';
+import {marketingSchema,marketingResolvers,registerMarketingRoutes} from './marketing.ts';
+import {bookSchema,bookResolvers,registerBookkeeperRoutes} from './bookkeeping.ts';
+import {registerCustomReports,customReportSchema,customReportResolvers} from './custom-reports.ts';
+import {centralSchema,centralResolvers,registerCentralRoutes} from './central.ts';
+import {reportingSchema,reportingResolvers,registerReportDownloads} from './reporting.ts';
+import {retentionSchema,retentionResolvers,registerRetentionRoutes} from './retention.ts';
+import {aiSchema,aiResolvers} from './ai.ts';
+import {developerSchema,developerResolvers,registerDeveloper} from './developer.ts';
+import {automationSchema,automationResolvers,registerAutomationCallbacks} from './automations.ts';
+import {registerReceptionist,receptionistSchema,receptionistResolvers} from './receptionist.ts';
+import {registerExpenseIntake} from './expense-intake.ts';
 import {terminalEnrollmentSchema,terminalEnrollmentResolvers} from './terminal-enrollment.ts';
 import {accountingSchema,accountingResolvers,registerAccounting} from './accounting.ts';
 import {registerStaffInvitations} from './staff-invitations.ts';
@@ -99,7 +111,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const app = Fastify({bodyLimit:65536,requestTimeout:15000,connectionTimeout:15000,
     ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger:false});
   const yoga = createYoga<ApiContext>({
-    schema:createSchema({typeDefs:[typeDefs,mediaLibrarySchema,invoiceImportSchema,accountingSchema,recurringBillingSchema,financialSchema,terminalEnrollmentSchema,fieldRecordsSchema,workforceSchema,dispatchExportsSchema,dispatchSchema,jobsSchema,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,mediaLibraryResolvers,invoiceImportResolvers,accountingResolvers,recurringBillingResolvers,financialResolvers,terminalEnrollmentResolvers,fieldRecordsResolvers,workforceResolvers,dispatchExportsResolvers,dispatchResolvers,jobsResolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
+    schema:createSchema({typeDefs:[typeDefs,websiteSchema,customReportSchema,marketingSchema,bookSchema,centralSchema,reportingSchema,retentionSchema,aiSchema,developerSchema,automationSchema,receptionistSchema,mediaLibrarySchema,invoiceImportSchema,accountingSchema,recurringBillingSchema,financialSchema,terminalEnrollmentSchema,fieldRecordsSchema,workforceSchema,dispatchExportsSchema,dispatchSchema,jobsSchema,quoteSchema,quoteDeliverySchema,pricebookSchema,hubSettingsSchema,customerSchema,formEditorSchema,crmTransferSchema,customFieldSchema,pipelineSchema,propertyAddressesSchema,propertySchema],resolvers:[resolvers,websiteResolvers,customReportResolvers,marketingResolvers,bookResolvers,centralResolvers(identityPool),reportingResolvers,retentionResolvers,aiResolvers,developerResolvers,automationResolvers,receptionistResolvers,mediaLibraryResolvers,invoiceImportResolvers,accountingResolvers,recurringBillingResolvers,financialResolvers,terminalEnrollmentResolvers,fieldRecordsResolvers,workforceResolvers,dispatchExportsResolvers,dispatchResolvers,jobsResolvers,quoteResolvers,quoteDeliveryResolvers,pricebookResolvers,hubSettingsResolvers,customerResolvers,formEditorResolvers,crmTransferResolvers,customFieldResolvers,pipelineResolvers,propertyAddressesResolvers,propertyResolvers]}),graphqlEndpoint:GRAPHQL_PATH,graphiql:false,
     logging:false,cors:false,maskedErrors:true,landingPage:false,batching:false
   });
   const secureProxy = (request: FastifyRequest) => options.trustLoopbackTlsProxy === true &&
@@ -148,7 +160,18 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   registerQuoteMedia(app,staffSession);
   registerFieldSync(app,staffSession);
   registerStaffInvitations(app,appPool,identityPool,staffSession);
+  await registerReceptionist(app,appPool,staffSession);
+  registerAutomationCallbacks(app,appPool);
+  registerDeveloper(app,appPool,identityPool);
+  registerRetentionRoutes(app,appPool);
+  registerCentralRoutes(app,staffSession);
+  registerCustomReports(app,staffSession);
+  registerReportDownloads(app,staffSession);
+  registerBookkeeperRoutes(app,appPool,identityPool);
+  registerMarketingRoutes(app,appPool);
+  registerWebsites(app,appPool,staffSession);
   registerAccounting(app,appPool);
+  registerExpenseIntake(app,appPool,staffSession);
   registerVehicle(app,appPool,staffSession);
   registerFieldTerminal(app,appPool,staffSession);
   registerFieldRecordRoutes(app,staffSession);

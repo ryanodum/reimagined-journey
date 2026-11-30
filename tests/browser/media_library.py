@@ -1,6 +1,5 @@
 """Trace AP-106 through AP-109 through the staff UI and an image indexing worker."""
 import os
-import re
 import uuid
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
@@ -28,7 +27,7 @@ with sync_playwright() as runtime:
         page.get_by_role("button", name="Upload file", exact=True).click()
         expect(page.get_by_text("File added to the library.")).to_be_visible()
         page.get_by_label("Source", exact=True).select_option("upload")
-        page.get_by_label("File type", exact=True).select_option("image")
+        page.get_by_label("File type").select_option("image")
         card = page.get_by_role("button", name="View " + filename, exact=True)
         expect(card).to_be_visible()
         card.locator("img").evaluate("(img) => img.decode()")
@@ -51,7 +50,7 @@ with sync_playwright() as runtime:
         else:
             raise AssertionError("Photo was not returned by the pixel-content search.")
         expect(card).to_be_visible()
-        page.get_by_label("File type", exact=True).select_option("document")
+        page.get_by_label("File type").select_option("document")
         expect(card).to_have_count(0)
         print("Media library upload, filters, scoped download and pixel-content search passed.")
     finally:

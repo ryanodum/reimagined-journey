@@ -61,7 +61,14 @@
         }
       ],
       "expo-notifications",
-      "./modules/fsm-vehicle/app.plugin.cjs"
+      "./modules/fsm-vehicle/app.plugin.cjs",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Use the microphone to dictate a service command.",
+          "speechRecognitionPermission": "Transcribe a service command for your review before it is saved."
+        }
+      ]
     ]
   }
 }

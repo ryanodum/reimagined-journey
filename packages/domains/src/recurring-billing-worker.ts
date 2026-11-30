@@ -8,21 +8,8 @@ import { invoicePaymentRail } from '../../connectors/src/invoice-payments.ts';
 import { authorizeJobWorker } from './jobs-worker.ts';
 import { assertAuthorizedTerms, currentMandate, mandateEvidence, reserveCycle } from './recurring-billing.ts';
 type Status = 'idle' | 'issued' | 'collected' | 'processing' | 'held' | 'declined';
-async function tx<T>(pool: Pool, t: string, work: (db: PoolClient) => Promise<T>) {
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [t]);
-    const r = await work(db);
-    await db.query('COMMIT');
-    return r;
-  } catch (e) {
-    await db.query('ROLLBACK').catch(() => {});
-    throw e;
-  } finally {
-    db.release();
-  }
-}
+import { recurringTransaction as tx } from './recurring-transaction.ts';
+
 const cycleSource = `FROM billing_schedules b JOIN jobs j ON(j.tenant_id,j.id)=(b.tenant_id,b.job_id)
  LEFT JOIN LATERAL(SELECT v.id,v.completed_at,e.revenue_minor FROM visits v JOIN job_visit_earnings e ON (e.tenant_id,e.job_id,e.visit_id)=(v.tenant_id,v.job_id,v.id)
   WHERE b.mode='per_visit' AND v.tenant_id=b.tenant_id AND v.job_id=b.job_id AND v.completed_at>=b.configured_at AND v.completed_at <= $2::timestamptz

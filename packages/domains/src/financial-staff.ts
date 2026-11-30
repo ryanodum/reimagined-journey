@@ -18,7 +18,7 @@ import {
 import { applyDeposit, recordDeposit, recordInvoicePayment } from './financial-payments.ts';
 
 type Viewer = WorkContext;
-export async function financialViewer(db: PoolClient, c: Viewer): Promise<Viewer> {
+export async function financialViewer<C extends Viewer>(db: PoolClient, c: C): Promise<C> {
   const crewIds = (
     await db.query('SELECT crew_id FROM fsm.current_crew_memberships WHERE tenant_id=$1 AND member_id=$2', [
       c.actor.tenantId,
@@ -35,7 +35,13 @@ export async function financialViewer(db: PoolClient, c: Viewer): Promise<Viewer
     },
   };
 }
-export function financialPermission(c: Viewer, featureId: string, target: Target, write: boolean, named?: string) {
+export function financialPermission(
+  c: Viewer,
+  featureId: string,
+  target: Target,
+  write: boolean,
+  named?: string
+) {
   if (!grantedScope(c.policy.grants, 'pricing', 'read') && write) return deny();
   const scope = {
     surface: 'api' as const,
@@ -64,7 +70,7 @@ export async function financialClientTarget(db: PoolClient, c: Viewer, k: string
     ...(await clientPolicyTarget(db, c.actor, k)),
   };
 }
-async function invoTarget(db: PoolClient, c: Viewer, k: string) {
+export async function financialInvoiceTarget(db: PoolClient, c: Viewer, k: string) {
   const row = (
     await db.query('SELECT client_id,created_by FROM invoices WHERE tenant_id=$1 AND id=$2', [
       c.actor.tenantId,
@@ -82,14 +88,25 @@ async function invoTarget(db: PoolClient, c: Viewer, k: string) {
     const a = await financialClientTarget(db, c, row.client_id);
     return { ...a, id: k, ownerId: row.created_by ?? a.ownerId };
   }
-  const targets = await Promise.all(sources.map((s) => jobTarget(db, c.actor.tenantId, s.job_id)));
+  const targets: Target[] = [];
+  for (const s of sources) targets.push(await jobTarget(db, c.actor.tenantId, s.job_id));
   return {
     tenantId: c.actor.tenantId,
     id: k,
     customerId: row.client_id,
-    ownerId: row.created_by ?? targets[0].ownerId,
-    memberIds: targets.flatMap((x) => x.memberIds ?? []),
-    crewIds: targets.flatMap((x) => x.crewIds ?? []),
+    ownerId:
+      targets.length === 1
+        ? (row.created_by ?? targets[0].ownerId)
+        : targets.every((x) => x.ownerId === targets[0].ownerId)
+          ? targets[0].ownerId
+          : undefined,
+    memberIds: (targets[0].memberIds ?? []).filter((id) => targets.every((x) => x.memberIds?.includes(id))),
+    crewIds:
+      targets.length === 1
+        ? targets[0].crewIds
+        : targets.every((x) => x.crewIds?.some((id) => c.policy.principal.crewIds?.includes(id)))
+          ? c.policy.principal.crewIds
+          : [],
   };
 }
 export async function staffBillingHome(db: PoolClient, c: Viewer) {
@@ -134,7 +151,10 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
     )
   ).rows) {
     const a = await jobTarget(db, t, j.id);
-    if (can(() => financialPermission(c, 'OPS059', a, false)) && can(() => financialPermission(c, 'FIN-037', a, false)))
+    if (
+      can(() => financialPermission(c, 'OPS059', a, false)) &&
+      can(() => financialPermission(c, 'FIN-037', a, false))
+    )
       jobs.push({
         ...j,
         canCreate: can(() => financialPermission(preview, 'FIN-028', a, true)),
@@ -148,13 +168,18 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
       [t]
     )
   ).rows) {
-    const a = await invoTarget(db, c, r.id);
-    if (!can(() => financialPermission(c, 'FIN-037', a, false)) || !grantedScope(c.policy.grants, 'pricing', 'read'))
+    const a = await financialInvoiceTarget(db, c, r.id);
+    if (
+      !can(() => financialPermission(c, 'FIN-037', a, false)) ||
+      !grantedScope(c.policy.grants, 'pricing', 'read')
+    )
       continue;
     invoices.push({
       ...(await readInvoiceMoney(db, t, r.id)),
       canRecord: can(() => financialPermission(preview, 'FIN-061', a, true)),
       canCredit: can(() => financialPermission(preview, 'FIN-047', a, true)),
+      canVoid: can(() => financialPermission(preview, 'FIN-038', a, true)),
+      canWriteOff: can(() => financialPermission(preview, 'FIN-039', a, true)),
     });
   }
   const eligible = clients.filter((client) => client.canStatement || client.canDeposit).map((c) => c.id);
@@ -338,7 +363,7 @@ export async function staffPayment(
   c: Viewer,
   i: Omit<Parameters<typeof recordInvoicePayment>[1], 'memberId' | 'tenantId'>
 ) {
-  const a = await invoTarget(db, c, id(i.invoiceId));
+  const a = await financialInvoiceTarget(db, c, id(i.invoiceId));
   financialPermission(c, 'FIN-061', a, true);
   return financialCommand(db, c, 'payment.record', i, () =>
     recordInvoicePayment(db, { ...i, tenantId: c.actor.tenantId, memberId: c.actor.memberId })
@@ -389,7 +414,7 @@ export async function staffApplyCredit(
   i: { commandId: string; invoiceId: string; creditId: string; amountMinor: string; appliedOn: string }
 ) {
   const t = c.actor.tenantId,
-    target = await invoTarget(db, c, id(i.invoiceId));
+    target = await financialInvoiceTarget(db, c, id(i.invoiceId));
   financialPermission(c, 'FIN-047', target, true);
   return financialCommand(db, c, 'credit.apply', i, async () => {
     const inv = await readInvoiceMoney(db, t, i.invoiceId),

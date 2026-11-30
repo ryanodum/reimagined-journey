@@ -1,0 +1,11 @@
+# Client files and media
+
+The client record links to Files & media for members who can read the client and have the Files and media grant under Plus or the Marketing Suite add-on. Field staff can open the same library from an assigned visit, then inspect or download an original or link it to a visit note. The API resolves each source record, checks its record-specific permissions and then applies the media capability. A reused attachment retains its original binary. Access to both the original record and the destination remains necessary on subsequent reads.
+
+## Image search
+
+Uploaded photos appear in the library immediately. A worker claims PostgreSQL leases and indexes images in the background. Its policy decision binds the originating member, file source and tenant to the indexing job. It checks access again before committing the vector. An expired lease can be reclaimed. Provider failures back off and reach a terminal state after six attempts. Exact filename, job or quote title and author matches are ranked ahead of cosine matches in pgvector. Date filters use the tenant's timezone, inclusive of the selected last day.
+
+The bundled simulator runs SqueezeNet 1.1 in CPU WebAssembly. It combines photographed colors with ranked ImageNet concepts and WordNet synonyms and ancestors. Indexing works without downloads or API credentials. The trained taxonomy limits which depicted objects it can recognize. Model checksums, original licenses and the converter are included alongside the weights. [Model provenance](../packages/connectors/models/squeezenet/README.md)
+
+To use Gemini, set `FSM_MEDIA_EMBEDDINGS_MODE=production` on the API and worker. Supply `FSM_MEDIA_EMBEDDING_KEYS` from a deployment secret as a JSON object whose keys are tenant UUIDs and whose values are Gemini API keys. The account must have access to `gemini-embedding-2`. The adapter sends an authorized, normalized JPEG or a query to Google's embedding endpoint and requests 768 dimensions. A model revision change schedules new vectors. Search only compares vectors of the current revision. Production credential availability and live-provider image quality require tenant-specific verification. [Gemini embeddings](https://aistudio.google.com/docs/embeddings)

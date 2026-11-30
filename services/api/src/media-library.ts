@@ -20,7 +20,7 @@ export const mediaLibrarySchema = `
  input ClientMediaFilter{propertyId:ID,source:String,parentKind:String,mime:String,from:String,through:String,authorId:ID}
  input ReuseMediaInput{commandId:ID!,assetId:ID!,originKey:String!,parent:WorkParent!,noteId:ID!}
  input ShareMediaInput{commandId:ID!,assetId:ID!,originKey:String!,contactId:ID!,message:String!}
- extend type Query{clientMedia(clientId:ID!,filter:ClientMediaFilter,limit:Int,after:String):ClientMediaPage!,searchClientMedia(clientId:ID!,query:String!,filter:ClientMediaFilter,limit:Int,after:String):ClientMediaPage!,clientFileDownload(assetId:ID!,originKey:String!):ClientMediaItem!,reusedNoteFiles(parent:WorkParent!,noteId:ID!):[ClientMediaItem!]!,visitClientLibrary(visitId:ID!):WorkRecordId!,clientMediaAvailable(clientId:ID!):Boolean!}
+ extend type Query{clientMedia(clientId:ID!,filter:ClientMediaFilter,limit:Int,after:String):ClientMediaPage!,searchClientMedia(clientId:ID!,query:String!,filter:ClientMediaFilter,limit:Int,after:String):ClientMediaPage!,libraryContacts(assetId:ID!,originKey:String!):[FieldMailRecipient!]!,clientFileDownload(assetId:ID!,originKey:String!):ClientMediaItem!,reusedNoteFiles(parent:WorkParent!,noteId:ID!):[ClientMediaItem!]!,visitClientLibrary(visitId:ID!):WorkRecordId!,clientMediaAvailable(clientId:ID!):Boolean!}
  extend type Mutation{reuseExistingAsset(input:ReuseMediaInput!):WorkRecordId!,shareLibraryFile(input:ShareMediaInput!):WorkRecordId!}
 `;
 async function tx<R>(
@@ -46,6 +46,8 @@ export const mediaLibraryResolvers = {
   Query: {
     clientMedia: browse,
     searchClientMedia: browse,
+    libraryContacts: (_: unknown, i: { assetId: string; originKey: string }, ctx: ApiContext) =>
+      tx(ctx, false, (db, c) => M.libraryContacts(db, c, i)),
     clientFileDownload: (_: unknown, i: { assetId: string; originKey: string }, ctx: ApiContext) =>
       tx(ctx, false, (db, c) => M.clientFileDetails(db, c, i)),
     reusedNoteFiles: (_: unknown, i: { parent: FieldParent; noteId: string }, ctx: ApiContext) =>
