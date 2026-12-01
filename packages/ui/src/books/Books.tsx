@@ -50,7 +50,7 @@ export default function Books({
   if (!w)
     return (
       <section className="book-work">
-        <h1>Bookkeeping</h1>
+        <h1 className="fw-title">Bookkeeping</h1>
         <p role={error ? 'alert' : 'status'}>{error || 'Loading financial records…'}</p>
       </section>
     );
@@ -61,7 +61,7 @@ export default function Books({
       <header>
         <div>
           <span>{operator ? 'Assigned engagement' : 'Managed bookkeeping'}</span>
-          <h1>{operator ? w.engagement.company : 'Bookkeeping'}</h1>
+          <h1 className="fw-title">{operator ? w.engagement.company : 'Bookkeeping'}</h1>
         </div>
         <div className="book-case">
           {w.engagement.state} · {w.engagement.quoteRef}
@@ -95,14 +95,14 @@ export default function Books({
               ].map(([name, total]) => (
                 <div key={name}>
                   <span>{name} this month</span>
-                  <strong>{money(total)}</strong>
+                  <strong className="fw-number">{money(total)}</strong>
                 </div>
               ))}
             </div>
             <div className="book-columns">
-              <section className="book-card">
+              <section className="book-card fw-card">
                 <h2>Monthly results</h2>
-                <table>
+                <div className="fw-table-wrap"><table className="fw-table">
                   <thead>
                     <tr>
                       <th>Month</th>
@@ -124,9 +124,9 @@ export default function Books({
                         </tr>
                       ))}
                   </tbody>
-                </table>
+                </table></div>
               </section>
-              <section className="book-card">
+              <section className="book-card fw-card">
                 <h2>Client tasks</h2>
                 {!w.tasks.length && <p>No open questions.</p>}
                 {w.tasks.map((t) => (
@@ -224,7 +224,7 @@ export default function Books({
         {tab === 'Bank feeds' && <BankPane {...props} />} {tab === 'Monthly close' && <ClosePane {...props} />}{' '}
         {tab === 'Reports' && <ReportPane {...props} />}
         {tab === 'Messages' && (
-          <section className="book-card">
+          <section className="book-card fw-card">
             <h2>Bookkeeper conversation</h2>
             {w.messages.map((m) => (
               <article key={m.id}>

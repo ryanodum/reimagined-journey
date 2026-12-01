@@ -22,6 +22,7 @@ def run():
             assert not result.get('errors'), result.get('errors')
             return result['data']
         button('Sign in').click()
+        page.get_by_role('tab',name='More',exact=True).click();button('Quotes').click()
         expect(page.get_by_role('heading', name='Quotes')).to_be_visible(timeout=30000)
         customer = graph('query{clientDirectory(search:"Avery Morgan",limit:5,archived:false){id}}', {})['clientDirectory'][0]['id']
         property_id = graph('query($id:ID!){clientDetail(clientId:$id){properties{id}}}', {'id': customer})['clientDetail']['properties'][0]['id']

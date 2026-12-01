@@ -24,11 +24,18 @@ def signin(p):
 def otp():
     body=sql("""SELECT b.body FROM security_sms_mailbox b JOIN auth_challenges h ON(h.tenant_id,h.id)=(b.tenant_id,b.id) WHERE b.tenant_id=:'tenant' AND b.recipient=:'phone' AND h.consumed_at IS NULL ORDER BY h.expires_at DESC LIMIT 1;""",phone=phone)
     return re.search(r'\d{6}',body).group(0)
+def check_account_access(page):
+    page.wait_for_url('**/today')
+    page.locator('[data-office-tools]:visible').click()
+    dialog = page.get_by_role('dialog')
+    expect(dialog.get_by_role('link', name='Account security')).to_be_visible()
+    dialog.get_by_role('button', name='Close', exact=True).click()
+
 with sync_playwright() as pw:
-    b=pw.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'));cust=b.new_context(viewport={'width':1260,'height':900});page=cust.new_page();signin(page);page.get_by_role('link',name='Support and onboarding').click()
+    b=pw.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'));cust=b.new_context(viewport={'width':1260,'height':900});page=cust.new_page();signin(page);page.locator('[data-office-tools]:visible').click();page.get_by_role('link',name='Support and onboarding').click()
     page.get_by_text('Help resources',exact=True).click();page.get_by_role('link',name='Customer records',exact=True).click();expect(page.get_by_role('heading',name='Find and update a customer')).to_be_visible()
     video=page.locator('video');expect(video).to_be_visible();assert page.request.get(web+'/help/client-directory.mp4').ok
-    page.get_by_role('link',name='Support and onboarding').last.click()
+    page.locator('[data-office-tools]:visible').click();page.get_by_role('link',name='Support and onboarding').last.click()
     page.get_by_label('Case summary').fill(case);page.get_by_role('button',name='Open case').click();expect(page.get_by_role('heading',name=case)).to_be_visible()
     agent=b.new_context(viewport={'width':390,'height':844}).new_page();agent.set_default_navigation_timeout(120000);agent.goto(back+'/support');agent.get_by_label('Operator email').fill(mail);agent.get_by_label('Password',exact=True).fill(pwd);agent.get_by_role('button',name='Sign in to support').click()
     agent.get_by_role('button',name='Claim next case').click();expect(agent.get_by_role('heading',name=case)).to_be_visible();expect(agent.get_by_role('button',name='Open read-only preview')).to_have_count(0)
@@ -36,11 +43,11 @@ with sync_playwright() as pw:
     agent.get_by_role('button',name='Refresh cases').click();agent.get_by_role('button',name='Open read-only preview').click();agent.get_by_role('button',name='preview.account').click();expect(agent.get_by_text(re.compile('name .*timezone .*currency'))).to_be_visible()
     page.get_by_role('button',name='Revoke access').click();expect(page.get_by_text(re.compile('Revoked · preview.account'))).to_be_visible();agent.get_by_role('button',name='preview.account').click();expect(agent.get_by_text('Current case consent does not allow this action.')).to_be_visible()
     agent.get_by_label('Reply',exact=True).fill('Case was reviewed.');agent.get_by_role('button',name='Send reply').click();page.get_by_role('button',name='Refresh case').click();expect(page.get_by_text(re.compile('specialist · Case was reviewed.'))).to_be_visible()
-    page.get_by_role('link',name='Account security').click();page.get_by_label('Owner phone').fill(phone);page.get_by_label('Current password').fill(pwd);page.get_by_role('button',name='Send enrollment code').click()
+    page.locator('[data-office-tools]:visible').click();page.get_by_role('link',name='Account security').click();page.get_by_label('Owner phone').fill(phone);page.get_by_label('Current password').fill(pwd);page.get_by_role('button',name='Send enrollment code').click()
     verify=page.get_by_label('Verification code',exact=True);expect(verify).to_be_visible();verify.fill(otp());page.get_by_role('button',name='Confirm verification').click();expect(page.get_by_text('Verified phone •••1337')).to_be_visible()
     page.get_by_label('New payout schedule').select_option('weekly');page.get_by_role('button',name='Verify schedule change').click();expect(verify).to_be_visible();verify.fill(otp());page.get_by_role('button',name='Confirm verification').click();expect(page.get_by_text('Payout schedule · weekly')).to_be_visible()
-    page.get_by_role('button',name='Sign out').click();signin(page);code=page.get_by_label(re.compile('SMS code sent'));expect(code).to_be_visible();code.fill(otp());page.get_by_label('Remember this device for 30 days').check();page.get_by_role('button',name='Verify code').click();expect(page.get_by_role('link',name='Account security')).to_be_visible()
-    page.get_by_role('button',name='Sign out').click();signin(page);expect(page.get_by_role('link',name='Account security')).to_be_visible()
+    page.locator('[data-office-tools]:visible').click();page.get_by_role('button',name='Sign out').click();signin(page);code=page.get_by_label(re.compile('SMS code sent'));expect(code).to_be_visible();code.fill(otp());page.get_by_label('Remember this device for 30 days').check();page.get_by_role('button',name='Verify code').click();check_account_access(page)
+    page.locator('[data-office-tools]:visible').click();page.get_by_role('button',name='Sign out').click();signin(page);check_account_access(page)
     assert agent.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
     b.close()
 print('Operator assignment, bounded consent, client revocation, live case chat and owner SMS flows passed.')

@@ -62,15 +62,14 @@ def main():
         panel.get_by_role('button',name='Authorize bank account').click()
         expect(panel.get_by_role('button',name='Verify account ending in 4321')).to_be_visible()
         page.goto(PORTAL+'/?kind=invoice&document='+invoice)
-        saved=page.get_by_label('Saved payment method',exact=True)
-        saved.select_option(label='visa ending in 4242')
+        page.get_by_role('radio',name='visa ending in 4242',exact=True).check()
         page.get_by_label('Payment amount (USD)').fill('20.00')
         consent=page.get_by_role('checkbox',name='I authorize this payment')
         consent.check()
         pay=page.get_by_role('button',name='Pay with saved method')
         pay.click()
         expect(page.locator('.invoice-pay')).to_contain_text('USD 60.00')
-        saved.select_option(label='US bank account ending in 6789')
+        page.get_by_role('radio',name='US bank account ending in 6789',exact=True).check()
         consent.check()
         pay.click()
         expect(page.get_by_text('Your payment is processing.')).to_be_visible()
@@ -79,10 +78,12 @@ def main():
         # Advance the simulated bank's settlement date. Payment posts via the normal callback/reconciliation.
         subprocess.run(sql,input=f"UPDATE invoice_sim_intents SET settles_at=now() WHERE tenant_id='{TENANT}' AND invoice_id='{invoice}' AND callback_at IS NULL;",text=True,check=True)
         # Wait for the reloaded invoice to resolve before checking a still-pending debit.
-        page.locator('.invoice-pay strong').wait_for()
-        if status.count(): status.click()
-        else: page.reload()
-        expect(page.locator('.invoice-pay')).to_contain_text('USD 0.00')
+        settled=page.get_by_role('status',name='Payment confirmed')
+        page.locator('.payment-balance strong').or_(settled).first.wait_for()
+        if not settled.is_visible():
+            if status.count(): status.click()
+            else: page.reload()
+        expect(settled).to_contain_text('Outstanding balance $0.00')
         browser.close()
 
 if __name__=='__main__':

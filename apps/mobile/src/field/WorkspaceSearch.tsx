@@ -1,10 +1,12 @@
+import { f, FieldIcon, readableDay } from './FieldChrome';
 import { useEffect, useRef, useState } from 'react';
-import { Linking, Platform, Text, View } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+import { Linking, Platform, Pressable, View } from 'react-native';
 import type { DayVisit } from '../../../../packages/contracts/src/field-offline';
-import { Button, Heading, Input, Notice, s } from '../ui';
+import { Button, colors, Heading, Input, Notice, s } from '../ui';
 import { describe, graph } from '../transport';
-import {money} from '../quotes';
-import { t, stateLabel } from '../locale';
+import { money } from '../quotes';
+import { t, currentLanguage, stateLabel } from '../locale';
 type Stop = Pick<
   DayVisit,
   'id' | 'title' | 'address' | 'clientName' | 'latitude' | 'longitude' | 'routePosition' | 'instructions'
@@ -32,27 +34,50 @@ type JobDetail = Job & {
 const stopFields = 'id title address clientName latitude longitude routePosition instructions';
 function destination(stop: Pick<Stop, 'address' | 'latitude' | 'longitude'>) {
   const to =
-    stop.latitude != null && stop.longitude != null
-      ? stop.latitude + ',' + stop.longitude
-      : stop.address;
+    stop.latitude != null && stop.longitude != null ? stop.latitude + ',' + stop.longitude : stop.address;
   const encoded = encodeURIComponent(to);
   return Platform.OS === 'ios'
     ? 'https://maps.apple.com/?daddr=' + encoded
     : 'https://www.google.com/maps/dir/?api=1&destination=' + encoded;
 }
-export function Directions({ stop }: { stop: Pick<Stop, 'address' | 'latitude' | 'longitude'> }) {
+export function Directions({
+  stop,
+  hero = false,
+}: {
+  stop: Pick<Stop, 'address' | 'latitude' | 'longitude'>;
+  hero?: boolean;
+}) {
   const [error, setError] = useState('');
+  const go = () => {
+    setError('');
+    void Linking.openURL(destination(stop)).catch((e) => setError(describe(e)));
+  };
   return (
     <>
-      <Button
-        variant="text"
-        onPress={() => {
-          setError('');
-          void Linking.openURL(destination(stop)).catch((e) => setError(describe(e)));
-        }}
-      >
-        {t('Get directions')}
-      </Button>
+      {hero ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('Get directions')}
+          onPress={go}
+          style={{
+            minHeight: 48,
+            borderWidth: 1,
+            borderColor: '#847f73',
+            borderRadius: 14,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+          }}
+        >
+          <FieldIcon name="Directions" />
+          <Text style={[s.tool, { color: colors.paper }]}>{t('Directions')}</Text>
+        </Pressable>
+      ) : (
+        <Button variant="text" onPress={go}>
+          {t('Get directions')}
+        </Button>
+      )}
       <Notice text={error} error />
     </>
   );
@@ -62,21 +87,21 @@ export function WorkspaceSearch({
   today,
   cached,
   openVisit,
+  mode,
 }: {
   online: boolean;
+  mode: 'search' | 'itinerary';
   today: string;
   cached: DayVisit[];
   openVisit: (id: string) => void;
 }) {
-  const [tab, setTab] = useState<'search' | 'itinerary' | null>(null),
-    [search, setSearch] = useState(''),
-    [day, setDay] = useState(today),
+  const tab = mode;
+  const [search, setSearch] = useState(''),
     [issue, setIssue] = useState(''),
     [pending, setPending] = useState(false);
   const [matches, setMatches] = useState<{ clients: Client[]; jobs: Job[] } | null>(null),
     [customer, setCustomer] = useState<CustomerDetail | null>(null),
-    [job, setJob] = useState<JobDetail | null>(null),
-    [stops, setStops] = useState<Stop[] | null>(null);
+    [job, setJob] = useState<JobDetail | null>(null);
   const seq = useRef(0);
   useEffect(
     () => () => {
@@ -91,7 +116,6 @@ export function WorkspaceSearch({
     setMatches(null);
     setCustomer(null);
     setJob(null);
-    setStops(null);
   }
   async function load<T>(read: () => Promise<T>, save: (v: T) => void) {
     const n = ++seq.current;
@@ -106,20 +130,8 @@ export function WorkspaceSearch({
       if (seq.current === n) setPending(false);
     }
   }
-  function openTab(v: typeof tab) {
-    reset();
-    setTab(tab === v ? null : v);
-  }
   return (
     <View style={s.stack}>
-      <View style={s.row}>
-        <Button variant="text" onPress={() => openTab('search')}>
-          {t('Find clients and jobs')}
-        </Button>
-        <Button variant="text" onPress={() => openTab('itinerary')}>
-          {t('Visit itinerary')}
-        </Button>
-      </View>
       {tab === 'search' && (
         <View style={s.panel}>
           <Heading small>{t('Find clients and jobs')}</Heading>
@@ -232,8 +244,7 @@ export function WorkspaceSearch({
                 <Text key={i}>
                   {l.description}
                   {job.canPrice && l.unitPriceMinor != null
-                    ? ' · ' +
-                      money(l.unitPriceMinor,job.currency)
+                    ? ' · ' + money(l.unitPriceMinor, job.currency)
                     : ''}
                 </Text>
               ))}
@@ -251,56 +262,194 @@ export function WorkspaceSearch({
           )}
         </View>
       )}
+      {mode === 'search' && cached.length > 0 && (
+        <View style={f.section}>
+          <Heading small>{t('Clients on today’s route')}</Heading>
+          <View style={f.list}>
+            {cached
+              .filter(
+                (v) =>
+                  !search.trim() ||
+                  (v.clientName + ' ' + v.address)
+                    .toLocaleLowerCase()
+                    .includes(search.trim().toLocaleLowerCase()),
+              )
+              .map((v, index) => (
+                <Pressable
+                  key={v.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('Open ') + v.title}
+                  onPress={() => openVisit(v.id)}
+                  style={[f.listRow, { borderTopWidth: index ? 1 : 0, borderColor: colors.rule }]}
+                >
+                  <View style={f.details}>
+                    <Text style={s.strong}>{v.clientName}</Text>
+                    <Text style={s.small}>{v.address}</Text>
+                  </View>
+                </Pressable>
+              ))}
+          </View>
+        </View>
+      )}
       {tab === 'itinerary' && (
+        <Itinerary today={today} online={online} cached={cached} openVisit={openVisit} />
+      )}
+      <Notice text={issue} error />
+    </View>
+  );
+}
+
+function Itinerary({
+  today,
+  online,
+  cached,
+  openVisit,
+}: {
+  today: string;
+  online: boolean;
+  cached: DayVisit[];
+  openVisit: (id: string) => void;
+}) {
+  const [day, choose] = useState(today),
+    [start, setStart] = useState(today),
+    [stops, setStops] = useState<Stop[] | null>(null),
+    [issue, setIssue] = useState(''),
+    [revision, refresh] = useState(0),
+    [calendar, setCalendar] = useState(false),
+    [dateText, setDateText] = useState(today);
+  const dateAt = (from: string, i: number) =>
+    new Date(Date.parse(from + 'T12:00:00Z') + i * 86400000).toISOString().slice(0, 10);
+  useEffect(() => {
+    let live = true;
+    setIssue('');
+    setStops(null);
+    if (online)
+      graph<{ mobileItinerary: Stop[] }>('query($d:String!){mobileItinerary(day:$d){' + stopFields + '}}', {
+        d: day,
+      })
+        .then((r) => {
+          if (live) setStops(r.mobileItinerary);
+        })
+        .catch((e) => {
+          if (live) setIssue(describe(e));
+        });
+    return () => {
+      live = false;
+    };
+  }, [day, online, revision]);
+  function pick(day: string, moveWindow = false) {
+    choose(day);
+    setDateText(day);
+    if (moveWindow) setStart(day);
+  }
+  const records = online ? stops : day === today ? cached : null;
+  return (
+    <View style={s.stack}>
+      <View style={{ flexDirection: 'row', gap: 5 }}>
+        {Array.from({ length: 5 }, (_, i) => dateAt(start, i)).map((d) => (
+          <Pressable
+            key={d}
+            accessibilityRole="button"
+            accessibilityLabel={readableDay(d)}
+            accessibilityState={{ selected: day === d, disabled: !online && d !== today }}
+            disabled={!online && d !== today}
+            onPress={() => pick(d)}
+            style={[
+              f.list,
+              {
+                minHeight: 68,
+                flex: 1,
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 3,
+                backgroundColor: day === d ? colors.ink : colors.paper,
+                opacity: !online && d !== today ? 0.45 : 1,
+              },
+            ]}
+          >
+            <Text style={[s.small, { color: day === d ? colors.paper : colors.muted }]}>
+              {new Date(d + 'T12:00:00Z').toLocaleDateString(currentLanguage(), {
+                weekday: 'short',
+                timeZone: 'UTC',
+              })}
+            </Text>
+            <Text style={[s.h2, { color: day === d ? colors.paper : colors.ink }]}>
+              {Number(d.slice(-2))}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <View style={f.headerRow}>
+        <Heading small>{readableDay(day)}</Heading>
+        <Button variant="text" onPress={() => setCalendar(!calendar)}>
+          {t('Change date')}
+        </Button>
+      </View>
+      {calendar && (
         <View style={s.panel}>
-          <Heading small>{t('Visit itinerary')}</Heading>
-          <Input
-            label={t('Visit date (YYYY-MM-DD)')}
-            value={day}
-            onChangeText={(v) => {
-              reset();
-              setDay(v);
-            }}
-          />
+          <Input label={t('Visit date (YYYY-MM-DD)')} value={dateText} onChangeText={setDateText} />
           <Button
-            disabled={pending || !day || (!online && day !== today)}
+            disabled={
+              !/^\d{4}-\d{2}-\d{2}$/.test(dateText) ||
+              !Number.isFinite(Date.parse(dateText + 'T12:00:00Z')) ||
+              (!online && dateText !== today)
+            }
             onPress={() => {
-              if (!online) {
-                setStops(cached);
-                return;
-              }
-              void load(
-                async () =>
-                  (
-                    await graph<{ mobileItinerary: Stop[] }>(
-                      'query($day:String!){mobileItinerary(day:$day){' + stopFields + '}}',
-                      { day },
-                    )
-                  ).mobileItinerary,
-                setStops,
-              );
+              pick(dateText, true);
+              setCalendar(false);
             }}
           >
             {t('Show visits')}
           </Button>
-          {stops?.map((v) => (
-            <View key={v.id} style={s.stack}>
-              <Heading small>
-                {(v.routePosition == null ? '' : v.routePosition + '. ') + v.title}
-              </Heading>
-              <Text>{v.clientName}</Text>
-              <Text>{v.address}</Text>
-              {!!v.instructions && <Text>{v.instructions}</Text>}
-              <Directions stop={v} />
-              {cached.some((c) => c.id === v.id) && (
-                <Button onPress={() => openVisit(v.id)}>{t('Open visit')}</Button>
-              )}
-            </View>
-          ))}
-          {stops && !stops.length && <Text>{t('No assigned visits on this date.')}</Text>}
         </View>
       )}
       <Notice text={issue} error />
+      {records ? (
+        <View style={f.list}>
+          {records.length ? (
+            records.map((stop, index) => (
+              <View
+                key={stop.id}
+                style={[s.stack, { padding: 14, borderTopWidth: index ? 1 : 0, borderColor: colors.rule }]}
+              >
+                <View style={f.headerRow}>
+                  <View style={f.details}>
+                    <Text style={s.strong}>{stop.title}</Text>
+                    <Text style={s.small}>{stop.clientName}</Text>
+                  </View>
+                  <Text style={s.small}>{stop.routePosition ?? index + 1}</Text>
+                </View>
+                <Text style={s.small}>{stop.address}</Text>
+                <View style={s.row}>
+                  <Directions stop={stop} />
+                  {cached.some((v) => v.id === stop.id) && (
+                    <Button onPress={() => openVisit(stop.id)}>{t('Open visit')}</Button>
+                  )}
+                </View>
+              </View>
+            ))
+          ) : (
+            <View style={f.listRow}>
+              <Text style={s.p}>{t('No assigned visits on this date.')}</Text>
+            </View>
+          )}
+        </View>
+      ) : (
+        <Text style={s.small}>
+          {t(
+            online
+              ? issue
+                ? 'Unable to load this day.'
+                : 'Loading…'
+              : 'Only today’s visits are saved on this phone.',
+          )}
+        </Text>
+      )}
+      {online && (
+        <Button disabled={stops === null && !issue} variant="text" onPress={() => refresh((r) => r + 1)}>
+          {t('Refresh itinerary')}
+        </Button>
+      )}
     </View>
   );
 }

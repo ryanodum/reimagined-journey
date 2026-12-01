@@ -1,4 +1,5 @@
 'use client';
+import '../operations.css';
 import { useWebLocale } from '../WebLocale';
 import { InvoiceTaxSelect } from '../TaxSettings';
 import Link from 'next/link';
@@ -8,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
 import '../workforce/workforce.css';
+import './billing.css';
 import ProgressBilling from './ProgressBilling';
 import StatementExport from './StatementExport';
 import InvoiceHistory from './InvoiceHistory';
@@ -45,10 +47,14 @@ export default function Billing() {
     }
   };
   return (
-    <section className="wf-page">
+    <section className="wf-page ops-billing">
       <header>
-        <h1>{t('Billing')}</h1>
-        <p>{t('Invoices, progress schedules and customer statements')}</p>
+        <h1>{t(section === 'Invoices' ? 'Invoices' : 'Billing')}</h1>
+        {section === 'Invoices' && home?.clients.some((c) => c.canCreate) && (
+          <a className="fw-button" href="#new-invoice">
+            {t('New invoice')}
+          </a>
+        )}
       </header>
       <Alert>{error}</Alert>
       <Feedback>{ok}</Feedback>
@@ -61,11 +67,7 @@ export default function Billing() {
             <a href="/invoice-content">{t('Invoice attachments')}</a>
             <a href="/invoice-delivery">{t('Delivery and payment terms')}</a>
             {['Invoices', 'Progress billing', 'Statements', 'Batches'].map((s) => (
-              <button
-                key={s}
-                aria-current={section === s ? 'page' : undefined}
-                onClick={() => setSection(s)}
-              >
+              <button key={s} aria-current={section === s ? 'page' : undefined} onClick={() => setSection(s)}>
                 {t(s)}
               </button>
             ))}
@@ -96,54 +98,115 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
     [search, setSearch] = useState(''),
     [filter, setFilter] = useState('all');
   const [lines, setLines] = useState([{ description: '', quantity: '1', price: '', taxable: false }]);
-  const invoice = h.invoices.find((i) => i.id === selected);
+  const clients = new Map(h.clients.map((c) => [c.id, c.name]));
+  const filtered = h.invoices.filter(
+    (i) =>
+      (filter === 'all' || (filter === 'past due' ? i.pastDue : i.state === filter)) &&
+      (i.number + ' ' + (clients.get(i.clientId) ?? '')).toLowerCase().includes(search.toLowerCase())
+  );
+  const invoice = filtered.find((i) => i.id === selected) ?? filtered[0];
+  const unbilled = h.jobs.filter((j) => j.canCreate && j.status === 'requires_invoicing');
+  const metrics = [
+    { label: 'Overdue', tone: 'late', rows: filtered.filter((i) => i.pastDue), balance: true },
+    {
+      label: 'Open, not yet due',
+      tone: 'neutral',
+      rows: filtered.filter((i) => i.state === 'issued' && !i.pastDue),
+      balance: true
+    },
+    {
+      label: 'Payments received, last 30 days',
+      tone: 'done',
+      rows: filtered.filter((i) => BigInt(i.recentPaidMinor ?? 0) > 0n),
+      balance: false
+    }
+  ];
   return (
     <>
-      <section className="wf-card">
-        <h2>{t('Issued invoices')}</h2>
-        <div className="wf-fields">
-          <label>
-            {t('Find invoice')}
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('Invoice number or customer')}
-            />
-          </label>
-          <label>
-            {t('Status')}
-            <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-              {['all', 'issued', 'past due', 'paid', 'written_off', 'void'].map((x) => (
-                <option value={x} key={x}>
-                  {systemValue(x.replace('_', ' '))}
-                </option>
-              ))}
-            </select>
-          </label>
+      <div className="invoice-metrics" aria-label={t('Invoice totals')}>
+        {metrics.map((metric) => {
+          const sums = new Map<string, bigint>();
+          for (const row of metric.rows)
+            sums.set(
+              row.currency,
+              (sums.get(row.currency) ?? 0n) +
+                BigInt(metric.balance ? row.outstandingMinor : (row.recentPaidMinor ?? 0))
+            );
+          if (!sums.size) sums.set(h.currency, 0n);
+          return (
+            <section key={metric.label}>
+              <strong>
+                <i className="metric-dot" data-tone={metric.tone} />
+                {t(metric.label)}
+              </strong>
+              <b>
+                {Array.from(sums, ([currency, sum]) => (
+                  <span key={currency}>{amount(sum.toString(), currency)}</span>
+                ))}
+              </b>
+              <small>
+                {metric.rows.length} {t(metric.rows.length === 1 ? 'invoice' : 'invoices')}
+              </small>
+            </section>
+          );
+        })}
+      </div>
+      {unbilled.length > 0 && (
+        <div className="ops-banner">
+          <strong>
+            {unbilled.length}{' '}
+            {t(unbilled.length === 1 ? 'job is ready to invoice' : 'jobs are ready to invoice')}
+          </strong>
+          <a
+            href="#new-invoice"
+            onClick={() => {
+              setSource('job');
+              setClient(unbilled[0].clientId);
+              setJob(unbilled[0].id);
+            }}
+          >
+            {t('Review and bill')}
+          </a>
         </div>
-        {h.invoices.length ? (
-          <div className="wf-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>{t('Invoice')}</th>
-                  <th>{t('Customer')}</th>
-                  <th>{t('Amount')}</th>
-                  <th>{t('Outstanding')}</th>
-                  <th>{t('Status')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {h.invoices
-                  .filter(
-                    (i) =>
-                      (filter === 'all' || (filter === 'past due' ? i.pastDue : i.state === filter)) &&
-                      (i.number + ' ' + (h.clients.find((c) => c.id === i.clientId)?.name ?? ''))
-                        .toLowerCase()
-                        .includes(search.toLowerCase())
-                  )
-                  .map((i) => (
-                    <tr key={i.id}>
+      )}
+      <div className="invoice-desk">
+        <section className="wf-card invoice-list">
+          <h2>{t('Issued invoices')}</h2>
+          <div className="wf-fields">
+            <label>
+              {t('Find invoice')}
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('Invoice number or customer')}
+              />
+            </label>
+            <label>
+              {t('Status')}
+              <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+                {['all', 'issued', 'past due', 'paid', 'written_off', 'void'].map((x) => (
+                  <option value={x} key={x}>
+                    {systemValue(x.replace('_', ' '))}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {h.invoices.length ? (
+            <div className="wf-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>{t('Invoice')}</th>
+                    <th>{t('Customer')}</th>
+                    <th>{t('Amount')}</th>
+                    <th>{t('Outstanding')}</th>
+                    <th>{t('Status')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((i) => (
+                    <tr key={i.id} data-selected={invoice?.id === i.id}>
                       <td>
                         <button onClick={() => setSelected(i.id)}>{i.number}</button>
                       </td>
@@ -151,22 +214,48 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
                       <td>{amount(i.totalMinor, i.currency)}</td>
                       <td>{amount(i.outstandingMinor, i.currency)}</td>
                       <td>
-                        {i.state}
+                        <span
+                          className="ops-pill"
+                          data-tone={i.pastDue ? 'late' : i.state === 'paid' ? 'done' : 'neutral'}
+                        >
+                          {i.pastDue ? t('Past due') : systemValue(i.state)}
+                        </span>
                         {i.isProgress ? t(' · Progress') : ''}
                       </td>
                     </tr>
                   ))}
-              </tbody>
-            </table>
-          </div>
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p>{t('No issued invoices are visible.')}</p>
+          )}
+        </section>
+        {invoice ? (
+          <aside className="wf-card invoice-focus" aria-label={t('Selected invoice')}>
+            <small>
+              {t('Invoice')} {invoice.number}
+            </small>
+            <h2>{amount(invoice.totalMinor, invoice.currency)}</h2>
+            <strong>{clients.get(invoice.clientId)}</strong>
+            <dl>
+              <dt>{t('Due')}</dt>
+              <dd>{invoice.dueOn}</dd>
+              <dt>{t('Outstanding')}</dt>
+              <dd>{amount(invoice.outstandingMinor, invoice.currency)}</dd>
+            </dl>
+            <InvoiceHistory key={invoice.id} invoice={invoice} today={h.today} run={run} />
+            <PaymentReceipts invoice={invoice.id} refresh={revision} />
+            <Link href={'/invoices/' + invoice.id + '/tax'}>{t('Invoice tax details')}</Link>
+          </aside>
         ) : (
-          <p>{t('No issued invoices are visible.')}</p>
+          <aside className="wf-card">
+            <h2>{t('Invoice details')}</h2>
+            <p>{t('No invoices match the current filters.')}</p>
+          </aside>
         )}
-      </section>
+      </div>
       <Link href="/settings/taxes">{t('Tax settings')}</Link>
-      {invoice && <Link href={'/invoices/' + invoice.id + '/tax'}>{t('Invoice tax details')}</Link>}
-      {invoice && <InvoiceHistory invoice={invoice} today={h.today} run={run} />}
-      {invoice && <PaymentReceipts invoice={invoice.id} refresh={revision} />}
       {invoice?.state === 'issued' && invoice.canRecord && (
         <form
           className="wf-card"
@@ -280,6 +369,7 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
         )}
       {h.clients.some((c) => c.canCreate) && (
         <form
+          id="new-invoice"
           className="wf-card"
           onSubmit={(e) => {
             e.preventDefault();
@@ -371,9 +461,7 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
                       required
                       value={l.description}
                       onChange={(e) =>
-                        setLines(
-                          lines.map((x, k) => (k === n ? { ...x, description: e.target.value } : x))
-                        )
+                        setLines(lines.map((x, k) => (k === n ? { ...x, description: e.target.value } : x)))
                       }
                     />
                   </label>
@@ -409,9 +497,7 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
                       type="checkbox"
                       checked={l.taxable}
                       onChange={(e) =>
-                        setLines(
-                          lines.map((x, k) => (k === n ? { ...x, taxable: e.target.checked } : x))
-                        )
+                        setLines(lines.map((x, k) => (k === n ? { ...x, taxable: e.target.checked } : x)))
                       }
                     />{' '}
                     {t('Taxable')}
@@ -455,9 +541,7 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
             <label>
               {t('Due date')}
               <input name="due" type="date" aria-describedby="invoice-term-hint" />
-              <small id="invoice-term-hint">
-                {t('Leave blank to apply the customer’s payment terms.')}
-              </small>
+              <small id="invoice-term-hint">{t('Leave blank to apply the customer’s payment terms.')}</small>
             </label>
             <label>
               {t('Invoice discount (')}

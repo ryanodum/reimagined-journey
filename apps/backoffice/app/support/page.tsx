@@ -51,11 +51,15 @@ export default function Desk() {
     }
   }
   return (
-    <main>
-      <h1>Support desk</h1>
-      <p role="status">{error}</p>
+    <main className="operator support">
+      <header className="op-top">
+        <span>Support operations</span>
+      </header>
+      <h1 className="fw-title">Support desk</h1>
+      {error && <p role="status">{error}</p>}
       {!signed ? (
         <form
+          className="op-login fw-card"
           onSubmit={(e) => {
             e.preventDefault();
             void work(async () => {
@@ -68,11 +72,23 @@ export default function Desk() {
         >
           <label>
             Operator email
-            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input
+              type="email"
+              autoComplete="username"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
           </label>
           <label>
             Password
-            <input type="password" required value={password} onChange={(e) => setPass(e.target.value)} />
+            <input
+              type="password"
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(e) => setPass(e.target.value)}
+            />
           </label>
           <button disabled={busy}>Sign in to support</button>
         </form>
@@ -91,40 +107,62 @@ export default function Desk() {
           >
             Sign out
           </button>
-          <h2>Assigned cases</h2>
-          <button
-            disabled={busy}
-            onClick={() =>
-              void work(async () => {
-                const r = await api('claim', {});
-                if (r.id) {
-                  await load(r.id);
-                  setRows(await api('cases'));
-                } else notice('No waiting case matches your assignment.');
-              }, false)
-            }
-          >
-            Claim next case
-          </button>
-          <button onClick={() => void work(async () => {})}>Refresh cases</button>
-          {rows.map((r) => (
-            <p key={r.id}>
+          <section className="support-panel fw-card">
+            <h2>Assigned cases</h2>
+            <div className="support-actions">
               <button
+                disabled={busy}
                 onClick={() =>
                   void work(async () => {
-                    setPreview(null);
-                    setData(null);
-                    await load(r.id);
+                    const r = await api('claim', {});
+                    if (r.id) {
+                      await load(r.id);
+                      setRows(await api('cases'));
+                    } else notice('No waiting case matches your assignment.');
                   }, false)
                 }
               >
-                {r.business} · {r.summary}
-              </button>{' '}
-              {r.queue} · {r.status}
-            </p>
-          ))}
+                Claim next case
+              </button>
+              <button onClick={() => void work(async () => {})}>Refresh cases</button>
+            </div>
+            {rows.length > 0 && (
+              <div className="fw-table-wrap">
+                <table className="fw-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Case</th>
+                      <th scope="col">Queue</th>
+                      <th scope="col">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r) => (
+                      <tr key={r.id}>
+                        <td>
+                          <button
+                            onClick={() =>
+                              void work(async () => {
+                                setPreview(null);
+                                setData(null);
+                                await load(r.id);
+                              }, false)
+                            }
+                          >
+                            {r.business} · {r.summary}
+                          </button>
+                        </td>
+                        <td>{r.queue}</td>
+                        <td>{r.status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
           {record && (
-            <section>
+            <section className="support-panel fw-card">
               <h2>{record.summary}</h2>
               <p>
                 {record.queue} · {record.status}
@@ -251,11 +289,29 @@ export default function Desk() {
                   </button>
                 </fieldset>
               ))}
-              {record.audit.map((a, i) => (
-                <p key={i}>
-                  {a.outcome} · {a.action} · {new Date(a.at).toLocaleString()}
-                </p>
-              ))}
+              {record.audit.length > 0 && (
+                <div className="fw-table-wrap">
+                  <table className="fw-table">
+                    <caption>Audit history</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Action</th>
+                        <th scope="col">Outcome</th>
+                        <th scope="col">Time</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {record.audit.map((a, i) => (
+                        <tr key={i}>
+                          <td>{a.action}</td>
+                          <td>{a.outcome}</td>
+                          <td>{new Date(a.at).toLocaleString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
               <button
                 disabled={busy || record.status === 'closed'}
                 onClick={() =>

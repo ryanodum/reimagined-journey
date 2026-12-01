@@ -1,7 +1,8 @@
 import { t } from '../locale';
 import { useEffect, useRef, useState } from 'react';
 import { randomUUID } from 'expo-crypto';
-import { Text, View } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+import { View } from 'react-native';
 import { graph, describe } from '../transport';
 import { Button, Check, Heading, Notice, s } from '../ui';
 

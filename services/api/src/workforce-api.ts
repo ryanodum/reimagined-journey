@@ -5,12 +5,14 @@ import {
   access,
   config,
   tenantTarget,
+  day as checkedDay,
   WorkError,
   memberTarget,
   workJob,
-  type WorkContext,
+  type WorkContext
 } from '../../../packages/domains/src/workforce-access.ts';
 import {
+  authorizeActivityCategory,
   configureCrewControl,
   crewClock,
   crewClockChoices,
@@ -72,7 +74,7 @@ export const workforceSchema = `
  input WorkThresholdInput{commandId:ID!,scope:String!,jobId:ID,jobType:String,marginBps:Int}
  input WorkDigestInput{commandId:ID!,asOf:String!}
  input WorkQboExport{commandId:ID!,periodId:ID!,connectionId:ID!}
- extend type Query{workCrewClockChoices(deviceId:ID!,visitId:ID):Answers!,workLocationSettings(deviceId:ID!):Answers!,workActionWaypoints(memberId:ID!,start:String!,end:String!):Answers!,workforceHome:Answers!,workforceTime(memberId:ID!,start:String!,end:String!):Answers!,workforcePayroll(periodId:ID!):Answers!,workforceJobMargin(jobId:ID!,asOf:String!):WorkMargin!}
+ extend type Query{workCrewClockChoices(deviceId:ID!,visitId:ID):Answers!,workLocationSettings(deviceId:ID!):Answers!,workActionWaypoints(memberId:ID!,start:String!,end:String!):Answers!,workforceHome:Answers!,workforceWeek(start:String!):Answers!,workforceTime(memberId:ID!,start:String!,end:String!):Answers!,workforcePayroll(periodId:ID!):Answers!,workforceJobMargin(jobId:ID!,asOf:String!):WorkMargin!}
  extend type Mutation{workCrewClock(input:WorkCrewClockInput!):Answers!,configureWorkCrewClock(input:CrewClockSetting!):Answers!,configureWorkLocation(input:WorkLocationConfig!):Answers!,setWorkLocationPermission(input:WorkPermissionInput!):Answers!,recordWorkLocation(input:WorkLocationEvent!):Answers!,
  workTimer(input:WorkTimerInput!):WorkforceEntryResult!,saveManualTime(input:WorkManualInput!):WorkforceEntryResult!,deleteManualTime(input:WorkDeleteInput!):Answers!,
  setWorkforceLaborRate(input:WorkRateInput!):Answers!,configureWorkCategory(input:WorkCategoryInput!):Answers!,
@@ -102,6 +104,50 @@ function can(f: () => unknown) {
     throw e;
   }
 }
+async function visibleTimeMembers(db: PoolClient, c: WorkContext, includePayrollMembers = false) {
+  const staff = (
+    await db.query(
+      "SELECT id,display_name name FROM members WHERE tenant_id=$1 AND state='active' ORDER BY display_name,id",
+      [c.actor.tenantId]
+    )
+  ).rows;
+  const members: { id: string; name: string }[] = [];
+  for (const m of staff) {
+    const b = await memberTarget(db, c, m.id);
+    if (can(() => access(b.ctx, 'OPS082', b.target, 'read', 'workforceTime')) || includePayrollMembers)
+      members.push(m);
+  }
+  return members;
+}
+
+async function weeklyTime(db: PoolClient, c: WorkContext, start: string) {
+  checkedDay(start);
+  const members = await visibleTimeMembers(db, c);
+  const { timezone } = await config(db, c.actor.tenantId);
+  const result = await db.query<{
+    memberId: string;
+    day: string;
+    seconds: number;
+    unapproved: number;
+    running: number;
+  }>(
+    `WITH days AS (
+    SELECT ($3::date + offset_days) AS day FROM generate_series(0,6) AS d(offset_days)
+  ), bounds AS (
+    SELECT day, day::timestamp AT TIME ZONE $4 AS starts, (day+1)::timestamp AT TIME ZONE $4 AS ends FROM days
+  ) SELECT e.member_id AS "memberId",to_char(b.day,'YYYY-MM-DD') AS day,
+      coalesce(sum(extract(epoch FROM least(e.ended_at,b.ends)-greatest(e.started_at,b.starts)))
+        FILTER (WHERE e.ended_at IS NOT NULL AND e.is_payable),0)::int AS seconds,
+      count(*) FILTER (WHERE e.ended_at IS NOT NULL AND e.approved_at IS NULL AND e.started_at>=b.starts)::int AS unapproved,
+      count(*) FILTER (WHERE e.ended_at IS NULL AND e.started_at>=b.starts)::int AS running
+    FROM bounds b JOIN time_entries e ON e.started_at<b.ends AND
+      ((e.ended_at IS NOT NULL AND e.ended_at>b.starts) OR (e.ended_at IS NULL AND e.started_at>=b.starts))
+    WHERE e.tenant_id=$1 AND e.member_id=ANY($2::uuid[])
+    GROUP BY e.member_id,b.day ORDER BY b.day,e.member_id`,
+    [c.actor.tenantId, members.map((m) => m.id), start, timezone]
+  );
+  return { members, days: result.rows };
+}
 async function home(db: PoolClient, c: WorkContext) {
   const t = c.actor.tenantId,
     cfg = await config(db, t),
@@ -117,18 +163,7 @@ async function home(db: PoolClient, c: WorkContext) {
     thresholds = cap('OPS103'),
     category = cap('OPS094'),
     costing = can(() => access(c, 'OPS101', tenantTarget(c), 'read'));
-  const staff = (
-    await db.query(
-      "SELECT id,display_name name FROM members WHERE tenant_id=$1 AND state='active' ORDER BY display_name,id",
-      [t]
-    )
-  ).rows;
-  const members = [];
-  for (const m of staff) {
-    const b = await memberTarget(db, c, m.id);
-    if (can(() => access(b.ctx, 'OPS082', b.target, 'read', 'workforceTime')) || prepare || rates)
-      members.push(m);
-  }
+  const members = await visibleTimeMembers(db, c, prepare || rates);
   const jobs = [];
   for (const j of (
     await db.query("SELECT id FROM jobs WHERE tenant_id=$1 AND status<>'archived' ORDER BY job_number", [t])
@@ -223,6 +258,33 @@ async function home(db: PoolClient, c: WorkContext) {
         )
       ).rows[0] ?? { mode: 'off', radiusM: 100 })
     : null;
+  const self = await memberTarget(db, c, c.actor.memberId);
+  const currentTimer = can(() => access(self.ctx, 'OPS082', self.target, 'read', 'workforceTime'))
+    ? ((
+        await db.query(
+          `SELECT e.id,v.id AS "visitId",e.label_snapshot AS category,
+       e.is_payable AS payable,e.started_at AS "startedAt",e.ended_at AS "endedAt"
+       FROM time_entries e LEFT JOIN visits v ON (v.tenant_id,v.schedule_item_id)=(e.tenant_id,e.schedule_item_id)
+       WHERE e.tenant_id=$1 AND e.member_id=$2 AND e.ended_at IS NULL ORDER BY e.started_at DESC LIMIT 1`,
+          [t, c.actor.memberId]
+        )
+      ).rows[0] ?? null)
+    : null;
+  const lock = await db.query(
+    "SELECT FROM pay_periods p JOIN tenants t ON t.id=p.tenant_id WHERE p.tenant_id=$1 AND p.status IN ('approved','paid') AND (now() AT TIME ZONE t.timezone)::date BETWEEN p.starts_on AND p.ends_on LIMIT 1",
+    [t]
+  );
+  const canClockWrite =
+    !lock.rowCount &&
+    can(() =>
+      access(self.ctx, 'OPS083', self.target, 'write', undefined, {
+        transition: { expected: 'start', current: 'start', permitted: true }
+      })
+    );
+  const canStartBreak =
+    canClockWrite &&
+    !currentTimer &&
+    can(() => authorizeActivityCategory(self, 'break', categories.find((row) => row.code === 'break')?.enabled ?? true));
   const crewSetting =
     category && ['owner', 'admin'].includes(c.policy.principal.role ?? '')
       ? ((await db.query('SELECT crew_clock_enabled FROM field_settings WHERE tenant_id=$1', [t])).rows[0]
@@ -232,6 +294,9 @@ async function home(db: PoolClient, c: WorkContext) {
     ...cfg,
     locationConfig: loc,
     crewClockEnabled: crewSetting,
+    canClockWrite,
+    canStartBreak,
+    currentTimer,
     viewerId: c.actor.memberId,
     members,
     jobs,
@@ -252,7 +317,7 @@ async function home(db: PoolClient, c: WorkContext) {
     canCost: costing || jobs.some((j) => j.canCost),
     canConfigureCategories: category,
     canApprove: cap('OPS085'),
-    canConfirm: cap('OPS088'),
+    canConfirm: cap('OPS088')
   };
 }
 export const workforceResolvers = {
@@ -264,12 +329,14 @@ export const workforceResolvers = {
     workActionWaypoints: (_: unknown, a: { memberId: string; start: string; end: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => locationWaypoints(db, c, a.memberId, a.start, a.end)),
     workforceHome: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, false, home),
+    workforceWeek: (_: unknown, a: { start: string }, ctx: ApiContext) =>
+      run(ctx, false, (db, c) => weeklyTime(db, c, a.start)),
     workforceTime: (_: unknown, a: { memberId: string; start: string; end: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => listWorkTime(db, c, a.memberId, a.start, a.end)),
     workforcePayroll: (_: unknown, a: { periodId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => payrollSummary(db, c, a.periodId)),
     workforceJobMargin: (_: unknown, a: { jobId: string; asOf: string }, ctx: ApiContext) =>
-      run(ctx, false, (db, c) => jobMargin(db, c, a)),
+      run(ctx, false, (db, c) => jobMargin(db, c, a))
   },
   Mutation: {
     workCrewClock: write(crewClock),
@@ -293,6 +360,6 @@ export const workforceResolvers = {
     approveJobExpense: write(approveExpense),
     setWorkProfitThreshold: write(setThreshold),
     runWorkProfitDigest: write(digestProfit),
-    exportWorkPayrollToQbo: write(exportQboPayroll),
-  },
+    exportWorkPayrollToQbo: write(exportQboPayroll)
+  }
 };

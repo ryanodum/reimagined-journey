@@ -22,7 +22,7 @@ with sync_playwright() as pw:
     page.goto(os.environ['FSM_MOBILE_ORIGIN'])
     page.get_by_label('Workspace ID').fill(tenant);page.get_by_label('Email',exact=True).fill(email);page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     button=lambda name:page.get_by_role('button',name=name,exact=True)
-    button('Sign in').click();button('Assistant').click()
+    button('Sign in').click();page.get_by_role('tab',name='More',exact=True).click();button('Assistant').click()
     expect(button('Business command')).to_have_count(0)
     button('Dictate').click();expect(page.get_by_label('Support question')).to_have_value('How do I open my schedule?')
     button('Send question').click();expect(button('Stop reading aloud')).to_be_visible(timeout=30000)

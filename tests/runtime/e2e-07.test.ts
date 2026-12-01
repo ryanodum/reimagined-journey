@@ -416,6 +416,17 @@ test('E2E-07 | Frozen labor, trailing job margins, overtime and irreversible pay
     const week = [];
     for (const d of [9, 10, 11, 12, 13, 14]) week.push((await entry(ben, d, '08:00', '09:00')).id);
     week.push((await entry(ben, 15, '08:00', '17:00')).id);
+    const queryWeek = async (start: string) => (await graph('query($start:String!){workforceWeek(start:$start)}', { start })).workforceWeek as {
+      members: { id: string }[];
+      days: { memberId: string; day: string; seconds: number; unapproved: number }[];
+    };
+    const displayed = await queryWeek('2026-11-09');
+    const bensWeek = displayed.days.filter((row) => row.memberId === ben);
+    assert.equal(bensWeek.length, 7);
+    assert.equal(bensWeek.reduce((seconds, row) => seconds + row.seconds, 0), 15 * 3600);
+    assert.equal(bensWeek.reduce((count, row) => count + row.unapproved, 0), 7);
+    const prior = await queryWeek('2026-11-02');
+    assert.equal(prior.days.filter((row) => row.memberId === ben).reduce((seconds, row) => seconds + row.seconds, 0), 45 * 3600);
     const preview = (await graph('query($p:ID!){workforcePayroll(periodId:$p)}', { p: next.id }))
       .workforcePayroll.time[0];
     assert.deepEqual(
@@ -450,6 +461,9 @@ test('E2E-07 | Frozen labor, trailing job margins, overtime and irreversible pay
     const mode = (mode: string) => cmd('configureWorkLocation', 'WorkLocationConfig', { mode, radiusM: 100 });
     await mode('remind');
     token = fieldToken;
+    const ownWeek = await queryWeek('2026-11-02');
+    assert.deepEqual(ownWeek.members.map((m) => m.id), [alice]);
+    assert(ownWeek.days.length && ownWeek.days.every((row) => row.memberId === alice));
     const geo = (kind: string, n: number, cmdId = uuid(), sourceId?: string, error?: RegExp) =>
       cmd(
         'recordWorkLocation',
@@ -556,6 +570,8 @@ test('E2E-07 | Frozen labor, trailing job margins, overtime and irreversible pay
         })
       ).workforceTime;
     assert.equal((await personal()).find((e: { id: string }) => e.id === owned).category, 'Inventory');
+    const breakHome = async () => (await graph('{workforceHome}')).workforceHome;
+    assert.equal((await breakHome()).canStartBreak, true);
     const breakId = uuid();
     await cmd(
       'workTimer',
@@ -571,8 +587,13 @@ test('E2E-07 | Frozen labor, trailing job margins, overtime and irreversible pay
     ).rows[0];
     assert(due.due_at.getTime() > Date.now() + 29 * 60000);
     assert.equal(due.acknowledged_at, null);
+    const onBreak = await breakHome();
+    assert.equal(onBreak.canStartBreak, false);
+    assert.equal(onBreak.currentTimer.id, breakId);
+    assert.equal(onBreak.currentTimer.payable, false);
     await cmd('workTimer', 'WorkTimerInput', { memberId: owner, timerId: breakId, action: 'stop' }, 'id');
     assert.equal((await personal()).find((e: { id: string }) => e.id === breakId).payable, false);
+    assert.equal((await breakHome()).currentTimer, null);
     token = fieldToken;
     await graph('query($d:ID!){workCrewClockChoices(deviceId:$d)}', { d: dev }, /unavailable/);
   } finally {

@@ -143,12 +143,7 @@ export function QuoteItems({
       {catalogMessage && <p role="status">{catalogMessage}</p>}
       {lines.map((l, i) => (
         <div key={l.id} className="quote-line">
-          <div className="quote-tools spread">
-            <strong>Item {i + 1}</strong>
-            <button type="button" onClick={() => update(lines.filter((_, n) => n !== i))}>
-              Remove item
-            </button>
-          </div>
+          <div className="quote-line-basics">
           <label>
             Item name
             <input
@@ -158,33 +153,6 @@ export function QuoteItems({
               onChange={(e) => change(i, { name: e.target.value })}
             />
           </label>
-          {sections.some((s) => s.kind === 'items') && (
-            <label>
-              Items section
-              <select
-                value={l.sectionId ?? ''}
-                onChange={(e) => change(i, { sectionId: e.target.value || null })}
-              >
-                <option value="">Ungrouped items</option>
-                {sections
-                  .filter((s) => s.kind === 'items')
-                  .map((s, idx) => (
-                    <option key={s.id} value={s.id}>
-                      {s.title || 'Items section ' + (idx + 1)}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          )}
-          <label>
-            Description
-            <textarea
-              rows={2}
-              value={l.description ?? ''}
-              onChange={(e) => change(i, { description: e.target.value })}
-            />
-          </label>
-          <div className="quote-grid">
             <label>
               Quantity
               <input
@@ -207,6 +175,58 @@ export function QuoteItems({
                 />
               </label>
             )}
+            <button className="quote-remove" type="button" aria-label="Remove item" title="Remove item" onClick={() => update(lines.filter((_, n) => n !== i))}>×</button>
+          </div>
+          {sections.some((s) => s.kind === 'items') && (
+            <label>
+              Items section
+              <select
+                value={l.sectionId ?? ''}
+                onChange={(e) => change(i, { sectionId: e.target.value || null })}
+              >
+                <option value="">Ungrouped items</option>
+                {sections
+                  .filter((s) => s.kind === 'items')
+                  .map((s, idx) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title || 'Items section ' + (idx + 1)}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+          <div className="quote-tools">
+            <label>
+              <input
+                type="checkbox"
+                disabled={!features.includes('FIN-017')}
+                checked={!!l.optional}
+                onChange={(e) => change(i, { optional: e.target.checked, preselected: false })}
+              />
+              Optional item
+            </label>
+            {l.optional && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={!!l.preselected}
+                  onChange={(e) => change(i, { preselected: e.target.checked })}
+                />
+                Preselect for customer
+              </label>
+            )}
+          </div>
+          <details className="quote-line-details" open={!savedIds.includes(l.id)}>
+            <summary>Item details</summary>
+          <label>
+            Description
+            <textarea
+              rows={2}
+              value={l.description ?? ''}
+              onChange={(e) => change(i, { description: e.target.value })}
+            />
+          </label>
+          <div className="quote-grid">
             {costs && (
               <>
                 <label>
@@ -276,27 +296,6 @@ export function QuoteItems({
               </>
             )}
           </div>
-          <div className="quote-tools">
-            <label>
-              <input
-                type="checkbox"
-                disabled={!features.includes('FIN-017')}
-                checked={!!l.optional}
-                onChange={(e) => change(i, { optional: e.target.checked, preselected: false })}
-              />
-              Optional item
-            </label>
-            {l.optional && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={!!l.preselected}
-                  onChange={(e) => change(i, { preselected: e.target.checked })}
-                />
-                Preselect for customer
-              </label>
-            )}
-          </div>
           {l.imageId && (
             <div className="quote-tools">
               <img className="asset-thumb" alt={'Image for ' + l.name} src={assetUrl(id, l.imageId)} />
@@ -333,6 +332,7 @@ export function QuoteItems({
               onChange={(a) => change(i, { imageId: a })}
             />
           )}
+          </details>
         </div>
       ))}
       <div className="quote-tools">

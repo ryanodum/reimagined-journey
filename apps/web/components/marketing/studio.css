@@ -11,15 +11,15 @@
   gap: 14px;
 }
 .studio a {
-  color: #20564b;
+  color: var(--fw-link);
   text-decoration: underline;
 }
 .studio-panel {
-  border: 1px solid #d1d7cf;
+  border: 1px solid var(--fw-line);
   border-radius: 12px;
   padding: clamp(16px, 3vw, 32px);
   margin: 20px 0;
-  background: #fff;
+  background: var(--fw-card);
 }
 .studio h2,
 .studio h3 {
@@ -32,7 +32,7 @@
   flex-wrap: wrap;
 }
 .studio fieldset {
-  border: 1px solid #cbd4cb;
+  border: 1px solid var(--fw-line);
   border-radius: 8px;
   padding: 16px;
   margin: 16px 0;
@@ -58,7 +58,7 @@
 .studio select,
 .studio textarea {
   padding: 8px 10px;
-  border: 1px solid #9daf9f;
+  border: 1px solid var(--fw-line);
   border-radius: 5px;
   max-width: 100%;
 }
@@ -72,7 +72,7 @@
 .studio article,
 .studio-item {
   padding: 12px 0;
-  border-bottom: 1px solid #dde1da;
+  border-bottom: 1px solid var(--fw-divider);
 }
 .studio-item {
   display: flex;
@@ -82,22 +82,22 @@
 .studio-month {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  border-top: 1px solid #ccd6cb;
-  border-left: 1px solid #ccd6cb;
+  border-top: 1px solid var(--fw-line);
+  border-left: 1px solid var(--fw-line);
 }
 .studio-month > div {
   padding: 6px;
   min-height: 62px;
-  border-bottom: 1px solid #ccd6cb;
-  border-right: 1px solid #ccd6cb;
+  border-bottom: 1px solid var(--fw-line);
+  border-right: 1px solid var(--fw-line);
 }
 .studio-month time {
   display: block;
   font-size: 12px;
 }
 .studio-chip {
-  color: #17392e;
-  background: #e4eee6;
+  color: var(--fw-ink);
+  background: var(--fw-paper);
   border: 0;
   border-radius: 4px;
   padding: 5px;

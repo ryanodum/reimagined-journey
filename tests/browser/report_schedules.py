@@ -17,7 +17,7 @@ with sync_playwright() as pw:
     for label,key in [('Workspace ID','FSM_TEST_TENANT'),('Email','FSM_TEST_EMAIL'),('Password','FSM_TEST_PASSWORD')]:
         page.get_by_label(label,exact=True).fill(os.environ[key])
     button=lambda name:page.get_by_role('button',name=name,exact=True)
-    button('Sign in').click();page.wait_for_url('**/clients')
+    button('Sign in').click();page.wait_for_url('**/today')
     page.get_by_role('link',name='Reports',exact=True).click();page.get_by_role('link',name='Scheduled emails').click()
     button('Connect scheduler').click();expect(page.get_by_text('Scheduler connected.',exact=True)).to_be_visible()
     suffix=uuid4().hex[:6];name='Accountant '+suffix;email=suffix+'@example.test'

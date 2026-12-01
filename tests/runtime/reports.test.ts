@@ -78,6 +78,37 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
     "INSERT INTO properties(tenant_id,id,client_id,address_line,city,postal_code,country_code,location) VALUES($1,$2,$3,'2 Maple Rd','Montreal','H2X 1A3','CA',ST_SetSRID(ST_Point(-73.57,45.51),4326)),($1,$4,$5,'12 Maple Rd','Montreal','H2X 2B4','CA',ST_SetSRID(ST_Point(-73.56,45.52),4326))",
     [tenant, map1, a, map2, b]
   );
+  await t.test('overview counts conversion in the tenant month while the built-in default counts creation', async () => {
+    const person = randomUUID(), source = randomUUID();
+    const previousZone = (await fixture.query('SELECT timezone FROM tenants WHERE id=$1', [tenant])).rows[0].timezone;
+    const overview = async () => {
+      const r = await gql('{staffReportOverview(period:"month")}');
+      assert.ok(r.data?.staffReportOverview, JSON.stringify(r.errors));
+      return r.data.staffReportOverview;
+    };
+    try {
+      await fixture.query("UPDATE tenants SET timezone='America/Los_Angeles' WHERE id=$1", [tenant]);
+      const before = await overview();
+      await fixture.query("INSERT INTO lead_sources(tenant_id,id,name,slot,origin) VALUES($1,$2,'Cross-month referral',93,'custom')", [tenant, source]);
+      // The conversion is in the next UTC month. In this account it is still last month's final evening.
+      await fixture.query(`INSERT INTO clients(tenant_id,id,kind,display_name,lifecycle,lead_source_id,created_at,converted_at)
+        VALUES($1,$2,'person','Late conversion','client',$3,
+          ($4::date - interval '5 days') AT TIME ZONE 'America/Los_Angeles',
+          ($5::date + time '23:30') AT TIME ZONE 'America/Los_Angeles')`, [tenant, person, source, before.first, before.last]);
+      const after = await overview();
+      assert.equal(after.clients, before.clients + 1);
+      assert.deepEqual(after.sources.find((r: {label:string}) => r.label === 'Cross-month referral'), {label:'Cross-month referral',n:1});
+      for (const dataset of ['clients', 'lead-sources']) {
+        const filter = {dataset,clientId:person,from:before.first,to:before.last,columns:['label']};
+        assert.equal((await view(filter)).totalRows, 0);
+        assert.equal((await view({...filter,dateBasis:'converted'})).totalRows, 1);
+      }
+    } finally {
+      await fixture.query('DELETE FROM clients WHERE tenant_id=$1 AND id=$2', [tenant, person]);
+      await fixture.query('DELETE FROM lead_sources WHERE tenant_id=$1 AND id=$2', [tenant, source]);
+      await fixture.query('UPDATE tenants SET timezone=$2 WHERE id=$1', [tenant, previousZone]);
+    }
+  });
   const create = async (clientId: string, price: string, issuedOn: string) => {
     const r = await gql('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}', {
       i: {

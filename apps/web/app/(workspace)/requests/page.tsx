@@ -1,3 +1,7 @@
 import { Requests } from '../../../components/Requests';
-export const metadata={title:'Requests'};
-export default function Page(){return <Requests/>;}
+import { requestBucket } from '../../../lib/request-inbox';
+export const metadata = { title: 'Requests' };
+export default async function Page({ searchParams }: { searchParams: Promise<{ bucket?: string | string[] }> }) {
+  const bucket = requestBucket((await searchParams).bucket);
+  return <Requests key={bucket} bucket={bucket} />;
+}

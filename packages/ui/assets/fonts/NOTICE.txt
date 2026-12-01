@@ -1,0 +1,15 @@
+Barlow
+Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
+Distributed under the SIL Open Font License 1.1. See barlow-OFL.txt.
+
+Inter
+Copyright 2016 The Inter Project Authors (as recorded in the reference fonts).
+Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter).
+Distributed under the SIL Open Font License 1.1. See inter-OFL.txt.
+
+The WOFF2 files are byte-for-byte copies of the subsets embedded in the supplied
+Fieldwork reference. They are served locally. The TTFs are static Latin
+derivatives of those WOFF2 files for Expo. FontTools instantiated the Inter
+weight axis at 400, 500, 600 and 700 and decoded Barlow's 600 and 700 static
+faces. Their internal family names are Fieldwork Text and Fieldwork Display.
+The original copyright and license metadata accompanies these derivatives.

@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { priceQuote } from '../../../../packages/domains/src/quote-pricing';
@@ -57,6 +58,7 @@ function payload(draft: Draft, quote: StaffQuote): QuoteDraftInput {
   };
 }
 export function QuoteEditor({ id }: { id: string }) {
+  const { t } = useWebLocale();
   const { role } = useWorkspace(),
     admin = ['owner', 'admin'].includes(role),
     [quote, setQuote] = useState<StaffQuote | null>(null),
@@ -151,6 +153,9 @@ export function QuoteEditor({ id }: { id: string }) {
     <section className="quote-screen">
       <header className="quote-heading">
         <div>
+          <Link className="quote-breadcrumb" href="/quotes">
+            Quotes
+          </Link>
           <span className="quote-status">
             {titleCase(quote.status)} · Revision {quote.revision}
           </span>
@@ -160,8 +165,34 @@ export function QuoteEditor({ id }: { id: string }) {
           <p>{quote.clientName}</p>
         </div>
         <div>
-          {editable && quote.canEditPrices && <Link className="secondary" href={`/settings/taxes?kind=quote&id=${id}&version=${quote.revision}`} onClick={e=>{if(dirty){e.preventDefault();setError('Save quote changes before editing tax.');}}}>Quote tax</Link>}
-          {editable&&quote.canEditPrices&&<Link className="secondary" href={'/quotes/'+id+'/materials'} onClick={e=>{if(dirty){e.preventDefault();setError('Save quote changes before opening materials.')}}}>Supplier materials</Link>}
+          {editable && quote.canEditPrices && (
+            <Link
+              className="secondary"
+              href={`/settings/taxes?kind=quote&id=${id}&version=${quote.revision}`}
+              onClick={(e) => {
+                if (dirty) {
+                  e.preventDefault();
+                  setError('Save quote changes before editing tax.');
+                }
+              }}
+            >
+              Quote tax
+            </Link>
+          )}
+          {editable && quote.canEditPrices && (
+            <Link
+              className="secondary"
+              href={'/quotes/' + id + '/materials'}
+              onClick={(e) => {
+                if (dirty) {
+                  e.preventDefault();
+                  setError('Save quote changes before opening materials.');
+                }
+              }}
+            >
+              Supplier materials
+            </Link>
+          )}
           <Link
             className="secondary"
             href={'/quotes/' + id + '/preview'}
@@ -369,9 +400,62 @@ export function QuoteEditor({ id }: { id: string }) {
           </fieldset>
         </div>
         <aside className="quote-aside">
+          <section className="quote-customer-display" aria-label={t('Customer mobile layout')}>
+            <header>
+              <h2>{t('What the customer sees')}</h2>
+              <small>{t('On a phone')}</small>
+            </header>
+            <div className="quote-phone">
+              <div className="quote-phone-brand">
+                {quote.brand.logoAssetId && <img src={'/api/quote-logo/' + encodeURIComponent(id)} alt="" />}
+                <div>
+                  <strong>{quote.brand.businessName}</strong>
+                  <small>
+                    {quote.label} {quote.number}
+                  </small>
+                </div>
+              </div>
+              <h3>
+                {draft.sections.find((s) => s.kind === 'intro')?.title || quote.label + ' ' + quote.number}
+              </h3>
+              {draft.clientMessage && <p>{draft.clientMessage}</p>}
+              <ul>
+                {draft.lines.map((l) => {
+                  const linePrice =
+                    prices?.lines.find((p) => p.id === l.id)?.totalMinor ??
+                    (!editable ? quote.lines.find((p) => p.id === l.id)?.totalMinor : null);
+                  return (
+                    <li key={l.id}>
+                      <span>
+                        <strong>{l.name || t('Untitled item')}</strong>
+                        {l.optional && <small>{t(l.preselected ? 'Optional · Preselected' : 'Optional')}</small>}
+                        {draft.showQuantity && <small>{t('Qty')} {l.quantity}</small>}
+                      </span>
+                      {priced && draft.showLineTotal && linePrice != null && (
+                        <b>{money(linePrice, quote.currency)}</b>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              {priced && draft.showTotal && (
+                <div className="quote-preview-total">
+                  <strong>{t('Total')}</strong>
+                  <b>
+                    {prices
+                      ? money(prices.totalMinor, quote.currency)
+                      : !editable
+                        ? money(quote.totalMinor, quote.currency)
+                        : '—'}
+                  </b>
+                </div>
+              )}
+              {draft.terms && <p className="quote-preview-terms">{draft.terms}</p>}
+            </div>
+          </section>
           {priced && (
             <section className="quote-panel summary">
-              <h2>Quote summary</h2>
+              <h2>{t('Quote summary')}</h2>
               <dl>
                 {prices && (
                   <>
@@ -383,7 +467,7 @@ export function QuoteEditor({ id }: { id: string }) {
                     <dd>{money(prices.taxMinor, quote.currency)}</dd>
                   </>
                 )}
-                <dt>Total</dt>
+                <dt>{t('Total')}</dt>
                 <dd>
                   <strong>{money(prices?.totalMinor ?? quote.totalMinor, quote.currency)}</strong>
                 </dd>

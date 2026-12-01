@@ -62,11 +62,12 @@ export const customerSchema = `
   input CompleteAssessmentInput { requestId:ID!,commandId:ID! }
   extend type Query {
     clientActions(clientId:ID!):[String!]!
+    staffClientDirectory(search:String,view:String,offset:Int):Answers!
     clientDirectory(search:String,archived:Boolean,limit:Int,afterId:ID,tag:String):[ClientSummary!]!
     clientDetail(clientId:ID!):ClientDetail!
     leadSources:[LeadSource!]!
     duplicateCandidates(email:String,phone:String):[ClientSummary!]!
-    intakeRequests(limit:Int,afterId:ID):[IntakeRequest!]!
+    intakeRequests(limit:Int,afterId:ID,bucket:String):[IntakeRequest!]!
     intakeRequest(requestId:ID!):IntakeRequestDetail!
     bookingConfirmation(requestId:ID!):BookingConfirmation
     bookableServices(formId:ID):[BookableService!]!

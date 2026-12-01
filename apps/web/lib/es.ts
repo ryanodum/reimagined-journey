@@ -1,7 +1,11 @@
+import office from './es-office.json';
 import operations from './es-operations.json';
+import shell from './es-workspace-shell.json';
 /** Translate application labels only. Customer, job and custom field content retain the author's language. */
 export const spanish: Readonly<Record<string,string>> = {
   ...operations,
+  ...office,
+  ...shell,
   'Analyze latest 40 loaded records':'Analizar los últimos 40 registros cargados','Analyze visible records':'Analizar registros visibles','List insights':'Análisis de la lista','Summarize the selected records and suggest a next action.':'Resume los registros seleccionados y sugiere la siguiente acción.',
   'Workspace navigation':'Navegación del espacio de trabajo','Workspace':'Espacio de trabajo','Customers':'Clientes','Clients':'Clientes','Requests':'Solicitudes',
   'Quotes':'Presupuestos','Schedule':'Calendario','Expenses':'Gastos','Account activity':'Actividad de la cuenta','Billing':'Facturación','Reports':'Informes',

@@ -9,6 +9,7 @@ def login(page,url,mobile):
     page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
     page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     page.get_by_role('button',name='Sign in',exact=True).click()
+    if mobile:page.get_by_role('tab',name='More',exact=True).click()
 def run():
     expect.set_options(timeout=45000)
     with sync_playwright() as pw:

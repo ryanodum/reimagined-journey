@@ -1,6 +1,10 @@
+import { useFonts } from 'expo-font';
+import { fieldworkFonts } from '@fsm/ui/native-fonts';
+import { ToolTile, type FieldTab } from './field/FieldChrome';
 import { t, stateLabel, useLanguage, bindLanguage } from './locale';
 import { LanguageMenu } from './LanguageMenu';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { FieldText as Text } from './FieldText';
 import {
   AppState,
   KeyboardAvoidingView,
@@ -8,30 +12,32 @@ import {
   Pressable,
   ScrollView,
   StatusBar,
-  Text,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Approval } from './Approval';
 import { LocationSwitcher } from './LocationSwitcher';
-import {SignInvoice} from './SignInvoice';
+import { SignInvoice } from './SignInvoice';
 import { MoneyScreen } from './Money';
 import { Expenses } from './Expenses';
 import { Directory } from './Directory';
-import {TeamHistory} from './TeamHistory';
-import {MobileSupport} from './Support';
-import {MobileAssistant} from './Assistant';
+import { TeamHistory } from './TeamHistory';
+import { MobileSupport } from './Support';
+import { MobileAssistant } from './Assistant';
 import { FieldDay } from './field/FieldDay';
 import { Draft, type Page } from './Draft';
+import { convert, getAddresses, getQuote, reusableCommand, type Place, type StaffQuote } from './quotes';
 import {
-  convert,
-  getAddresses,
-  getQuote,
-  reusableCommand,
-  type Place,
-  type StaffQuote,
-} from './quotes';
-import { request, graph, describe, login, logout, restore, SmsSignIn, confirmSmsLogin, type Viewer } from './transport';
+  request,
+  graph,
+  describe,
+  login,
+  logout,
+  restore,
+  SmsSignIn,
+  confirmSmsLogin,
+  type Viewer,
+} from './transport';
 import { Button, Heading, Input, Loading, Notice, colors, s, serif } from './ui';
 
 export default function App() {
@@ -43,14 +49,16 @@ export default function App() {
 }
 function Frame() {
   useLanguage();
+  const [fonts, fontError] = useFonts(fieldworkFonts);
+  const [fieldStart, setFieldStart] = useState<FieldTab>('Today');
   useEffect(() => {
     if (Platform.OS === 'web' && 'serviceWorker' in navigator) {
       void navigator.serviceWorker.register('/field-sw.js').catch(() => {});
     }
   }, []);
-  const [workspace, setWorkspace] = useState<'quotes' | 'field' | 'expenses' | 'assistant' | 'money' | 'invoices' | 'support' | 'activity'>(
-    Platform.OS === 'web' && !navigator.onLine ? 'field' : 'quotes'
-  );
+  const [workspace, setWorkspace] = useState<
+    'quotes' | 'field' | 'expenses' | 'assistant' | 'money' | 'invoices' | 'support' | 'activity'
+  >('field');
   const [viewer, setViewer] = useState<Viewer | null>(null),
     [starting, setStarting] = useState(true),
     [quote, setQuote] = useState<StaffQuote | null>(null),
@@ -105,10 +113,34 @@ function Frame() {
     });
     return () => listener.remove();
   }, [viewer]);
-  const [showMoney,setShowMoney]=useState(false);
-  useEffect(()=>{let current=true;setShowMoney(false);if(viewer?.roleKey==='owner')graph<{moneyServicesWorkspace:{treasury:{id:string}[]}}>('{moneyServicesWorkspace}').then(r=>{if(current)setShowMoney(!!r.moneyServicesWorkspace.treasury.length)}).catch(()=>{});return()=>{current=false};},[viewer?.tenantId,viewer?.memberId]);
-  const [showExpenses,setShowExpenses]=useState(false);
-  useEffect(()=>{let live=true;setShowExpenses(false);if(viewer)request<{available:boolean}>('/v1/expenses/access','GET').then(v=>{if(live)setShowExpenses(v.available)}).catch(()=>{});return ()=>{live=false};},[viewer?.memberId,viewer?.tenantId]);
+  const [showMoney, setShowMoney] = useState(false);
+  useEffect(() => {
+    let current = true;
+    setShowMoney(false);
+    if (viewer?.roleKey === 'owner')
+      graph<{ moneyServicesWorkspace: { treasury: { id: string }[] } }>('{moneyServicesWorkspace}')
+        .then((r) => {
+          if (current) setShowMoney(!!r.moneyServicesWorkspace.treasury.length);
+        })
+        .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [viewer?.tenantId, viewer?.memberId]);
+  const [showExpenses, setShowExpenses] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setShowExpenses(false);
+    if (viewer)
+      request<{ available: boolean }>('/v1/expenses/access', 'GET')
+        .then((v) => {
+          if (live) setShowExpenses(v.available);
+        })
+        .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [viewer?.memberId, viewer?.tenantId]);
   const clientId = quote?.clientId,
     propertyId = quote?.propertyId;
   useEffect(() => {
@@ -174,18 +206,108 @@ function Frame() {
       setError(describe(e));
     } finally {
       setViewer(null);
+      setWorkspace('field');
+      setFieldStart('Today');
       leave();
     }
   }
   const tabs: Page[] = ['Details', 'Items', 'Proposal', 'Approve'];
+  const locationControl = viewer && (
+    <LocationSwitcher
+      key={viewer.tenantId}
+      viewer={viewer}
+      changed={(v) => {
+        leave();
+        setFieldStart('Today');
+        setWorkspace('field');
+        setProperties([]);
+        setClient('');
+        setViewer(v);
+        setEpoch((x) => x + 1);
+      }}
+    />
+  );
+  function fieldMore() {
+    setFieldStart('More');
+    setWorkspace('field');
+  }
+  if (!fonts && !fontError) return <Loading />;
+  if (viewer && !quote && workspace === 'field')
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: colors.canvas }}>
+        <StatusBar barStyle="dark-content" />
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <FieldDay
+            key={viewer.tenantId + viewer.memberId}
+            viewer={viewer}
+            drawing={setInk}
+            initialTab={fieldStart}
+            tools={
+              <>
+                <View style={s.panel}>
+                  <Text style={s.strong}>{t('Field workspace')}</Text>
+                  <Text style={s.small}>{stateLabel(viewer.roleKey)}</Text>
+                </View>
+                <View style={s.row}>
+                  <ToolTile
+                    title={t('Quotes')}
+                    description={t('Prepare a proposal')}
+                    icon="Pricing"
+                    onPress={() => setWorkspace('quotes')}
+                  />
+                  <ToolTile
+                    title={t('Invoices')}
+                    description={t('Review balances and payments')}
+                    icon="Expense"
+                    onPress={() => setWorkspace('invoices')}
+                  />
+                  {showExpenses && (
+                    <ToolTile
+                      title={t('Expenses')}
+                      description={t('Capture receipts')}
+                      icon="Photo"
+                      onPress={() => setWorkspace('expenses')}
+                    />
+                  )}
+                  <ToolTile
+                    title={t('Assistant')}
+                    description={t('Ask a question')}
+                    icon="Message"
+                    onPress={() => setWorkspace('assistant')}
+                  />
+                </View>
+                <View style={s.panel}>
+                  {showMoney && (
+                    <Button variant="text" onPress={() => setWorkspace('money')}>
+                      {t('Money')}
+                    </Button>
+                  )}
+                  <Button variant="text" onPress={() => setWorkspace('activity')}>
+                    {t('Activity')}
+                  </Button>
+                  <Button variant="text" onPress={() => setWorkspace('support')}>
+                    {t('Support')}
+                  </Button>
+                  {locationControl}
+                  <LanguageMenu />
+                  <Button variant="text" onPress={() => void signout()}>
+                    {t('Sign out')}
+                  </Button>
+                </View>
+              </>
+            }
+          />
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    );
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.forest }}>
-      <StatusBar barStyle="light-content" />
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.canvas }}>
+      <StatusBar barStyle="dark-content" />
       <KeyboardAvoidingView
-        style={{ flex: 1, backgroundColor: '#f3f5f2' }}
+        style={{ flex: 1, backgroundColor: colors.canvas }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={{ backgroundColor: colors.forest }}>
+        <View style={{ backgroundColor: colors.paper, borderBottomWidth: 1, borderColor: colors.rule }}>
           <View
             style={{
               maxWidth: 650,
@@ -205,21 +327,19 @@ function Frame() {
                 onPress={() => (dirty ? setDismiss(true) : leave())}
                 style={{ paddingVertical: 10 }}
               >
-                <Text style={{ color: 'white', fontSize: 15 }}>{t('‹ Quotes')}</Text>
+                <Text style={{ color: colors.blue, fontSize: 15 }}>{t('‹ Quotes')}</Text>
               </Pressable>
+            ) : viewer ? (
+              <Button variant="text" onPress={fieldMore}>
+                {t('More')}
+              </Button>
             ) : (
               <View style={{ width: 50 }} />
             )}
-            <Text style={{ fontFamily: serif, fontWeight: 'bold', fontSize: 25, color: 'white' }}>
-              Fieldwork.
-            </Text>
+            <Text style={{ fontFamily: serif, fontSize: 25, color: colors.ink }}>Fieldwork.</Text>
             {viewer && !quote ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('Sign out')}
-                onPress={signout}
-              >
-                <Text style={{ color: 'white', fontSize: 14 }}>{t('Sign out')}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel={t('Sign out')} onPress={signout}>
+                <Text style={{ color: colors.ink, fontSize: 14 }}>{t('Sign out')}</Text>
               </Pressable>
             ) : (
               <View style={{ width: 50 }} />
@@ -230,7 +350,7 @@ function Frame() {
           ref={scroll}
           scrollEnabled={!ink}
           keyboardShouldPersistTaps="handled"
-          style={{ width: '100%', maxWidth: 650, alignSelf: 'center', backgroundColor: 'white' }}
+          style={{ width: '100%', maxWidth: 650, alignSelf: 'center', backgroundColor: colors.canvas }}
           contentContainerStyle={{
             paddingHorizontal: 20,
             paddingTop: 14,
@@ -239,7 +359,7 @@ function Frame() {
           }}
         >
           <LanguageMenu />
-          {viewer && !quote && <LocationSwitcher key={viewer.tenantId} viewer={viewer} changed={v=>{leave();setWorkspace('field');setProperties([]);setClient('');setViewer(v);setEpoch(x=>x+1);}}/>}
+          {viewer && !quote && locationControl}
           <Notice text={error} error />
           <Notice text={notice} />
           {starting || opening ? (
@@ -248,31 +368,21 @@ function Frame() {
             <Login signed={setViewer} />
           ) : !quote ? (
             <>
-              <View style={s.row}>
-                <Button
-                  onPress={() => setWorkspace('quotes')}
-                  variant={workspace === 'quotes' ? 'primary' : 'text'}
-                >
-                  {t('Quotes')}
-                </Button>
-                <Button
-                  onPress={() => setWorkspace('field')}
-                  variant={workspace === 'field' ? 'primary' : 'text'}
-                >
-                  {t('Field day')}
-                </Button>
-                <Button onPress={()=>setWorkspace('assistant')} variant={workspace==='assistant'?'primary':'text'}>{t('Assistant')}</Button>
-                <Button onPress={()=>setWorkspace('activity')} variant={workspace==='activity'?'primary':'text'}>{t('Activity')}</Button>
-                <Button onPress={()=>setWorkspace('support')} variant={workspace==='support'?'primary':'text'}>{t('Support')}</Button>
-                {viewer&&<Button onPress={()=>setWorkspace('invoices')} variant={workspace==='invoices'?'primary':'text'}>{t('Invoices')}</Button>}
-                {showMoney&&<Button onPress={()=>setWorkspace('money')} variant={workspace==='money'?'primary':'text'}>{t('Money')}</Button>}
-                {showExpenses&&<Button onPress={()=>setWorkspace('expenses')} variant={workspace==='expenses'?'primary':'text'}>{t('Expenses')}</Button>}
-              </View>
               {workspace === 'quotes' ? (
                 <Directory open={open} />
-              ) : workspace==='invoices'?<SignInvoice/>:workspace==='activity'?<TeamHistory/>:workspace==='support'?<MobileSupport/>:workspace==='money'?<MoneyScreen/>:workspace==='assistant'?<MobileAssistant viewer={viewer}/>:workspace==='expenses'?<Expenses/>: (
-                <FieldDay key={viewer.tenantId+viewer.memberId} viewer={viewer} drawing={setInk} />
-              )}
+              ) : workspace === 'invoices' ? (
+                <SignInvoice />
+              ) : workspace === 'activity' ? (
+                <TeamHistory />
+              ) : workspace === 'support' ? (
+                <MobileSupport />
+              ) : workspace === 'money' ? (
+                <MoneyScreen />
+              ) : workspace === 'assistant' ? (
+                <MobileAssistant viewer={viewer} />
+              ) : workspace === 'expenses' ? (
+                <Expenses />
+              ) : null}
             </>
           ) : (
             <View style={s.stack}>
@@ -326,7 +436,7 @@ function Frame() {
                         const r = await convert(
                           quote,
                           property,
-                          key.current([quote.id, quote.revision, property])
+                          key.current([quote.id, quote.revision, property]),
                         );
                         accept(await getQuote(quote.id), t('Converted to job ') + r.jobId + '.');
                         setPage('Details');
@@ -361,7 +471,7 @@ function Frame() {
                       alignItems: 'center',
                       paddingVertical: 12,
                       borderBottomWidth: 3,
-                      borderBottomColor: page === tab ? '#73a66d' : 'transparent',
+                      borderBottomColor: page === tab ? colors.accent : 'transparent',
                     }}
                     onPress={() => {
                       if (dirty && tab === 'Approve') {
@@ -392,10 +502,7 @@ function Frame() {
                   q={quote}
                   drawing={setInk}
                   reload={async () =>
-                    accept(
-                      await getQuote(quote.id),
-                      t('Latest revision loaded. Review the quote again.')
-                    )
+                    accept(await getQuote(quote.id), t('Latest revision loaded. Review the quote again.'))
                   }
                   approved={async () => {
                     accept(await getQuote(quote.id), t('Approval recorded.'));
@@ -425,59 +532,106 @@ function Login({ signed }: { signed: (v: Viewer) => void }) {
     [password, setPassword] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const [step,challenge]=useState<SmsSignIn|null>(null),[digits,setDigits]=useState(''),[remember,setRemember]=useState(false),[recovery,recover]=useState(false),[requested,setRequested]=useState(false);
+  const [step, challenge] = useState<SmsSignIn | null>(null),
+    [digits, setDigits] = useState(''),
+    [remember, setRemember] = useState(false),
+    [recovery, recover] = useState(false),
+    [requested, setRequested] = useState(false);
   async function submit() {
     setBusy(true);
     setError('');
     try {
-      if(recovery){await request('/v1/credential/recover','POST',{tenantId:workspace.trim(),email:email.trim()});setRequested(true);return;}
-      signed(step?await confirmSmsLogin(step.handle,digits,remember):await login(workspace.trim(), email.trim(), password));
+      if (recovery) {
+        await request('/v1/credential/recover', 'POST', { tenantId: workspace.trim(), email: email.trim() });
+        setRequested(true);
+        return;
+      }
+      signed(
+        step
+          ? await confirmSmsLogin(step.handle, digits, remember)
+          : await login(workspace.trim(), email.trim(), password),
+      );
       setPassword('');
     } catch (e) {
-      if(e instanceof SmsSignIn){challenge(e);setPassword('');}else setError(describe(e));
+      if (e instanceof SmsSignIn) {
+        challenge(e);
+        setPassword('');
+      } else setError(describe(e));
     } finally {
       setBusy(false);
     }
   }
   return (
     <View style={s.section}>
-      <Heading>{t(recovery?'Recover account':step?'Verify your sign-in':'Sign in')}</Heading>
-      {step&&<><Input label={t('Verification code')+' '+step.masked} value={digits} onChangeText={setDigits} keyboardType="number-pad" autoComplete="one-time-code"/><Button onPress={()=>setRemember(!remember)}>{t(remember?'Remembered for 30 days':'Remember this device')}</Button></>}
-      {requested&&<Text>{t('If the account exists, you will receive a recovery email.')}</Text>}
-      {!step&&<>
-      <Text style={s.p}>{t('Open your field workspace.')}</Text>
-      <Notice text={error} error />
-      <Input
-        label={t('Workspace ID')}
-        value={workspace}
-        onChangeText={setWorkspace}
-        autoCapitalize="none"
-        autoCorrect={false}
-      />
-      <Input
-        label={t('Email')}
-        value={email}
-        onChangeText={setEmail}
-        keyboardType="email-address"
-        autoComplete="email"
-        autoCapitalize="none"
-      />
-      {!recovery&&<Input
-        label={t('Password')}
-        value={password}
-        onChangeText={setPassword}
-        secureTextEntry
-        autoComplete="current-password"
-        onSubmitEditing={submit}
-      />}</>}
+      <Heading>{t(recovery ? 'Recover account' : step ? 'Verify your sign-in' : 'Sign in')}</Heading>
+      {step && (
+        <>
+          <Input
+            label={t('Verification code') + ' ' + step.masked}
+            value={digits}
+            onChangeText={setDigits}
+            keyboardType="number-pad"
+            autoComplete="one-time-code"
+          />
+          <Button onPress={() => setRemember(!remember)}>
+            {t(remember ? 'Remembered for 30 days' : 'Remember this device')}
+          </Button>
+        </>
+      )}
+      {requested && <Text>{t('If the account exists, you will receive a recovery email.')}</Text>}
+      {!step && (
+        <>
+          <Text style={s.p}>{t('Open your field workspace.')}</Text>
+          <Notice text={error} error />
+          <Input
+            label={t('Workspace ID')}
+            value={workspace}
+            onChangeText={setWorkspace}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <Input
+            label={t('Email')}
+            value={email}
+            onChangeText={setEmail}
+            keyboardType="email-address"
+            autoComplete="email"
+            autoCapitalize="none"
+          />
+          {!recovery && (
+            <Input
+              label={t('Password')}
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              autoComplete="current-password"
+              onSubmitEditing={submit}
+            />
+          )}
+        </>
+      )}
       <Button
         variant="primary"
-        disabled={busy || (!step&&(!workspace||!email||(!recovery&&!password))) || (step!==null&&digits.length!==6)}
+        disabled={
+          busy ||
+          (!step && (!workspace || !email || (!recovery && !password))) ||
+          (step !== null && digits.length !== 6)
+        }
         onPress={submit}
       >
-        {busy?t('Signing in…'):t(recovery?'Request recovery link':step?'Verify code':'Sign in')}
+        {busy ? t('Signing in…') : t(recovery ? 'Request recovery link' : step ? 'Verify code' : 'Sign in')}
       </Button>
-      {!step&&<Button onPress={()=>{recover(!recovery);setRequested(false);setError('');}}>{t(recovery?'Back to sign in':'Forgot password?')}</Button>}
+      {!step && (
+        <Button
+          onPress={() => {
+            recover(!recovery);
+            setRequested(false);
+            setError('');
+          }}
+        >
+          {t(recovery ? 'Back to sign in' : 'Forgot password?')}
+        </Button>
+      )}
     </View>
   );
 }

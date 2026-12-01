@@ -1,11 +1,40 @@
 'use client';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { graph, message, staffPost, titleCase } from '../lib/staff';
 import { WorkspaceContext } from './WorkspaceContext';
-import {useWebLocale} from './WebLocale';
-import { Icon } from './ui';
+import { useWebLocale } from './WebLocale';
+import { officeContext, type StaffCard } from './workspace/OfficeContext';
+import { initials, OfficeBrand, OfficeIcon, type OfficeGlyph } from './workspace/OfficeIcon';
+
+type Page = { href: string; label: string; icon: OfficeGlyph; area?: string };
+const primary: Page[] = [
+  { href: '/today', label: 'Today', icon: 'today' },
+  { href: '/schedule', label: 'Schedule', icon: 'schedule', area: 'schedule' },
+  { href: '/clients', label: 'Clients', icon: 'clients', area: 'clients' },
+];
+const work: Page[] = [
+  { href: '/requests', label: 'Requests', icon: 'requests', area: 'requests' },
+  { href: '/quotes', label: 'Quotes', icon: 'quotes', area: 'quotes' },
+  { href: '/jobs', label: 'Jobs', icon: 'jobs', area: 'jobs' },
+  { href: '/billing', label: 'Invoices', icon: 'invoices', area: 'invoices' },
+];
+const business: Page[] = [
+  { href: '/workforce', label: 'Team & time', icon: 'team', area: 'timesheets' },
+  { href: '/reports', label: 'Reports', icon: 'reports', area: 'reports' },
+];
+const settings: Page = { href: '/settings', label: 'Settings', icon: 'settings' };
+type Panel = 'new' | 'work' | 'tools' | 'search' | 'account';
+type Access = {
+  pipelineAccess: boolean;
+  terminalEnrollmentAccess: boolean;
+  automationAvailable: boolean;
+  marketingAvailable: boolean;
+  websiteAccess: boolean;
+  communicationAccess: { receptionist: boolean; human: boolean; history: boolean };
+};
+type ClientHit = { id: string; displayName: string };
 export function Shell({
   role,
   portalOrigin,
@@ -15,26 +44,147 @@ export function Shell({
   portalOrigin: string;
   children: ReactNode;
 }) {
-  const {t}=useWebLocale();
-  const path = usePathname();
-  const router = useRouter();
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [pipelineAvailable,setPipelineAvailable]=useState(false);
-  const [comms,setComms]=useState({receptionist:false,human:false,history:false});
-  const [marketingAvailable,setMarketingAvailable]=useState(false);
-  const [websiteAvailable,setWebsiteAvailable]=useState(false);
-  const [automationAvailable,setAutomationAvailable]=useState(false);
-  const [terminalAvailable,setTerminalAvailable]=useState(false);
-  useEffect(()=>{
-    let active=true;
-    graph<{pipelineAccess:boolean;terminalEnrollmentAccess:boolean;automationAvailable:boolean;marketingAvailable:boolean;websiteAccess:boolean;communicationAccess:typeof comms}>('query{pipelineAccess terminalEnrollmentAccess automationAvailable marketingAvailable communicationAccess{receptionist human history}}')
-      .then(result=>{if(active){setPipelineAvailable(result.pipelineAccess);setTerminalAvailable(result.terminalEnrollmentAccess);setAutomationAvailable(result.automationAvailable);setMarketingAvailable(result.marketingAvailable);setComms(result.communicationAccess);setWebsiteAvailable(result.websiteAccess);}})
-      .catch(()=>{if(active){setPipelineAvailable(false);setTerminalAvailable(false);setAutomationAvailable(false);setComms({receptionist:false,human:false,history:false});}});
-    return ()=>{active=false};
-  },[role,path]);
-  const [showExpenses,setShowExpenses]=useState(false);
-  useEffect(()=>{let current=true;fetch('/api/expenses/access',{cache:'no-store'}).then(r=>r.ok?r.json():{available:false}).then(v=>{if(current)setShowExpenses(v.available===true)}).catch(()=>{if(current)setShowExpenses(false)});return ()=>{current=false};},[role,path]);
+  const { t } = useWebLocale(),
+    path = usePathname(),
+    router = useRouter();
+  const [card, setCard] = useState<StaffCard | null>(null),
+    [access, setAccess] = useState<Access | null>(null),
+    [expenses, setExpenses] = useState(false);
+  const [panel, setPanel] = useState<Panel | null>(null),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState(''),
+    [hits, setHits] = useState<ClientHit[]>([]),
+    [searchState, setSearchState] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const has = (area?: string) => !area || Boolean(card?.areas.includes(area));
+  useEffect(() => {
+    let live = true;
+    graph<{ staffWorkspaceIdentity: StaffCard }>(
+      'query WorkspaceIdentity{staffWorkspaceIdentity{memberName businessName region timezone actions areas}}'
+    )
+      .then((r) => {
+        if (live) setCard(r.staffWorkspaceIdentity);
+      })
+      .catch((e) => {
+        if (live) setError(message(e));
+      });
+    graph<Access>(
+      'query WorkspaceTools{pipelineAccess terminalEnrollmentAccess automationAvailable marketingAvailable websiteAccess communicationAccess{receptionist human history}}'
+    )
+      .then((r) => {
+        if (live) setAccess(r);
+      })
+      .catch(() => {
+        if (live) setAccess(null);
+      });
+    fetch('/api/expenses/access', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : { available: false }))
+      .then((x) => {
+        if (live) setExpenses(x.available === true);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [role, path]);
+  useEffect(() => {
+    setPanel(null);
+    setSearch('');
+  }, [path]);
+  useEffect(() => {
+    const node = dialog.current;
+    if (panel && !node?.open) node?.showModal();
+    else if (!panel && node?.open) node.close();
+  }, [panel]);
+  useEffect(() => {
+    let current = true;
+    setHits([]);
+    setSearchState('idle');
+    const value = search.trim();
+    if (panel !== 'search' || value.length < 2 || !card?.areas.includes('clients')) return;
+    setSearchState('loading');
+    const timer = setTimeout(() => {
+      graph<{ clientDirectory: ClientHit[] }>(
+        'query OfficeSearch($term:String!){clientDirectory(search:$term,limit:8){id displayName}}',
+        { term: value }
+      )
+        .then((r) => {
+          if (current) {
+            setHits(r.clientDirectory);
+            setSearchState('idle');
+          }
+        })
+        .catch(() => {
+          if (current) setSearchState('failed');
+        });
+    }, 220);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [search, card, panel]);
+  const admin = role === 'owner' || role === 'admin';
+  const more: Page[] = [];
+  function tool(enabled: unknown, href: string, label: string, icon: OfficeGlyph = 'settings') {
+    if (enabled) more.push({ href, label, icon });
+  }
+  tool(true, '/ai', 'Assistant');
+  tool(access?.pipelineAccess, '/pipeline', 'Sales pipeline', 'requests');
+  tool(expenses, '/expenses', 'Expenses', 'invoices');
+  tool(true, '/field-records', 'Field records', 'jobs');
+  tool(access?.marketingAvailable, '/marketing', 'Marketing');
+  tool(access?.automationAvailable, '/automations', 'Automations');
+  tool(access?.websiteAccess, '/website', 'Website');
+  tool(access?.communicationAccess.history, '/communications', 'Communications');
+  tool(access?.communicationAccess.human, '/messages', 'Message center');
+  tool(access?.communicationAccess.receptionist, '/receptionist', 'Receptionist');
+  tool(admin, '/marketplace', 'App Marketplace');
+  tool(true, '/developers', 'Developer applications');
+  tool(true, '/activity', 'Account activity');
+  tool(admin, '/forms', 'Booking forms');
+  tool(admin, '/settings/team', 'Team invitations', 'team');
+  tool(admin, '/settings/custom-fields', 'Custom fields');
+  tool(admin, '/settings/exports', 'Data exports');
+  tool(admin, '/settings/client-hub', 'Client Hub settings');
+  tool(admin, '/settings/security', 'Account security');
+  tool(admin && access?.terminalEnrollmentAccess, '/settings/imports/invoices', 'Invoice imports');
+  tool(admin && access?.terminalEnrollmentAccess, '/settings/field-terminals', 'Field terminals');
+  tool(admin, '/settings/accounting', 'Accounting connections');
+  tool(admin, '/settings/documents', 'Document settings');
+  tool(true, '/settings/language', 'Language');
+  tool(true, '/accounts', 'Switch workspace');
+  tool(true, '/support', 'Support and onboarding', 'help');
+  const pages = [...primary, ...work, ...business, settings, ...more].filter((p) => has(p.area));
+  const matchingPages = pages.filter((p) =>
+    t(p.label).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
+  );
+  const create: Page[] = [];
+  if (card?.actions.includes('clients'))
+    create.push({ href: '/clients/new', label: 'New client', icon: 'clients' });
+  if (card?.actions.includes('quotes'))
+    create.push({ href: '/quotes/new', label: 'New quote', icon: 'quotes' });
+  if (card?.actions.includes('jobs')) create.push({ href: '/jobs/new', label: 'New job', icon: 'jobs' });
+  const active = (href: string) => path === href || path.startsWith(href + '/');
+  function link(p: Page) {
+    return (
+      <Link
+        key={p.href}
+        prefetch={false}
+        href={p.href}
+        aria-current={active(p.href) ? 'page' : undefined}
+        onClick={() => setPanel(null)}
+      >
+        <OfficeIcon name={p.icon} />
+        <span>{t(p.label)}</span>
+      </Link>
+    );
+  }
+  const open = (p: Panel) => {
+    setError('');
+    setSearch('');
+    setPanel(p);
+  };
   async function signout() {
     setBusy(true);
     try {
@@ -46,94 +196,179 @@ export function Shell({
       setBusy(false);
     }
   }
-  const customer = path.startsWith('/clients') || path.startsWith('/properties');
-  const workSection=[{url:'/schedule',name:'Schedule'},{url:'/jobs',name:'Jobs'},{url:'/field-records',name:'Field records'},{url:'/workforce',name:'Workforce'}].find(s=>path===s.url||path.startsWith(s.url+'/'));
-  const group = workSection ?? (customer
-    ? { url: '/clients', name: 'Customers' }
-    : path.startsWith('/reports/salesperson') ? {url:'/reports/salesperson',name:'Reports'} : path.startsWith('/pipeline') ? {url:'/pipeline',name:'Sales pipeline'} : path.startsWith('/quotes') || path.startsWith('/pricebook') ? {url:'/quotes',name:'Quotes'} : path.startsWith('/settings')
-      ? { url: path, name: 'Settings' }
-      : path.startsWith('/forms')
-        ? { url: '/forms', name: 'Booking forms' }
-        : { url: '/requests', name: 'Intake' });
+  const title =
+    panel === 'new'
+      ? 'Create new'
+      : panel === 'search'
+        ? 'Search workspace'
+        : panel === 'work'
+          ? 'Work'
+          : panel === 'account'
+            ? 'Your account'
+            : 'Workspace tools';
   return (
     <WorkspaceContext.Provider value={{ role, portalOrigin }}>
-      <div className="workspace">
-        <aside className="rail">
-          <Link className="brand" href="/clients">
-            Fieldwork<span aria-hidden="true">.</span>
-          </Link>
-          <nav aria-label={t('Workspace navigation')}>
-            {[
-              { href: '/clients', label: 'Clients', icon: 'users' as const },
-              { href: '/requests', label: 'Requests', icon: 'clipboard' as const },
-              { href: '/quotes', label: 'Quotes', icon: 'form' as const },
-              { href: '/schedule', label: 'Schedule', icon:'calendar' as const },
-              ...(showExpenses?[{ href: '/expenses', label: 'Expenses', icon:'form' as const }]:[]),
-              {href:'/settings/language',label:'Language',icon:'profile' as const},
-              { href:'/activity',label:'Account activity',icon:'clipboard' as const },
-              { href: '/billing', label: 'Billing', icon:'form' as const },
-              {href:'/reports',label:'Reports',icon:'clipboard' as const},
-              {href:'/accounts',label:'Switch workspace',icon:'profile' as const},
-              { href: '/ai', label: 'Assistant', icon:'form' as const },
-              ...(['owner','admin'].includes(role)?[{href:'/marketplace',label:'App Marketplace',icon:'form' as const}]:[]),
-              { href: '/developers', label: 'Developer applications', icon:'form' as const },
-              { href: '/support', label: 'Support and onboarding', icon:'form' as const },
-              ...(['owner','admin'].includes(role)?[{href:'/settings/security',label:'Account security',icon:'form' as const}]:[]),
-              ...(websiteAvailable?[{href:'/website',label:'Website',icon:'form' as const}]:[]),
-              ...(comms.receptionist?[{href:'/receptionist',label:'Receptionist',icon:'form' as const}]:[]),
-              ...(comms.history?[{href:'/communications',label:'Communications',icon:'form' as const}]:[]),
-              ...(comms.human?[{href:'/messages',label:'Message center',icon:'form' as const}]:[]),
-              ...(marketingAvailable?[{href:'/marketing',label:'Marketing',icon:'form' as const}]:[]),
-              ...(automationAvailable?[{href:'/automations',label:'Automations',icon:'form' as const}]:[]),
-              { href: '/jobs', label: 'Jobs', icon:'work' as const },
-              { href: '/field-records', label: 'Field records', icon:'form' as const },
-              { href: '/workforce', label: 'Workforce', icon:'clock' as const },
-              ...(pipelineAvailable?[{href:'/pipeline',label:'Sales pipeline',icon:'clipboard' as const}]:[]),
-              ...(['owner', 'admin'].includes(role)
-                ? [
-                    { href: '/forms', label: 'Booking forms', icon: 'form' as const },
-                    { href: '/settings/team', label: 'Team invitations', icon: 'profile' as const },
-                    { href: '/settings/custom-fields', label: 'Custom fields', icon: 'form' as const },
-                    {href:'/settings/exports',label:'Data exports',icon:'form' as const},
-                    { href: '/settings/client-hub', label: 'Client Hub settings', icon: 'profile' as const },
-                    ...(terminalAvailable?[{ href: '/settings/imports/invoices', label: 'Invoice imports', icon:'form' as const },
-                    { href: '/settings/field-terminals', label: 'Field terminals', icon: 'profile' as const }]:[]),
-                    { href: '/settings/accounting', label: 'Accounting connections', icon: 'form' as const },
-                    { href: '/settings/documents', label: 'Document settings', icon: 'form' as const },
-                  ]
-                : []),
-            ].map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                aria-current={path.startsWith(item.href) ? 'page' : undefined}
-              >
-                <Icon name={item.icon} />
-                {t(item.label)}
-              </Link>
-            ))}
-          </nav>
-          <div className="account">
-            <div>
-              <Icon name="profile" />
-              {t(titleCase(role))}
+      <officeContext.Provider value={{ card, openNew: () => open('new') }}>
+        <div className="office-shell">
+          <a className="office-skip" href="#office-main">
+            {t('Skip to content')}
+          </a>
+          <aside className="office-rail">
+            <Link href="/today" className="office-wordmark" aria-label={t('Fieldwork home')}>
+              <OfficeBrand />
+            </Link>
+            <Link href="/accounts" className="office-company">
+              <span className="office-company-icon">
+                {card ? initials(card.businessName) : <OfficeIcon name="jobs" />}
+              </span>
+              <span>
+                <strong>{card?.businessName ?? t('Workspace')}</strong>
+                {card && <small>{card.region}</small>}
+              </span>
+              <OfficeIcon name="switch" size={15} />
+            </Link>
+            <div className="office-quick">
+              <button onClick={() => open('new')} disabled={!create.length}>
+                <OfficeIcon name="plus" />
+                {t('New')}
+                <OfficeIcon name="down" size={15} />
+              </button>
+              <button aria-label={t('Search workspace')} onClick={() => open('search')}>
+                <OfficeIcon name="search" />
+              </button>
             </div>
-            <button disabled={busy} onClick={signout}>
-              <Icon name="logout" />
-              {t('Sign out')}
+            <nav className="office-primary" aria-label={t('Workspace navigation')}>
+              {primary.filter((p) => has(p.area)).map(link)}
+              {work.some((p) => has(p.area)) && <small>{t('Work')}</small>}
+              {work.filter((p) => has(p.area)).map(link)}
+              <small>{t('Business')}</small>
+              {business.filter((p) => has(p.area)).map(link)}
+              <button data-office-tools onClick={() => open('tools')}>
+                <OfficeIcon name="more" />
+                {t('Workspace tools')}
+              </button>
+            </nav>
+            <div className="office-account">
+              {link(settings)}
+              {link({ href: '/support', label: 'Help', icon: 'help' })}
+              <button className="office-profile" onClick={() => open('account')}>
+                <i>{card ? initials(card.memberName) : <OfficeIcon name="team" />}</i>
+                <span>
+                  <strong>{card?.memberName ?? t('Your account')}</strong>
+                  <small>{t(titleCase(role))}</small>
+                </span>
+              </button>
+            </div>
+          </aside>
+          <main
+            className={'office-main' + (path.startsWith('/today') ? ' office-home-main' : '')}
+            id="office-main"
+          >
+            {children}
+          </main>
+          <nav className="office-dock" aria-label={t('Mobile navigation')}>
+            {primary.filter((p) => has(p.area)).map(link)}
+            {work.some((p) => has(p.area)) && (
+              <button onClick={() => open('work')} data-active={work.some((p) => active(p.href))}>
+                <OfficeIcon name="jobs" />
+                {t('Work')}
+              </button>
+            )}
+            <button data-office-tools onClick={() => open('tools')}>
+              <OfficeIcon name="more" />
+              {t('More')}
             </button>
-            {error && <span role="alert">{t(error)}</span>}
-          </div>
-        </aside>
-        <main>
-          <div className="crumb">
-            <span>{t('Workspace')}</span>
-            <span aria-hidden="true">/</span>
-            <Link href={group.url}>{t(group.name)}</Link>
-          </div>
-          {children}
-        </main>
-      </div>
+          </nav>
+          <dialog
+            ref={dialog}
+            className="office-dialog"
+            aria-labelledby="office-dialog-title"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setPanel(null);
+              }
+            }}
+            onCancel={() => setPanel(null)}
+            onClose={() => setPanel(null)}
+            onClick={(e) => {
+              if (e.target === dialog.current) {
+                const r = dialog.current.getBoundingClientRect();
+                if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+                  setPanel(null);
+              }
+            }}
+          >
+            <header>
+              <h2 id="office-dialog-title">{t(title)}</h2>
+              <button onClick={() => setPanel(null)} aria-label={t('Close')}>
+                ×
+              </button>
+            </header>
+            {panel === 'search' && (
+              <label className="office-search">
+                <OfficeIcon name="search" />
+                <input
+                  autoFocus
+                  type="search"
+                  placeholder={t('Search pages or clients')}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </label>
+            )}
+            <div className="office-dialog-links">
+              {panel === 'new' ? (
+                create.map(link)
+              ) : panel === 'work' ? (
+                work.filter((p) => has(p.area)).map(link)
+              ) : panel === 'search' ? (
+                <>
+                  {matchingPages.map(link)}
+                  {searchState === 'loading' && <p role="status">{t('Searching clients…')}</p>}
+                  {searchState === 'failed' && (
+                    <p role="status">{t('Customer search is unavailable. Try again.')}</p>
+                  )}
+                  {searchState === 'idle' && !matchingPages.length && !hits.length && search.trim() && (
+                    <p role="status">{t('No matches found.')}</p>
+                  )}
+                  {hits.map((c) => (
+                    <Link
+                      key={c.id}
+                      prefetch={false}
+                      href={'/clients/' + c.id}
+                      onClick={() => setPanel(null)}
+                    >
+                      <OfficeIcon name="clients" />
+                      {c.displayName}
+                    </Link>
+                  ))}
+                </>
+              ) : panel === 'account' ? (
+                <>
+                  {link({ href: '/accounts', label: 'Switch workspace', icon: 'switch' })}
+                  {link({ href: '/settings/language', label: 'Language', icon: 'settings' })}
+                  <button onClick={signout} disabled={busy}>
+                    {t('Sign out')}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button onClick={() => open('search')}>
+                    <OfficeIcon name="search" />
+                    {t('Search workspace')}
+                  </button>
+                  {[...business.filter((p) => has(p.area)), settings, ...more].map(link)}
+                  <button onClick={signout} disabled={busy}>
+                    {t('Sign out')}
+                  </button>
+                </>
+              )}
+            </div>
+            {error && <p role="alert">{t(error)}</p>}
+          </dialog>
+        </div>
+      </officeContext.Provider>
     </WorkspaceContext.Provider>
   );
 }

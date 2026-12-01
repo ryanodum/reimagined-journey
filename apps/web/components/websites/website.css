@@ -2,10 +2,10 @@
   max-width: 1120px;
   margin: auto;
   padding: 2rem clamp(1rem, 4vw, 3rem);
-  color: #1d3833;
+  color: var(--fw-ink);
 }
 .website-workbench h1 {
-  font-family: Georgia, serif;
+  font-family: var(--fw-font-display);
   font-size: 2.7rem;
   margin: 0;
 }
@@ -35,7 +35,7 @@
 .website-workbench select,
 .website-workbench button {
   font: inherit;
-  border: 1px solid #cad7ce;
+  border: 1px solid var(--fw-line);
   border-radius: 6px;
   padding: 0.5rem 0.65rem;
   background: white;
@@ -56,8 +56,8 @@
 .website-workbench form,
 .site-section-editor,
 .site-draft-frame {
-  background: #fff;
-  border: 1px solid #d8e0da;
+  background: var(--fw-card);
+  border: 1px solid var(--fw-divider);
   border-radius: 12px;
   padding: 1rem 1.3rem;
   margin: 1rem 0;
@@ -72,10 +72,10 @@
 }
 .site-tabs {
   padding: 1rem 0;
-  border-bottom: 1px solid #dce3dd;
+  border-bottom: 1px solid var(--fw-divider);
 }
 .site-tabs [aria-pressed='true'] {
-  background: #265447;
+  background: var(--fw-ink);
   color: white;
 }
 .site-section-editor header button {
@@ -83,7 +83,7 @@
 }
 .site-nav-editor {
   padding: 0.4rem 0;
-  border-bottom: 1px solid #e1e6e1;
+  border-bottom: 1px solid var(--fw-divider);
 }
 .site-draft-frame {
   border-top: 6px solid;
@@ -94,7 +94,7 @@
   max-width: 100%;
 }
 .website-workbench [role='alert'] {
-  color: #912c27;
+  color: var(--fw-late-text);
 }
 .website-workbench table {
   border-spacing: 0.6rem;

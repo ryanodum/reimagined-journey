@@ -54,7 +54,8 @@ def run():
         page.get_by_label('Email',exact=True).fill(email)
         page.get_by_label('Password').fill(password)
         page.get_by_role('button',name='Sign in').click()
-        page.get_by_role('link',name='Field terminals').click()
+        page.locator('[data-office-tools]:visible').click()
+        page.get_by_role('dialog').get_by_role('link',name='Field terminals').click()
         page.get_by_label('Registered device').select_option(device)
         page.get_by_label('Collection mode').select_option('reader')
         page.get_by_label('Device model').fill('iPhone 15')
@@ -79,11 +80,12 @@ def run():
         staff.get_by_label('Email',exact=True).fill(denied_email)
         staff.get_by_label('Password').fill(password)
         staff.get_by_role('button',name='Sign in').click()
-        staff.wait_for_url('**/clients')
+        staff.wait_for_url('**/today')
         staff.goto(web+'/settings/field-terminals')
         expect(staff.get_by_text('Your role does not have access to this action.')).to_be_visible()
         assert staff.get_by_role('button',name='Verify and approve device').count()==0
-        assert staff.get_by_role('link',name='Field terminals').count()==0
+        staff.locator('[data-office-tools]:visible').click()
+        expect(staff.get_by_role('dialog').get_by_role('link',name='Field terminals')).to_have_count(0)
         browser.close()
     print('Verified staff terminal enrollment, persisted physical-reader approval and revocation at desktop and mobile widths.')
 

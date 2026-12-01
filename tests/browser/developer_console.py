@@ -22,7 +22,7 @@ def enter(page, tenant, user):
     page.set_default_timeout(90000);page.goto(web+'/login',timeout=120000)
     page.get_by_label('Workspace ID').fill(tenant);page.get_by_label('Email',exact=True).fill(user)
     page.get_by_label('Password',exact=True).fill(password);page.get_by_role('button',name='Sign in',exact=True).click()
-    page.wait_for_url('**/clients',timeout=120000)
+    page.wait_for_url('**/today',timeout=120000)
     page.goto(web+'/developers',timeout=120000)
 
 with sync_playwright() as p:

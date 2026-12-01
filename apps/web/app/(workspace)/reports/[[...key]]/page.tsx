@@ -5,5 +5,5 @@ export default async function ReportsPage({ params }: { params: Promise<{ key?: 
   const key = (await params).key?.[0];
   if(key==='schedules') return <ReportSchedules/>;
   if (key === 'insights' || key === 'geography') return <BusinessInsights geography={key === 'geography'} />;
-  return <Reports initialKey={key} />;
+  return <Reports key={key??'overview'} initialKey={key} />;
 }

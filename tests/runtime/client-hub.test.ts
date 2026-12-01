@@ -433,6 +433,14 @@ describe('Passwordless Client Hub', () => {
           doc = await authorized(route);
         assert.equal(doc.statusCode, 200, doc.body);
         assert.equal(doc.json().totalMinor, kind === 'quote' ? '3250' : '8400');
+        if (kind === 'invoice') {
+          assert.equal(doc.json().currentRevision, false);
+          assert.equal(doc.json().outstandingMinor, null);
+          assert.equal(doc.json().lines.length, 1);
+          assert.deepEqual(Object.keys(doc.json().lines[0]).sort(), ['description','quantity','totalMinor']);
+          assert.equal(doc.json().lines[0].description, 'Kitchen repair');
+          assert.equal(doc.json().lines[0].totalMinor, '8000');
+        }
         const pdf = await authorized(route + '/pdf');
         assert.equal(pdf.statusCode, 200, pdf.body.slice(0, 80));
         assert.equal(pdf.headers['content-type'], 'application/pdf');

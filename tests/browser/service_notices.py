@@ -48,7 +48,7 @@ with sync_playwright() as p:
     page.set_default_navigation_timeout(160000);page.set_default_timeout(85000)
     page.goto(web+'/login',wait_until='domcontentloaded')
     page.get_by_label('Workspace ID').fill(tenant);page.get_by_label('Email',exact=True).fill(email);page.get_by_label('Password').fill(password)
-    page.get_by_role('button',name='Sign in',exact=True).click();page.wait_for_url('**/clients')
+    page.get_by_role('button',name='Sign in',exact=True).click();page.wait_for_url('**/today')
     page.goto(web+'/settings/reminders',wait_until='domcontentloaded')
     page.get_by_label('Company reply email').fill('dispatch@example.test')
     page.get_by_label('Hide Client Hub links in appointment messages').uncheck()

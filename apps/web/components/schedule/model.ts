@@ -180,13 +180,13 @@ export function minutesOf(instant: string, zone: string) {
 export function clock(minutes: number) {
   return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
 }
-export function timeText(instant: string, zone: string) {
-  return new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' }).format(
+export function timeText(instant: string, zone: string, locale = 'en-US') {
+  return new Intl.DateTimeFormat(locale, { timeZone: zone, hour: 'numeric', minute: '2-digit' }).format(
     new Date(instant)
   );
 }
-export function dayLabel(day: string, options: Intl.DateTimeFormatOptions) {
-  return new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' }).format(
+export function dayLabel(day: string, options: Intl.DateTimeFormatOptions, locale = 'en-US') {
+  return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' }).format(
     new Date(day + 'T12:00:00Z')
   );
 }

@@ -20,7 +20,7 @@ with sync_playwright() as p:
     subscriber.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
     subscriber.get_by_label('Password').fill(os.environ['FSM_TEST_PASSWORD'])
     subscriber.get_by_role('button',name='Sign in',exact=True).click()
-    subscriber.wait_for_url('**/clients')
+    subscriber.wait_for_url('**/today')
     subscriber.goto(os.environ['FSM_WEB_ORIGIN']+'/bookkeeping',wait_until='domcontentloaded')
     subscriber.get_by_role('button',name='Bank feeds').click()
     subscriber.get_by_label('Bank connection').select_option('simulator')

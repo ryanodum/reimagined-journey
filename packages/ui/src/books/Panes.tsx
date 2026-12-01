@@ -48,7 +48,7 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
   };
   return (
     <>
-      <section className="book-card">
+      <section className="book-card fw-card">
         <h2>Connected accounts</h2>
         {error && <p role="alert">{error}</p>}
         {w.feeds.map((f) => (
@@ -132,7 +132,7 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
         )}
       </section>
       {!operator && w.feeds.some((f) => f.mode === 'simulator') && (
-        <details className="book-card">
+        <details className="book-card fw-card">
           <summary>Local bank transaction</summary>
           <form
             onSubmit={(e) => {
@@ -203,7 +203,7 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
           </form>
         </details>
       )}
-      <section className="book-card">
+      <section className="book-card fw-card">
         <h2>Transactions</h2>
         {!w.transactions.length && <p>No transactions have been imported.</p>}
         {w.transactions.map((x) => (
@@ -292,7 +292,7 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
         ))}
       </section>
       {operator && w.ocr.length > 0 && (
-        <section className="book-card">
+        <section className="book-card fw-card">
           <h2>Expense documents</h2>
           {w.ocr.map((f) => (
             <p key={f.id}>
@@ -312,7 +312,7 @@ export function ClosePane({ w, operator, run }: PaneProps) {
   const [error, setError] = useState('');
   return (
     <div className="book-columns">
-      <section className="book-card">
+      <section className="book-card fw-card">
         <h2>Monthly close</h2>
         {error && <p role="alert">{error}</p>}
         {operator && (
@@ -391,7 +391,7 @@ export function ClosePane({ w, operator, run }: PaneProps) {
           </article>
         ))}
       </section>
-      <section className="book-card">
+      <section className="book-card fw-card">
         <h2>Catch-up agreements</h2>
         {operator && (
           <form
@@ -469,7 +469,7 @@ export function ReportPane({ w, send }: PaneProps) {
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   return (
-    <section className="book-card">
+    <section className="book-card fw-card">
       <h2>Financial statements</h2>
       {error && <p role="alert">{error}</p>}
       <form
@@ -565,7 +565,7 @@ export function ReportPane({ w, send }: PaneProps) {
       <h3>
         {report.kind.replaceAll('_', ' ')} · {report.from} to {report.to}
       </h3>
-      <table>
+      <div className="fw-table-wrap"><table className="fw-table">
         <thead>
           <tr>
             <th>Account</th>
@@ -594,7 +594,7 @@ export function ReportPane({ w, send }: PaneProps) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
       {Object.entries(report.metrics).map(([k, v]) => (
         <p key={k}>
           {k.replace(/Minor$/, '').replace(/[A-Z]/g, (c) => ' ' + c.toLowerCase())} · {money(v)}

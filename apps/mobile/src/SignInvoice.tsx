@@ -1,6 +1,7 @@
 import {RecordedPayment} from './RecordedPayment';
 import { useEffect, useState } from 'react';
-import { Text, TextInput, Switch, View, ScrollView } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { TextInput, Switch, View, ScrollView } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { graph, describe } from './transport';
 import { Button, Heading, s } from './ui';

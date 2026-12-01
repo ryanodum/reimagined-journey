@@ -619,6 +619,7 @@ interface Appointment {
   revision: number;
   kind: string;
   localDay: string;
+  service: string;
   startsAt: string | null;
   endsAt: string | null;
   timezone: string;
@@ -633,14 +634,14 @@ function dateColumn(column: string) {
 }
 function appointmentsSql(filter: string) {
   return `WITH owned AS (
- SELECT i.id,i.version::int AS revision,i.kind,i.local_day,i.starts_at,i.ends_at,i.tzid,i.property_id,fsm.visit_arrival_window(j.tenant_id,j.id) AS arrival_window_minutes, i.state
+ SELECT i.id,i.version::int AS revision,i.kind,i.local_day,i.starts_at,i.ends_at,i.tzid,i.property_id,fsm.visit_arrival_window(j.tenant_id,j.id) AS arrival_window_minutes, i.state, j.title AS service
  FROM schedule_items i JOIN visits v ON(v.tenant_id,v.schedule_item_id)=(i.tenant_id,i.id)
  JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) WHERE i.tenant_id=$1 AND j.client_id=$2
  UNION ALL
- SELECT i.id,i.version::int,i.kind,i.local_day,i.starts_at,i.ends_at,i.tzid,i.property_id,NULL,i.state
+ SELECT i.id,i.version::int,i.kind,i.local_day,i.starts_at,i.ends_at,i.tzid,i.property_id,NULL,i.state,r.summary AS service
  FROM schedule_items i JOIN assessments a ON(a.tenant_id,a.schedule_item_id)=(i.tenant_id,i.id)
  JOIN requests r ON(r.tenant_id,r.id)=(a.tenant_id,a.request_id) WHERE i.tenant_id=$1 AND r.client_id=$2 AND a.status IN('accepted','scheduled','complete'))
- SELECT o.id,o.revision,o.kind,to_char(o.local_day,'YYYY-MM-DD') AS "localDay",o.tzid AS timezone,
+ SELECT o.id,o.revision,o.kind,o.service,to_char(o.local_day,'YYYY-MM-DD') AS "localDay",o.tzid AS timezone,
  CASE WHEN coalesce(ps.show_visit_times,true) THEN ${dateColumn('o.starts_at')} END AS "startsAt",
  CASE WHEN coalesce(ps.show_visit_times,true) THEN ${dateColumn('o.ends_at')} END AS "endsAt",
  CASE WHEN coalesce(ps.show_visit_times,true) THEN o.arrival_window_minutes END AS "arrivalWindowMinutes",
@@ -672,8 +673,18 @@ async function documents(
     LEFT JOIN quote_acceptances acc ON(acc.tenant_id,acc.quote_id,acc.revision)=(rev.tenant_id,rev.quote_id,rev.revision)
     WHERE q.tenant_id=$1 AND q.client_id=$2 AND q.status NOT IN ('draft','archived') AND ${propertyScope('q.property_id')} ORDER BY q.issued_at DESC NULLS LAST,q.id`,
     invoice: `SELECT i.id,last_send.customer_copy->>'number' AS number,i.state AS status,last_send.customer_copy->>'currency' AS currency,
-    last_send.customer_copy->>'totalMinor' AS "totalMinor" FROM invoices i
-    JOIN LATERAL(SELECT v.customer_copy FROM invoice_deliveries d JOIN portal_invoice_presentations v ON
+    last_send.customer_copy->>'totalMinor' AS "totalMinor",last_send.customer_copy->>'dueOn' AS "dueOn",
+    last_send.customer_copy->>'issuedOn' AS "issuedOn",
+    CASE WHEN last_send.revision=i.revision THEN invoice_unallocated(i.tenant_id,i.id)::text
+      WHEN i.state='paid' AND invoice_unallocated(i.tenant_id,i.id)=0 THEN '0' END AS "outstandingMinor",
+    (last_send.revision=i.revision) AS "currentRevision",
+    (i.state='issued' AND last_send.revision=i.revision AND last_send.customer_copy->>'dueOn' < to_char(now() AT TIME ZONE (SELECT timezone FROM tenants WHERE id=i.tenant_id),'YYYY-MM-DD')) AS "pastDue"
+    ${docId ? `,last_send.customer_copy->>'discountMinor' AS "discountMinor",last_send.customer_copy->>'taxMinor' AS "taxMinor",
+    (SELECT coalesce(jsonb_agg(jsonb_build_object('description',l->>'description','quantity',l->>'quantity','totalMinor',l->>'totalMinor') ORDER BY seq),'[]')
+     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(last_send.customer_copy->'lines')='array' THEN last_send.customer_copy->'lines' ELSE '[]'::jsonb END)
+     WITH ORDINALITY lines(l,seq) WHERE jsonb_typeof(l->'description')='string' AND coalesce(l->>'internal','false') <> 'true' AND coalesce(l->>'clientVisible','true') <> 'false' AND l->>'totalMinor' ~ '^-?[0-9]+$') AS lines` : ''}
+    FROM invoices i
+    JOIN LATERAL(SELECT v.customer_copy,v.revision FROM invoice_deliveries d JOIN portal_invoice_presentations v ON
      (v.tenant_id,v.invoice_id,v.revision)=(d.tenant_id,d.invoice_id,d.document_revision)
      WHERE (d.tenant_id,d.invoice_id)=(i.tenant_id,i.id) AND d.state='sent'
        AND (d.recipient_ref=$3::text OR lower(d.recipient_ref)=$4)

@@ -1,5 +1,6 @@
 import { t } from '../locale';
-import { Text } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+
 
 export type PresentationProps = {
   visitId: string;

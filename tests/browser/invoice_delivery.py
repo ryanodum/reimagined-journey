@@ -14,7 +14,7 @@ with sync_playwright() as p:
     owner.get_by_label("Email", exact=True).fill(os.environ["FSM_TEST_EMAIL"])
     owner.get_by_label("Password").fill(os.environ["FSM_TEST_PASSWORD"])
     owner.get_by_role("button", name="Sign in", exact=True).click()
-    owner.wait_for_url("**/clients")
+    owner.wait_for_url("**/today")
     suffix = uuid4().hex[:10]
     client_name = "Delivery client " + suffix
     recipient = "billing-" + suffix + "@example.test"

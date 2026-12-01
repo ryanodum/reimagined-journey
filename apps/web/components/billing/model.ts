@@ -11,6 +11,7 @@ export interface Invoice {
   outstandingMinor: string;
   availableMinor: string;
   reservedMinor: string;
+  recentPaidMinor: string;
   allowPartial: boolean;
   isProgress: boolean;
   canRecord: boolean;
@@ -32,6 +33,7 @@ export interface Home {
     propertyId: string;
     title: string;
     kind: string;
+    status: string;
     canCreate: boolean;
     canSchedule: boolean;
     canDeposit: boolean;

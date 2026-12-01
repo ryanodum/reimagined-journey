@@ -57,8 +57,8 @@ function RevenueMap({ buckets }: { buckets: Bucket[] }) {
     ctx.textAlign = 'center';
     for (const b of valid) {
       const weight = Math.abs(Number(b.revenueMinor)) / peak;
-      ctx.fillStyle = 'rgba(12,110,85,' + (0.2 + 0.6 * weight) + ')';
-      ctx.strokeStyle = '#125c4f';
+      ctx.fillStyle = 'rgba(31,79,184,' + (0.2 + 0.6 * weight) + ')';
+      ctx.strokeStyle = '#1F4FB8';
       if (b.boundary) {
         const polys =
           b.boundary.type === 'Polygon'
@@ -79,7 +79,7 @@ function RevenueMap({ buckets }: { buckets: Bucket[] }) {
         ctx.fill();
         ctx.stroke();
       }
-      ctx.fillStyle = '#132c23';
+      ctx.fillStyle = '#1A1915';
       ctx.fillText(b.postal, x(b.longitude!), y(b.latitude!) - 24);
     }
   }, [buckets]);
@@ -89,7 +89,7 @@ function RevenueMap({ buckets }: { buckets: Bucket[] }) {
         ref={canvas}
         width={700}
         height={310}
-        style={{ width: '100%', maxWidth: 700, background: '#edf4ef' }}
+        style={{ width: '100%', maxWidth: 700, background: 'var(--fw-paper)' }}
         aria-label="Postal revenue map. Revenue amounts are in the table below."
       />
     )

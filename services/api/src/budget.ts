@@ -34,7 +34,8 @@ export function documentCost(body: GraphBody): number {
   }
   const paged = new Set(['teamMembers','clientDirectory','intakeRequests']);
   const boundedLists:Record<string,number> = {bookableServices:100,leadSources:100,duplicateCandidates:25,
-    properties:20,contacts:20,methods:5,attributions:10,uploads:10};
+    properties:20,contacts:20,methods:5,attributions:10,uploads:10,
+    staffClientDirectory:25,staffReportOverview:25,staffWorkspaceHome:25};
   function visit(set: SelectionSetNode, depth: number, multiplier: number, path: Set<string>): void {
     if (depth > 12) throw new DocumentLimit('Maximum query depth exceeded');
     for (const node of set.selections) {

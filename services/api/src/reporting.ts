@@ -1,3 +1,4 @@
+import {reportOverview} from '../../../packages/domains/src/report-overview.ts';
 import {checklistReportChoices, expenseFilterChoices} from '../../../packages/domains/src/reporting.ts';
 import {
   businessInsights,
@@ -31,7 +32,7 @@ export const reportingSchema = `
  input ReportFilters{from:String,to:String,clientId:ID,status:String,workerId:ID,jobId:ID,accountingCode:String,dateBasis:String,checklistId:ID,questionIds:[ID!],columns:[String!],limit:Int,offset:Int,includeAccountBenchmark:Boolean}
  extend type Mutation{exportReportOrDocument(input:ReportSelection!):Answers! setAnnualRevenueGoal(year:Int!,targetMinor:String!):Answers!}
  type ReportDirectoryItem{key:String!,label:String!,columns:[String!]!,dateBases:[String!]!,canExport:Boolean!}
- extend type Query{expenseFilterChoices:Answers!,checklistReportChoices(template:ID):Answers!,businessInsights(input:ReportFilters):Answers! revenueHeatmap(input:ReportFilters):Answers! annualRevenueGoal(year:Int!):Answers reportWorkspace:[ReportDirectoryItem!]!,runBuiltInReport(input:ReportSelection!):Answers!,taxBasisReport(cash:Boolean!,input:ReportFilters):Answers!,receivablesAgingAndForecast(forecast:Boolean!,input:ReportFilters):Answers!,workerTimeAndWaypoints(waypoints:Boolean!,input:ReportFilters):Answers!,${Object.keys(
+ extend type Query{staffReportOverview(period:String!):Answers! expenseFilterChoices:Answers!,checklistReportChoices(template:ID):Answers!,businessInsights(input:ReportFilters):Answers! revenueHeatmap(input:ReportFilters):Answers! annualRevenueGoal(year:Int!):Answers reportWorkspace:[ReportDirectoryItem!]!,runBuiltInReport(input:ReportSelection!):Answers!,taxBasisReport(cash:Boolean!,input:ReportFilters):Answers!,receivablesAgingAndForecast(forecast:Boolean!,input:ReportFilters):Answers!,workerTimeAndWaypoints(waypoints:Boolean!,input:ReportFilters):Answers!,${Object.keys(
    named
  )
    .map((k) => k + '(input:ReportFilters):Answers!')
@@ -49,6 +50,8 @@ export const reportingResolvers = {
       withStaffContext(ctx, true, (db, p) => createReportExport(db, p, a.input))
   },
   Query: {
+    staffReportOverview: (_: unknown,{period}:{period:Parameters<typeof reportOverview>[2]},ctx:ApiContext)=>
+      withStaffContext(ctx,false,(db,p)=>reportOverview(db,p,period)),
     expenseFilterChoices: (_: unknown, _args: unknown, ctx: ApiContext) => withStaffContext(ctx, false, expenseFilterChoices),
     checklistReportChoices:(_:unknown,{template}:{template?:string},ctx:ApiContext)=>withStaffContext(ctx,false,(db,p)=>checklistReportChoices(db,p,template)),
     businessInsights: (_: unknown, a: Args, ctx: ApiContext) =>

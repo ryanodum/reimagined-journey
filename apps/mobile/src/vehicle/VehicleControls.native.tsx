@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+import { Alert, View } from 'react-native';
 import type { FieldSnapshot } from '../../../../packages/contracts/src/field-offline';
 import { Button, s } from '../ui';
 import { describe } from '../transport';

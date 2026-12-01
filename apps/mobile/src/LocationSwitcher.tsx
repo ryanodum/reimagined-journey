@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { View } from 'react-native';
 import { request, switchLocation, describe, SmsSignIn, confirmSmsLogin, type Viewer } from './transport';
 import { t } from './locale';
 import { Button, Input, Notice, s } from './ui';

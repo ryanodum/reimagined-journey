@@ -19,7 +19,7 @@ with sync_playwright() as pw:
     page.get_by_label("Email",exact=True).fill(os.environ["FSM_TEST_EMAIL"])
     page.get_by_label("Password").fill(os.environ["FSM_TEST_PASSWORD"])
     page.get_by_role("button",name="Sign in",exact=True).click()
-    page.wait_for_url("**/clients")
+    page.wait_for_url("**/today")
     def graph(query, variables):
         return list(staff_graph(page,query,variables).values())[0]
     def command(op,type_,i,fields=None):

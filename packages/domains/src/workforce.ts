@@ -74,6 +74,15 @@ async function categories(db: PoolClient, t: string) {
     [t]
   );
 }
+export function authorizeActivityCategory(
+  member: Awaited<ReturnType<typeof memberTarget>>,
+  code: string,
+  enabled: boolean
+) {
+  return access(member.ctx, code === 'break' ? 'OPS093' : 'OPS092', member.target, 'write', undefined, {
+    transition: { expected: 'enabled', current: enabled ? 'enabled' : 'disabled', permitted: enabled }
+  });
+}
 async function category(db: PoolClient, c: WorkContext, code: string, m: string) {
   const t = c.actor.tenantId;
   await categories(db, t);
@@ -86,7 +95,7 @@ async function category(db: PoolClient, c: WorkContext, code: string, m: string)
   if (!r) return lost('Time category unavailable.');
   if (!['visit', 'general'].includes(code)) {
     const b = await memberTarget(db, c, m);
-    access(b.ctx, code === 'break' ? 'OPS093' : 'OPS092', b.target);
+    authorizeActivityCategory(b, code, true);
   }
   return r;
 }

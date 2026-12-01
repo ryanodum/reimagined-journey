@@ -13,7 +13,7 @@ with sync_playwright() as pw:
     p.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
     p.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     p.get_by_role('button',name='Sign in',exact=True).click()
-    p.wait_for_url('**/clients')
+    p.wait_for_url('**/today')
     for key in ('home_depot','ply'):
         p.goto(origin+'/marketplace')
         p.locator('a[href="/integrations/'+key+'"]').click()

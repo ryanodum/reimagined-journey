@@ -51,7 +51,7 @@ with sync_playwright() as p:
     page.get_by_label('Email',exact=True).fill(email)
     page.get_by_label('Password').fill(password)
     page.get_by_role('button',name='Sign in').click()
-    page.wait_for_url('**/clients')
+    page.wait_for_url('**/today')
     page.goto(web+'/settings/taxes',wait_until='domcontentloaded')
     for label,rate in [('Municipal '+suffix,'1.25'),('State '+suffix,'5.5')]:
         area=page.locator('form').filter(has=page.get_by_role('heading',name='New tax rate'))

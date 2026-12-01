@@ -1,4 +1,5 @@
 'use client';
+import { FieldworkWordmark } from '@fsm/ui/brand';
 import NetworkReport,{reports} from './NetworkReport';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 type Unit = { id: string; name: string; locationId: string; state: string };
@@ -17,6 +18,11 @@ const labels: Record<string, string> = {
   exports: 'Export reports',
   join: 'Accept an invitation',
 };
+const navigation = [
+  { title: 'Workspace', routes: ['overview', 'locations/invitations', 'members'] },
+  { title: 'Reports', routes: ['financials', ...Object.keys(reports), 'exports'] },
+  { title: 'Royalties', routes: ['royalties/rules', 'royalties/statements'] },
+];
 const basisLabels: Record<string, string> = {
   issued_invoices: 'Issued invoices',
   payments: 'Payments',
@@ -42,6 +48,7 @@ async function graph(query: string, variables: object = {}) {
   return (await api('graphql', { query, variables })).data;
 }
 export default function Workspace({ route }: { route: string }) {
+  const [navigationOpen, setNavigationOpen] = useState(false);
   const [verify,setVerify]=useState<{handle:string;maskedPhone:string}|null>(null);
   const [signed, setSigned] = useState<boolean | null>(null),
     [model, setModel] = useState<Head | null>(null),
@@ -124,12 +131,35 @@ export default function Workspace({ route }: { route: string }) {
       name
     ];
   }
-  if(verify)return <main className="login"><form onSubmit={onForm(async d=>{await api('confirmLogin',{handle:verify.handle,code:d.get('code'),remember:d.get('remember')==='on'});setVerify(null);await reload();})}><h1>Verify sign-in</h1><label>SMS code sent to {verify.maskedPhone}<input name="code" required pattern="[0-9]{6}" autoComplete="one-time-code"/></label><label><input type="checkbox" name="remember"/>Remember this device</label><button>Verify code</button></form></main>;
+  if (verify)
+    return (
+      <main className="login">
+        <div className="wordmark"><FieldworkWordmark /> <b>Central</b></div>
+        <form onSubmit={onForm(async (d) => {
+          await api('confirmLogin', {
+            handle: verify.handle,
+            code: d.get('code'),
+            remember: d.get('remember') === 'on',
+          });
+          setVerify(null);
+          await reload();
+        })}>
+          <h1>Verify sign-in</h1>
+          <label>
+            SMS code sent to {verify.maskedPhone}
+            <input name="code" required pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" />
+          </label>
+          <label><input type="checkbox" name="remember" />Remember this device</label>
+          <button disabled={busy}>Verify code</button>
+          {error && <p role="alert">{error}</p>}
+        </form>
+      </main>
+    );
   if (signed === false)
     return (
       <div className="login">
         <div className="wordmark">
-          Fieldwork <b>Central</b>
+          <FieldworkWordmark /> <b>Central</b>
         </div>
         <form
           onSubmit={onForm(async (d) => {
@@ -153,20 +183,31 @@ export default function Workspace({ route }: { route: string }) {
   return (
     <div className="shell">
       <aside>
-        <div className="wordmark">
-          Fieldwork <b>Central</b>
-        </div>
-        <nav>
-          {Object.entries(labels)
-            .filter(([k]) => k !== 'join')
-            .map(([k, v]) => (
-              <a href={'/' + k} key={k} aria-current={k === route ? 'page' : undefined}>
-                {v}
-              </a>
-            ))}
+        <a className="wordmark" href="/overview" aria-label="Fieldwork Central overview">
+          <FieldworkWordmark /> <b>Central</b>
+        </a>
+        <button
+          className="nav-toggle fw-button fw-button--secondary"
+          aria-expanded={navigationOpen}
+          aria-controls="central-navigation"
+          onClick={() => setNavigationOpen(!navigationOpen)}
+        >
+          Menu
+        </button>
+        <nav id="central-navigation" aria-label="Head-office navigation" data-open={navigationOpen}>
+          {navigation.map((group) => (
+            <div key={group.title} className="nav-group">
+              <p className="fw-label">{group.title}</p>
+              {group.routes.map((k) => (
+                <a href={'/' + k} key={k} aria-current={k === route ? 'page' : undefined}>
+                  {labels[k]}
+                </a>
+              ))}
+            </div>
+          ))}
         </nav>
         <button
-          className="quiet"
+          className="quiet logout"
           onClick={() =>
             void action(async () => {
               await api('logout', {});
@@ -202,7 +243,7 @@ export default function Workspace({ route }: { route: string }) {
             </label>
           )}
         </header>
-        <h1>{labels[route]}</h1>
+        <h1 className="fw-title">{labels[route]}</h1>
         {error && (
           <p className="error" role="alert">
             {error}
@@ -234,7 +275,7 @@ export default function Workspace({ route }: { route: string }) {
           <section>
             <h2>Operating locations</h2>
             {model.locations.length ? (
-              <table>
+              <div className="fw-table-wrap"><table className="fw-table">
                 <thead>
                   <tr>
                     <th>Location</th>
@@ -245,11 +286,11 @@ export default function Workspace({ route }: { route: string }) {
                   {model.locations.map((u) => (
                     <tr key={u.id}>
                       <td>{u.name}</td>
-                      <td>{u.state}</td>{model.canManage&&<td>{u.state!=='revoked'&&<button className="quiet" disabled={busy} onClick={()=>void action(async()=>{if(!window.confirm('Disconnect '+u.name+' from head-office reporting?'))return;await run('disconnectOperatingUnit','DisconnectUnitInput',{commandId:crypto.randomUUID(),unitId:u.id});await reload();})}>Disconnect</button>}</td>}
+                      <td><span className="fw-status" data-tone={u.state === 'accepted' ? 'done' : u.state === 'pending' ? 'attention' : 'neutral'}>{u.state}</span></td>{model.canManage&&<td>{u.state!=='revoked'&&<button className="quiet" disabled={busy} onClick={()=>void action(async()=>{if(!window.confirm('Disconnect '+u.name+' from head-office reporting?'))return;await run('disconnectOperatingUnit','DisconnectUnitInput',{commandId:crypto.randomUUID(),unitId:u.id});await reload();})}>Disconnect</button>}</td>}
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             ) : (
               <p>No operating locations have been invited.</p>
             )}
@@ -359,7 +400,7 @@ export default function Workspace({ route }: { route: string }) {
           totals.map((u) => (
             <section key={u.unitId}>
               <h2>{u.name}</h2>
-              <table>
+              <div className="fw-table-wrap"><table className="fw-table">
                 <thead>
                   <tr>
                     <th>Basis</th>
@@ -378,7 +419,7 @@ export default function Workspace({ route }: { route: string }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             </section>
           ))}
         {model?.canManage && route === 'royalties/rules' && (
@@ -447,7 +488,7 @@ export default function Workspace({ route }: { route: string }) {
         {statement && (
           <section>
             <h2>Total royalties {cash(statement.royaltyMinor, statement.currency)}</h2>
-            <table>
+            <div className="fw-table-wrap"><table className="fw-table">
               <thead>
                 <tr>
                   <th>Rule</th>
@@ -466,7 +507,7 @@ export default function Workspace({ route }: { route: string }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </section>
         )}
       </main>

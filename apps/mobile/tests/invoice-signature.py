@@ -15,7 +15,7 @@ def main():
         browser = pw.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
         staff = browser.new_page()
         login(staff, origin + '/login', False)
-        staff.wait_for_url(re.compile('/clients'))
+        staff.wait_for_url(re.compile('/today'))
         def graph(query, variables=None):
             response=staff.request.post(origin+'/api/staff/graphql',headers={'origin':origin},
                                         data={'query':query,'variables':variables or {}})

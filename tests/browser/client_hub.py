@@ -74,7 +74,7 @@ def browser_flow():
                                         os.environ['FSM_TEST_MAIL_CONTAINER'], EMAIL], text=True)
         fragment = re.search(r'#verify=([^\s]+)', mail).group(1)
         page.goto(PORTAL + '/#verify=' + fragment)
-        expect(page.get_by_role('heading', name='Welcome, Avery Morgan.')).to_be_visible()
+        expect(page.get_by_role('heading', name='Hi Avery')).to_be_visible()
         assert '#verify' not in page.url
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         if page.get_by_label('Referral link').count():
@@ -134,7 +134,14 @@ def browser_flow():
             mobile.goto(PORTAL + '/#preview=' + preview)
             expect(mobile.get_by_text('Read-only preview')).to_be_visible()
             expect(mobile.get_by_role('button', name='Request service', exact=True)).to_be_disabled()
+            menu=mobile.get_by_role('button',name='Account menu')
+            expect(menu).to_have_attribute('aria-expanded','false')
+            menu.click()
+            expect(menu).to_have_attribute('aria-expanded','true')
             expect(mobile.get_by_role('button', name='Wallet', exact=True)).to_have_count(0)
+            mobile.get_by_role('button',name='Appointments',exact=True).click()
+            expect(mobile.get_by_role('heading',name='Past appointments')).to_be_visible()
+            expect(menu).to_have_attribute('aria-expanded','false')
             assert mobile.evaluate('document.documentElement.scrollWidth <= innerWidth')
             assert '#preview' not in mobile.url
         finally:

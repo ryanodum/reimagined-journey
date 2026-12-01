@@ -217,8 +217,8 @@ export default function NetworkReport({
   }
   function table(rows: Row[], cols: string[]) {
     return (
-      <div style={{ overflowX: 'auto' }}>
-        <table>
+      <div className="fw-table-wrap">
+        <table className="fw-table">
           <thead>
             <tr>
               {cols.map((k) => (

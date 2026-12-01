@@ -19,7 +19,7 @@ with sync_playwright() as p:
     page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
     page.get_by_label('Password').fill(os.environ['FSM_TEST_PASSWORD'])
     page.get_by_role('button',name='Sign in').click()
-    page.wait_for_url('**/clients',timeout=120000)
+    page.wait_for_url('**/today',timeout=120000)
     def graph(query,variables=None):
         return staff_graph(page,query,variables)
     customer=graph('{clientDirectory(search:"Avery Morgan",limit:5){id}}')['clientDirectory'][0]['id']

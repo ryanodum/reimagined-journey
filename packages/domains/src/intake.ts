@@ -220,11 +220,18 @@ async function scopedRequest(db:PoolClient,actor:TeamActor,id:string,action:stri
   if(!record)throw new IntakeError('NOT_FOUND','Request unavailable.');
   return record;
 }
-export async function listIntakeRequests(db:PoolClient,actor:TeamActor,options:{limit?:number;afterId?:string|null}={}) {
+export async function listIntakeRequests(db:PoolClient,actor:TeamActor,options:{limit?:number;afterId?:string|null;bucket?:string|null}={}) {
   const scope=await staffScope(db,actor,'requests','read');
+  const limit=integer(options.limit??50,1,100,'page size'), after=options.afterId?uuid(options.afterId):null;
+  if (options.bucket) {
+    if (!['all','open','handled'].includes(options.bucket)) invalid('Unknown inbox filter.');
+    return (await db.query<RequestSummary>(`WITH visible AS (SELECT ${summaryFields},r.created_at FROM requests r WHERE ${requestFilter})
+      SELECT * FROM visible WHERE ($6='all' OR (status IN ('new','pending_assessment','approved','scheduled'))=($6='open'))
+      AND ($4::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM visible WHERE id=$4))
+      ORDER BY created_at DESC,id DESC LIMIT $5`,[actor.tenantId,scope,actor.memberId,after,limit,options.bucket])).rows;
+  }
   return (await db.query<RequestSummary>(`SELECT ${summaryFields} FROM requests r WHERE ${requestFilter}
-    AND ($4::uuid IS NULL OR r.id>$4) ORDER BY r.id LIMIT $5`,
-    [actor.tenantId,scope,actor.memberId,options.afterId?uuid(options.afterId):null,integer(options.limit??50,1,100,'page size')])).rows;
+    AND ($4::uuid IS NULL OR r.id>$4) ORDER BY r.id LIMIT $5`,[actor.tenantId,scope,actor.memberId,after,limit])).rows;
 }
 export async function getIntakeRequest(db:PoolClient,actor:TeamActor,id:string) {
   const row=await scopedRequest(db,actor,id,'read');

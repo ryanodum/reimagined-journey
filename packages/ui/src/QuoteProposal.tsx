@@ -1,12 +1,12 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AttachSignature,
   PublicLine,
   PublicQuote,
   QuoteActionResult,
-  QuoteSection
+  QuoteSection,
 } from '../../contracts/src/quote-proposal';
 import QuoteSignature from './QuoteSignature';
 import type { SignatureStrokes } from './QuoteSignature';
@@ -43,7 +43,9 @@ function money(minor: string, currency: string) {
     amount = BigInt(minor);
   return format
     .formatToParts(amount / unit)
-    .map((part) => (part.type === 'fraction' ? (amount % unit).toString().padStart(digits, '0') : part.value))
+    .map((part) =>
+      part.type === 'fraction' ? (amount % unit).toString().padStart(digits, '0') : part.value
+    )
     .join('');
 }
 
@@ -56,7 +58,7 @@ export default function QuoteProposal({
   readOnly,
   selectionEnabled = true,
   approve,
-  requestChanges
+  requestChanges,
 }: QuoteProposalProps) {
   const [quote, setQuote] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -69,6 +71,19 @@ export default function QuoteProposal({
   const [strokes, setStrokes] = useState<SignatureStrokes>([]);
   const [consent, setConsent] = useState(false);
   const [details, setDetails] = useState('');
+  const response = useRef<HTMLFormElement>(null);
+  const noticeNode = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (panel !== 'none') {
+      const first = response.current?.querySelector<HTMLElement>(
+        'input:not([type=checkbox]), textarea, h3'
+      );
+      first?.focus();
+    }
+  }, [panel]);
+  useEffect(() => {
+    if (notice) noticeNode.current?.focus();
+  }, [notice]);
   const running = useRef(false);
   const retry = useRef<{ payload: string; id: string } | null>(null);
   const selected = quote.lines.filter((l) => l.optional && l.selected).map((l) => l.id);
@@ -112,7 +127,7 @@ export default function QuoteProposal({
       ...q,
       status: result.status,
       totalMinor: result.totalMinor,
-      depositMinor: result.depositMinor
+      depositMinor: result.depositMinor,
     }));
     setPanel('none');
     setNotice(message);
@@ -128,14 +143,14 @@ export default function QuoteProposal({
           method: signatureMode,
           name: signer.trim(),
           consent: true as const,
-          ...(signatureMode === 'drawn' ? { strokes } : {})
+          ...(signatureMode === 'drawn' ? { strokes } : {}),
         }
       : undefined;
     const payload = {
       expectedRevision: quote.revision,
       selectedIds: selected,
       consent: true as const,
-      ...(signature ? { signature } : {})
+      ...(signature ? { signature } : {}),
     };
     finish(
       await approve({ ...payload, requestId: idFor(['approve', payload]) }),
@@ -144,7 +159,7 @@ export default function QuoteProposal({
   }
   function row(line: PublicLine) {
     return (
-      <li key={line.id} className="qp-item">
+      <li key={line.id} className={'qp-item' + (line.optional ? ' qp-optional' : '')}>
         {line.imageId && <img src={assetUrl(line.imageId)} alt={line.name} loading="lazy" />}
         <div className="qp-item-copy">
           {line.optional ? (
@@ -166,7 +181,9 @@ export default function QuoteProposal({
             <small>
               {line.quantity !== null ? 'Quantity ' + line.quantity : ''}
               {line.unitPriceMinor !== null
-                ? (line.quantity !== null ? ' · ' : '') + money(line.unitPriceMinor, quote.currency) + ' each'
+                ? (line.quantity !== null ? ' · ' : '') +
+                  money(line.unitPriceMinor, quote.currency) +
+                  ' each'
                 : ''}
             </small>
           )}
@@ -194,7 +211,11 @@ export default function QuoteProposal({
     return (
       <section key={s.id} className="qp-section">
         {s.headerImageId && (
-          <img className="qp-cover" src={assetUrl(s.headerImageId)} alt={s.title ?? 'Project introduction'} />
+          <img
+            className="qp-cover"
+            src={assetUrl(s.headerImageId)}
+            alt={s.title ?? 'Project introduction'}
+          />
         )}
         {s.title && <h3>{s.title}</h3>}
         {s.body && <p className="qp-prose">{s.body}</p>}
@@ -227,11 +248,16 @@ export default function QuoteProposal({
   }
   const outsideSections = quote.lines.filter((l) => !quote.sections.some((s) => s.id === l.sectionId));
   return (
-    <article className="quote-proposal" aria-label={quote.label + ' ' + quote.number}>
+    <article
+      className={'quote-proposal' + (panel === 'none' ? '' : ' qp-responding')}
+      aria-label={quote.label + ' ' + quote.number}
+    >
       <header
         className="qp-header"
         style={{
-          borderColor: /^#[a-f0-9]{6}$/i.test(quote.brand.headerColor) ? quote.brand.headerColor : undefined
+          borderTopColor: /^#[a-f0-9]{6}$/i.test(quote.brand.headerColor)
+            ? quote.brand.headerColor
+            : undefined,
         }}
       >
         <div>
@@ -291,7 +317,7 @@ export default function QuoteProposal({
         </p>
       )}
       {notice && (
-        <p role="status" className="qp-notice">
+        <p ref={noticeNode} tabIndex={-1} role="status" className="qp-notice">
           {notice}
         </p>
       )}
@@ -311,13 +337,19 @@ export default function QuoteProposal({
       )}
       {actionable && !readOnly && panel === 'approval' && (
         <form
+          ref={response}
           className="qp-response"
           onSubmit={(e) => {
             e.preventDefault();
             void run(sign);
           }}
         >
-          <h3>Confirm approval</h3>
+          <h3 tabIndex={-1}>Confirm approval</h3>
+          {quote.totalMinor !== null && (
+            <p>
+              {quote.label} {quote.number} · {money(quote.totalMinor, quote.currency)}
+            </p>
+          )}
           {quote.signatureRequired && (
             <>
               <label>
@@ -368,6 +400,7 @@ export default function QuoteProposal({
       )}
       {actionable && !readOnly && panel === 'changes' && (
         <form
+          ref={response}
           className="qp-response"
           onSubmit={(e) => {
             e.preventDefault();

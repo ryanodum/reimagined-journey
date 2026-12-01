@@ -1,0 +1,128 @@
+.ops-billing > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ops-billing .wf-tabs {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.ops-billing .wf-tabs a {
+  padding: 7px;
+  color: var(--fw-link);
+  font-size: 12px;
+}
+.invoice-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.invoice-metrics section {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  padding: 15px 18px;
+  border: 1px solid var(--fw-line);
+  border-radius: var(--fw-radius-card);
+  background: var(--fw-card);
+}
+.invoice-metrics strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font: var(--fw-type-office-emphasis);
+}
+.invoice-metrics b {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font: var(--fw-type-number);
+  overflow-wrap: anywhere;
+}
+.invoice-metrics small {
+  font-size: 12px;
+  color: var(--fw-muted);
+}
+.metric-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fw-muted);
+}
+.metric-dot[data-tone='late'] {
+  background: var(--fw-late);
+}
+.metric-dot[data-tone='done'] {
+  background: var(--fw-done);
+}
+.invoice-desk {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(250px, 1fr);
+  align-items: start;
+  gap: 14px;
+  margin: 14px 0;
+}
+.invoice-desk .wf-card {
+  margin: 0;
+}
+.invoice-list :is(td, th) {
+  font-size: 12px;
+}
+.invoice-list td button {
+  background: none;
+  border: 0;
+  color: var(--fw-link);
+  margin: 0;
+  padding: 6px 0;
+}
+.invoice-list tr[data-selected='true'] {
+  background: var(--fw-paper);
+}
+.invoice-focus {
+  min-width: 0;
+}
+.invoice-focus > h2 {
+  font: var(--fw-type-number);
+  margin: 3px 0;
+}
+.invoice-focus dl {
+  margin: 12px 0;
+  padding-block: 10px;
+  border-block: 1px solid var(--fw-divider);
+}
+.invoice-focus .wf-card {
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid var(--fw-divider);
+  padding: 14px 0;
+}
+#new-invoice {
+  scroll-margin-top: 12px;
+}
+@media (max-width: 900px) {
+  .invoice-desk {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 540px) {
+  .invoice-metrics {
+    gap: 6px;
+  }
+  .invoice-metrics section {
+    padding: 9px 7px;
+  }
+  .invoice-metrics b {
+    font-size: 20px;
+  }
+  .invoice-metrics strong {
+    font-size: 11px;
+  }
+  .invoice-desk .wf-card {
+    padding: 12px;
+  }
+  .invoice-focus .wf-card {
+    padding-inline: 0;
+  }
+}

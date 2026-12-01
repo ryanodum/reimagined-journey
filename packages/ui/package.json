@@ -13,5 +13,19 @@
   "devDependencies": {
     "@types/react": "^19",
     "react": "^19.2.0"
+  },
+  "exports": {
+    ".": "./src/controls.tsx",
+    "./brand": "./src/FieldworkWordmark.tsx",
+    "./tokens": "./src/tokens.ts",
+    "./native-fonts": "./src/native-fonts.ts",
+    "./fieldwork.css": "./src/fieldwork.css",
+    "./quote-proposal": "./src/QuoteProposal.tsx",
+    "./quote-signature": "./src/QuoteSignature.tsx",
+    "./books": "./src/books/Books.tsx"
+  },
+  "scripts": {
+    "tokens:check": "node tools/css-tokens.mjs --check",
+    "tokens:generate": "node tools/css-tokens.mjs"
   }
 }

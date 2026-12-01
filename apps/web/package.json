@@ -5,8 +5,6 @@
   "type": "module",
   "description": "Staff business workspace",
   "dependencies": {
-    "@fontsource/dm-sans": "^5.2.0",
-    "@fontsource/source-serif-4": "^5.2.0",
     "@fsm/contracts": "workspace:*",
     "@fsm/i18n": "workspace:*",
     "@fsm/policy": "workspace:*",

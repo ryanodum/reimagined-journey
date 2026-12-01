@@ -14,7 +14,7 @@ with sync_playwright() as p:
     page.get_by_label("Email", exact=True).fill(os.environ["FSM_TEST_EMAIL"])
     page.get_by_label("Password").fill(os.environ["FSM_TEST_PASSWORD"])
     page.get_by_role("button", name="Sign in").click()
-    page.wait_for_url("**/clients")
+    page.wait_for_url("**/today")
     page.goto(origin + "/pricebook")
     names = []
     for kind, cost in [("material", "10.00"), ("labor", "30.00")]:

@@ -17,7 +17,7 @@ with sync_playwright() as p:
     page.get_by_label("Email",exact=True).fill(os.environ["FSM_TEST_EMAIL"])
     page.get_by_label("Password").fill(os.environ["FSM_TEST_PASSWORD"])
     page.get_by_role("button",name="Sign in").click()
-    page.wait_for_url("**/clients")
+    page.wait_for_url("**/today")
     def create(name, kind, values):
         result=staff_graph(page,"mutation($i:"+kind+"!){"+name+"(input:$i){id}}",{"i":{"requestId":uid(),**values}})
         return result[name]["id"]

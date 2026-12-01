@@ -1,4 +1,5 @@
 'use client';
+import '../operations.css';
 import { useWebLocale } from '../WebLocale';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
@@ -8,6 +9,7 @@ import { RecurringCollections } from './RecurringCollections';
 import { RecordCustomFields } from '../RecordCustomFields';
 import { major, minor } from '../quotes/model';
 import { readJob, writeJob, localDate, cadence, today, type Job } from './model';
+import JobOverview from './JobOverview';
 import './jobs.css';
 
 type Save = (op: string, type: string, data: object) => Promise<void>;
@@ -584,7 +586,7 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
     archived: ['active']
   };
   return (
-    <section className="jobs">
+    <section className="jobs ops-job-record">
       <Link href="/jobs">{t('← Jobs')}</Link>
       <Alert>{error}</Alert>
       <Feedback>{notice}</Feedback>
@@ -599,20 +601,21 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
                 {job.number} · {t(titleCase(job.kind))}
               </small>
               <h1>{job.title}</h1>
-              {job.canEdit && (
-                <Link href={`/settings/taxes?kind=job&id=${job.id}&version=${job.version}`}>
-                  {t('Job tax')}
-                </Link>
-              )}{' '}
-              <Link href={'/jobs/' + job.id + '/materials'}>{t('Job materials')}</Link>{' '}
-              <Link href={'/jobs/' + job.id + '/photos'}>{t('Project photos')}</Link>{' '}
-              <Link href={'/jobs/' + job.id + '/agreements'}>{t('Service agreements')}</Link>{' '}
-              <Link href={'/jobs/' + job.id + '/change-orders'}>{t('Change orders')}</Link>
               <p>
                 {job.clientName} · {job.address}
               </p>
             </div>
-            <span className="job-status">{t(titleCase(job.status))}</span>
+            <div className="job-head-actions">
+              <span className="job-status">{t(titleCase(job.status))}</span>
+              {job.canEdit && (
+                <Link className="fw-button fw-button--secondary" href={'/jobs/' + job.id + '/schedule'}>
+                  {t('Schedule work')}
+                </Link>
+              )}
+              <Link className="fw-button" href={'/jobs/' + job.id + '/billing'}>
+                {t('Review billing')}
+              </Link>
+            </div>
           </header>
           <nav aria-label={t('Job sections')} className="job-nav">
             {['details', 'visits', 'schedule', 'billing'].map((s) => (
@@ -632,37 +635,41 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
           <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
             {section === 'details' ? (
               <>
-                <Basics key={job.version} job={job} save={save} />
-                {job.canEdit && (
-                  <form
-                    className="job-card job-form"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const f = new FormData(e.currentTarget);
-                      void save('setJobStatus', 'JobStatusInput', {
-                        status: f.get('status'),
-                        cancelOpenVisits: f.has('cancel')
-                      });
-                    }}
-                  >
-                    <h2>{t('Job status')}</h2>
-                    <label>
-                      {t('Change status')}
-                      <select name="status">
-                        {status[job.status]?.map((s) => (
-                          <option value={s} key={s}>
-                            {t(titleCase(s))}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="inline-choice">
-                      <input type="checkbox" name="cancel" />
-                      {t('Cancel remaining open visits when closing')}
-                    </label>
-                    <button className="secondary">{t('Update status')}</button>
-                  </form>
-                )}
+                <JobOverview job={job} />
+                <details className="job-edit-disclosure">
+                  <summary>{t(job.canEdit ? 'Edit job details' : 'Additional job details')}</summary>
+                  <Basics key={job.version} job={job} save={save} />
+                  {job.canEdit && (
+                    <form
+                      className="job-card job-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const f = new FormData(e.currentTarget);
+                        void save('setJobStatus', 'JobStatusInput', {
+                          status: f.get('status'),
+                          cancelOpenVisits: f.has('cancel')
+                        });
+                      }}
+                    >
+                      <h2>{t('Job status')}</h2>
+                      <label>
+                        {t('Change status')}
+                        <select name="status">
+                          {status[job.status]?.map((s) => (
+                            <option value={s} key={s}>
+                              {t(titleCase(s))}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="inline-choice">
+                        <input type="checkbox" name="cancel" />
+                        {t('Cancel remaining open visits when closing')}
+                      </label>
+                      <button className="secondary">{t('Update status')}</button>
+                    </form>
+                  )}
+                </details>
               </>
             ) : section === 'billing' ? (
               <>

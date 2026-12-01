@@ -13,7 +13,7 @@ with sync_playwright() as p:
     page.get_by_label("Email", exact=True).fill(os.environ["FSM_TEST_EMAIL"])
     page.get_by_label("Password").fill(os.environ["FSM_TEST_PASSWORD"])
     page.get_by_role("button", name="Sign in").click()
-    page.wait_for_url("**/clients")
+    page.wait_for_url("**/today")
     page.goto(origin + "/workforce")
     # Use distinct years when run more than once against a shared local test workspace.
     year = 2030 + int(uuid4().hex[:6],16) % 4000

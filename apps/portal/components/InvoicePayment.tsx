@@ -1,11 +1,15 @@
-'use client';
-import { useEffect, useRef, useState } from 'react';
-import { hubApi, errorText } from './model';
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { contactLink, hubApi, errorText } from "./model";
 
 type Pending = { attemptId: string; checkoutUrl: string | null };
 type Method = { id: string; type: string; brand: string; lastFour: string };
 type Saved = { id: string; state: string; actionUrl: string | null };
-type SavedResult = { attemptId: string; status: string; actionUrl: string | null };
+type SavedResult = {
+  attemptId: string;
+  status: string;
+  actionUrl: string | null;
+};
 type Options = {
   currency: string;
   outstandingMinor: string;
@@ -18,107 +22,175 @@ type Options = {
 };
 function places(currency: string) {
   return (
-    new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2
+    new Intl.NumberFormat("en", {
+      style: "currency",
+      currency,
+    }).resolvedOptions().maximumFractionDigits ?? 2
   );
 }
 function units(minor: string, digits: number) {
-  const v = minor.padStart(digits + 1, '0');
-  return digits ? v.slice(0, -digits) + '.' + v.slice(-digits) : v;
+  const v = minor.padStart(digits + 1, "0");
+  return digits ? v.slice(0, -digits) + "." + v.slice(-digits) : v;
 }
 function minor(input: string, digits: number) {
-  if (!new RegExp('^[0-9]{1,14}' + (digits ? '(?:\\.[0-9]{1,' + digits + '})?' : '') + '$').test(input))
-    throw new Error('Enter a valid payment amount.');
-  const [whole, dec = ''] = input.split('.');
-  return (BigInt(whole) * 10n ** BigInt(digits) + BigInt(dec.padEnd(digits, '0') || '0')).toString();
+  if (
+    !new RegExp(
+      "^[0-9]{1,14}" + (digits ? "(?:\\.[0-9]{1," + digits + "})?" : "") + "$",
+    ).test(input)
+  )
+    throw new Error("Enter a valid payment amount.");
+  const [whole, dec = ""] = input.split(".");
+  return (
+    BigInt(whole) * 10n ** BigInt(digits) +
+    BigInt(dec.padEnd(digits, "0") || "0")
+  ).toString();
 }
-export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () => Promise<void> }) {
+export function InvoicePayment({
+  invoice,
+  paid,
+  business,
+  contact,
+}: {
+  invoice: string;
+  paid: () => Promise<void>;
+  business: string;
+  contact: string | null;
+}) {
   const [options, setOptions] = useState<Options | null>(null),
-    [amount, setAmount] = useState(''),
-    [tip, setTip] = useState(''),
-    [channel, setChannel] = useState<'card' | 'ach'>('card'),
+    [amount, setAmount] = useState(""),
+    [tip, setTip] = useState(""),
+    [channel, setChannel] = useState<"card" | "ach">("card"),
     [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false),
-    [note, setNote] = useState(''),
-    [error, setError] = useState('');
+    [note, setNote] = useState(""),
+    [outcome, setOutcome] = useState<"declined" | "paid" | null>(null),
+    [failedMethod, setFailedMethod] = useState(""),
+    [error, setError] = useState("");
   const [methods, setMethods] = useState<Method[]>([]),
-    [selected, choose] = useState(''),
+    [selected, choose] = useState(""),
     [saved, setSaved] = useState<Saved | null>(null),
     [consent, confirmConsent] = useState(false);
-  const key = useRef({ body: '', id: '' }),
+  const declinePanel = useRef<HTMLElement>(null);
+  const methodList = useRef<HTMLDivElement>(null);
+  const returningFromDecline = useRef(false);
+  useEffect(() => {
+    if (outcome === "declined") declinePanel.current?.focus();
+    else if (returningFromDecline.current) {
+      methodList.current
+        ?.querySelector<HTMLInputElement>("input:checked")
+        ?.focus();
+      returningFromDecline.current = false;
+    }
+  }, [outcome]);
+  const key = useRef({ body: "", id: "" }),
     lock = useRef(false);
-  const call = <T,>(name: string, body?: unknown) => hubApi<T>(name + '?id=' + invoice, body);
+  const call = <T,>(name: string, body?: unknown) =>
+    hubApi<T>(name + "?id=" + invoice, body);
   function display(o: Options) {
     setOptions(o);
-    if (!o.allowCard && o.allowAch) setChannel('ach');
+    if (!o.allowCard && o.allowAch) setChannel("ach");
     setAmount(units(o.availableMinor, places(o.currency)));
     setPending(o.pending);
   }
-  async function reconcile(id: string, choice?: string) {
-    const result = await call<{ status: string }>(choice ? 'invoiceSimulate' : 'invoiceRefresh', {
-      attemptId: id,
-      ...(choice ? { choice } : {})
-    });
-    if (result.status === 'succeeded') {
-      setPending(null);
-      setNote('Payment received.');
-      await paid();
-    } else if (result.status === 'declined' || result.status === 'expired') {
-      key.current = { body: '', id: '' };
-      setPending(null);
-      setNote(result.status === 'expired' ? 'Checkout ended.' : 'The payment was declined.');
-    } else {
-      setNote(result.status === 'open' ? 'Checkout is ready.' : 'Your payment is processing.');
-    }
-    display(await call<Options>('invoiceOptions'));
+  function declined() {
+    const method = methods.find((m) => m.id === selected);
+    setFailedMethod(
+      method
+        ? method.brand + " ending in " + method.lastFour
+        : channel === "ach"
+          ? "bank account"
+          : "card",
+    );
+    setOutcome("declined");
+    setNote("");
   }
-  async function showSaved(result: SavedResult) {
-    if (['succeeded', 'declined'].includes(result.status)) {
-      setSaved(null);
-      key.current = { body: '', id: '' };
-      confirmConsent(false);
-      setNote(result.status === 'succeeded' ? 'Payment received.' : 'The payment was declined.');
-      if (result.status === 'succeeded') await paid();
+  async function reconcile(id: string, choice?: string) {
+    const result = await call<{ status: string }>(
+      choice ? "invoiceSimulate" : "invoiceRefresh",
+      {
+        attemptId: id,
+        ...(choice ? { choice } : {}),
+      },
+    );
+    if (result.status === "succeeded") {
+      setPending(null);
+      setOutcome("paid");
+      setNote("Payment received.");
+      await paid();
+    } else if (result.status === "declined" || result.status === "expired") {
+      key.current = { body: "", id: "" };
+      setPending(null);
+      if (result.status === "declined") declined();
+      else setNote("Checkout ended.");
     } else {
-      setSaved({ id: result.attemptId, state: result.status, actionUrl: result.actionUrl });
       setNote(
-        result.status === 'requires_action'
-          ? 'Your bank requires confirmation.'
-          : 'Your payment is processing.'
+        result.status === "open"
+          ? "Checkout is ready."
+          : "Your payment is processing.",
       );
     }
-    display(await call<Options>('invoiceOptions'));
+    display(await call<Options>("invoiceOptions"));
+  }
+  async function showSaved(result: SavedResult) {
+    if (["succeeded", "declined"].includes(result.status)) {
+      setSaved(null);
+      key.current = { body: "", id: "" };
+      confirmConsent(false);
+      if (result.status === "succeeded") {
+        setOutcome("paid");
+        setNote("Payment received.");
+        await paid();
+      } else declined();
+    } else {
+      setSaved({
+        id: result.attemptId,
+        state: result.status,
+        actionUrl: result.actionUrl,
+      });
+      setNote(
+        result.status === "requires_action"
+          ? "Your bank requires confirmation."
+          : "Your payment is processing.",
+      );
+    }
+    display(await call<Options>("invoiceOptions"));
   }
   useEffect(() => {
     setSaved(null);
-    choose('');
+    setOutcome(null);
+    setNote("");
+    setError("");
+    choose("");
     confirmConsent(false);
     setMethods([]);
     let live = true;
-    call<{ methods: Method[]; pending: Saved | null }>('savedMethods')
+    call<{ methods: Method[]; pending: Saved | null }>("savedMethods")
       .then(async (result) => {
         if (!live) return;
         setMethods(result.methods);
         setSaved(result.pending);
         const url = new URL(location.href),
-          attempt = url.searchParams.get('savedPayment');
-        if (attempt && url.searchParams.get('document') === invoice) {
-          await showSaved(await call<SavedResult>('savedStatus', { attemptId: attempt }));
-          url.searchParams.delete('savedPayment');
-          history.replaceState(null, '', url);
+          attempt = url.searchParams.get("savedPayment");
+        if (attempt && url.searchParams.get("document") === invoice) {
+          await showSaved(
+            await call<SavedResult>("savedStatus", { attemptId: attempt }),
+          );
+          url.searchParams.delete("savedPayment");
+          history.replaceState(null, "", url);
         }
       })
       .catch((e) => {
         if (live) setError(errorText(e));
       });
-    call<Options>('invoiceOptions')
+    call<Options>("invoiceOptions")
       .then(async (o) => {
         if (!live) return;
         display(o);
         const url = new URL(location.href),
-          attempt = url.searchParams.get('payment');
-        if (attempt && url.searchParams.get('document') === invoice) {
-          url.searchParams.delete('payment');
-          history.replaceState(null, '', url);
+          attempt = url.searchParams.get("payment");
+        if (attempt && url.searchParams.get("document") === invoice) {
+          url.searchParams.delete("payment");
+          history.replaceState(null, "", url);
           await reconcile(attempt);
         }
       })
@@ -133,7 +205,7 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
-    setError('');
+    setError("");
     try {
       await fn();
     } catch (e) {
@@ -145,159 +217,322 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
   }
   async function start() {
     if (!options) return;
+    setOutcome(null);
+    setNote("");
     const digits = places(options.currency),
       amountMinor = minor(amount, digits),
-      tipMinor = minor(tip || '0', digits);
-    if (BigInt(amountMinor) <= 0n || BigInt(amountMinor) > BigInt(options.availableMinor))
-      throw new Error('Enter an amount up to the available balance.');
-    const body = JSON.stringify({ invoice, amountMinor, tipMinor, channel, selected });
-    if (key.current.body !== body) key.current = { body, id: crypto.randomUUID() };
+      tipMinor = minor(tip || "0", digits);
+    if (
+      BigInt(amountMinor) <= 0n ||
+      BigInt(amountMinor) > BigInt(options.availableMinor)
+    )
+      throw new Error("Enter an amount up to the available balance.");
+    const body = JSON.stringify({
+      invoice,
+      amountMinor,
+      tipMinor,
+      channel,
+      selected,
+    });
+    if (key.current.body !== body)
+      key.current = { body, id: crypto.randomUUID() };
     if (selected) {
       await showSaved(
-        await call<SavedResult>('savedPayment', {
+        await call<SavedResult>("savedPayment", {
           methodId: selected,
           commandId: key.current.id,
           amountMinor,
           tipMinor,
-          consent
-        })
+          consent,
+        }),
       );
       return;
     }
-    const result = await call<Pending & { status: string }>('invoiceCheckout', {
+    const result = await call<Pending & { status: string }>("invoiceCheckout", {
       commandId: key.current.id,
-      channel: options?.allowCard ? channel : 'ach',
+      channel: options?.allowCard ? channel : "ach",
       amountMinor,
-      tipMinor
+      tipMinor,
     });
-    if (result.status === 'succeeded' || result.status === 'declined') {
+    if (result.status === "succeeded" || result.status === "declined") {
       await reconcile(result.attemptId);
       return;
     }
     setPending(result);
     if (result.checkoutUrl) location.assign(result.checkoutUrl);
   }
+  const contactHref = contactLink(contact);
+  function useNewMethod(method: "card" | "ach") {
+    returningFromDecline.current = outcome === "declined";
+    choose("");
+    setChannel(method);
+    confirmConsent(false);
+    setOutcome(null);
+    setNote("");
+  }
+  function paymentOption(
+    id: string,
+    label: string,
+    description: string,
+    checked: boolean,
+    onChoose: () => void,
+  ) {
+    return (
+      <label key={id} className="method-row">
+        <input
+          name={"invoice-method-" + invoice}
+          type="radio"
+          checked={checked}
+          onChange={onChoose}
+          aria-label={label}
+        />
+        <span>
+          <strong>{label}</strong>
+          <small>{description}</small>
+        </span>
+      </label>
+    );
+  }
   return (
     <div className="invoice-pay">
-      {error && <p role="alert">{error}</p>}
-      {note && <p role="status">{note}</p>}
+      {error && (
+        <p className="feedback" role="alert">
+          {error}
+        </p>
+      )}
+      {outcome === "declined" && (
+        <section
+          ref={declinePanel}
+          tabIndex={-1}
+          className="decline-panel"
+          role="alert"
+        >
+          <h3>
+            <img src="/hub/declined.svg" alt="" />
+            Your payment didn’t go through
+          </h3>
+          <p>
+            Your payment provider declined the {failedMethod}. Try another way
+            to pay.
+          </p>
+          <div className="decline-confirm">
+            <img src="/hub/verified.svg" alt="" />
+            You haven’t been charged for this attempt.
+          </div>
+        </section>
+      )}
+      {outcome === "declined" && options && (
+        <div className="recovery">
+          <h3>Try another way</h3>
+          {options.allowAch && (
+            <button
+              aria-label="Pay from your bank account"
+              onClick={() => useNewMethod("ach")}
+            >
+              <span className="option-icon">
+                <img src="/hub/bank.svg" alt="" />
+              </span>
+              <span>
+                Pay from your bank account
+                <small>Continue to secure bank payment</small>
+              </span>
+              <img src="/hub/next.svg" alt="" />
+            </button>
+          )}
+          {options.allowCard && (
+            <button
+              aria-label="Use a different card"
+              onClick={() => useNewMethod("card")}
+            >
+              <span className="option-icon">
+                <img src="/hub/card.svg" alt="" />
+              </span>
+              <span>
+                Use a different card
+                <small>Enter the card details at checkout</small>
+              </span>
+              <img src="/hub/next.svg" alt="" />
+            </button>
+          )}
+          {!!methods.length && (
+            <button
+              onClick={() => {
+                returningFromDecline.current = true;
+                choose(methods[0].id);
+                confirmConsent(false);
+                setOutcome(null);
+              }}
+            >
+              Choose a saved payment method
+            </button>
+          )}
+          {contactHref && (
+            <a href={contactHref}>
+              <span className="option-icon">
+                {contactHref.startsWith("tel:") && (
+                  <img src="/hub/phone.svg" alt="" />
+                )}
+              </span>
+              <span>
+                Contact {business}
+                <small>{contact}</small>
+              </span>
+              <img src="/hub/next.svg" alt="" />
+            </a>
+          )}
+        </div>
+      )}
+      {note && (
+        <p
+          className={"feedback" + (outcome === "paid" ? " success" : "")}
+          role="status"
+        >
+          {note}
+        </p>
+      )}
       {options && (
-        <p>
-          Outstanding balance{' '}
+        <p className="payment-balance">
+          Outstanding balance{" "}
           <strong>
-            {options.currency} {units(options.outstandingMinor, places(options.currency))}
+            {options.currency}{" "}
+            {units(options.outstandingMinor, places(options.currency))}
           </strong>
         </p>
       )}
       {saved ? (
-        <fieldset disabled={busy}>
+        <fieldset disabled={busy} className="module">
           <legend>Saved payment</legend>
-          {saved.actionUrl && <a href={saved.actionUrl}>Confirm with your bank</a>}
+          {saved.actionUrl && (
+            <a href={saved.actionUrl}>Confirm with your bank</a>
+          )}
           <button
+            className="secondary"
             onClick={() =>
-              void run(async () => showSaved(await call<SavedResult>('savedStatus', { attemptId: saved.id })))
+              void run(async () =>
+                showSaved(
+                  await call<SavedResult>("savedStatus", {
+                    attemptId: saved.id,
+                  }),
+                ),
+              )
             }
           >
             Check saved payment status
           </button>
         </fieldset>
       ) : pending ? (
-        <fieldset disabled={busy}>
-          <legend>{pending.checkoutUrl ? 'Card payment' : 'Local payment simulator'}</legend>
+        <fieldset disabled={busy} className="module">
+          <legend>
+            {pending.checkoutUrl
+              ? "Secure checkout"
+              : "Local payment simulator"}
+          </legend>
           {pending.checkoutUrl ? (
             <a href={pending.checkoutUrl}>Resume secure checkout</a>
           ) : (
-            (['approve', 'decline', 'delay', 'cancel'] as const).map((action) => (
-              <button
-                type="button"
-                key={action}
-                onClick={() => run(() => reconcile(pending.attemptId, action))}
-              >
-                {
+            (["approve", "decline", "delay", "cancel"] as const).map(
+              (action) => (
+                <button
+                  className="secondary"
+                  type="button"
+                  key={action}
+                  onClick={() =>
+                    run(() => reconcile(pending.attemptId, action))
+                  }
+                >
                   {
-                    approve: 'Approve payment',
-                    decline: 'Decline payment',
-                    delay: 'Delay settlement',
-                    cancel: 'Cancel checkout'
-                  }[action]
-                }
-              </button>
-            ))
+                    {
+                      approve: "Approve payment",
+                      decline: "Decline payment",
+                      delay: "Delay settlement",
+                      cancel: "Cancel checkout",
+                    }[action]
+                  }
+                </button>
+              ),
+            )
           )}
-          <button type="button" onClick={() => run(() => reconcile(pending.attemptId))}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => run(() => reconcile(pending.attemptId))}
+          >
             Check payment status
           </button>
         </fieldset>
       ) : (
+        outcome !== "declined" &&
         options &&
         (options.allowCard || options.allowAch) &&
         BigInt(options.availableMinor) > 0n && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              run(start);
+              void run(start);
             }}
           >
             <fieldset disabled={busy}>
               <legend>Pay this invoice</legend>
-              {methods.length > 0 && (
-                <label>
-                  Saved payment method
-                  <select
-                    aria-label="Saved payment method"
-                    value={selected}
-                    onChange={(e) => {
-                      choose(e.target.value);
+              <div
+                ref={methodList}
+                className="method-list"
+                role="radiogroup"
+                aria-label="Pay with"
+              >
+                {methods.map((m) =>
+                  paymentOption(
+                    m.id,
+                    m.brand + " ending in " + m.lastFour,
+                    m.type === "card" ? "Saved card" : "Verified bank account",
+                    selected === m.id,
+                    () => {
+                      choose(m.id);
                       confirmConsent(false);
-                    }}
-                  >
-                    <option value="">Use a new payment method</option>
-                    {methods.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.brand} ending in {m.lastFour}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {options.allowAch && (
-                <a href={'/?tab=Wallet&returnInvoice=' + encodeURIComponent(invoice)}>
-                  Manage saved cards and bank accounts
-                </a>
-              )}
-              {!selected && options.allowCard && options.allowAch && (
+                      setOutcome(null);
+                    },
+                  ),
+                )}
+                {options.allowAch &&
+                  paymentOption(
+                    "bank",
+                    "Bank account",
+                    "Continue to secure bank payment",
+                    !selected && channel === "ach",
+                    () => useNewMethod("ach"),
+                  )}
+                {options.allowCard &&
+                  paymentOption(
+                    "card",
+                    methods.some((m) => m.type === "card")
+                      ? "A different card"
+                      : "Card or digital wallet",
+                    "Enter your details at checkout",
+                    !selected && channel === "card",
+                    () => useNewMethod("card"),
+                  )}
+              </div>
+              <div className="payment-amounts">
                 <label>
-                  Payment method
-                  <select
-                    aria-label="Payment method"
-                    value={channel}
-                    onChange={(e) => setChannel(e.target.value as 'card' | 'ach')}
-                  >
-                    <option value="card">Card or digital wallet</option>
-                    <option value="ach">US bank account</option>
-                  </select>
+                  Payment amount ({options.currency})
+                  <input
+                    inputMode="decimal"
+                    value={amount}
+                    readOnly={!options.allowPartial}
+                    onChange={(e) => setAmount(e.target.value)}
+                  />
                 </label>
-              )}
-              <label>
-                Payment amount ({options.currency})
-                <input
-                  inputMode="decimal"
-                  value={amount}
-                  readOnly={!options.allowPartial}
-                  onChange={(e) => setAmount(e.target.value)}
-                />
-              </label>
-              <label>
-                Tip ({options.currency}, optional)
-                <input
-                  inputMode="decimal"
-                  value={tip}
-                  onChange={(e) => setTip(e.target.value)}
-                  placeholder="0"
-                />
-              </label>
+                <label>
+                  Tip ({options.currency}, optional)
+                  <input
+                    inputMode="decimal"
+                    value={tip}
+                    onChange={(e) => setTip(e.target.value)}
+                    placeholder="0"
+                  />
+                </label>
+              </div>
               {selected && (
-                <label>
+                <label className="choice">
                   <input
                     type="checkbox"
                     checked={consent}
@@ -307,13 +542,32 @@ export function InvoicePayment({ invoice, paid }: { invoice: string; paid: () =>
                   I authorize this payment using my selected saved method.
                 </label>
               )}
-              <button type="submit" disabled={Boolean(selected) && !consent}>
-                {selected
-                  ? 'Pay with saved method'
-                  : !options.allowCard || channel === 'ach'
-                    ? 'Continue to bank payment'
-                    : 'Continue to card payment'}
-              </button>
+              {options.allowAch && (
+                <a
+                  href={
+                    "/?tab=Wallet&returnInvoice=" + encodeURIComponent(invoice)
+                  }
+                >
+                  Manage saved cards and bank accounts
+                </a>
+              )}
+              <div className="payment-submit">
+                <button
+                  className="primary wide"
+                  type="submit"
+                  disabled={Boolean(selected) && !consent}
+                >
+                  {selected
+                    ? "Pay with saved method"
+                    : !options.allowCard || channel === "ach"
+                      ? "Continue to bank payment"
+                      : "Continue to card payment"}
+                </button>
+                <small>
+                  <img src="/hub/secure.svg" alt="" />
+                  Secure payment
+                </small>
+              </div>
             </fieldset>
           </form>
         )

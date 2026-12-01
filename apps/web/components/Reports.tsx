@@ -1,5 +1,7 @@
 'use client';
 import Link from 'next/link';
+import {useRouter} from 'next/navigation';
+import ReportOverview from './ReportOverview';
 import ReportSchedules from './ReportSchedules';
 import ReportClientFilter from './ReportClientFilter';
 import ReportChecklistFields, {type ChecklistFilter} from './ReportChecklistFields';
@@ -57,6 +59,7 @@ function amount(m: Metric) {
           .padStart(2, '0');
 }
 export default function Reports({ initialKey }: { initialKey?: string }) {
+  const router=useRouter();
   const [expenseFilters, setExpenseFilters] = useState<ExpenseFilters>({});
   const [exported, setExported] = useState<{ id: string; destination: string }>();
   const [checklist,setChecklist]=useState<ChecklistFilter>({checklistId:'',questionIds:[]});
@@ -161,7 +164,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
     }
   }
   useEffect(() => {
-    if (dataset && columns.length) {
+    if (initialKey && dataset && columns.length) {
       void load(0);
     }
   }, [dataset]);
@@ -174,10 +177,12 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
       {!!m.unsentConvertedCount && <><dt>Converted before sending</dt><dd>{m.unsentConvertedCount}</dd></>}</div>;
   }
   return (
-    <section className="wf-page">
+    <section className="wf-page reports-workspace">
+      {!initialKey && <ReportOverview/>}
       <header>
-        <h1>Reports</h1>
+        {initialKey ? <h1>Reports</h1> : <h2>Report catalog</h2>}
         <nav className="wf-tabs">
+          {initialKey && <Link href="/reports">Reporting overview</Link>}
           <Link href="/reports/insights">Business insights</Link>
           <Link href="/reports/geography">Revenue by postal area</Link>
           <Link href="/reports/custom">Custom reports</Link>
@@ -192,17 +197,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
               Report
               <select aria-label="Report"
                 value={dataset.key}
-                onChange={(e) => {
-                  const d = catalog.find((r) => r.key === e.target.value)!;
-                  setDataset(d);
-                  setColumns(
-                    d.columns.filter((k) => !['id', 'clientId', 'jobId', 'actorId', 'objectId'].includes(k))
-                  );
-                  setBasis(d.dateBases[0]);
-                  setResult(undefined);
-                  setStatus('');
-                  history.replaceState(null, '', '/reports/' + d.key);
-                }}
+                onChange={e=>router.push('/reports/'+e.target.value)}
               >
                 {catalog.map((d) => (
                   <option key={d.key} value={d.key}>
@@ -211,7 +206,8 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                 ))}
               </select>
             </label>
-            <form
+            {!initialKey && <Link className="secondary" href={'/reports/'+dataset.key}>Open selected report</Link>}
+            {initialKey && <form
               onSubmit={(e) => {
                 e.preventDefault();
                 void load(0);
@@ -281,10 +277,10 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                   </p>
                 )}
               </fieldset>
-            </form>
+            </form>}
           </section>
           <ReportSchedules selection={{dataset:dataset.key,columns,dateBasis:basis,from:from||null,to:to||null,clientId:clientId||null,status:status||null}}/>
-          {result && (
+          {initialKey && result && (
             <section className="wf-card">
               <h2>{dataset.label}</h2>
               <p>

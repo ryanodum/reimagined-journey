@@ -148,7 +148,7 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
   }
   for (const j of (
     await db.query(
-      'SELECT id,client_id AS "clientId",property_id AS "propertyId",title,kind FROM jobs WHERE tenant_id=$1 AND status<>\'archived\' ORDER BY job_number',
+      'SELECT id,client_id AS "clientId",property_id AS "propertyId",title,kind,status FROM jobs WHERE tenant_id=$1 AND status<>\'archived\' ORDER BY job_number',
       [t]
     )
   ).rows) {
@@ -166,8 +166,18 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
   }
   for (const r of (
     await db.query(
-      "SELECT id FROM invoices WHERE tenant_id=$1 AND state IN('issued','paid','written_off','void') ORDER BY issued_on DESC,number DESC",
-      [t]
+      `SELECT i.id,coalesce(recent.amount,0)::text AS "recentPaidMinor"
+         FROM invoices i
+         LEFT JOIN (
+           SELECT a.invoice_id,sum(a.amount_minor) amount
+           FROM payment_allocations a JOIN payments p ON (p.tenant_id,p.id)=(a.tenant_id,a.payment_id)
+           JOIN tenants t ON t.id=a.tenant_id
+           WHERE a.tenant_id=$1 AND p.received_at>=(($2::date-29)::timestamp AT TIME ZONE t.timezone)
+             AND p.received_at<(($2::date+1)::timestamp AT TIME ZONE t.timezone)
+           GROUP BY a.invoice_id
+         ) recent ON recent.invoice_id=i.id
+         WHERE i.tenant_id=$1 AND i.state IN('issued','paid','written_off','void') ORDER BY i.issued_on DESC,i.number DESC`,
+      [t,cfg.today]
     )
   ).rows) {
     const a = await financialInvoiceTarget(db, c, r.id);
@@ -178,6 +188,7 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
       continue;
     invoices.push({
       ...(await readInvoiceMoney(db, t, r.id)),
+      recentPaidMinor: r.recentPaidMinor,
       canRecord: can(() => financialPermission(preview, 'FIN-066', a, true)),
       canCredit: can(() => financialPermission(preview, 'FIN-047', a, true)),
       canVoid: can(() => financialPermission(preview, 'FIN-038', a, true)),

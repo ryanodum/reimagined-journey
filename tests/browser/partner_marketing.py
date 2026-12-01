@@ -20,7 +20,7 @@ try:
     b=p.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'))
     page=b.new_page(viewport={'width':1280,'height':900});page.set_default_timeout(60000)
     page.goto(web+'/login');page.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT'])
-    page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL']);page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD']);page.get_by_role('button',name='Sign in',exact=True).click();page.wait_for_url('**/clients')
+    page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL']);page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD']);page.get_by_role('button',name='Sign in',exact=True).click();page.wait_for_url('**/today')
     def connect(name):
         page.goto(web+'/marketplace');page.get_by_role('link',name='Configure '+name,exact=True).click()
         page.wait_for_url('**/integrations/**');page.get_by_role('heading',name=name,exact=True,level=1).wait_for(timeout=45000)

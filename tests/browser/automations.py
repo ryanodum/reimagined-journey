@@ -13,8 +13,8 @@ def main():
         page.get_by_label('Email', exact=True).fill(os.environ['FSM_TEST_EMAIL'])
         page.get_by_label('Password').fill(os.environ['FSM_TEST_PASSWORD'])
         page.get_by_role('button', name='Sign in').click()
-        page.wait_for_url('**/clients')
-        page.get_by_role('link', name='Automations', exact=True).click()
+        page.wait_for_url('**/today')
+        page.locator('[data-office-tools]:visible').click();page.get_by_role('link', name='Automations', exact=True).click()
         name = 'Paid invoice follow-up ' + uuid4().hex[:6]
         page.get_by_label('Name', exact=True).fill(name)
         page.get_by_label('Document', exact=True).select_option('invoice')

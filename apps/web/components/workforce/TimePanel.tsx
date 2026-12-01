@@ -3,14 +3,17 @@ import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert } from '../ui';
 import { iso, minor, mutate, today, uid, val, type Home, type Action, type Entry } from './model';
+import { TimeWeek } from './TimeWeek';
 export default function TimePanel({
   home,
   action,
   revision,
+  onPayroll
 }: {
   home: Home;
   action: Action;
   revision: number;
+  onPayroll?: () => void;
 }) {
   const [member, setMember] = useState(home.viewerId),
     [from, setFrom] = useState(today()),
@@ -29,14 +32,15 @@ export default function TimePanel({
         ...(home.canConfigureCategories
           ? ['driving', 'office', 'supplies', 'break'].map((code) => ({
               code,
-              label: code === 'break' ? 'Unpaid break' : code,
+              label: code === 'break' ? 'Unpaid break' : code
             }))
-          : []),
+          : [])
       ];
   useEffect(() => {
     let live = true;
     setError('');
     setChecked([]);
+    setEntries([]);
     if (member && from && to)
       graph<{ workforceTime: Entry[] }>(
         'query($m:ID!,$s:String!,$e:String!){workforceTime(memberId:$m,start:$s,end:$e)}',
@@ -56,7 +60,19 @@ export default function TimePanel({
     new Date(Date.parse(s) - new Date(s).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   return (
     <>
-      <section className="wf-card">
+      <TimeWeek
+        timezone={home.timezone}
+        revision={revision}
+        onPayroll={onPayroll}
+        onSelect={(id, first, last) => {
+          setMember(id);
+          setFrom(first);
+          setTo(last);
+          setEditing(undefined);
+          document.getElementById('worker-timesheet')?.scrollIntoView({ block: 'start' });
+        }}
+      />
+      <section className="wf-card" id="worker-timesheet">
         <h2>Timesheets</h2>
         <div className="wf-fields">
           <label>
@@ -105,7 +121,9 @@ export default function TimePanel({
                         type="checkbox"
                         checked={checked.includes(e.id)}
                         onChange={(event) =>
-                          setChecked((v) => (event.target.checked ? [...v, e.id] : v.filter((i) => i !== e.id)))
+                          setChecked((v) =>
+                            event.target.checked ? [...v, e.id] : v.filter((i) => i !== e.id)
+                          )
                         }
                       />
                     )}{' '}
@@ -129,7 +147,7 @@ export default function TimePanel({
                                   mutate('deleteManualTime', 'WorkDeleteInput', {
                                     entryId: e.id,
                                     memberId: member,
-                                    expectedVersion: e.version,
+                                    expectedVersion: e.version
                                   }),
                                 'Time entry deleted.'
                               );
@@ -151,7 +169,7 @@ export default function TimePanel({
                                   timerId: e.id,
                                   memberId: member,
                                   visitId: e.visitId ?? undefined,
-                                  action: 'stop',
+                                  action: 'stop'
                                 },
                                 'id'
                               ),
@@ -201,7 +219,7 @@ export default function TimePanel({
                   startedAt: iso(val(f, 'start')),
                   endedAt: iso(val(f, 'end')),
                   note: val(f, 'note'),
-                  category: val(f, 'category'),
+                  category: val(f, 'category')
                 },
                 'id'
               );
@@ -284,7 +302,7 @@ export default function TimePanel({
                     category,
                     visitId: category === 'visit' ? visit : undefined,
                     breakMinutes:
-                      category === 'break' && val(f, 'minutes') ? Number(val(f, 'minutes')) : undefined,
+                      category === 'break' && val(f, 'minutes') ? Number(val(f, 'minutes')) : undefined
                   },
                   'id'
                 ),
@@ -335,7 +353,7 @@ export default function TimePanel({
                   mutate('setWorkforceLaborRate', 'WorkRateInput', {
                     memberId: member,
                     effectiveAt: iso(val(f, 'at')),
-                    hourlyMinor: minor(val(f, 'rate'), home.currency),
+                    hourlyMinor: minor(val(f, 'rate'), home.currency)
                   }),
                 'Hourly rate saved.'
               );
@@ -364,7 +382,7 @@ export default function TimePanel({
                   mutate('configureWorkCategory', 'WorkCategoryInput', {
                     id: val(f, 'existing') || undefined,
                     label: val(f, 'label'),
-                    enabled: f.has('enabled'),
+                    enabled: f.has('enabled')
                   }),
                 'Activity updated.'
               );
@@ -424,7 +442,7 @@ export default function TimePanel({
                 () =>
                   mutate('configureWorkLocation', 'WorkLocationConfig', {
                     mode: val(f, 'mode'),
-                    radiusM: Number(val(f, 'radius')),
+                    radiusM: Number(val(f, 'radius'))
                   }),
                 'Location timer settings saved.'
               );

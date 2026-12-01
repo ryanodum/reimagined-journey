@@ -41,6 +41,7 @@ def run():
             picker.value.set_files(photo)
             verify('Upload complete. Save changes to include it in the quote.')
         b('Sign in').click()
+        page.get_by_role('tab',name='More',exact=True).click();b('Quotes').click()
         expect(page.get_by_role('heading',name='Quotes')).to_be_visible()
         assert 'fieldwork_mobile' not in page.evaluate('document.cookie')
         assert any(c['name']=='fieldwork_mobile' and c['httpOnly'] for c in page.context.cookies())
@@ -114,7 +115,7 @@ def run():
         peer.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
         peer.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
         peer.get_by_role('button',name='Sign in',exact=True).click()
-        peer.wait_for_url('**/clients',timeout=60000)
+        peer.wait_for_url('**/today',timeout=60000)
         peer.goto(staff_origin+'/quotes')
         peer.locator('a.quote-row').filter(has=peer.get_by_text(quote_number,exact=True)).click()
         # A fresh dev workspace compiles the quote route and its client bundle on first use.

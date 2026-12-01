@@ -1,36 +1,37 @@
+import { color, radius, controlSize } from '@fsm/ui/tokens';
 import { t } from './locale';
 import { useId, type ReactNode } from 'react';
+import { FieldText as Text } from './FieldText';
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   StyleSheet,
-  Text,
   TextInput,
   View,
   type TextInputProps,
 } from 'react-native';
 export const colors = {
-  ink: '#1b2925',
-  forest: '#153e35',
-  muted: '#5b6b63',
-  rule: '#d7dfd9',
-  sage: '#edf3ec',
-  paper: '#fff',
-  amber: '#9a5317',
-  alert: '#9e3432',
+  ink: color.ink,
+  forest: color.ink,
+  muted: color.secondary,
+  rule: color.line,
+  sage: color.doneBg,
+  paper: color.card,
+  canvas: color.paper,
+  amber: color.attentionText,
+  alert: color.lateText,
+  accent: color.orange,
+  success: color.doneText,
+  outline: color.controlBorder,
+  blue: color.link,
 };
-export const serif = Platform.select({
-  ios: 'Georgia',
-  android: 'serif',
-  default: 'Georgia, serif',
-});
+export const serif = 'Barlow-SemiBold';
 export const s = StyleSheet.create({
-  h1: { fontFamily: serif, fontSize: 34, fontWeight: '700', lineHeight: 42, color: colors.ink },
-  h2: { fontFamily: serif, fontSize: 24, fontWeight: '700', lineHeight: 32, color: colors.ink },
-  p: { fontSize: 16, lineHeight: 23, color: colors.ink },
-  small: { fontSize: 14, lineHeight: 20, color: colors.muted },
-  strong: { fontWeight: '700', fontSize: 16, color: colors.ink },
+  h1: { fontFamily: serif, fontSize: 34, lineHeight: 40, color: colors.ink },
+  h2: { fontFamily: serif, fontSize: 22, lineHeight: 30, color: colors.ink },
+  p: { fontFamily: 'Inter-Regular', fontSize: 16, lineHeight: 23, color: colors.ink },
+  small: { fontFamily: 'Inter-Regular', fontSize: 14, lineHeight: 20, color: colors.muted },
+  strong: { fontFamily: 'Inter-SemiBold', lineHeight: 22, fontSize: 16, color: colors.ink },
   section: { gap: 14, paddingVertical: 15 },
   stack: { gap: 12 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
@@ -39,32 +40,33 @@ export const s = StyleSheet.create({
     padding: 15,
     borderColor: colors.rule,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: radius.fieldCard,
     gap: 12,
     backgroundColor: '#fff',
   },
   line: { borderBottomWidth: 1, borderColor: colors.rule, paddingVertical: 12 },
   field: { gap: 5, flexGrow: 1, flexShrink: 1, minWidth: 100 },
   input: {
+    fontFamily: 'Inter-Regular',
     fontSize: 16,
     color: colors.ink,
     paddingHorizontal: 12,
     minHeight: 45,
     paddingVertical: 9,
     borderWidth: 1,
-    borderColor: '#9eada5',
-    borderRadius: 6,
+    borderColor: colors.outline,
+    borderRadius: radius.fieldButton,
     backgroundColor: '#fff',
   },
   action: {
-    minHeight: 45,
+    minHeight: controlSize.minimumTouch,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 7,
+    borderRadius: radius.fieldButton,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tool: { fontSize: 15, fontWeight: '600' },
+  tool: { fontFamily: 'Inter-SemiBold', fontSize: 16, lineHeight: 22, textAlign: 'center' },
   banner: { padding: 11, borderRadius: 5, backgroundColor: colors.sage },
   empty: { gap: 7, paddingVertical: 14 },
 });
@@ -84,11 +86,12 @@ export function Button({
 }: {
   children: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary' | 'text';
+  variant?: 'primary' | 'secondary' | 'text' | 'accent';
   disabled?: boolean;
   label?: string;
 }) {
   const main = variant === 'primary';
+  const accent = variant === 'accent';
   return (
     <Pressable
       accessibilityRole="button"
@@ -102,14 +105,21 @@ export function Button({
         {
           backgroundColor: main
             ? colors.forest
-            : variant === 'secondary'
-              ? colors.sage
-              : 'transparent',
+            : accent
+              ? colors.accent
+              : variant === 'secondary'
+                ? colors.paper
+                : 'transparent',
+          minHeight: main || accent ? controlSize.field : controlSize.minimumTouch,
+          borderWidth: variant === 'secondary' ? 1 : 0,
+          borderColor: colors.outline,
           opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
         },
       ]}
     >
-      <Text style={[s.tool, { color: main ? 'white' : colors.forest }]}>{children}</Text>
+      <Text style={[s.tool, { color: main ? colors.paper : variant === 'text' ? colors.blue : colors.ink }]}>
+        {children}
+      </Text>
     </Pressable>
   );
 }
@@ -123,13 +133,9 @@ export function Input({ label, ...props }: TextInputProps & { label: string }) {
       <TextInput
         aria-labelledby={id}
         accessibilityLabel={label}
-        placeholderTextColor="#758579"
+        placeholderTextColor={colors.muted}
         {...props}
-        style={[
-          s.input,
-          props.multiline ? { minHeight: 80, textAlignVertical: 'top' } : null,
-          props.style,
-        ]}
+        style={[s.input, props.multiline ? { minHeight: 80, textAlignVertical: 'top' } : null, props.style]}
       />
     </View>
   );
@@ -163,10 +169,10 @@ export function Check({
           height: 21,
           alignItems: 'center',
           justifyContent: 'center',
-          backgroundColor: checked ? colors.forest : 'white',
+          backgroundColor: checked ? colors.success : 'white',
           borderRadius: 4,
           borderWidth: 1,
-          borderColor: colors.forest,
+          borderColor: checked ? colors.success : colors.outline,
         }}
       >
         <Text style={{ color: 'white', fontWeight: 'bold' }}>{checked ? '✓' : ''}</Text>

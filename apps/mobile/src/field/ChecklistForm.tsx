@@ -1,6 +1,7 @@
 import { t } from '../locale';
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+import { View } from 'react-native';
 import type { FieldChecklist } from '../../../../packages/contracts/src/field-records';
 import type { StoredPhoto, QueueEntry } from '../../../../packages/domains/src/field-sync-store';
 import { SignaturePad, type Point } from '../Signature';

@@ -37,7 +37,9 @@ test('E2E-12 | Consented franchise units, independent seats and accounts, concur
     ]);
   const dates = (
     await admin.query(
-      'SELECT (current_date-1)::text early,current_date::text today,(current_date+1)::text tomorrow,(current_date+2)::text until',
+      `SELECT (date_trunc('month', current_date)::date - 1)::text early,
+              current_date::text today, (current_date + 1)::text tomorrow,
+              (current_date + 2)::text until`,
     )
   ).rows[0];
   const queries = join(await mkdtemp(join(tmpdir(), 'fsm-portability-')), 'records.zip');
@@ -485,13 +487,16 @@ test('E2E-12 | Consented franchise units, independent seats and accounts, concur
         ],
       });
     }
-    const trends = await report('centralSourceTrends', 'source revenueMinor');
-    assert.deepEqual(trends.units[0].records.map((r: { source: string }) => r.source).sort(), [
-      'Source 3',
-      'Source 4',
-      'Source 5',
-      'Source 6',
-      'Unspecified',
+    const trends = await report('centralSourceTrends', 'source month revenueMinor');
+    const earlierMonth = dates.early.slice(0, 7) + '-01';
+    const currentMonth = dates.today.slice(0, 7) + '-01';
+    assert.deepEqual(trends.units[0].records, [
+      { source: 'Unspecified', month: earlierMonth, revenueMinor: '10000' },
+      { source: 'Source 3', month: currentMonth, revenueMinor: '300' },
+      { source: 'Source 4', month: currentMonth, revenueMinor: '400' },
+      { source: 'Source 5', month: currentMonth, revenueMinor: '500' },
+      { source: 'Source 6', month: currentMonth, revenueMinor: '600' },
+      { source: 'Unspecified', month: currentMonth, revenueMinor: '0' },
     ]);
     assert.equal(trends.units[0].summary[0].revenueMinor, '12100');
     const mailCommand = id();

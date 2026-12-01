@@ -1,5 +1,6 @@
 import {useRef, useState, useEffect } from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { TextInput, View } from 'react-native';
 import * as Speech from 'expo-speech';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { Button, Heading, Notice, s } from './ui';

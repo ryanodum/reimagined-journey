@@ -1,8 +1,11 @@
 'use client';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useWebLocale } from '../WebLocale';
+import '../operations.css';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Feedback } from '../ui';
 import { message } from '../../lib/staff';
 import { CalendarTools, type CalendarPreferences } from '../CalendarTools';
+import { TeamBoard } from './TeamBoard';
 import { DispatchBacklog } from './DispatchBacklog';
 import { MonthGrid, Timeline, type Drop } from './CalendarGrid';
 import { ScheduleMap } from './ScheduleMap';
@@ -34,9 +37,12 @@ import './schedule.css';
 
 type Inspector = { type: 'edit'; items: Item[] } | { type: 'new' | 'crews' | 'routes' } | null;
 export function DispatchBoard() {
+  const { t, locale } = useWebLocale();
   const [day, setDay] = useState(''),
     [zone, setZone] = useState('UTC'),
-    [layout, setLayout] = useState<CalendarLayout>('week');
+    [layout, setLayout] = useState<CalendarLayout>('day'),
+    [teamView, setTeamView] = useState(true);
+  const [showCompactTools, setShowCompactTools] = useState(false);
   const [prefs, setPrefs] = useState<CalendarPreferences | null>(null),
     [resources, setResources] = useState<Resources>({ members: [], crews: [] }),
     [access, setAccess] = useState<Access | null>(null);
@@ -52,9 +58,37 @@ export function DispatchBoard() {
     [loading, setLoading] = useState(true),
     [refreshCount, setRefreshCount] = useState(0);
 
+  const routeView = useRef<CalendarLayout | 'team' | null>(null);
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    setShowCompactTools(['preferences', 'calendar-feeds', 'day-sheet'].includes(q.get('tools') ?? ''));
+    const requestedDate = q.get('date') ?? '';
+    const parsed = new Date(requestedDate + 'T12:00:00Z');
+    if (
+      /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) &&
+      Number.isFinite(parsed.getTime()) &&
+      parsed.toISOString().slice(0, 10) === requestedDate
+    )
+      setDay(requestedDate);
+    const requestedView = q.get('view');
+    if (
+      requestedView === 'team' ||
+      requestedView === 'day' ||
+      requestedView === 'week' ||
+      requestedView === 'month' ||
+      requestedView === 'map'
+    ) {
+      routeView.current = requestedView;
+      setTeamView(requestedView === 'team');
+      setLayout(requestedView === 'team' ? 'day' : requestedView);
+    }
+  }, []);
   const applyPreferences = useCallback((p: CalendarPreferences) => {
     setPrefs(p);
-    setLayout(p.layout);
+    const view = routeView.current ?? (p.revision === 0 ? 'team' : p.layout);
+    routeView.current = null;
+    setLayout(view === 'team' ? 'day' : view);
+    setTeamView(view === 'team');
   }, []);
   const loadResources = useCallback(async () => {
     const d = await bootstrap();
@@ -126,7 +160,13 @@ export function DispatchBoard() {
     });
   }
   async function save(changes: ScheduleChange[], id: string) {
-    await editSchedule(changes, id);
+    const { bulkChangeSchedule: saved } = await editSchedule(changes, id);
+    const changed = new Map(saved.map((item) => [item.id, item]));
+    setItems((previous) => [
+      ...previous.filter((item) => !changed.has(item.id)),
+      ...saved.filter((item) => item.day && from && to && item.day >= from && item.day <= to)
+    ]);
+    setBacklog((previous) => previous.map((item) => changed.get(item.id) ?? item));
     setNotice(changes.length === 1 ? 'Schedule updated.' : changes.length + ' appointments updated.');
     setChosen(new Set());
     await refresh();
@@ -138,6 +178,11 @@ export function DispatchBoard() {
     setNotice('');
     try {
       const c: ScheduleChange = { itemId: i.id, expectedVersion: i.version };
+      if (action.memberId && !i.memberIds.includes(action.memberId)) {
+        if (!i.canAssign || i.crewIds.length || i.memberIds.length > 1)
+          throw new Error('Use the schedule editor to change this work assignment.');
+        c.memberIds = [action.memberId];
+      }
       if (action.mode === 'resize') {
         if (!i.startsAt || i.day !== action.day || action.minutes === null)
           throw new Error('Drag the end within the appointment’s day.');
@@ -172,21 +217,72 @@ export function DispatchBoard() {
     onToggle: toggle,
     onOpen: (item: Item) => setPanel({ type: 'edit', items: [item] })
   };
-  let label = day ? dayLabel(day, { month: 'long', year: 'numeric' }) : '';
+  let label = day ? dayLabel(day, { month: 'long', year: 'numeric' }, locale) : '';
   if (layout === 'week' && from && to)
     label =
-      dayLabel(from, { month: 'short', day: 'numeric' }) +
+      dayLabel(from, { month: 'short', day: 'numeric' }, locale) +
       ' – ' +
-      dayLabel(to, { month: 'short', day: 'numeric', year: 'numeric' });
+      dayLabel(to, { month: 'short', day: 'numeric', year: 'numeric' }, locale);
   if ((layout === 'map' || layout === 'day') && day)
-    label = dayLabel(day, { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric' });
+    label = dayLabel(day, { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric' }, locale);
   return (
-    <section className="dc-shell">
+    <section className="dc-shell" data-compact-tools={showCompactTools}>
       <header className="dc-title">
         <div>
-          <h1>Schedule</h1>
+          <h1>{t('Schedule')}</h1>
         </div>
+        {access?.schedule && (
+          <div className="dc-toolbar">
+            <div className="dc-date-tools">
+              <button
+                aria-label={t('Previous period')}
+                onClick={() => day && chooseDate(advance(day, layout, -1))}
+              >
+                ‹
+              </button>
+              <label className="dc-date-picker">
+                {label || 'Schedule date'}
+                <input
+                  aria-label={t('Schedule date')}
+                  type="date"
+                  value={day}
+                  onChange={(e) => chooseDate(e.target.value)}
+                />
+              </label>
+              <button aria-label={t('Next period')} onClick={() => day && chooseDate(advance(day, layout, 1))}>
+                ›
+              </button>
+              <button onClick={() => chooseDate(todayIn(zone))}>{t('Today')}</button>
+            </div>
+            <div className="dc-views" aria-label={t('Calendar views')}>
+              <button
+                aria-pressed={teamView && layout === 'day'}
+                onClick={() => {
+                  setTeamView(true);
+                  setLayout('day');
+                  setPanel(null);
+                }}
+              >
+                {t('Team board')}
+              </button>
+              {(['day', 'week', 'month', 'map'] as const).map((v) => (
+                <button
+                  key={v}
+                  aria-pressed={v === layout && !teamView}
+                  onClick={() => {
+                    setTeamView(false);
+                    setLayout(v);
+                    setPanel(null);
+                  }}
+                >
+                  {t(v[0].toUpperCase() + v.slice(1))}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="dc-actions">
+          {access?.schedule && <button className="dc-tool-toggle secondary" aria-expanded={showCompactTools} aria-controls="schedule-filters" onClick={() => setShowCompactTools(!showCompactTools)}>{t('Tools')}</button>}
           {access?.crew && (
             <button className="secondary" onClick={() => setPanel({ type: 'crews' })}>
               Crews
@@ -210,44 +306,7 @@ export function DispatchBoard() {
         <p>Your workspace permissions restrict schedule access.</p>
       ) : (
         <>
-          <div className="dc-toolbar">
-            <div className="dc-date-tools">
-              <button
-                aria-label="Previous period"
-                onClick={() => day && chooseDate(advance(day, layout, -1))}
-              >
-                ‹
-              </button>
-              <label className="dc-date-picker">
-                {label || 'Schedule date'}
-                <input
-                  aria-label="Schedule date"
-                  type="date"
-                  value={day}
-                  onChange={(e) => chooseDate(e.target.value)}
-                />
-              </label>
-              <button aria-label="Next period" onClick={() => day && chooseDate(advance(day, layout, 1))}>
-                ›
-              </button>
-              <button onClick={() => chooseDate(todayIn(zone))}>Today</button>
-            </div>
-            <div className="dc-views" aria-label="Calendar views">
-              {(['day', 'week', 'month', 'map'] as const).map((v) => (
-                <button
-                  key={v}
-                  aria-pressed={v === layout}
-                  onClick={() => {
-                    setLayout(v);
-                    setPanel(null);
-                  }}
-                >
-                  {v[0].toUpperCase() + v.slice(1)}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="dc-filterbar">
+          <div className="dc-filterbar" id="schedule-filters">
             <label>
               Worker
               <select
@@ -312,6 +371,21 @@ export function DispatchBoard() {
                 <div className="dc-loading" role="status">
                   Loading scheduled work…
                 </div>
+              ) : layout === 'day' && teamView ? (
+                <TeamBoard
+                  day={day}
+                  zone={zone}
+                  items={visible}
+                  members={resources.members.filter(
+                    (m) =>
+                      (!member || m.id === member) &&
+                      (!crew || resources.crews.some((c) => c.id === crew && c.memberIds.includes(m.id))) &&
+                      (!prefs?.visibleMembers.length || prefs.visibleMembers.includes(m.id))
+                  )}
+                  colors={prefs?.colorRules ?? {}}
+                  open={grid.onOpen}
+                  drop={drop}
+                />
               ) : layout === 'map' ? (
                 <ScheduleMap items={visible} routes={routes} open={grid.onOpen} />
               ) : layout === 'month' ? (
@@ -321,6 +395,7 @@ export function DispatchBoard() {
                   openDay={(d) => {
                     chooseDate(d);
                     setLayout('day');
+                    setTeamView(false);
                   }}
                 />
               ) : (

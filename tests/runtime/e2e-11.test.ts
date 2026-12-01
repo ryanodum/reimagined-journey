@@ -110,6 +110,26 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
     assert.equal(r.value.errors, undefined, JSON.stringify({ role, query, errors: r.value.errors }));
     return Object.values(r.value.data)[0] as any;
   }
+  const directory = await graph('owner','{staffClientDirectory(search:"Same-name",view:"all")}');
+  assert.deepEqual(directory.rows.map((r:{id:string})=>r.id), [client]);
+  assert.equal(directory.total,1);
+  assert.equal(directory.canBill,true);
+  assert.equal((await graph('owner','{staffClientDirectory(view:"owed")}')).total,0);
+  await graph('field_crew','{staffClientDirectory}',{},true);
+  await sql("INSERT INTO member_permissions(tenant_id,member_id,capability,action,scope,effect,changed_by) VALUES($1,$2,'reports','read','all','deny',$3)",[tenant,members.admin.id,members.owner.id]);
+  const restricted = await graph('admin','{staffClientDirectory}');
+  assert.equal(restricted.canBill,false);
+  assert.equal(restricted.canVisit,false);
+  assert.deepEqual(restricted.rows.map((r:{id:string;balances:unknown[]})=>[r.id,r.balances]),[[client,[]]]);
+  await graph('admin','{staffClientDirectory(view:"owed")}',{},true);
+  await sql("DELETE FROM member_permissions WHERE tenant_id=$1 AND member_id=$2 AND capability='reports' AND action='read'",[tenant,members.admin.id]);
+  await graph('field_crew','{staffReportOverview(period:"week")}',{},true);
+  for (const period of ['week','month','year']) {
+    const overview = await graph('owner','query($p:String!){staffReportOverview(period:$p)}',{p:period});
+    assert.ok(overview.first <= overview.last);
+    assert.deepEqual(overview.revenue,[]);
+    assert.equal(overview.jobs,0);
+  }
   const g = (op: string, input: unknown, type: string, role = 'admin', error = false) =>
     graph(role, 'mutation($i:' + type + '!){' + op + '(input:$i)}', { i: input }, error);
   const assigned = (role: string) =>

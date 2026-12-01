@@ -42,6 +42,9 @@ const pieces = (
   costs,
   dateBases: dates
 });
+// The schema records converted_at both for converted leads and for customers created directly.
+const clientDates = { date: 'event_date', converted: 'converted_date' };
+const convertedDate = '(c.converted_at AT TIME ZONE t.timezone)::date AS converted_date';
 const jobs = (recurring: boolean) =>
   pieces(
     recurring ? 'recurring-jobs' : 'one-off-jobs',
@@ -103,21 +106,21 @@ export const reportDatasets: ReportDataset[] = [
   ),
   pieces(
     'clients',
-    `SELECT c.id,c.id client_id,c.display_name label,c.lifecycle status,c.created_at::date event_date,t.currency,
+    `SELECT c.id,c.id client_id,c.display_name label,c.lifecycle status,c.created_at::date event_date,${convertedDate},t.currency,
  (SELECT coalesce(sum(total_minor),0) FROM invoices WHERE tenant_id=c.tenant_id AND client_id=c.id AND currency=t.currency AND state IN('issued','paid','written_off')) amount_minor,
  a.utm_campaign "utmCampaign",a.utm_source "utmSource",a.utm_medium "utmMedium",c.converted_at "convertedAt",
  (SELECT count(*) FROM quotes WHERE tenant_id=c.tenant_id AND client_id=c.id)::int quotes,(SELECT count(*) FROM jobs WHERE tenant_id=c.tenant_id AND client_id=c.id)::int jobs
  FROM clients c JOIN tenants t ON t.id=c.tenant_id LEFT JOIN LATERAL(SELECT * FROM client_attributions WHERE tenant_id=c.tenant_id AND client_id=c.id ORDER BY captured_at,id LIMIT 1)a ON true WHERE c.tenant_id=$1 AND c.merged_into IS NULL`,
     'OPS111',
     ['clients', 'invoices', 'jobs', 'quotes'],
-    ['utmCampaign', 'utmSource', 'utmMedium', 'convertedAt', 'quotes', 'jobs']
+    ['utmCampaign', 'utmSource', 'utmMedium', 'convertedAt', 'quotes', 'jobs'], [], clientDates
   ),
   {
     ...pieces(
       'lead-sources',
-      `SELECT c.id,c.id client_id,coalesce(s.name,'Unattributed') label,c.lifecycle status,c.created_at::date event_date,coalesce(i.currency,t.currency) currency,coalesce(i.total_minor,0) amount_minor,1::int "leadCount" FROM clients c JOIN tenants t ON t.id=c.tenant_id LEFT JOIN lead_sources s ON(s.tenant_id,s.id)=(c.tenant_id,c.lead_source_id) LEFT JOIN LATERAL(SELECT currency,total_minor FROM invoices WHERE tenant_id=c.tenant_id AND client_id=c.id AND state IN('issued','paid','written_off') ORDER BY issued_on,id LIMIT 1)i ON true WHERE c.tenant_id=$1 AND c.merged_into IS NULL`,
+      `SELECT c.id,c.id client_id,coalesce(s.name,'Unattributed') label,c.lifecycle status,c.created_at::date event_date,${convertedDate},coalesce(i.currency,t.currency) currency,coalesce(i.total_minor,0) amount_minor,1::int "leadCount" FROM clients c JOIN tenants t ON t.id=c.tenant_id LEFT JOIN lead_sources s ON(s.tenant_id,s.id)=(c.tenant_id,c.lead_source_id) LEFT JOIN LATERAL(SELECT currency,total_minor FROM invoices WHERE tenant_id=c.tenant_id AND client_id=c.id AND state IN('issued','paid','written_off') ORDER BY issued_on,id LIMIT 1)i ON true WHERE c.tenant_id=$1 AND c.merged_into IS NULL`,
       'OPS112',
-      ['clients', 'invoices'], ['leadCount']
+      ['clients', 'invoices'], ['leadCount'], [], clientDates
     ),
     aggregate: 'source'
   },

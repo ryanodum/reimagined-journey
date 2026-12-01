@@ -14,7 +14,7 @@ def main():
         page.get_by_label('Email', exact=True).fill(os.environ['FSM_TEST_EMAIL'])
         page.get_by_label('Password').fill(os.environ['FSM_TEST_PASSWORD'])
         page.get_by_role('button', name='Sign in').click()
-        page.wait_for_url('**/clients')
+        page.wait_for_url('**/today')
         page.get_by_role('link', name='Reports', exact=True).click()
         report = page.get_by_label('Report', exact=True)
         expect(report).to_be_visible()
