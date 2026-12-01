@@ -927,6 +927,7 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
         client: { id: c.clientId, name: c.clientName },
         contact: { id: c.contactId, name: c.contactName },
         preview: false,
+        sharedQuoteId: c.quoteScope,
         walletAvailable: false,
         expiresAt: c.expiresAt,
         properties: [],

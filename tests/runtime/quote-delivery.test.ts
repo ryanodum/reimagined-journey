@@ -223,6 +223,10 @@ describe('Issued quote delivery and follow-ups', () => {
         'delivered'
       );
       const headers = { authorization: 'Bearer ' + session };
+      const summary = await api.inject({ url: '/hub/overview', headers });
+      assert.equal(summary.statusCode, 200);
+      assert.equal(summary.json().sharedQuoteId, quote);
+      assert.equal(summary.json().walletAvailable, false);
       const scopedLogo = await api.inject({ url: '/hub/quotes/' + quote + '/logo', headers });
       assert.equal(scopedLogo.statusCode, 200, scopedLogo.body.slice(0, 150));
       assert.equal(scopedLogo.headers['content-type'], 'image/png');

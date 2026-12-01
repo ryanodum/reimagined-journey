@@ -319,6 +319,12 @@ test('Paid sites publish immutable reviewed pages, serve current embeds and scop
       (await (await json(path + '/chat/forms/' + form.token + '/requests', submit, secret)).json()).requestId,
       receipt.requestId
     );
+    assert.equal((await json(path + '/chat/messages', prompt, secret)).status, 200);
+    assert.equal(
+      (await json(path + '/chat/messages', { commandId: randomUUID(), text: 'A new question.' }, secret))
+        .status,
+      409
+    );
     assert.equal(
       (await fixture.query('SELECT count(*)::int n FROM receptionist_charges WHERE tenant_id=$1', [t]))
         .rows[0].n,

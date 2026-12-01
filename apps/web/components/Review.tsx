@@ -217,7 +217,7 @@ export function Review({ id, embedded=false, onChange }: { id: string; embedded?
                       Approve request
                     </button>
                   )}
-                  {row.status !== 'pending_assessment' && (
+                  {['new', 'assessed'].includes(row.status) && (
                     <>
                       <button className="secondary" disabled={busy} onClick={() => act('quote')}>
                         Convert to quote

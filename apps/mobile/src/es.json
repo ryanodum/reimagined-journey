@@ -686,5 +686,13 @@
   "Sending a customer an arrival message": "Enviar al cliente un aviso de llegada",
   "Searching beyond today’s saved route": "Buscar fuera de la ruta guardada de hoy",
   "Payment": "Pago",
-  "Connect to review outstanding invoices and collect a card payment.": "Conéctate para revisar las facturas pendientes y cobrar con tarjeta."
+  "Connect to review outstanding invoices and collect a card payment.": "Conéctate para revisar las facturas pendientes y cobrar con tarjeta.",
+  "Discarded": "Descartado",
+  "Discard this unsent change and its unshared files?": "¿Descartar este cambio sin enviar y sus archivos sin compartir?",
+  "Confirm discard": "Confirmar descarte",
+  "Keep change": "Conservar el cambio",
+  "Discard unsent change": "Descartar el cambio sin enviar",
+  "Stop all running visit timers before completing this visit.": "Detén todos los temporizadores de la visita antes de completarla.",
+  "This visit is already completed.": "Esta visita ya está completada.",
+  "A visit timer requires an open visit.": "Para iniciar el temporizador, la visita debe estar abierta."
 }

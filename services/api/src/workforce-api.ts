@@ -271,11 +271,11 @@ async function home(db: PoolClient, c: WorkContext) {
       ).rows[0] ?? null)
     : null;
   const lock = await db.query(
-    "SELECT FROM pay_periods p JOIN tenants t ON t.id=p.tenant_id WHERE p.tenant_id=$1 AND p.status IN ('approved','paid') AND (now() AT TIME ZONE t.timezone)::date BETWEEN p.starts_on AND p.ends_on LIMIT 1",
+    'SELECT fsm.payroll_time_locked($1,now(),NULL) AS locked',
     [t]
   );
   const canClockWrite =
-    !lock.rowCount &&
+    !lock.rows[0].locked &&
     can(() =>
       access(self.ctx, 'OPS083', self.target, 'write', undefined, {
         transition: { expected: 'start', current: 'start', permitted: true }

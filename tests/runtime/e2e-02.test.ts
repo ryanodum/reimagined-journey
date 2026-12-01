@@ -703,6 +703,14 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
     assert.match(copied.headers.get('content-type') ?? '', /^image\//);
     assert.equal((await request(path + uuid() + '/image', undefined, owner)).status, 404);
     assert.equal((await request(path + jobLines.rows[0].id + '/image')).status, 401);
+    await graph(
+      'mutation ($input:ApproveQuoteInput!){captureOnsiteApproval(input:$input){status}}',
+      {input:{requestId:uuid(),quoteId:onsiteQuote.id,expectedRevision:onsiteQuote.revision,
+        consent:false,signature:{method:'typed',name:'Robin Gardener',consent:true}}},
+      owner, true
+    );
+    assert.equal((await db.query('SELECT count(*)::int n FROM quote_acceptances WHERE tenant_id=$1 AND quote_id=$2',
+      [tenant,onsiteQuote.id])).rows[0].n, 0, 'refusing the quote must not persist a signed acceptance');
     const onsite = await mutate<QuoteActionResult>(
       'captureOnsiteApproval',
       'ApproveQuoteInput',

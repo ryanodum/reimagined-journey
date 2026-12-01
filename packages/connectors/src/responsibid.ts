@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { fail, row, str, type Credential } from './partner-rails.ts';
+import { fail, row, str, ProviderError, type Credential } from './partner-rails.ts';
 import type { PartnerSimulator } from './partner-simulator.ts';
 export interface BidPerson {
   first: string;
@@ -162,7 +162,7 @@ export class BidContactLive implements BidContactPort {
       url =
         'https://api-connect.bids.responsibid.com' +
         q.path.replace('{id}', encodeURIComponent(identifier(ref)));
-    const response = await this.transport(url, {
+    const options: RequestInit = {
       method: q.method,
       headers: {
         Authorization: 'Bearer ' + this.c.access,
@@ -170,12 +170,27 @@ export class BidContactLive implements BidContactPort {
         'Idempotency-Key': key,
       },
       body: JSON.stringify(
-        Object.fromEntries((Object.keys(q.fields) as (keyof BidPerson)[]).map((k) => [q.fields[k], p[k]]))
+        Object.fromEntries((Object.keys(q.fields) as (keyof BidPerson)[]).map((k) => [q.fields[k], p[k]])),
       ),
       redirect: 'error',
       signal: AbortSignal.timeout(14000),
-    });
-    if (!response.ok) return fail('ResponsiBid did not accept the contact update (' + response.status + ').');
+    };
+    let response: Response;
+    try {
+      response = await this.transport(url, options);
+    } catch {
+      throw new ProviderError('transient', 'ResponsiBid did not respond.');
+    }
     await response.body?.cancel();
+    if (response.ok) return;
+    const status = response.status;
+    const category = [401, 403].includes(status)
+      ? 'authorization'
+      : [409, 412].includes(status)
+        ? 'conflict'
+        : status === 408 || status === 429 || status >= 500
+          ? 'transient'
+          : 'invalid';
+    throw new ProviderError(category, 'ResponsiBid did not accept the contact update (' + status + ').');
   }
 }

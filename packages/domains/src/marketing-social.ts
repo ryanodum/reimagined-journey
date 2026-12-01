@@ -135,9 +135,16 @@ export async function finishSocialConsent(
   );
   return { id: state.id, count: grants.length };
 }
+export async function lockSocialDestination(db: PoolClient, tenant: string, account: string) {
+  await db.query(
+    "SELECT pg_advisory_xact_lock(hashtextextended('social.destination/'||$1::text||'/'||$2::text,0))",
+    [tenant, account]
+  );
+}
 export async function disconnectSocial(db: PoolClient, c: FieldRecordContext, id: string) {
   retentionGuard(c, 'AP-032', 'write');
   const t = c.actor.tenantId;
+  await lockSocialDestination(db, t, uuid(id));
   if (
     !(
       await db.query(
@@ -148,7 +155,9 @@ export async function disconnectSocial(db: PoolClient, c: FieldRecordContext, id
   )
     fail('NOT_FOUND', 'Publishing destination unavailable.');
   await db.query(
-    "UPDATE social_posts SET status='cancelled',revision=revision+1 WHERE tenant_id=$1 AND account_id=$2 AND status='scheduled'",
+    `UPDATE social_posts SET status=CASE status WHEN 'sending' THEN 'missed' ELSE 'cancelled' END,
+       failure_reason=CASE status WHEN 'sending' THEN 'provider_receipt_unconfirmed' END,claim_id=NULL,claim_expires_at=NULL,
+       revision=revision+1 WHERE tenant_id=$1 AND account_id=$2 AND status IN ('scheduled','sending')`,
     [t, id]
   );
   return { id };
@@ -292,9 +301,9 @@ export async function scheduleSocial(
       !['draft', 'scheduled', 'missed'].includes(post.status)
     )
       fail('CONFLICT', 'The post is already published, claimed or changed.');
-    const a = await destination(db, t, post.account_id);
     retentionGuard(c, 'AP-035', 'write', undefined, addressPermission(true, true));
-    if (!i.cancel && a.channel === 'instagram' && !post.photos)
+    const a = i.cancel ? null : await destination(db, t, post.account_id);
+    if (a?.channel === 'instagram' && !post.photos)
       fail('INVALID_INPUT', 'Instagram requires a photo with publication rights.');
     const now = await retentionNow(db),
       due = i.scheduledAt ? new Date(i.scheduledAt) : now;

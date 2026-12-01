@@ -152,7 +152,7 @@ export function normalizeContactMethod(kind: 'phone' | 'email', value: string): 
 const summary = `c.id,c.display_name AS "displayName",c.kind,c.lifecycle,(c.archived_at IS NOT NULL) AS archived,
   c.revision::integer AS revision,c.lead_source_id AS "leadSourceId"`;
 const assignmentJoins = `FROM jobs j JOIN crm_client_families family ON (family.tenant_id,family.client_id)=(j.tenant_id,j.client_id) JOIN visits v ON (v.tenant_id,v.job_id)=(j.tenant_id,j.id)`;
-export const clientVisibilityPredicate = (member: string, scope: string) => `(${scope}='all' OR c.created_by=${member} OR
+export const clientVisibilityPredicate = (member: string, scope: string, owner = 'c.created_by') => `(${scope}='all' OR ${owner}=${member} OR
   (${scope} IN ('assigned','crew') AND EXISTS (SELECT 1 ${assignmentJoins}
     JOIN schedule_assignments sa ON (sa.tenant_id,sa.schedule_item_id)=(v.tenant_id,v.schedule_item_id)
     WHERE j.tenant_id=c.tenant_id AND family.canonical_id=c.id AND sa.member_id=${member})) OR

@@ -49,6 +49,7 @@ export interface FieldCommand {
   body: FieldCommandBody;
 }
 export interface FieldAck {
+  appliedAt?: string;
   operationId: string;
   kind: FieldCommandBody['kind'];
   resourceId: string;

@@ -5,6 +5,8 @@ import { Pool } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
 import { drainRoofOrders } from '../../packages/domains/src/roof-orders.ts';
+import { BidContactLive, BidSandbox } from '../../packages/connectors/src/responsibid.ts';
+import { ProviderError } from '../../packages/connectors/src/partner-rails.ts';
 import { drainResponsibidContacts } from '../../packages/domains/src/responsibid.ts';
 test('AP119 and AP124 | roof order consent, measured property revision, bid transfer, CrewCal and bidirectional contact sync', async (t) => {
   const fixtures = new Pool({ connectionString: process.env.FSM_TEST_DATABASE_URL }),
@@ -312,15 +314,135 @@ test('AP119 and AP124 | roof order consent, measured property revision, bid tran
     tenant,
     contact,
   ]);
+  const keys: string[] = [];
+  const deliver = BidSandbox.prototype.update;
+  t.mock.method(
+    BidSandbox.prototype,
+    'update',
+    async function (this: BidSandbox, ...args: Parameters<typeof deliver>) {
+      keys.push(args[2]);
+      if (keys.length === 1) throw new ProviderError('transient', 'Provider temporarily unavailable.');
+      return deliver.apply(this, args);
+    },
+  );
   assert(await drainResponsibidContacts(worker, tenant));
+  const retry = (
+    await fixtures.query(
+      'SELECT last_error, outbound_due, next_attempt_at>now() AS delayed FROM responsibid_contact_links WHERE tenant_id=$1 AND contact_id=$2',
+      [tenant, contact],
+    )
+  ).rows[0];
+  assert.deepEqual(retry, { last_error: null, outbound_due: true, delayed: true });
+  assert.equal(await drainResponsibidContacts(worker, tenant), false);
+  await fixtures.query(
+    'UPDATE responsibid_contact_links SET next_attempt_at=now() WHERE tenant_id=$1 AND contact_id=$2',
+    [tenant, contact],
+  );
+  const claims = await Promise.all([
+    drainResponsibidContacts(worker, tenant),
+    drainResponsibidContacts(worker, tenant),
+  ]);
+  assert.deepEqual(claims.sort(), [false, true]);
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1], 'the delayed retry must preserve the outstanding provider command');
   const synced = (
     await fixtures.query(
       "SELECT content FROM provider_sim_objects WHERE tenant_id=$1 AND remote_key='contact/312'",
-      [tenant]
+      [tenant],
     )
   ).rows[0];
   assert.equal(synced.content.person.last, 'Oaks');
   assert.equal(await drainResponsibidContacts(worker, tenant), false);
+  for (const name of ['Alice Dale', 'Alice Oaks']) {
+    await fixtures.query('UPDATE contacts SET display_name=$3 WHERE tenant_id=$1 AND id=$2', [
+      tenant,
+      contact,
+      name,
+    ]);
+    assert.equal(await drainResponsibidContacts(worker, tenant), true);
+  }
+  assert.notEqual(keys[1], keys[3], 'reverting to a prior contact value must issue a new provider command');
+  const outage = t.mock.method(BidSandbox.prototype, 'update', async () => {
+    throw new ProviderError('transient', 'Temporarily unavailable.');
+  });
+  await fixtures.query("UPDATE contacts SET display_name='Alice Woods' WHERE tenant_id=$1 AND id=$2", [
+    tenant,
+    contact,
+  ]);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await fixtures.query(
+      'UPDATE responsibid_contact_links SET next_attempt_at=now() WHERE tenant_id=$1 AND contact_id=$2',
+      [tenant, contact],
+    );
+    assert.equal(await drainResponsibidContacts(worker, tenant), true);
+  }
+  assert.equal(await drainResponsibidContacts(worker, tenant), false);
+  const parked = (
+    await fixtures.query(
+      'SELECT outbound_attempts,last_error FROM responsibid_contact_links WHERE tenant_id=$1 AND contact_id=$2',
+      [tenant, contact],
+    )
+  ).rows[0];
+  assert.deepEqual(parked, { outbound_attempts: 8, last_error: 'Temporarily unavailable.' });
+  outage.mock.restore();
+  const bid = (
+    await fixtures.query('SELECT version FROM responsibid_bids WHERE tenant_id=$1 AND id=$2', [
+      tenant,
+      incoming.id,
+    ])
+  ).rows[0];
+  assert.equal(
+    (
+      await value('syncResponsibidContact', 'BidContactInput', {
+        commandId: randomUUID(),
+        bidId: incoming.id,
+        version: bid.version,
+        direction: 'outbound',
+      })
+    ).contactId,
+    contact,
+  );
+  const resolved = (
+    await fixtures.query(
+      'SELECT outbound_due,outbound_attempts,last_error FROM responsibid_contact_links WHERE tenant_id=$1 AND contact_id=$2',
+      [tenant, contact],
+    )
+  ).rows[0];
+  assert.deepEqual(resolved, { outbound_due: false, outbound_attempts: 0, last_error: null });
   await data('rotateResponsibidFeed', 'mutation{rotateResponsibidFeed}');
   assert.equal((await post(feed, payload)).status, 403);
+});
+
+test('ResponsiBid distinguishes transport, throttling and upstream errors from conflicts and rejected contact records', async (t) => {
+  const before = process.env.FSM_RESPONSIBID_CONTACT_UPDATE;
+  t.after(() => {
+    if (before === undefined) delete process.env.FSM_RESPONSIBID_CONTACT_UPDATE;
+    else process.env.FSM_RESPONSIBID_CONTACT_UPDATE = before;
+  });
+  process.env.FSM_RESPONSIBID_CONTACT_UPDATE = JSON.stringify({
+    method: 'PUT',
+    path: '/api/v1/contacts/{id}',
+    fields: { first: 'first', last: 'last', email: 'email', phone: 'phone' },
+  });
+  for (const [status, category] of [
+    [0, 'transient'],
+    [408, 'transient'],
+    [429, 'transient'],
+    [503, 'transient'],
+    [400, 'invalid'],
+    [401, 'authorization'],
+    [412, 'conflict'],
+  ] as const) {
+    const live = new BidContactLive(
+      { access: 'local', account: 'test', base: '', expiresAt: Date.now() + 60000 },
+      async () => {
+        if (status === 0) throw new TypeError('network unavailable');
+        return new Response(null, { status });
+      },
+    );
+    await assert.rejects(
+      live.update('312', { first: 'A', last: 'B', email: '', phone: '' }, 'command'),
+      (e) => e instanceof ProviderError && e.category === category,
+    );
+  }
 });

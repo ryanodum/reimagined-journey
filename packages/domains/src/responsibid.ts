@@ -8,6 +8,7 @@ import {
   type Handoff,
   type BidPerson,
 } from '../../connectors/src/responsibid.ts';
+import { ProviderError } from '../../connectors/src/partner-rails.ts';
 import { PartnerSimulator } from '../../connectors/src/partner-simulator.ts';
 import {
   installation,
@@ -213,7 +214,7 @@ async function receive(db: PoolClient, c: WorkContext, x: Installed, wire: unkno
         remote: b.contactId,
       });
       await db.query(
-        'UPDATE responsibid_contact_links SET local_hash=$4,remote_hash=$5,last_error=NULL,outbound_due=false WHERE tenant_id=$1 AND connection_id=$2 AND remote_contact=$3',
+        'UPDATE responsibid_contact_links SET local_hash=$4,remote_hash=$5,last_error=NULL,outbound_attempts=0,outbound_due=false WHERE tenant_id=$1 AND connection_id=$2 AND remote_contact=$3',
         [t, x.id, b.contactId, fresh, contactHash(b.person)]
       );
     }
@@ -373,7 +374,7 @@ export async function syncResponsibidContact(
       await port.update(r.remote_contact, profile, i.commandId);
     }
     await db.query(
-      'UPDATE responsibid_contact_links SET local_hash=$4,remote_hash=$5,last_error=NULL,outbound_due=false WHERE tenant_id=$1 AND connection_id=$2 AND remote_contact=$3',
+      'UPDATE responsibid_contact_links SET local_hash=$4,remote_hash=$5,last_error=NULL,outbound_attempts=0,outbound_due=false WHERE tenant_id=$1 AND connection_id=$2 AND remote_contact=$3',
       [
         t,
         x.id,
@@ -392,7 +393,7 @@ export async function drainResponsibidContacts(pool: Pool, t: string) {
       await db.query(
         `SELECT l.* FROM responsibid_contact_links l JOIN connector_connections c ON(c.tenant_id,c.id)=(l.tenant_id,l.connection_id)
  WHERE l.tenant_id=$1 AND c.status='connected' AND l.outbound_due AND l.last_error IS NULL AND l.next_attempt_at<=now() ORDER BY l.next_attempt_at,l.contact_id LIMIT 1 FOR UPDATE OF l SKIP LOCKED`,
-        [t]
+        [t],
       )
     ).rows[0];
     if (!link) return false;
@@ -402,26 +403,32 @@ export async function drainResponsibidContacts(pool: Pool, t: string) {
       await access(db, c, x, 'contact:sync', 'clients', 'edit');
       const current = (await person(db, t, link.contact_id)).profile,
         digest = contactHash(current);
-      if (!link.local_hash.equals(digest)) {
-        const port =
-          x.mode === 'simulator'
-            ? new BidSandbox(new PartnerSimulator(db, t, x.id))
-            : new BidContactLive(await credentials(db, t, x));
-        await port.update(
-          link.remote_contact,
-          current,
-          hash([t, x.id, link.remote_contact, digest.toString('hex')].join('/')).toString('hex')
-        );
-      }
+      const port =
+        x.mode === 'simulator'
+          ? new BidSandbox(new PartnerSimulator(db, t, x.id))
+          : new BidContactLive(await credentials(db, t, x));
+      await port.update(
+        link.remote_contact,
+        current,
+        hash(
+          [t, x.id, link.remote_contact, link.outbound_revision, digest.toString('hex')].join('/'),
+        ).toString('hex'),
+      );
       await db.query(
-        'UPDATE responsibid_contact_links SET outbound_due=false,local_hash=$4,remote_hash=$4 WHERE tenant_id=$1 AND connection_id=$2 AND remote_contact=$3',
-        [t, x.id, link.remote_contact, digest]
+        'UPDATE responsibid_contact_links SET outbound_due=false,outbound_attempts=0,local_hash=$4,remote_hash=$4 WHERE tenant_id=$1 AND connection_id=$2 AND remote_contact=$3',
+        [t, x.id, link.remote_contact, digest],
       );
     } catch (e) {
       const reason = e instanceof Error ? e.message : 'Contact update requires review';
+      const shouldRetry =
+        e instanceof ProviderError && e.category === 'transient' && link.outbound_attempts < 7;
       await db.query(
-        'UPDATE responsibid_contact_links SET last_error=$4 WHERE tenant_id=$1 AND connection_id=$2 AND remote_contact=$3',
-        [t, link.connection_id, link.remote_contact, reason.slice(0, 250)]
+        `UPDATE responsibid_contact_links
+         SET outbound_attempts=least(8,outbound_attempts+1),
+             last_error=CASE WHEN $5 THEN NULL ELSE $4 END,
+             next_attempt_at=CASE WHEN $5 THEN now()+make_interval(secs=>15*(1<<outbound_attempts)) ELSE next_attempt_at END
+         WHERE tenant_id=$1 AND connection_id=$2 AND remote_contact=$3`,
+        [t, link.connection_id, link.remote_contact, reason.slice(0, 250), shouldRetry],
       );
     }
     return true;

@@ -90,6 +90,26 @@ export async function seedFieldDay(db: Pool | PoolClient | Client, tenant: strin
     `INSERT INTO labor_rates(tenant_id,member_id,effective_at,hourly_minor,currency) VALUES($1,$2,now()-interval '2 days',2400,'USD') ON CONFLICT DO NOTHING`,
     [tenant, member]
   );
+  if (process.env.FSM_SEED_LEGACY_VISIT_TIMER === 'true') {
+    // Disposable upgrade fixture for a state that today's completion command refuses.
+    await db.query(
+      "UPDATE schedule_items SET state='completed',version=version+1 WHERE tenant_id=$1 AND id=$2",
+      [tenant, changed.item]
+    );
+    await db.query(
+      'UPDATE visits SET completed_at=now(),completed_by=$3 WHERE tenant_id=$1 AND id=$2',
+      [tenant, changed.id, member]
+    );
+    await db.query(
+      "INSERT INTO time_categories(tenant_id,code,label,is_payable) VALUES($1,'visit','Visit',true) ON CONFLICT (tenant_id,code) DO NOTHING",
+      [tenant]
+    );
+    await db.query(
+      `INSERT INTO time_entries(tenant_id,member_id,job_id,schedule_item_id,category_id,label_snapshot,is_payable,source,started_at,currency)
+      SELECT $1,$2,$3,$4,id,'Visit',true,'timer',now()-interval '5 minutes','USD' FROM time_categories WHERE tenant_id=$1 AND code='visit'`,
+      [tenant, member, job, changed.item]
+    );
+  }
   return {
     tenant,
     member,

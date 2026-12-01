@@ -61,8 +61,10 @@ export type QueueEntry = {
 export function currentVisitTimer(visit: DayVisit, operations: QueueEntry[]) {
   let active = visit.activeTimerId ?? null;
   for (const entry of operations) {
+    if (entry.visitId !== visit.id) continue;
+    // Replay stops at the first rejected command for this visit.
+    if (entry.status === 'conflict') break;
     if (
-      entry.visitId !== visit.id ||
       entry.status === 'superseded' ||
       entry.status === 'done' ||
       entry.body.kind !== 'timer_event'
@@ -72,6 +74,15 @@ export function currentVisitTimer(visit: DayVisit, operations: QueueEntry[]) {
     else if (active === entry.body.timerId) active = null;
   }
   return active;
+}
+function matchesCompletedVisitClock(visit: DayVisit, body: FieldCommandBody) {
+  return (
+    visit.completed &&
+    visit.allowTimer &&
+    body.kind === 'timer_event' &&
+    body.action === 'stop' &&
+    body.timerId === visit.activeTimerId
+  );
 }
 export const mediaBudget = 500000000;
 const schema = `PRAGMA foreign_keys=ON;
@@ -93,6 +104,10 @@ export function dayAt(date: Date, timezone: string) {
     day: '2-digit',
   }).formatToParts(date);
   return ['year', 'month', 'day'].map((n) => p.find((t) => t.type === n)?.value).join('-');
+}
+// Snapshots created by older app versions have millisecond precision.
+function snapshotTime(utc: string) {
+  return utc.replace(/Z$/, '').padEnd(26, '0');
 }
 interface OpsRow {
   sequence: number;
@@ -145,6 +160,10 @@ export class FieldDayStore {
   }
   async open() {
     await this.sql.exec(schema);
+    // Earlier clients could record retry after an acknowledged write if file cleanup failed.
+    await this.sql.run(`UPDATE field_ops SET status='done',error=NULL,next_attempt=0
+      WHERE status IN ('retry','sending') AND json_extract(result,'$.operationId')=id
+      AND json_extract(result,'$.kind')=json_extract(body,'$.kind')`);
     await this.sql.run("UPDATE field_ops SET status='retry',next_attempt=0 WHERE status='sending'");
     await this.cleanup();
   }
@@ -165,6 +184,7 @@ export class FieldDayStore {
           snapshot.deviceId !== old.deviceId)
       )
         throw new Error('Snapshot belongs to another device or staff account.');
+      if (old && snapshotTime(snapshot.asOf) < snapshotTime(old.asOf)) return;
       await this.sql.run(
         'INSERT OR REPLACE INTO local_snapshot VALUES(1,?)',
         JSON.stringify(snapshot)
@@ -173,7 +193,26 @@ export class FieldDayStore {
   }
   async snapshot() {
     const r = await this.sql.all<{ data: string }>('SELECT data FROM local_snapshot WHERE id=1');
-    return r.length ? (JSON.parse(r[0].data) as FieldSnapshot) : null;
+    if (!r.length) return null;
+    const snap = JSON.parse(r[0].data) as FieldSnapshot;
+    // Retain confirmed timer state when the post-sync refresh fails or arrives out of order.
+    // A more recent server snapshot takes precedence, including stops from a different device.
+    const since = snapshotTime(snap.asOf);
+    const timers = await this.sql.all<{ visitId: string; body: string }>(
+      `SELECT visit_id AS visitId,body FROM field_ops WHERE status='done'
+       AND json_extract(body,'$.kind')='timer_event'
+       AND rtrim(json_extract(result,'$.appliedAt'),'Z')>? ORDER BY sequence`,
+      since,
+    );
+    for (const op of timers) {
+      const visit = snap.visits.find((v) => v.id === op.visitId);
+      const body = JSON.parse(op.body) as FieldCommandBody;
+      if (visit && body.kind === 'timer_event') {
+        if (body.action === 'start') visit.activeTimerId = body.timerId;
+        else if (visit.activeTimerId === body.timerId) visit.activeTimerId = null;
+      }
+    }
+    return snap;
   }
   async queue(): Promise<QueueEntry[]> {
     const r = await this.sql.all<OpsRow>(
@@ -213,7 +252,7 @@ export class FieldDayStore {
       const old = (await this.queue()).filter(
         (o) => o.visitId === visitId && o.status !== 'superseded'
       );
-      if (v.completed || old.some((o) => o.kind === 'complete_visit'))
+      if ((v.completed || old.some((o) => o.kind === 'complete_visit')) && !matchesCompletedVisitClock(v, body))
         throw new Error('The visit already has a completion recorded.');
       if (body.kind === 'add_note' && (!v.allowNotes || (!body.body.trim() && !photos.length)))
         throw new Error('Enter a note or attach a photo.');
@@ -228,6 +267,8 @@ export class FieldDayStore {
             throw new Error('Stop the running timer first.');
         }
       }
+      if (body.kind === 'complete_visit' && currentVisitTimer(v, old))
+        throw new Error('Stop the running timer first.');
       if (body.kind === 'complete_visit' && !v.allowComplete)
         throw new Error('Visit completion is unavailable.');
       if (body.kind === 'save_checklist' && !v.checklists.some((f) => f.id === body.instanceId))
@@ -392,14 +433,10 @@ export class FieldDayStore {
           await this.sql.run(
             "UPDATE field_ops SET status='done',result=?,error=NULL,next_attempt=0 WHERE id=?",
             JSON.stringify(ack),
-            op.id
+            op.id,
           );
-          await this.sql.run('DELETE FROM op_photos WHERE id=?', op.id);
-          await this.sql.run(
-            'DELETE FROM spool_files WHERE NOT EXISTS(SELECT 1 FROM op_photos p WHERE p.hash=spool_files.hash)'
-          );
+          await this.releaseOperationPhotos(op.id);
         });
-        await this.cleanup();
       } catch (e) {
         const conflict =
           e instanceof SyncIssue &&
@@ -416,14 +453,38 @@ export class FieldDayStore {
         );
       }
     }
+    // A physical cleanup failure may be retried without resending a committed command.
+    await this.cleanup();
+  }
+  async discardConflict(id: string) {
+    await this.tx(async () => {
+      const rows = await this.sql.all<{ status: string }>(
+        'SELECT status FROM field_ops WHERE id=?',
+        id,
+      );
+      if (rows[0]?.status !== 'conflict') throw new Error('This operation is not awaiting review.');
+      await this.sql.run(
+        "UPDATE field_ops SET status='superseded',error=NULL,next_attempt=0 WHERE id=?",
+        id,
+      );
+      await this.releaseOperationPhotos(id);
+    });
+    await this.cleanup();
+  }
+  private async releaseOperationPhotos(id: string) {
+    await this.sql.run('DELETE FROM op_photos WHERE id=?', id);
+    await this.sql.run(
+      'DELETE FROM spool_files WHERE NOT EXISTS(SELECT 1 FROM op_photos p WHERE p.hash=spool_files.hash)',
+    );
   }
   async rebase(id: string) {
     await this.tx(async () => {
       const op = (await this.queue()).find((o) => o.id === id && o.status === 'conflict');
       if (!op) throw new Error('This operation is not awaiting review.');
       const v = (await this.snapshot())?.visits.find((v) => v.id === op.visitId);
-      if (!v || v.completed) throw new Error('Visit is no longer assigned or already completed.');
       const b = op.body;
+      if (!v || (v.completed && !matchesCompletedVisitClock(v, b)))
+        throw new Error('Visit is no longer assigned or already completed.');
       if (b.kind === 'save_checklist') {
         const form = v.checklists.find((f) => f.id === b.instanceId);
         if (!form) throw new Error('The form is no longer assigned.');

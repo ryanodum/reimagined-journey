@@ -195,6 +195,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
     setHub(data);
     setPastOffset(offset);
     setExpired(false);
+    return data;
   }, []);
   useEffect(() => {
     function openLink() {
@@ -231,7 +232,18 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
         try {
           if (verify) await hubApi('exchange', { token: verify });
           else if (preview) await hubApi('preview', { token: preview });
-          await fetchHub();
+          const current = await fetchHub();
+          if (current.sharedQuoteId) {
+            setTab('Documents');
+            const id = current.sharedQuoteId;
+            const query = new URLSearchParams({ kind: 'quote', document: id });
+            const tenantId = url.searchParams.get('tenant');
+            if (tenantId) query.set('tenant', tenantId);
+            history.replaceState(null, '', url.pathname + '?' + query);
+            const item = await hubApi<DocumentSummary>('document?kind=quote&id=' + encodeURIComponent(id));
+            setDoc({ kind: 'quote', item });
+            return;
+          }
           const returnTo = sessionStorage.getItem('fsm_requested_mandate');
           if (returnTo && !preview && /^\/recurring\?[A-Za-z0-9=&_-]+$/.test(returnTo)) {
             sessionStorage.removeItem('fsm_requested_mandate');
@@ -365,7 +377,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
       )}
     </>
   );
-  if (!hub)
+  if (!hub || (hub.sharedQuoteId && loading))
     return (
       <>
         <Header />
@@ -479,7 +491,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
       <Header
         business={hub.business.name}
         logo={!!hub.business.logoId}
-        back={doc ? () => navigate('Overview') : undefined}
+        back={doc && !hub.sharedQuoteId ? () => navigate('Overview') : undefined}
         action={
           <button
             type="button"
@@ -511,7 +523,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
             }
           }}
         >
-          {(
+          {!hub.sharedQuoteId && (
             [
               'Overview',
               'Appointments',
@@ -588,13 +600,13 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
                 <div className="pager">
                   <button
                     disabled={busy || pastOffset === 0}
-                    onClick={() => run(() => fetchHub(Math.max(0, pastOffset - 5)))}
+                    onClick={() => run(async () => { await fetchHub(Math.max(0, pastOffset - 5)); })}
                   >
                     Previous five
                   </button>
                   <button
                     disabled={busy || !hub.hasMorePast}
-                    onClick={() => run(() => fetchHub(pastOffset + 5))}
+                    onClick={() => run(async () => { await fetchHub(pastOffset + 5); })}
                   >
                     Next five
                   </button>
@@ -640,9 +652,9 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
         {tab === 'Documents' &&
           (doc ? (
             <section className="document-detail">
-              <button className="back" onClick={() => navigate('Documents')}>
+              {!hub.sharedQuoteId && <button className="back" onClick={() => navigate('Documents')}>
                 ← All documents
-              </button>
+              </button>}
               {doc.kind === 'quote' ? (
                 <HubQuote key={doc.item.id} document={doc.item} preview={hub.preview} />
               ) : (
@@ -694,7 +706,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
                 </dl>
               )}
             </section>
-          ) : (
+          ) : hub.sharedQuoteId ? null : (
             <div className="timeline">
               <Docs
                 label={hub.business.quoteLabel === 'Estimate' ? 'Estimates' : 'Quotes'}

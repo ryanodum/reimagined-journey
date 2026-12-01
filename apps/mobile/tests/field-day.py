@@ -31,6 +31,29 @@ def main():
         b('Sign in').click()
         expect(page.get_by_role('heading',name='Your day')).to_be_visible()
         expect(b('Open Irrigation field inspection')).to_be_visible()
+        if os.environ.get('FSM_SEED_LEGACY_VISIT_TIMER')=='true':
+            page.wait_for_function("navigator.serviceWorker.controller !== null",timeout=30000)
+            b('Open Valve follow-up').click()
+            expect(page.get_by_text('Visit completed',exact=True)).to_be_visible()
+            expect(b('Stop timer')).to_be_enabled()
+            expect(b('Start timer')).to_have_count(0)
+            expect(b('Save note')).to_have_count(0)
+            expect(b('Finish visit')).to_have_count(0)
+            ctx.set_offline(True)
+            expect(page.get_by_text('Offline',exact=True)).to_be_visible()
+            b('Stop timer').click()
+            expect(b('Stop timer')).to_have_count(0)
+            expect(b('Start timer')).to_have_count(0)
+            b('Sync queue').click()
+            expect(page.get_by_text('1 pending',exact=False)).to_be_visible()
+            ctx.set_offline(False)
+            expect(page.get_by_text('0 pending',exact=False)).to_be_visible(timeout=20000)
+            tab('Timesheet').click()
+            expect(b('Clock in')).to_be_visible()
+            assert not errors,errors
+            browser.close()
+            print('Passed completed visit offline clock-out, reconnect and personal Timesheet confirmation.')
+            return
         phone();shot('field-today')
         for width in (320,360,430):
             page.set_viewport_size({'width':width,'height':844});phone()
@@ -144,6 +167,45 @@ def main():
         member=page.get_by_role('checkbox',name='Local owner',exact=True)
         member.click();b('Start selected timers').click();expect(page.get_by_text('Clocked in 1 team member',exact=False)).to_be_visible()
         b('Clock out').click();member.click();b('Stop selected timers').click();expect(page.get_by_text('Clocked out 1 team member',exact=False)).to_be_visible()
+        # A dispatcher changes the visit while the worker records a note without connectivity.
+        # Recover from the rejection through the same controls the crew member uses on the phone.
+        dispatcher = browser.new_context(storage_state=ctx.storage_state())
+        desk = dispatcher.new_page()
+        desk.goto(os.environ['FSM_MOBILE_ORIGIN'])
+        page.reload()
+        b('Open Valve follow-up').click()
+        ctx.set_offline(True)
+        expect(page.get_by_text('Offline',exact=True)).to_be_visible()
+        page.get_by_label('Visit note').fill('Handoff before dispatch update')
+        b('Save note').click()
+        expect(page.get_by_text('Saved on this device.',exact=True)).to_be_visible()
+        desk.evaluate("""async () => {
+          async function call(query,variables) {
+            const response=await fetch('/mobile-api/api/graphql/2026-11-01',{method:'POST',
+              headers:{'content-type':'application/json'},body:JSON.stringify({query,variables})});
+            const data=await response.json();
+            if(data.errors)throw Error(data.errors[0].message);
+            return data.data;
+          }
+          const from=new Date(Date.now()-86400000).toISOString().slice(0,10);
+          const to=new Date(Date.now()+86400000).toISOString().slice(0,10);
+          const {schedule}=await call('query($from:String!,$to:String!){schedule(fromDay:$from,toDay:$to){id version durationMinutes title}}',{from,to});
+          const row=schedule.find(s=>s.title==='Valve follow-up');
+          if(!row)throw Error('The assigned fixture visit is missing');
+          await call('mutation($i:DispatchMoveInput!){moveScheduleItem(input:$i){id version}}',
+            {i:{itemId:row.id,expectedVersion:row.version,durationMinutes:row.durationMinutes+1,commandId:crypto.randomUUID()}});
+        }""")
+        dispatcher.close()
+        ctx.set_offline(False)
+        b('Sync queue').click()
+        expect(b('Discard unsent change')).to_be_visible(timeout=20000)
+        b('Discard unsent change').click()
+        b('Keep change').click()
+        expect(b('Discard unsent change')).to_be_visible()
+        b('Discard unsent change').click()
+        b('Confirm discard').click()
+        expect(page.get_by_text('Discarded',exact=True)).to_be_visible()
+        expect(page.get_by_text('0 pending',exact=False)).to_be_visible()
         assert not errors,errors
         ctx.close()
         spanish=browser.new_context(locale='es-ES')

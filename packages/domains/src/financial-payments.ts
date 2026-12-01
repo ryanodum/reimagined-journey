@@ -237,6 +237,7 @@ interface PaymentWrite {
   actor?: string | null;
   ref?: string | null;
   online: boolean;
+  externallySettled?: boolean;
 }
 async function writePayment(db: PoolClient, i: PaymentWrite) {
   const { tenantId: t, invoice: inv } = i,
@@ -257,6 +258,7 @@ async function writePayment(db: PoolClient, i: PaymentWrite) {
     document: 'invoice/' + inv.id,
     event: 'payment.settled',
     date: i.effectiveOn,
+    externalSettlement: i.online || i.externallySettled,
     currency: inv.currency,
     memo: i.memo,
     actor: i.actor,
@@ -418,6 +420,7 @@ export async function recordInvoicePayment(
     actor: i.memberId,
     ref: note(i.reference, 200) || null,
     online: false,
+    externallySettled: receivedExternalFunds,
   });
   return { paymentId, invoice: await readInvoiceMoney(db, t, inv.id) };
 }

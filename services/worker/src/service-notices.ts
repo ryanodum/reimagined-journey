@@ -58,19 +58,22 @@ async function contacts(db: PoolClient, t: string, client: string) {
     )
   ).rows;
 }
+async function currentCloseClient(db: PoolClient, tenant: string, job: string, version: string) {
+  const result = await db.query<{ client_id: string }>(
+    `SELECT j.client_id FROM jobs j WHERE j.tenant_id=$1 AND j.id=$2 AND j.status='closed'
+       AND $3::bigint=(SELECT max(e.record_version) FROM service_notice_events e
+         WHERE e.tenant_id=j.tenant_id AND e.target_id=j.id AND e.kind='job_closed')`,
+    [tenant, job, version]
+  );
+  return result.rows[0]?.client_id;
+}
 async function refresh(db: PoolClient, t: string, e: Event) {
   const cfg = await N.noticeSettings(db, t);
   if (e.kind === 'job_closed') {
     if (!cfg.followup || !cfg.author) return;
-    const j = (
-      await db.query('SELECT client_id,version,status FROM jobs WHERE tenant_id=$1 AND id=$2', [
-        t,
-        e.target_id,
-      ])
-    ).rows[0];
+    const client = await currentCloseClient(db, t, e.target_id, e.record_version);
     if (
-      !j ||
-      j.status !== 'closed' ||
+      !client ||
       (
         await db.query(
           "SELECT FROM service_notice_deliveries WHERE tenant_id=$1 AND job_id=$2 AND extra->>'closeVersion'=$3 LIMIT 1",
@@ -81,8 +84,8 @@ async function refresh(db: PoolClient, t: string, e: Event) {
       return;
     const p = await N.liveNoticePolicy(db, t, cfg.author);
     if (!p) return;
-    for (const c of await contacts(db, t, j.client_id)) {
-      const rec = await N.eligibleRecipient(db, t, j.client_id, c.id, 'email', 'followup');
+    for (const c of await contacts(db, t, client)) {
+      const rec = await N.eligibleRecipient(db, t, client, c.id, 'email', 'followup');
       if (
         !rec?.consent.purposeAllowed ||
         rec.consent.optedOut ||
@@ -90,26 +93,22 @@ async function refresh(db: PoolClient, t: string, e: Event) {
           db,
           p,
           'CC-013',
-          { tenantId: t, id: j.client_id },
+          { tenantId: t, id: client },
           'close-' + e.id,
           rec.consent
         ))
       )
         continue;
       try {
-        const d = await N.createServiceDelivery(db, p, {
+        await N.createServiceDelivery(db, p, {
           purpose: 'followup',
-          client: j.client_id,
+          client,
           contact: c.id,
           channel: 'email',
           job: e.target_id,
           survey: cfg.survey,
-          extra: { automatic: true },
+          extra: { automatic: true, closeVersion: e.record_version },
         });
-        await db.query(
-          "UPDATE service_notice_deliveries SET extra=extra||jsonb_build_object('closeVersion',$3::text) WHERE tenant_id=$1 AND id=$2",
-          [t, d.id, e.record_version]
-        );
       } catch (err) {
         if (!(err instanceof N.NoticeError)) throw err;
       }
@@ -241,6 +240,10 @@ async function prepare(db: PoolClient, t: string) {
   const p = await N.liveNoticePolicy(db, t, d.member_id),
     c = await N.eligibleRecipient(db, t, d.client_id, d.contact_id, d.channel, d.purpose);
   let allowed = !!p && !!c && c.address === d.recipient && c.allowed && !c.optout;
+  if (allowed && d.purpose === 'followup' && d.extra.automatic) {
+    const config = await N.noticeSettings(db, t);
+    allowed = config.followup && await currentCloseClient(db, t, d.job_id, d.extra.closeVersion) === d.client_id;
+  }
   try {
     if (allowed && p && c) {
       const s = d.schedule_item_id ? await N.appointment(db, t, d.schedule_item_id) : null;

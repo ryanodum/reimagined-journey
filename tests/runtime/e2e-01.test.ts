@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { Pool } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
+import { drainRequestAi } from '../../services/worker/src/request-ai.ts';
 
 interface Published {
   formId: string;
@@ -311,6 +312,17 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     assert.equal(initial.uploads[0].questionId, imageQuestion);
     assert.equal(initial.uploads[0].byteCount, photo.length);
     assert.equal(initial.uploads[0].mimeType, 'image/jpeg');
+    const scheduleVersion = async () => (await fixture.query(
+      'SELECT version::int FROM schedule_items WHERE tenant_id=$1 AND id=$2',
+      [tenant,receipt.booking.scheduleItemId]
+    )).rows[0].version as number;
+    const submissionRevision = await scheduleVersion();
+    const priorConfirmation = await fixture.query(
+      `INSERT INTO appointment_confirmations(tenant_id,client_id,schedule_item_id,schedule_revision,item_kind,confirmed_by)
+       SELECT tenant_id,client_id,$3,$4,'assessment',submitted_contact_id FROM requests
+       WHERE tenant_id=$1 AND id=$2 RETURNING id`,
+      [tenant, receipt.requestId, receipt.booking.scheduleItemId, submissionRevision]
+    );
     await mutate(
       'reviewIntakeRequest',
       'ReviewIntakeRequestInput',
@@ -323,6 +335,25 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     );
     const linked = await detail(receipt.requestId);
     assert.equal(linked.clientId, lead.id);
+    const matchedRevision = await scheduleVersion();
+    assert.equal(matchedRevision, submissionRevision + 1, 'an assessment changes revision when the customer/property changes');
+    await mutate('reviewIntakeRequest','ReviewIntakeRequestInput',{requestId:receipt.requestId,action:'match',candidateClientId:lead.id},'id status');
+    assert.equal(await scheduleVersion(), matchedRevision, 'replaying the confirmed match must not invalidate the appointment twice');
+    // Emulate the previously persisted combination of a new customer and the original schedule revision.
+    await fixture.query('UPDATE schedule_items SET version=$3 WHERE tenant_id=$1 AND id=$2', [
+      tenant, receipt.booking.scheduleItemId, submissionRevision
+    ]);
+    const repair = await readFile(new URL('../../db/191-assessment-rematches.sql', import.meta.url), 'utf8');
+    await fixture.query(repair);
+    assert.equal(await scheduleVersion(), matchedRevision);
+    await fixture.query(repair);
+    assert.equal(await scheduleVersion(), matchedRevision);
+    const original = await fixture.query(
+      'SELECT client_id,schedule_revision::int FROM appointment_confirmations WHERE tenant_id=$1 AND id=$2',
+      [tenant,priorConfirmation.rows[0].id]
+    );
+    assert.deepEqual(original.rows[0], { client_id: initial.clientId, schedule_revision: submissionRevision });
+
     assert.ok(linked.propertyId);
     const approved = await mutate<Confirmation>(
       'reviewAssessmentBooking',
@@ -336,6 +367,10 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     );
     assert.equal(approved.status, 'scheduled');
     assert.equal(approved.assessmentId, receipt.booking.assessmentId);
+    const published = await fixture.query("SELECT payload FROM outbox_events WHERE tenant_id=$1 AND topic='booking.confirmed' AND aggregate_id=$2",
+      [tenant,approved.scheduleItemId]);
+    assert.equal(published.rows[0].payload.revision, matchedRevision);
+
 
     const services = [{ serviceId: service.id, quantity: 1 }];
     const slots = await body<{ slots: { startsAt: string; endsAt: string; memberId: string }[] }>(
@@ -402,6 +437,20 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     assert.equal(await count('visits'), 1);
     assert.equal(await count('outbox_events'), priorEvents);
 
+    async function expectQuoteConversionConflict(requestId: string, existingQuoteCount = 0) {
+      const response = await post('/api/graphql/2026-11-01', {
+        query: 'mutation($i:ConvertRequestInput!){convertRequest(input:$i){targetId}}',
+        variables: {i:{requestId, target:'quote', commandId:randomUUID()}}
+      }, accessToken);
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.errors?.[0]?.extensions?.code, 'CONFLICT', JSON.stringify(result));
+      assert.equal((await fixture.query('SELECT COUNT(*)::int n FROM quotes WHERE tenant_id=$1 AND request_id=$2', [tenant,requestId])).rows[0].n, existingQuoteCount);
+    }
+    // Another primary document cannot be created after a service booking, nor while its assessment is live.
+    await expectQuoteConversionConflict(serviceReceipt.requestId);
+    await expectQuoteConversionConflict(receipt.requestId);
+    assert.equal((await detail(receipt.requestId)).status, 'scheduled');
     const completed = await mutate<Confirmation>(
       'completeAssessment',
       'CompleteAssessmentInput',
@@ -409,6 +458,25 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
       confirmationFields
     );
     assert.equal(completed.status, 'assessed');
+    await fixture.query(
+      "INSERT INTO addon_subscriptions(tenant_id,addon,effective_during,monthly_amount) VALUES($1,'sales_pipeline',tstzrange(now()-interval '1 hour',null,'[)'),4900)",
+      [tenant]
+    );
+    const suggestion = await mutate<{ quoteId: string }>(
+      'draftQuoteFromRequest', 'RequestAiDraftInput', { requestId: receipt.requestId, commandId: randomUUID() }, 'quoteId'
+    );
+    type Card = { id: string; requestId: string; quoteId: string | null; workflowStage: string; valueMinor: string | null };
+    async function opportunity(requestId = receipt.requestId) {
+      const board = await graph<{ pipelineBoard: { items: Card[] } }>(
+        'query{pipelineBoard{items{id requestId quoteId workflowStage valueMinor}}}', {}
+      );
+      const matches = board.pipelineBoard.items.filter((c) => c.requestId === requestId);
+      assert.equal(matches.length, 1, 'one opportunity represents this intake request');
+      return matches[0];
+    }
+    const proposed = await opportunity();
+    assert.equal(proposed.quoteId, suggestion.quoteId);
+    assert.equal(proposed.workflowStage, 'draft');
     const convert = {
       requestId: receipt.requestId,
       target: 'job',
@@ -427,6 +495,19 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
       convert,
       'targetId requestId'
     );
+    const booked = await opportunity();
+    assert.equal(booked.id, proposed.id);
+    assert.equal(booked.workflowStage, 'won', 'direct booking wins the request even when an unsent suggestion exists');
+    assert.equal(booked.quoteId, null, 'a direct booking does not claim acceptance of the suggested quote');
+    const unsent = await fixture.query(
+      `SELECT q.request_id,q.status,(SELECT count(*)::int FROM quote_deliveries d WHERE (d.tenant_id,d.quote_id)=(q.tenant_id,q.id)) deliveries,
+       (SELECT count(*)::int FROM quote_acceptances a WHERE (a.tenant_id,a.quote_id)=(q.tenant_id,q.id)) acceptances,
+       j.request_id job_request,j.quote_id job_quote,r.status request_state FROM quotes q JOIN requests r ON(r.tenant_id,r.id)=(q.tenant_id,q.request_id)
+       JOIN jobs j ON(j.tenant_id,j.request_id)=(r.tenant_id,r.id) WHERE q.tenant_id=$1 AND q.id=$2 AND j.id=$3`,
+      [tenant, suggestion.quoteId, job.targetId]
+    );
+    assert.deepEqual(unsent.rows[0], {request_id: receipt.requestId, status: 'draft', deliveries: 0, acceptances: 0,
+      job_request: receipt.requestId, job_quote: null, request_state: 'converted'});
     const lifecycle = async () =>
       (
         await fixture.query<{ lifecycle: string; converted_at: Date; revision: string }>(
@@ -538,6 +619,69 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     );
     assert.equal(notifications.rows.find((n) => n.requestId === serviceReceipt.requestId)?.count, 1);
     assert.equal(notifications.rows.find((n) => n.requestId === receipt.requestId)?.count, 2); // assessment approval plus its first scheduled job
+
+    // Exercise the independently scheduled worker path as well as the one-off suggestion above.
+    await fixture.query("UPDATE subscriptions SET plan='Plus' WHERE tenant_id=$1", [tenant]);
+    await mutate('configureRequestAi', 'RequestAiSettingsInput', {
+      commandId: randomUUID(), expectedRevision: 0, autoDraft: true, notifyMembers: [], approveChanges: true
+    }, 'revision');
+    const inquiry = await mutate<{id:string}>('recordInquiry', 'RecordInquiryInput', {
+      commandId: randomUUID(), clientId: lead.id, propertyId: linked.propertyId, summary: 'Inspect garden drainage'
+    }, 'id');
+    const workerPool = new Pool({
+      connectionString: process.env.FSM_WORKER_DATABASE_URL ?? url('FSM_TEST_DATABASE_URL'),
+      options: '-c role=fsm_worker_runtime'
+    });
+    try {
+      assert(await drainRequestAi(workerPool, tenant));
+    } finally {
+      await workerPool.end();
+    }
+    const generated = await opportunity(inquiry.id);
+    assert.equal(generated.workflowStage, 'draft');
+    assert.ok(generated.quoteId);
+    const branch = await mutate<{targetId:string}>('convertRequest', 'ConvertRequestInput', {
+      requestId: inquiry.id, target: 'job', startsAt: '2027-02-08T11:00:00.000Z', formId: assessment.formId,
+      memberId: worker, commandId: randomUUID()
+    }, 'targetId');
+    assert.equal((await opportunity(inquiry.id)).workflowStage, 'won');
+    await expectQuoteConversionConflict(inquiry.id, 1);
+    const branchEvidence = await fixture.query(
+      `SELECT p.trigger_kind,p.state,q.status,j.quote_id,(SELECT count(*)::int FROM quote_deliveries d WHERE(d.tenant_id,d.quote_id)=(q.tenant_id,q.id)) deliveries
+       FROM ai_draft_proposals p JOIN quotes q ON (q.tenant_id,q.id,q.request_id)=(p.tenant_id,p.quote_id,p.request_id)
+       JOIN jobs j ON(j.tenant_id,j.request_id)=(p.tenant_id,p.request_id) WHERE p.tenant_id=$1 AND p.request_id=$2 AND j.id=$3`,
+      [tenant, inquiry.id, branch.targetId]
+    );
+    assert.deepEqual(branchEvidence.rows[0], {trigger_kind: 'automatic', state: 'draft', status: 'draft', quote_id: null, deliveries: 0});
+    await fixture.query(
+      `UPDATE pipeline_opportunities o SET quote_id=$3,workflow_stage='draft',outcome=NULL,closed_at=NULL,stage_id=s.id
+       FROM pipeline_stages s WHERE (o.tenant_id,o.request_id)=($1,$2) AND s.tenant_id=o.tenant_id AND s.system_key='draft'`,
+      [tenant, inquiry.id, generated.quoteId]
+    );
+    const reconcile = await readFile(new URL('../../db/192-booked-ai-opportunities.sql', import.meta.url), 'utf8');
+    await fixture.query(reconcile);
+    const repaired = await opportunity(inquiry.id);
+    await fixture.query(reconcile);
+    assert.deepEqual(await opportunity(inquiry.id), repaired);
+    assert.equal(repaired.id, generated.id);
+    assert.equal(repaired.workflowStage, 'won');
+    assert.equal(repaired.quoteId, null);
+    const edited = await mutate<{revision:number}>('saveQuoteDraft', 'SaveQuoteDraftInput', {
+      requestId: randomUUID(), quoteId: generated.quoteId, expectedRevision: 1,
+      lines: [{name:'Inspection', quantity:'1', unitPriceMinor:'6500'}]
+    }, 'revision');
+    assert.equal((await opportunity(inquiry.id)).workflowStage, 'won');
+    const accepted = await mutate<{revision:number;status:string}>('captureOnsiteApproval', 'ApproveQuoteInput', {
+      requestId: randomUUID(), quoteId: generated.quoteId, expectedRevision: edited.revision, consent: true,
+      signature: {method:'typed', name:'Garden Owner', consent:true}
+    }, 'revision status');
+    assert.equal(accepted.status, 'approved', 'a later explicit customer acceptance remains independent');
+    const second = await post('/api/graphql/2026-11-01', {
+      query: 'mutation($i:ConvertQuoteInput!){convertQuoteToJob(input:$i){jobId}}',
+      variables: {i: {requestId: randomUUID(), quoteId: generated.quoteId, expectedRevision: accepted.revision}}
+    }, accessToken);
+    assert.equal((await second.json()).errors?.[0]?.extensions?.code, 'CONFLICT');
+    assert.equal((await fixture.query('SELECT FROM jobs WHERE tenant_id=$1 AND request_id=$2',[tenant,inquiry.id])).rowCount, 1);
   } finally {
     await server?.close();
     await Promise.all([fixture.end(), appPool.end(), identityPool.end()]);

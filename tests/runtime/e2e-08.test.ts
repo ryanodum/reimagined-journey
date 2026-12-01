@@ -353,6 +353,34 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
     assert.equal(await mutation('submitDisputeEvidence', 'DisputeEvidenceInput', proof), true);
     assert.equal(await mutation('submitDisputeEvidence', 'DisputeEvidenceInput', proof), true);
     assert.equal((await summary()).disputes[0].state, 'submitted');
+    const sameDispute = {
+      kind: 'dispute',
+      paymentId: payment.id,
+      disputeId: dispute.id,
+      day: later,
+      amountMinor: '500',
+    };
+    await settle({ ...sameDispute, disputeState: 'needs_response' });
+    assert.equal(
+      (await summary()).disputes[0].state,
+      'submitted',
+      'A delayed notice cannot erase submitted evidence',
+    );
+    await settle({ ...sameDispute, disputeState: 'won' });
+    await settle({ ...sameDispute, disputeState: 'submitted' });
+    await settle({ ...sameDispute, disputeState: 'won' });
+    assert.equal((await summary()).disputes[0].state, 'won');
+    const disputePostings = (
+      await q(
+        "SELECT event_type,count(*)::int n FROM journal_entries WHERE tenant_id=$1 AND document_key=$2 AND event_type LIKE 'dispute.%' GROUP BY event_type ORDER BY event_type",
+        [tid, 'payment/' + payment.id],
+      )
+    ).rows;
+    assert.deepEqual(disputePostings, [
+      { event_type: 'dispute.opened', n: 1 },
+      { event_type: 'dispute.won', n: 1 },
+    ]);
+
     assert.equal(
       (
         await q(
@@ -362,5 +390,192 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
       ).rows[0].n,
       1,
     );
+    if (provider === 'qbo') {
+      const journalCount = async () =>
+        (await q('SELECT count(*)::int AS n FROM journal_entries WHERE tenant_id=$1', [tid])).rows[0].n;
+      const beforeInquiry = await journalCount();
+      const caseInput = { kind: 'dispute', paymentId: payment.id, amountMinor: '375', day: later };
+      await settle({ ...caseInput, disputeState: 'inquiry_needs_response', disputeMovements: [] });
+      const inquiry = (await summary()).disputes.find(
+        (x: { state: string }) => x.state === 'inquiry_needs_response',
+      );
+      assert.ok(inquiry);
+      const status = async () => (await summary()).disputes.find((x: { id: string }) => x.id === inquiry.id);
+      const update = (disputeState: string, disputeMovements: object[]) =>
+        settle({ ...caseInput, disputeId: inquiry.id, disputeState, disputeMovements });
+      const ask = { ...proof, disputeId: inquiry.id, commandId: uuid() };
+      await mutation('submitDisputeEvidence', 'DisputeEvidenceInput', ask);
+      await update('inquiry_needs_response', []);
+      assert.equal((await status()).state, 'inquiry_submitted');
+      await update('inquiry_closed', []);
+      await update('inquiry_submitted', []);
+      assert.equal((await status()).state, 'inquiry_closed');
+      assert.equal(await journalCount(), beforeInquiry);
+
+      await update('needs_response', []);
+      await mutation('submitDisputeEvidence', 'DisputeEvidenceInput', { ...ask, commandId: uuid() });
+      assert.equal((await status()).state, 'submitted');
+      assert.equal(await journalCount(), beforeInquiry);
+      const hold = { ref: 'txn_hold_finance_test', amount: '-375', fee: '25', day: later };
+      const release = { ref: 'txn_release_finance_test', amount: '375', fee: '-25', day: later };
+      await update('submitted', [hold]);
+      await update('won', [hold]);
+      assert.deepEqual(
+        [(await status()).state, (await status()).withheldMinor, (await status()).fee],
+        ['won', '375', '25'],
+      );
+      await update('won', [hold, release]);
+      await update('won', [release, hold]);
+      await update('inquiry_needs_response', []);
+      assert.deepEqual(
+        [(await status()).state, (await status()).withheldMinor, (await status()).fee],
+        ['won', '0', '0'],
+      );
+      assert.equal(await journalCount(), beforeInquiry + 2);
+      assert.deepEqual(
+        (
+          await q(
+            'SELECT stage FROM processor_dispute_submissions WHERE tenant_id=$1 AND dispute_id=$2 ORDER BY stage',
+            [tid, inquiry.id],
+          )
+        ).rows,
+        [{ stage: 'dispute' }, { stage: 'inquiry' }],
+      );
+      const history = (
+        await q(
+          'SELECT DISTINCT observed_dispute_state AS state FROM processor_events WHERE tenant_id=$1 AND object_ref=$2',
+          [tid, inquiry.reference],
+        )
+      ).rows.map((r) => r.state);
+      assert.ok(history.includes('inquiry_closed') && history.includes('won'));
+
+      const lossCase = { ...caseInput, amountMinor: '225', disputeState: 'lost' };
+      await settle({ ...lossCase, disputeMovements: [] });
+      const loss = (await summary()).disputes.find((x: { state: string }) => x.state === 'lost');
+      const paidLoss = { ...lossCase, disputeId: loss.id };
+      const actualDebit = { ref: 'txn_loss_cash_test', amount: '-225', fee: '0', day: later };
+      await settle({ ...paidLoss, disputeMovements: [actualDebit] });
+      await settle({ ...paidLoss, disputeMovements: [actualDebit] });
+      assert.equal((await summary()).disputes.find((x: { id: string }) => x.id === loss.id).lossMinor, '225');
+      // A late win and authenticated full return release the recognized loss exactly once.
+      const recovered = {
+        ...paidLoss,
+        disputeState: 'won',
+        disputeMovements: [
+          actualDebit,
+          { ref: 'txn_loss_recovery_test', amount: '225', fee: '0', day: later },
+        ],
+      };
+      await settle(recovered);
+      await settle(recovered);
+      const resolved = (await summary()).disputes.find((x: { id: string }) => x.id === loss.id);
+      assert.deepEqual([resolved.state, resolved.lossMinor, resolved.withheldMinor], ['won', '0', '0']);
+      const withdrawn = { ...caseInput, amountMinor: '50', disputeState: 'withdrawn', disputeMovements: [] };
+      const beforeWithdrawal = await journalCount();
+      await settle(withdrawn);
+      assert.equal(await journalCount(), beforeWithdrawal);
+      assert.ok((await summary()).disputes.find((x: { state: string }) => x.state === 'withdrawn'));
+
+      // Existing installations may have an immutable status-inferred hold for a warning.
+      const legacyId = uuid(),
+        legacyRef = 'dp_sim_legacy_' + legacyId;
+      const seeded = await fixture.connect();
+      try {
+        await seeded.query('BEGIN');
+        await seeded.query("SELECT set_config('fsm.tenant_id',$1,true)", [tid]);
+        const { postJournal } = await import('../../packages/domains/src/financial-ledger.ts');
+        const pgid = (await seeded.query('SELECT id FROM payment_gateways WHERE tenant_id=$1', [tid])).rows[0]
+          .id;
+        const oldEntry = await postJournal(seeded, {
+          tenantId: tid,
+          key: 'processor/' + pgid + '/dispute.opened/' + legacyRef,
+          document: 'payment/' + payment.id,
+          event: 'dispute.opened',
+          date: later,
+          currency: 'USD',
+          memo: 'Legacy assumed dispute',
+          lines: [
+            { account: 'disputed_funds', amount: 375n },
+            { account: 'processor_clearing', amount: -375n },
+          ],
+        });
+        await seeded.query(
+          "INSERT INTO payment_disputes(tenant_id,id,payment_id,provider_ref,state,amount_minor,fee_minor,evidence_due_at,entry_id,ledger_basis) VALUES($1,$2,$3,$4,'needs_response',375,0,$5,$6,'legacy')",
+          [tid, legacyId, payment.id, legacyRef, later, oldEntry],
+        );
+        await seeded.query('COMMIT');
+      } catch (error) {
+        await seeded.query('ROLLBACK');
+        throw error;
+      } finally {
+        seeded.release();
+      }
+      const awaiting = (await summary()).disputes.find((x:{id:string})=>x.id===legacyId);
+      assert.equal(awaiting.ledgerBasis,'legacy');
+      const replay = await mutation('simulateProcessorSettlement','SimSettlementInput',{
+        ...caseInput,commandId:uuid(),disputeId:legacyId,disputeState:'inquiry_closed',disputeMovements:[],
+      });
+      // An earlier release already acknowledged this event ID after assuming a full cash withdrawal.
+      await q(
+        "INSERT INTO processor_events(tenant_id,gateway_id,provider_event,kind,object_ref) VALUES($1,$2,$3,'charge.dispute.closed',$4)",
+        [tid,replay.gatewayId,replay.eventId,legacyRef],
+      );
+      assert.equal(await drainSimulatedSettlement(worker,tid,origin),true);
+      const refresh = {commandId:uuid(),disputeId:legacyId};
+      assert.equal(await mutation('refreshProcessorDispute','RefreshDisputeInput',refresh),true);
+      assert.equal(await mutation('refreshProcessorDispute','RefreshDisputeInput',refresh),true);
+      const correction = (
+        await q(
+          `SELECT j.posted AS original_posted,r.posted AS correction_posted,d.ledger_basis AS basis,d.state
+       FROM payment_disputes d JOIN journal_entries j ON(j.tenant_id,j.id)=(d.tenant_id,d.entry_id)
+       JOIN journal_entries r ON(r.tenant_id,r.reversal_of)=(j.tenant_id,j.id)
+       WHERE d.tenant_id=$1 AND d.id=$2`,
+          [tid, legacyId],
+        )
+      ).rows;
+      assert.deepEqual(correction, [
+        { original_posted: true, correction_posted: true, basis: 'movements', state: 'inquiry_closed' },
+      ]);
+    }
+    // The processor confirms an old deposit after two consecutive bookkeeping periods have closed.
+    await q(
+      `INSERT INTO book_periods(tenant_id,starts_on,ends_on,state,closed_by,closed_at)
+     VALUES ($1,'2026-08-01','2026-08-31','closed',$2,now()),($1,'2026-09-01','2026-09-30','closed',$2,now())`,
+      [tid, owner],
+    );
+    const lateDeposit = await mutation('prepareProcessorDeposit', 'ProcessorDepositInput', {
+      commandId: uuid(),
+      clientId: client,
+      amountMinor: '1250',
+      currency: 'USD',
+    });
+    const lateReceipt = { kind: 'deposit', orderId: lateDeposit.orderId, day: '2026-08-29' };
+    await settle(lateReceipt);
+    const lateJournal = (
+      await q(
+        `SELECT p.received_at::date::text AS receipt_day, j.source_effective_on::text AS source_day,
+        j.effective_on::text AS posting_day, j.posted, p.principal_minor AS amount
+     FROM processor_deposit_orders o JOIN payments p ON (p.tenant_id,p.id)=(o.tenant_id,o.payment_id)
+     JOIN journal_entries j ON (j.tenant_id,j.id)=(p.tenant_id,p.posted_entry_id)
+     WHERE o.tenant_id=$1 AND o.id=$2`,
+        [tid, lateDeposit.orderId],
+      )
+    ).rows;
+    assert.deepEqual(lateJournal, [
+      {
+        receipt_day: '2026-08-29',
+        source_day: '2026-08-29',
+        posting_day: '2026-10-01',
+        posted: true,
+        amount: '1250',
+      },
+    ]);
+    await pump();
+    if (provider === 'qbo') {
+      const externalDeposit = (await remote()).find(
+        (remote: any) => remote.kind === 'deposit' && remote.data.principalMinor === '1250',
+      );
+      assert.equal(externalDeposit?.data.day, '2026-10-01');
+    }
   }
 });

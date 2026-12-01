@@ -148,7 +148,9 @@ async function accept(
     conflict('Quote version changed. Review the latest version.');
   const sig = input.signature ? signatureEvidence(input.signature) : null;
   if (snapshot.signatureRequired && !sig) invalid('A signature is required.');
-  if (!sig && input.consent !== true) invalid('Customer acceptance is required.');
+  if (input.consent === false || (!sig && input.consent !== true)) {
+    invalid('Customer acceptance is required.');
+  }
   const price = priceQuote(
     snapshot.lines.map((l) => ({ ...l, isOptional: l.optional, isSelected: l.selected })),
     { ...snapshot, selectedOptionalIds: input.selectedIds ?? undefined },

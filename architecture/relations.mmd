@@ -151,6 +151,7 @@ erDiagram
   developer_marketplace_reviewers
   developer_sandboxes
   developer_sim_hook_receipts
+  developer_snapshot_records
   developer_snapshots
   dispatch_commands
   dispatch_routes
@@ -308,6 +309,7 @@ erDiagram
   payouts
   payroll_exports
   payroll_extras
+  payroll_period_windows
   phone_numbers
   pipeline_commands
   pipeline_configuration
@@ -326,6 +328,7 @@ erDiagram
   pricebook_commands
   principal_capabilities
   processor_deposit_orders
+  processor_dispute_movements
   processor_dispute_submissions
   processor_events
   processor_fees
@@ -859,6 +862,7 @@ erDiagram
   data_transfers |o..o{ quotes : "tenant_id,import_id"
   data_transfers ||..o{ support_export_receipts : "tenant_id,transfer_id"
   developer_sandboxes |o..o{ onboarding_sessions : "tenant_id,sandbox_id"
+  developer_snapshots ||..o{ developer_snapshot_records : "tenant_id,job_id"
   dispatch_routes ||..o{ dispatch_stops : "tenant_id,route_id"
   expense_categories ||..o{ expenses : "tenant_id,category_id"
   expense_dropboxes |o..o{ ocr_submissions : "tenant_id,dropbox_id"
@@ -1002,6 +1006,7 @@ erDiagram
   journal_entries |o..o{ payment_disputes : "tenant_id,entry_id"
   journal_entries ||..o{ payments : "tenant_id,posted_entry_id"
   journal_entries |o..o{ payouts : "tenant_id,entry_id"
+  journal_entries |o..o{ processor_dispute_movements : "tenant_id,entry_id"
   journal_entries ||..o{ processor_fees : "tenant_id,entry_id"
   journal_entries |o..o{ referral_redemptions : "tenant_id,journal_id"
   journal_entries |o..o{ referral_redemptions : "tenant_id,reversal_journal_id"
@@ -1341,6 +1346,7 @@ erDiagram
   partner_marketing_rules ||..o{ partner_marketing_deliveries : "tenant_id,rule_id"
   pay_periods |o..o{ expenses : "tenant_id,paid_period_id"
   pay_periods |o..o{ payroll_extras : "tenant_id,pay_period_id"
+  pay_periods ||..o{ payroll_period_windows : "tenant_id,period_id"
   pay_periods |o..o{ time_entries : "tenant_id,pay_period_id"
   payment_allocations |o..o{ refunds : "tenant_id,allocation_id"
   payment_allocations |o..o{ refunds : "tenant_id,payment_id,allocation_id"
@@ -1356,6 +1362,7 @@ erDiagram
   payment_attempts ||..o{ terminal_sessions : "tenant_id,attempt_id"
   payment_attempts ||..o{ terminal_sim_intents : "tenant_id,attempt_id"
   payment_disputes ||..o{ dispute_evidence : "tenant_id,dispute_id"
+  payment_disputes ||..o{ processor_dispute_movements : "tenant_id,dispute_id"
   payment_disputes ||..o{ processor_dispute_submissions : "tenant_id,dispute_id"
   payment_gateways ||..o{ alternative_gateway_sessions : "tenant_id,gateway_id"
   payment_gateways ||..o{ check_scan_enrollments : "tenant_id,gateway_id"
@@ -1372,6 +1379,7 @@ erDiagram
   payment_gateways ||..o{ payment_methods : "tenant_id,gateway_id"
   payment_gateways ||..o{ payouts : "tenant_id,gateway_id"
   payment_gateways ||..o{ processor_deposit_orders : "tenant_id,gateway_id"
+  payment_gateways ||..o{ processor_dispute_movements : "tenant_id,gateway_id"
   payment_gateways ||..o{ processor_events : "tenant_id,gateway_id"
   payment_gateways ||..o{ processor_fees : "tenant_id,gateway_id"
   payment_gateways ||..o{ processor_sim_settlements : "tenant_id,gateway_id"
@@ -1918,6 +1926,7 @@ erDiagram
   tenants ||..o{ payouts : "tenant_id"
   tenants ||..o{ payroll_exports : "tenant_id"
   tenants ||..o{ payroll_extras : "tenant_id"
+  tenants ||..o{ payroll_period_windows : "tenant_id"
   tenants ||..o{ phone_numbers : "tenant_id"
   tenants ||..o{ pipeline_commands : "tenant_id"
   tenants ||..o{ pipeline_configuration : "tenant_id"
@@ -1933,6 +1942,7 @@ erDiagram
   tenants ||..o{ portal_settings : "tenant_id"
   tenants ||..o{ portal_staff_portraits : "tenant_id"
   tenants ||..o{ pricebook_commands : "tenant_id"
+  tenants ||..o{ processor_dispute_movements : "tenant_id"
   tenants ||..o{ processor_dispute_submissions : "tenant_id"
   tenants ||..o{ profile_photo_recommendations : "tenant_id"
   tenants ||..o{ profile_publication_jobs : "tenant_id"

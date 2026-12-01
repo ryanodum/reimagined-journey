@@ -322,7 +322,9 @@ export default function Desk() {
                   })
                 }
               >
-                Close case
+                {record.training.some(session => session.status === 'scheduled')
+                  ? 'Close case and cancel scheduled sessions'
+                  : 'Close case'}
               </button>
             </section>
           )}

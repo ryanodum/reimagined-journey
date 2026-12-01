@@ -19,8 +19,10 @@ export const accountingSchema = `
  input BookAccountInput {name:String!,reference:String!}
  input ConfigureBooksInput {connectionId:ID!,syncOn:String!,accounts:[BookAccountInput!]!,payrollEnabled:Boolean}
  input SimBookInput {connectionId:ID!,kind:String!,externalId:String!,name:String!,priceMinor:String,validationError:String}
- input SimSettlementInput {kind:String!,commandId:ID!,orderId:ID,paymentId:ID,amountMinor:String,day:String!,paymentIds:[ID!],refundIds:[ID!],disputeState:String}
+ input SimDisputeMovement {ref:String!,amount:String!,fee:String!,day:String!}
+ input SimSettlementInput {kind:String!,commandId:ID!,orderId:ID,paymentId:ID,amountMinor:String,day:String!,paymentIds:[ID!],refundIds:[ID!],disputeState:String,disputeId:ID,disputeMovements:[SimDisputeMovement!]}
  input ProcessorDepositInput {commandId:ID!,clientId:ID!,quoteId:ID,amountMinor:String!,currency:String!}
+ input RefreshDisputeInput{commandId:ID!,disputeId:ID!}
  input DisputeEvidenceInput{commandId:ID!,disputeId:ID!,description:String!,customerName:String,serviceDate:String}
  input RefundRequestInput {commandId:ID!,paymentId:ID!,principalMinor:String!,tipMinor:String!,allocationId:ID,creditId:ID}
  extend type Query{accountingWorkspace:Answers!,accountingRemoteBook(connectionId:ID!):Answers!,quickBooksReconciliation:Answers!,payoutTimeline:Answers!,paymentReconciliation:Answers!,xeroSyncStatus:Answers!}
@@ -29,7 +31,7 @@ export const accountingSchema = `
  migrateLegacyQuickBooks(connectionId:ID!):Boolean!,configureAccounting(input:ConfigureBooksInput!):Boolean!,disconnectAccounting(connectionId:ID!):Boolean!,importQuickBooksDirectory(connectionId:ID!):Answers!,
  resolveAccountingDuplicate(candidateId:ID!,localId:ID):ID!,backfillQuickBooks(connectionId:ID!,from:String!):Int!,syncAccountingRecord(itemId:ID!):Boolean!,
  changeSimulatorAccountingRecord(input:SimBookInput!):Boolean!,prepareProcessorDeposit(input:ProcessorDepositInput!):Answers!,
- submitDisputeEvidence(input:DisputeEvidenceInput!):Boolean!,requestRefund(input:RefundRequestInput!):Answers!,refundInvoiceAllocation(input:RefundRequestInput!):Answers!,simulateProcessorSettlement(input:SimSettlementInput!):Answers!
+ refreshProcessorDispute(input:RefreshDisputeInput!):Boolean!,submitDisputeEvidence(input:DisputeEvidenceInput!):Boolean!,requestRefund(input:RefundRequestInput!):Answers!,refundInvoiceAllocation(input:RefundRequestInput!):Answers!,simulateProcessorSettlement(input:SimSettlementInput!):Answers!
  }`;
 function tx<T>(c: ApiContext, write: boolean, fn: (db: PoolClient, p: TrustedPolicyContext) => Promise<T>) {
   return withStaffContext(c, write, (db, p) => fn(db, { ...p, transaction: db })).catch((e) => {
@@ -96,6 +98,7 @@ export const accountingResolvers = {
       tx(c, true, (db, p) => s.retrySync(db, p, itemId)),
     changeSimulatorAccountingRecord: input(s.simExternal),
     prepareProcessorDeposit: input(f.depositOrder),
+    refreshProcessorDispute: input(f.refreshProcessorDispute),
     submitDisputeEvidence: input(f.submitDisputeEvidence),
     requestRefund: input(f.requestRefund),
     refundInvoiceAllocation: input(async (db, p, i: Parameters<typeof f.requestRefund>[2]) => {

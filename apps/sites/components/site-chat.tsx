@@ -9,6 +9,7 @@ export function SiteChat({ host, forms }: { host: string; forms: { name: string;
     [text, setText] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
+    [completed, setCompleted] = useState(false),
     [form, setForm] = useState<{ token: string; definition: PublishedForm } | null>(null);
   const base = '/api/site/' + encodeURIComponent(host);
   async function call<T>(op: string, body: unknown, credential = secret): Promise<T> {
@@ -24,12 +25,19 @@ export function SiteChat({ host, forms }: { host: string; forms: { name: string;
     if (!res.ok) throw Error(value.error?.message ?? value.error ?? 'Website service unavailable.');
     return value;
   }
-  async function start() {
+  async function start(fresh = false) {
     setOpen(true);
-    if (secret) return;
+    if (secret && !fresh) return;
     setBusy(true);
     try {
       setSecret((await call<{ token: string }>('chat', {})).token);
+      setError('');
+      if (fresh) {
+        setTurns([]);
+        setText('');
+        setCompleted(false);
+        setForm(null);
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -39,7 +47,7 @@ export function SiteChat({ host, forms }: { host: string; forms: { name: string;
   return (
     <aside className="site-chat">
       {!open ? (
-        <button className="site-action" onClick={start}>
+        <button className="site-action" onClick={() => start()}>
           Ask a question
         </button>
       ) : (
@@ -58,63 +66,75 @@ export function SiteChat({ host, forms }: { host: string; forms: { name: string;
               </p>
             ))}
           </div>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const question = text.trim();
-              if (!question) return;
-              setBusy(true);
-              setError('');
-              try {
-                const reply = await call<{ text: string }>('chat/messages', {
-                  commandId: crypto.randomUUID(),
-                  text: question
-                });
-                setTurns((v) => [
-                  ...v,
-                  { role: 'You', text: question },
-                  { role: 'Receptionist', text: reply.text }
-                ]);
-                setText('');
-              } catch (err) {
-                setError((err as Error).message);
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <label>
-              Message
-              <input maxLength={800} value={text} onChange={(e) => setText(e.target.value)} />
-            </label>
-            <button disabled={busy || !secret || !text.trim()}>Send</button>
-          </form>
-          {forms.map((f) => (
-            <button
-              key={f.token}
-              disabled={busy || !secret}
-              onClick={async () => {
+          {completed ? (
+            <button disabled={busy} onClick={() => start(true)}>
+              Start a new conversation
+            </button>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const question = text.trim();
+                if (!question) return;
+                setBusy(true);
                 setError('');
                 try {
-                  const res = await fetch(base + '/forms/' + encodeURIComponent(f.token));
-                  if (!res.ok) throw Error('Form unavailable.');
-                  setForm({ token: f.token, definition: await res.json() });
-                } catch (e) {
-                  setError((e as Error).message);
+                  const reply = await call<{ text: string }>('chat/messages', {
+                    commandId: crypto.randomUUID(),
+                    text: question
+                  });
+                  setTurns((v) => [
+                    ...v,
+                    { role: 'You', text: question },
+                    { role: 'Receptionist', text: reply.text }
+                  ]);
+                  setText('');
+                } catch (err) {
+                  setError((err as Error).message);
+                } finally {
+                  setBusy(false);
                 }
               }}
             >
-              {f.name}
-            </button>
-          ))}
+              <label>
+                Message
+                <input maxLength={800} value={text} onChange={(e) => setText(e.target.value)} />
+              </label>
+              <button disabled={busy || !secret || !text.trim()}>Send</button>
+            </form>
+          )}
+          {!completed &&
+            forms.map((f) => (
+              <button
+                key={f.token}
+                disabled={busy || !secret}
+                onClick={async () => {
+                  setError('');
+                  try {
+                    const res = await fetch(base + '/forms/' + encodeURIComponent(f.token));
+                    if (!res.ok) throw Error('Form unavailable.');
+                    setForm({ token: f.token, definition: await res.json() });
+                  } catch (e) {
+                    setError((e as Error).message);
+                  }
+                }}
+              >
+                {f.name}
+              </button>
+            ))}
           {form && (
             <BookingForm
               token={form.token}
               definition={form.definition}
               utm={{ source: 'website', medium: 'chat' }}
-              submitRequest={(data) =>
-                call<Receipt>('chat/forms/' + encodeURIComponent(form.token) + '/requests', data)
-              }
+              submitRequest={async (data) => {
+                const result = await call<Receipt>(
+                  'chat/forms/' + encodeURIComponent(form.token) + '/requests',
+                  data
+                );
+                setCompleted(true);
+                return result;
+              }}
             />
           )}
         </div>

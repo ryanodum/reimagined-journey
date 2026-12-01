@@ -1,5 +1,6 @@
 'use client';
 import { useRef,useState } from 'react';
+import { formatMinor } from '../lib/format-minor';
 import { graph, message } from '../lib/staff';
 
 export interface SettlementReceipt {
@@ -23,6 +24,11 @@ export interface Dispute {
   amount: string;
   fee: string;
   due: string;
+  currency?: string;
+  withheldMinor?: string;
+  netFeeMinor?: string;
+  ledgerBasis?: string;
+  reviewMessage?: string;
 }
 function inMinor(value: string, currency: string) {
   const digits =
@@ -138,8 +144,58 @@ export function DisputeControl({ dispute, refresh }: { dispute: Dispute; refresh
       <summary>
         {dispute.reference} · {dispute.state.replaceAll('_', ' ')}
       </summary>
-      <p>Evidence due {new Date(dispute.due).toLocaleString()}</p>
-      {dispute.state === 'needs_response' && (
+      {['needs_response', 'inquiry_needs_response'].includes(dispute.state) && (
+        <p>Evidence due {new Date(dispute.due).toLocaleString()}</p>
+      )}
+      {dispute.ledgerBasis === 'movements' && dispute.currency && dispute.withheldMinor !== undefined && (
+        <p>
+          Processor funds withheld{' '}
+          {formatMinor(
+            dispute.withheldMinor,
+            dispute.currency,
+            typeof navigator === 'undefined' ? 'en-US' : navigator.language,
+          )}
+        </p>
+      )}
+      {dispute.ledgerBasis === 'movements' &&
+        dispute.currency &&
+        dispute.netFeeMinor &&
+        dispute.netFeeMinor !== '0' && (
+          <p>
+            Net processor fees{' '}
+            {formatMinor(
+              dispute.netFeeMinor,
+              dispute.currency,
+              typeof navigator === 'undefined' ? 'en-US' : navigator.language,
+            )}
+          </p>
+        )}
+      {dispute.ledgerBasis === 'legacy' && (
+        <p role="status">This historical entry awaits the provider’s verified balance history.</p>
+      )}
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError('');
+          try {
+            await graph('mutation($i:RefreshDisputeInput!){refreshProcessorDispute(input:$i)}', {
+              i: { commandId: crypto.randomUUID(), disputeId: dispute.id },
+            });
+            await refresh();
+          } catch (error) {
+            setError(message(error));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Refresh from processor
+      </button>
+      {dispute.reviewMessage && <p role="status">{dispute.reviewMessage}</p>}
+      {['needs_response', 'inquiry_needs_response'].includes(dispute.state) && (
         <form
           onSubmit={async (e) => {
             e.preventDefault();

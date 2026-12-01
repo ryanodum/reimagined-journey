@@ -491,10 +491,17 @@ test('Appointment notices, reply confirmation, reschedule, job feedback and deli
     assert.deepEqual(letter.bcc, ['b@example.test']);
     assert.equal(letter.reply_to, 'office@example.test');
     assert(Array.isArray(letter.files) && letter.files.length === 1);
-    await db.query("UPDATE jobs SET status='closed',version=version+1 WHERE tenant_id=$1 AND id=$2", [
-      t,
-      job,
-    ]);
+    let jobVersion = Number(
+      (await db.query('SELECT version FROM jobs WHERE tenant_id=$1 AND id=$2', [t, job])).rows[0].version
+    );
+    // A supervisor can reopen and close the same job before the notification worker wakes up.
+    const changeJobStatus = async (status: string) => {
+      const result = await gql('mutation($i:JobStatusInput!){setJobStatus(input:$i){version}}', {
+        i: { requestId: uuid(), jobId: job, expectedVersion: jobVersion, status, cancelOpenVisits: true }
+      });
+      jobVersion = result.setJobStatus.version;
+    };
+    for (const status of ['closed', 'active', 'closed']) await changeJobStatus(status);
     await drainServiceNotices(worker, t);
     const automatic = (
       await db.query(
@@ -532,6 +539,45 @@ test('Appointment notices, reply confirmation, reschedule, job feedback and deli
         )
       ).rows.map((r) => r.score),
       [0, 10]
+    );
+    // A queued retry must also recheck closure if the job reopens after a transient provider failure.
+    await changeJobStatus('active');
+    await changeJobStatus('closed');
+    await db.query(
+      "INSERT INTO quote_delivery_sim_rules(tenant_id,recipient,channel,outcome,remaining) VALUES($1,$2,'email','retryable',8)",
+      [t, contact + '@example.test']
+    );
+    await drainServiceNotices(worker, t);
+    const queued = (
+      await db.query(
+        "SELECT id,state FROM service_notice_deliveries WHERE tenant_id=$1 AND contact_id=$2 AND extra->>'closeVersion'=$3",
+        [t, contact, String(jobVersion)]
+      )
+    ).rows[0];
+    assert.equal(queued.state, 'queued');
+    await changeJobStatus('active');
+    await db.query('UPDATE service_notice_deliveries SET next_at=now() WHERE tenant_id=$1 AND id=$2', [
+      t,
+      queued.id
+    ]);
+    await drainServiceNotices(worker, t);
+    assert.equal(
+      (
+        await db.query('SELECT state FROM service_notice_deliveries WHERE tenant_id=$1 AND id=$2', [
+          t,
+          queued.id
+        ])
+      ).rows[0].state,
+      'suppressed'
+    );
+    assert.equal(
+      (
+        await db.query('SELECT id FROM service_notice_sim_mailbox WHERE tenant_id=$1 AND id=$2', [
+          t,
+          queued.id
+        ])
+      ).rowCount,
+      0
     );
   } finally {
     if (old === undefined) delete process.env.FSM_API_ORIGIN;

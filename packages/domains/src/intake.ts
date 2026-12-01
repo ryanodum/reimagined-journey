@@ -281,7 +281,7 @@ export async function reviewIntakeRequest(db:PoolClient,actor:TeamActor,input:{r
       SELECT tenant_id,$3,lead_source_id,utm_source,utm_medium,utm_campaign,utm_term,utm_content,captured_at FROM client_attributions
       WHERE tenant_id=$1 AND client_id=$2`,[t,row.clientId,dest]);
     await db.query('UPDATE intake_submissions SET confirmed_client_id=$3 WHERE tenant_id=$1 AND request_id=$2',[t,id,dest]);
-    if(row.propertyId)await db.query(`UPDATE schedule_items si SET property_id=$3 FROM assessments a
+    if(row.propertyId)await db.query(`UPDATE schedule_items si SET property_id=$3,version=si.version+1 FROM assessments a
       WHERE si.tenant_id=$1 AND a.tenant_id=si.tenant_id AND a.schedule_item_id=si.id AND a.request_id=$2`,[t,id,property]);
     // Keep the original submission identity and contact evidence. Do not merge an unverified email into the customer's wallet or delegates.
   }
@@ -296,15 +296,21 @@ export async function convertIntakeRequest(db:PoolClient,actor:TeamActor,input:{
   await tenantLock(db,t);
   const req=await scopedRequest(db,actor,input.requestId,'convert',true);
   await staffScope(db,actor,input.target==='job'?'jobs':'quotes','create');
-  if(['archived','declined','pending_assessment'].includes(req.status))throw new IntakeError('CONFLICT','Review this request before converting it.');
+  if (!['new', 'assessed', 'converted'].includes(req.status))
+    throw new IntakeError('CONFLICT', 'Finish the assessment or review the request before converting it.');
   if(input.target==='job'){
     if(!input.startsAt)invalid('Select a scheduled start for the converted job.');
     const result=await convertBookingRequest(db,t,{requestId:req.id,startsAt:input.startsAt,memberId:input.memberId,formId:input.formId,commandId:input.commandId??req.id});
     if(!result.jobId)throw new IntakeError('CONFLICT','The booking did not produce a job.');
     return {requestId:req.id,target:input.target,targetId:result.jobId};
   }
+  if (req.status === 'converted' && (await db.query(
+    'SELECT FROM jobs WHERE tenant_id=$1 AND request_id=$2 AND quote_id IS NULL', [t, req.id]
+  )).rowCount) throw new IntakeError('CONFLICT', 'This request was already booked directly as a job.');
   const existing=(await db.query<{id:string}>('SELECT id FROM quotes WHERE tenant_id=$1 AND request_id=$2 AND reverted_at IS NULL',[t,req.id])).rows[0];
   if(existing)return {requestId:req.id,target:'quote',targetId:existing.id};
+  if (req.status === 'converted')
+    throw new IntakeError('CONFLICT', 'The request has already been converted to another document.');
   const quote=randomUUID();
   await db.query(`INSERT INTO quotes(tenant_id,id,client_id,property_id,request_id,quote_number,currency,status)
     SELECT id,$2,$3,$4,$5,$6,currency,'draft' FROM tenants WHERE id=$1`,[t,quote,req.clientId,req.propertyId,req.id,'Q-'+quote]);

@@ -8,6 +8,7 @@ import { TeamError } from './team.ts';
 import { memberPolicyColumns, policyFromMemberRow, type LiveRow } from './member-policy.ts';
 import { recurringTransaction } from './recurring-transaction.ts';
 import {
+  type DeliveryResult,
   ProductionQuoteMessenger,
   simulatedMessagingFailure,
   quoteSenderAvailable
@@ -119,7 +120,7 @@ export async function drainReportExport(pool: Pool, t: string) {
       }
     }
     if(allowed) allowed=await scheduledDeliveryAllowed(db,t,row.id,row.selection,row.authorized_record_ids);
-    if (!allowed || !quoteSenderAvailable(t, 'email')) {
+    if (!allowed) {
       await db.query(
         "UPDATE report_exports SET status='expired',error_message='permission_or_expiry' WHERE tenant_id=$1 AND id=$2",
         [t, row.id]
@@ -138,12 +139,17 @@ export async function drainReportExport(pool: Pool, t: string) {
     const local =
       (process.env.FSM_QUOTE_MESSAGES_MODE ?? 'simulator') === 'simulator' &&
       process.env.NODE_ENV !== 'production';
-    const result = local
-      ? ((await simulatedMessagingFailure(db, m)) ?? {
-          state: 'sent' as const,
-          providerRef: 'local-report-' + row.id
-        })
-      : await new ProductionQuoteMessenger().send(db, m);
+    let result: DeliveryResult;
+    if (!quoteSenderAvailable(t, 'email')) {
+      result = { state: 'retryable', code: 'sender_unavailable' };
+    } else if (local) {
+      result = (await simulatedMessagingFailure(db, m)) ?? {
+        state: 'sent' as const,
+        providerRef: 'local-report-' + row.id
+      };
+    } else {
+      result = await new ProductionQuoteMessenger().send(db, m);
+    }
     if(local && result.state==='sent') await db.query('INSERT INTO report_mailbox(tenant_id,export_id,recipient) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[t,row.id,row.destination]);
     await db.query(
       'UPDATE report_export_files SET attempts=attempts+1,retry_at=now()+make_interval(secs=>least(3600,30*2^attempts)::int) WHERE tenant_id=$1 AND id=$2',

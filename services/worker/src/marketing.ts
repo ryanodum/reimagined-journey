@@ -13,14 +13,13 @@ import {
   workerPermission
 } from '../../../packages/domains/src/retention-core.ts';
 import { clientFileDetails, libraryPhotoInput } from '../../../packages/domains/src/media-library.ts';
-import { readSocialGrant } from '../../../packages/domains/src/marketing-social.ts';
+import { lockSocialDestination, readSocialGrant } from '../../../packages/domains/src/marketing-social.ts';
 import { addressPermission } from '../../../packages/domains/src/retention-campaigns.ts';
 import {
   socialProvider,
   socialHash,
   type SocialProvider,
   type SocialMessage,
-  type SocialGrant
 } from '../../../packages/connectors/src/social-publishing.ts';
 async function tx<T>(pool: Pool, t: string, f: (db: PoolClient) => Promise<T>) {
   const db = await pool.connect();
@@ -68,8 +67,7 @@ export async function drainMarketing(pool: Pool, t: string, provider: SocialProv
     if (!row) return null;
     const member = await serviceMember(db, t, row.approved_by),
       authorizer = await serviceMember(db, t, row.authorized_by);
-    let grant: SocialGrant,
-      photos: SocialMessage['photos'] = [];
+    const photos: SocialMessage['photos'] = [];
     try {
       if (!member || !authorizer || row.revoked_at || row.mode !== provider.mode) throw new Error();
       await workerPermission(
@@ -81,7 +79,6 @@ export async function drainMarketing(pool: Pool, t: string, provider: SocialProv
         row.id,
         addressPermission(true, true)
       );
-      grant = readSocialGrant(t, row.account_id, row.mode, row.cipher);
       const images = (
         await db.query(
           'SELECT asset_id,origin_key FROM social_post_media WHERE tenant_id=$1 AND post_id=$2 ORDER BY position',
@@ -124,14 +121,18 @@ export async function drainMarketing(pool: Pool, t: string, provider: SocialProv
       body: row.body,
       photos
     };
-    return { claim, message, grant };
+    return { claim, message, account: row.account_id as string };
   });
   if (!item) return worked;
   return tx(pool, t, async (db) => {
     // Reauthorize after committing the read grant for externally retrievable derivatives.
+    await lockSocialDestination(db, t, item.account);
     const eligible = (
       await db.query(
-        "SELECT p.id,p.approved_by,s.authorized_by FROM social_posts p JOIN social_accounts s ON(s.tenant_id,s.id)=(p.tenant_id,p.account_id) WHERE p.tenant_id=$1 AND p.id=$2 AND p.claim_id=$3 AND p.status='sending' AND s.revoked_at IS NULL FOR UPDATE OF p",
+        `SELECT p.id,p.approved_by,s.authorized_by,secret.mode,secret.cipher FROM social_posts p
+         JOIN social_accounts s ON(s.tenant_id,s.id)=(p.tenant_id,p.account_id)
+         JOIN social_secrets secret ON(secret.tenant_id,secret.id)=(s.tenant_id,s.id)
+         WHERE p.tenant_id=$1 AND p.id=$2 AND p.claim_id=$3 AND p.status='sending' AND s.revoked_at IS NULL FOR UPDATE OF p`,
         [t, item.message.id, item.claim]
       )
     ).rows[0];
@@ -140,7 +141,7 @@ export async function drainMarketing(pool: Pool, t: string, provider: SocialProv
       owner = await serviceMember(db, t, eligible.authorized_by);
     let ref: string | null = null,
       reason: string | null = null;
-    if (!member || !owner) reason = 'authorization_revoked';
+    if (!member || !owner || eligible.mode !== provider.mode) reason = 'authorization_revoked';
     else
       try {
         await workerPermission(
@@ -152,7 +153,7 @@ export async function drainMarketing(pool: Pool, t: string, provider: SocialProv
           item.message.id,
           addressPermission(true, true)
         );
-        ref = await provider.publish(db, item.message, item.grant);
+        ref = await provider.publish(db, item.message, readSocialGrant(t, item.account, eligible.mode, eligible.cipher));
       } catch (e) {
         if ((e as { severity?: string }).severity === 'ERROR') throw e;
         reason =
@@ -163,10 +164,6 @@ export async function drainMarketing(pool: Pool, t: string, provider: SocialProv
     await db.query(
       `UPDATE social_posts SET status=$4,failure_reason=$5,provider_post_id=$6,sent_at=CASE WHEN $6::text IS NOT NULL THEN ${retentionClock} END,claim_id=NULL WHERE tenant_id=$1 AND id=$2 AND claim_id=$3`,
       [t, item.message.id, item.claim, ref ? 'sent' : 'missed', reason, ref]
-    );
-    await db.query(
-      "UPDATE marketing_activities SET status=$3 WHERE tenant_id=$1 AND post_id=$2 AND status='scheduled'",
-      [t, item.message.id, ref ? 'published' : 'missed']
     );
     return true;
   });

@@ -63,6 +63,7 @@ export interface Overview {
   client: { id: string; name: string };
   contact: { id: string; name: string };
   preview: boolean;
+  sharedQuoteId?: string;
   walletAvailable: boolean;
   consumerFinancing?: { id: string; title: string; state: string; amountMinor: string }[];
   expiresAt: string;

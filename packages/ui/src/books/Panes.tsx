@@ -248,7 +248,7 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
                       ))}
                     </select>
                   </label>
-                  {x.needsAmendment && (
+                  {(x.needsAmendment || w.periods.some((period) => period.state === 'closed' && period.from <= x.date && x.date <= period.to)) && (
                     <label>
                       Adjustment date
                       <input type="date" name="date" required defaultValue={w.engagement.today} />

@@ -865,6 +865,18 @@ assert not any(outsider.encode() in z.read(n) for n in z.namelist())`,
         )
       ).errors,
     );
+    const replacement = {
+      commandId: id(), locationId: a, name: 'Renamed operating unit', email: a + '@example.test',
+    };
+    const reinvite = () => mutation(group, 'inviteOperatingUnit', 'InviteUnitInput', replacement, 'id state');
+    const [left, right] = await Promise.all([reinvite(), reinvite()]);
+    assert.deepEqual(left, right);
+    assert.equal(left.id, unitId);
+    const directory = (await graph(group, '{headOfficeWorkspace{locations{id name state}}}'))
+      .headOfficeWorkspace.locations;
+    assert.deepEqual(directory.find((location: { id: string }) => location.id === unitId), {
+      id: unitId, name: replacement.name, state: 'pending',
+    });
   } finally {
     await rm(join(queries, '..'), { recursive: true, force: true });
     await api.close();

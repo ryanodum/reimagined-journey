@@ -714,9 +714,10 @@ async function changeAssessment(
     if (req.status !== required)
       throw new BookingError('CONFLICT', 'The assessment is no longer in the required state');
     const assessment = (
-      await db.query<{ id: string; schedule_item_id: string }>(
-        `SELECT id,schedule_item_id FROM assessments
-      WHERE tenant_id=$1 AND request_id=$2 AND status=$3 AND schedule_item_id IS NOT NULL FOR UPDATE`,
+      await db.query<{ id: string; schedule_item_id: string; revision: number }>(
+        `SELECT a.id,a.schedule_item_id,s.version::int AS revision FROM assessments a
+         JOIN schedule_items s ON (s.tenant_id,s.id)=(a.tenant_id,a.schedule_item_id)
+         WHERE a.tenant_id=$1 AND a.request_id=$2 AND a.status=$3 FOR UPDATE OF a,s`,
         [tenant, req.id, action === 'complete' ? 'scheduled' : 'pending']
       )
     ).rows[0];
@@ -748,7 +749,8 @@ async function changeAssessment(
         'schedule_item',
         assessment.schedule_item_id,
         input.commandId,
-        { bookingId: req.id, itemId: assessment.schedule_item_id, revision: 1 }
+        { bookingId: req.id, itemId: assessment.schedule_item_id, revision: assessment.revision },
+        assessment.revision
       );
     else
       await db.query('UPDATE schedule_items SET state=$3 WHERE tenant_id=$1 AND id=$2', [

@@ -106,20 +106,21 @@ async function visitScope(
 ) {
   if (!input.visitId) {
     if (input.jobId) await workJob(db, c, input.jobId);
-    return { jobId: input.jobId ?? null, slot: null };
+    return { jobId: input.jobId ?? null, slot: null, state: null };
   }
   const v = (
     await db.query(
-      `SELECT v.job_id,v.schedule_item_id, EXISTS(SELECT FROM schedule_assignments a WHERE a.tenant_id=v.tenant_id AND a.schedule_item_id=v.schedule_item_id AND a.member_id=$3 AND a.source_crew_id IS NULL)
+      `SELECT v.job_id,v.schedule_item_id,s.state, EXISTS(SELECT FROM schedule_assignments a WHERE a.tenant_id=v.tenant_id AND a.schedule_item_id=v.schedule_item_id AND a.member_id=$3 AND a.source_crew_id IS NULL)
  OR EXISTS(SELECT FROM schedule_crews sc JOIN fsm.current_crew_memberships cm USING(tenant_id,crew_id) WHERE sc.tenant_id=v.tenant_id AND sc.schedule_item_id=v.schedule_item_id AND cm.member_id=$3) AS assigned
- FROM visits v WHERE v.tenant_id=$1 AND v.id=$2`,
+ FROM visits v JOIN schedule_items s ON (s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
+ WHERE v.tenant_id=$1 AND v.id=$2 FOR SHARE OF s`,
       [c.actor.tenantId, id(input.visitId), id(input.memberId)]
     )
   ).rows[0];
   if (!v || !v.assigned) return deny();
   if (input.jobId && input.jobId !== v.job_id) return bad('Visit belongs to another job.');
   await workJob(db, c, v.job_id);
-  return { jobId: v.job_id as string, slot: v.schedule_item_id as string };
+  return { jobId: v.job_id as string, slot: v.schedule_item_id as string, state: v.state as string };
 }
 async function checkRange(
   db: PoolClient,
@@ -131,12 +132,10 @@ async function checkRange(
 ) {
   if (end && Date.parse(end) <= Date.parse(start)) return bad('End time must follow start time.');
   const lock = await db.query(
-    `SELECT p.id FROM pay_periods p JOIN tenants t ON t.id=p.tenant_id
- WHERE p.tenant_id=$1 AND p.status IN('approved','paid') AND tstzrange(p.starts_on::timestamp AT TIME ZONE t.timezone,(p.ends_on+1)::timestamp AT TIME ZONE t.timezone,'[)')
-   && tstzrange($2::timestamptz,coalesce($3::timestamptz,$2::timestamptz+interval '1 second'),'[)')`,
+    'SELECT fsm.payroll_time_locked($1,$2,$3) AS locked',
     [t, start, end]
   );
-  if (lock.rowCount) return conflict('Time falls in a locked pay period.');
+  if (lock.rows[0].locked) return conflict('Time falls in a locked pay period.');
   const overlap = await db.query(
     `SELECT id FROM time_entries WHERE tenant_id=$1 AND member_id=$2 AND ($5::uuid IS NULL OR id<>$5)
  AND tstzrange(started_at,ended_at,'[)') && tstzrange($3::timestamptz,$4::timestamptz,'[)') LIMIT 1`,
@@ -240,15 +239,27 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
     );
     if (!verified.allowed) return deny();
   }
-  const target = await visitScope(db, c, i);
   return command(db, c, source + '.' + i.action, i, async () => {
     const old = (await db.query<Entry>(range + ' FOR UPDATE', [t, key])).rows[0];
     if (i.action === 'stop') {
-      if (!old || old.member_id !== m || old.schedule_item_id !== target.slot)
+      if (!old || old.member_id !== m) return lost('Timer unavailable.');
+      // A reassignment can end access to the visit while the member is clocked in.
+      // Personal clock-out changes only the existing entry and returns no job data.
+      if (source === 'timer' && m === c.actor.memberId) {
+        if (i.visitId) {
+          const linked = await db.query('SELECT FROM visits WHERE tenant_id=$1 AND id=$2 AND schedule_item_id=$3', [
+            t, id(i.visitId), old.schedule_item_id,
+          ]);
+          if (!linked.rowCount) return lost('Timer unavailable.');
+        }
+      } else if (old.schedule_item_id !== (await visitScope(db, c, i)).slot) {
         return lost('Timer unavailable.');
+      }
       if (old.ended_at) return conflict('This timer was already stopped.');
       return stop(db, c, old, at);
     }
+    const target = await visitScope(db, c, i);
+    if (target.state && target.state !== 'open') return conflict('A visit timer requires an open visit.');
     if (old) return conflict('Timer ID is already in use.');
     await checkRange(db, t, m, at, null);
     const cat = await category(db, c, i.category ?? (i.visitId ? 'visit' : 'general'), m),

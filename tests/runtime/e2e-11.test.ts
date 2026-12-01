@@ -459,6 +459,10 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   assert.ok(isolated.value.data.upsertClient.id);
   assert.equal((await call('search_clients', { query: 'Sandbox specimen' })).length, 0);
   await graph('owner', 'mutation($id:ID!){openDeveloperSandbox(id:$id)}', { id: box.id }, true);
+  await sql(
+    "INSERT INTO clients(tenant_id,kind,display_name,lifecycle,converted_at,created_by) SELECT $1,'company','Snapshot client '||n,'client',now(),$2 FROM generate_series(1,61)n",
+    [tenant, members.admin.id],
+  );
   const done = await dev('mutation{queueExport(kind:"clients"){id status}}');
   assert.equal(done.value.errors, undefined, JSON.stringify(done.value));
   assert.equal(await drainDeveloperExport(worker, tenant), true);
@@ -466,7 +470,43 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
     id: done.value.data.queueExport.id,
   });
   assert.equal(pull.value.data.exportResult.status, 'done');
-  assert.equal(pull.value.data.exportResult.records.length, 2);
+  assert.equal(pull.value.data.exportResult.records.length, 50);
+  const getPage = (after: string | null) =>
+    dev(
+      'query($id:ID!,$after:String){exportResult(id:$id,after:$after,limit:17){status nextCursor records{id label}}}',
+      { id: done.value.data.queueExport.id, after },
+    );
+  let after: string | null = null;
+  const exported: { id: string; label: string }[] = [];
+  do {
+    const page = await getPage(after);
+    assert.equal(page.value.errors, undefined, JSON.stringify(page.value));
+    assert.ok(page.value.data.exportResult.records.length <= 17);
+    exported.push(...page.value.data.exportResult.records);
+    after = page.value.data.exportResult.nextCursor;
+  } while (after);
+  assert.equal(new Set(exported.map((x) => x.id)).size, 63);
+  assert.equal(exported.length, 63);
+  const saved = exported.find((x) => x.label === 'Snapshot client 20')!;
+  await sql("UPDATE clients SET display_name='Changed after the export' WHERE tenant_id=$1 AND id=$2", [
+    tenant,
+    saved.id,
+  ]);
+  assert.ok(
+    (
+      await dev('query($id:ID!){exportResult(id:$id){records{id label}}}', {
+        id: done.value.data.queueExport.id,
+      })
+    ).value.data.exportResult.records.some(
+      (x: { id: string; label: string }) => x.id === saved.id && x.label === 'Snapshot client 20',
+    ),
+  );
+  await sql('UPDATE clients SET archived_at=now() WHERE tenant_id=$1 AND id=$2', [tenant, saved.id]);
+  assert.ok(
+    !(
+      await dev('query($id:ID!){exportResult(id:$id){records{id}}}', { id: done.value.data.queueExport.id })
+    ).value.data.exportResult.records.some((x: { id: string }) => x.id === saved.id),
+  );
   assert.equal(pull.headers.get('X-RateLimit-Limit'), '2500');
   assert.ok(Number(pull.headers.get('X-Query-Cost')) > 0);
   const narrowAuth = await g(
@@ -509,6 +549,138 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   assert.ok(noSnapshot.value.errors);
   assert.equal(noSnapshot.value.data, undefined);
   await graph('owner', permission, { i: { ...accessKey, requestId: uuid(), effect: 'inherit' } });
+  // A bookkeeper may browse every invoice while viewing money only on their own or assigned work.
+  const invoices: Record<string, string> = {};
+  for (const name of ['mine', 'other', 'assigned', 'crew', 'consolidated']) {
+    const id = uuid();
+    invoices[name] = id;
+    await sql(
+      "INSERT INTO invoices(tenant_id,id,number,client_id,state,currency,subtotal_minor,issued_on,created_by) VALUES($1,$2,$3,$4,'issued','USD',4200,current_date,$5)",
+      [tenant, id, 'Projection ' + name, added.id, name === 'mine' ? members.admin.id : members.owner.id],
+    );
+  }
+  const sourceJobs: string[] = [];
+  for (const name of ['direct', 'crew', 'unassigned']) {
+    const id = uuid();
+    await sql(
+      "INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,status,currency,created_by) VALUES($1,$2,$3,$4,$7,'one_off',$5,'active','USD',$6)",
+      [tenant, id, added.id, property.id, 'Projection ' + name, members.owner.id, 9000 + sourceJobs.length],
+    );
+    sourceJobs.push(id);
+  }
+  await sql('INSERT INTO job_team_members(tenant_id,job_id,member_id) VALUES($1,$2,$3)', [
+    tenant,
+    sourceJobs[0],
+    members.admin.id,
+  ]);
+  const crew = uuid(),
+    item = uuid();
+  await sql("INSERT INTO crews(tenant_id,id,name) VALUES($1,$2,'Projection crew')", [tenant, crew]);
+  await sql('INSERT INTO crew_memberships(tenant_id,crew_id,member_id,joined_at) VALUES($1,$2,$3,now())', [
+    tenant,
+    crew,
+    members.admin.id,
+  ]);
+  await sql(
+    "INSERT INTO schedule_items(tenant_id,id,kind,title,local_day,duration_minutes,tzid,state) VALUES($1,$2,'visit','Crew source',current_date,30,'UTC','open')",
+    [tenant, item],
+  );
+  await sql('INSERT INTO visits(tenant_id,job_id,schedule_item_id,one_off_slot) VALUES($1,$2,$3,1)', [
+    tenant,
+    sourceJobs[1],
+    item,
+  ]);
+  await sql('INSERT INTO schedule_crews(tenant_id,schedule_item_id,crew_id) VALUES($1,$2,$3)', [
+    tenant,
+    item,
+    crew,
+  ]);
+  for (const [name, job] of [
+    ['assigned', sourceJobs[0]],
+    ['crew', sourceJobs[1]],
+    ['consolidated', sourceJobs[0]],
+    ['consolidated', sourceJobs[2]],
+  ]) {
+    await sql(
+      "INSERT INTO invoice_sources(tenant_id,invoice_id,job_id,tax_fingerprint) VALUES($1,$2,$3,'local')",
+      [tenant, invoices[name], job],
+    );
+  }
+  const priceGrant = { capability: 'pricing', action: 'read', memberId: members.admin.id };
+  const setPrices = (scope: string | null) =>
+    graph('owner', permission, {
+      i: {
+        ...priceGrant,
+        requestId: uuid(),
+        effect: scope ? 'allow' : 'inherit',
+        ...(scope ? { scope } : {}),
+      },
+    });
+  type InvoiceRow = { id: string; totalMinor: string | null; currency: string | null };
+  const priceFields = (rows: InvoiceRow[]) =>
+    rows
+      .filter((x) => x.totalMinor === '4200' && x.currency === 'USD')
+      .map((x) => x.id)
+      .sort();
+  const readInvoices = async () =>
+    (await dev('{search(kind:"invoices"){id totalMinor currency}}')).value.data.search as InvoiceRow[];
+  const captureInvoices = async () => {
+    const result = await dev('mutation{queueExport(kind:"invoices"){id}}');
+    assert.ok(await drainDeveloperExport(worker, tenant));
+    return result.value.data.queueExport.id as string;
+  };
+  const readSnapshot = async (id: string) =>
+    (await dev('query($id:ID!){exportResult(id:$id){records{id totalMinor currency}}}', { id })).value.data
+      .exportResult.records as InvoiceRow[];
+  const earlier = await captureInvoices();
+  assert.equal(priceFields(await readSnapshot(earlier)).length, 5);
+  await setPrices('own');
+  for (const rows of [await readInvoices(), await readSnapshot(earlier)]) {
+    assert.equal(rows.length, 5);
+    assert.deepEqual(priceFields(rows), [invoices.mine]);
+    assert.ok(
+      rows.filter((x) => x.id !== invoices.mine).every((x) => x.totalMinor === null && x.currency === null),
+    );
+  }
+  const narrowSnapshot = await captureInvoices();
+  await setPrices('assigned');
+  assert.deepEqual(priceFields(await readInvoices()), [invoices.mine, invoices.assigned].sort());
+  await setPrices('crew');
+  // With no linked job, the customer's scheduled crew is the canonical invoice assignment.
+  const crewExpected = [invoices.mine, invoices.other, invoices.assigned, invoices.crew].sort();
+  assert.deepEqual(priceFields(await readSnapshot(earlier)), crewExpected);
+  const crewMcp = await call('search_invoices', {});
+  assert.deepEqual(priceFields(crewMcp), crewExpected);
+  await setPrices(null);
+  assert.deepEqual(priceFields(await readSnapshot(narrowSnapshot)), [invoices.mine]);
+  assert.deepEqual(priceFields(await readSnapshot(earlier)), Object.values(invoices).sort());
+  const invoiceRead = { capability: 'invoices', action: 'read', memberId: members.admin.id };
+  await graph('owner', permission, {
+    i: { ...invoiceRead, requestId: uuid(), effect: 'allow', scope: 'own' },
+  });
+  assert.deepEqual(
+    (await readInvoices()).map((x) => x.id),
+    [invoices.mine],
+  );
+  assert.deepEqual(
+    (await readSnapshot(earlier)).map((x) => x.id),
+    [invoices.mine],
+  );
+  await graph('owner', permission, { i: { ...invoiceRead, requestId: uuid(), effect: 'inherit' } });
+  // Pre-upgrade snapshots preserved monetary values without recording their projection provenance.
+  await sql(
+    'UPDATE developer_snapshots SET pricing_projection_verified=false WHERE tenant_id=$1 AND job_id=$2',
+    [tenant, earlier],
+  );
+  const legacy = (
+    await dev(
+      'query($id:ID!){exportResult(id:$id){requiresNewPricingExport records{id totalMinor currency}}}',
+      { id: earlier },
+    )
+  ).value.data.exportResult;
+  assert.equal(legacy.requiresNewPricingExport, true);
+  assert.equal(legacy.records.length, 5);
+  assert.deepEqual(priceFields(legacy.records), []);
   await sql('DELETE FROM api_usage_events WHERE tenant_id=$1 AND app_id=$2', [tenant, appInfo.appId]);
   await sql(
     'INSERT INTO api_usage_events(tenant_id,app_id,cost) SELECT $1,$2,1 FROM generate_series(1,2499)',

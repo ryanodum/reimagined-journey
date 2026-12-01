@@ -127,7 +127,7 @@ export async function retentionDashboard(db: PoolClient, c: FieldScopeContext) {
   const campaigns = (
     await db.query(
       `SELECT d.id,d.name,d.state,d.revision,coalesce(count(DISTINCT r.id),0)::int recipients,
- count(DISTINCT r.id) FILTER(WHERE r.received_at IS NOT NULL)::int delivered,count(DISTINCT r.id) FILTER(WHERE cr.event_type='opened')::int opens,count(DISTINCT r.id) FILTER(WHERE cr.event_type='clicked')::int clicks,count(DISTINCT r.id) FILTER(WHERE cr.event_type='failed')::int failures,count(DISTINCT r.id) FILTER(WHERE cr.event_type='unsubscribed')::int unsubscribes
+ count(DISTINCT r.id) FILTER(WHERE r.received_at IS NOT NULL)::int delivered,count(DISTINCT r.id) FILTER(WHERE cr.event_type='opened')::int opens,count(DISTINCT r.id) FILTER(WHERE cr.event_type='clicked')::int clicks,count(DISTINCT r.id) FILTER(WHERE cr.event_type='failed' AND r.received_at IS NULL)::int failures,count(DISTINCT r.id) FILTER(WHERE cr.event_type='unsubscribed')::int unsubscribes
  FROM campaign_drafts d LEFT JOIN campaign_runs run ON(run.tenant_id,run.campaign_id)=(d.tenant_id,d.id) LEFT JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) AND ($2::boolean OR r.client_id=ANY($3::uuid[])) LEFT JOIN campaign_receipts cr ON(cr.tenant_id,cr.recipient_id)=(r.tenant_id,r.id) WHERE d.tenant_id=$1 GROUP BY d.id,d.name,d.state,d.revision ORDER BY d.name,d.id`,
       [t, allClients, visibleClients]
     )

@@ -68,9 +68,9 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
       'mutation($i:' + type + '!){' + name + '(input:$i){id revision count}}',
       { i: { commandId: id(), ...input } }
     ).then((r) => r[name]);
-  async function drain() {
+  async function drain(post?: typeof fetch) {
     for (let n = 0; n < 80; n++) {
-      if (!(await drainRetention(worker, t, { apiOrigin: origin }))) return;
+      if (!(await drainRetention(worker, t, { apiOrigin: origin, post }))) return;
     }
     assert.fail('Retention queue did not become idle.');
   }
@@ -278,7 +278,7 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
       last = await campaign(1);
     await drain();
     await advance(1);
-    await drain();
+    await drain(async () => new Response(null, { status:503 }));
     const mailed = await fixture.query(
       "SELECT recipient,subject FROM retention_mailbox WHERE tenant_id=$1 AND subject LIKE 'Spring service%' ORDER BY subject",
       [t]
@@ -293,7 +293,7 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
     ).rows[0].id;
     const simSecret = (await fixture.query('SELECT secret FROM fsm_hub_mail.quote_link_key WHERE singleton'))
       .rows[0].secret;
-    for (const event of ['opened', 'opened', 'clicked']) {
+    for (const event of ['failed', 'delivered', 'opened', 'opened', 'clicked', 'failed']) {
       const path = '/webhooks/retention/simulator/' + t + '/' + tracked + '/' + event,
         signed = createHmac('sha256', simSecret)
           .update('retention-callback/' + t + '/' + tracked + '/' + event)
@@ -315,11 +315,14 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
       );
     }
     const metrics = await gql<{
-      retentionDashboard: { campaigns: { id: string; opens: number; clicks: number }[] };
-    }>('query{retentionDashboard{campaigns{id opens clicks}}}', {});
+      retentionDashboard: { campaigns: { id: string; opens: number; clicks: number; delivered: number; failures: number }[] };
+    }>('query{retentionDashboard{campaigns{id opens clicks delivered failures}}}', {});
     const counted = metrics.retentionDashboard.campaigns.find((row) => row.id === last);
     assert.equal(counted?.opens, 1);
     assert.equal(counted?.clicks, 1);
+    assert.equal(counted?.delivered, 1);
+    assert.equal(counted?.failures, 0, 'a late failure receipt must not also count a confirmed delivery as failed');
+    assert.equal((await fixture.query('SELECT state FROM retention_deliveries WHERE tenant_id=$1 AND id=$2', [t, tracked])).rows[0].state, 'delivered');
     await advance(2);
     await drain();
     await advance(5);

@@ -575,7 +575,74 @@ it('Marketing brand, social consent, scoped publication, selective draft refresh
     ]);
     await drainMarketing(worker, t);
     assert.equal((await calendar()).find((x) => x.id === activity.id)?.status, 'published');
+    const scheduled = await mut('addMarketingActivity', 'ManualMarketingActivity', {
+      lineId: line.id,
+      quarter: '2027-04-01',
+      channel: 'facebook',
+      body: 'Summer follow-up',
+      dueAt: '2027-06-01T10:00:00Z'
+    });
+    await mut('changeMarketingActivity', 'MarketingActivityInput', {
+      id: scheduled.id,
+      expectedRevision: scheduled.revision,
+      action: 'approve',
+      accountId: fb.id
+    });
+    const linkedPost = (await calendar()).find((x) => x.id === scheduled.id)!.postId;
+    const draftPost = (await posts()).find((post) => post.id === linkedPost)!;
+    await mut('saveSocialPost', 'SocialDraftInput', {
+      expectedRevision: draftPost.revision,
+      id: linkedPost,
+      accountId: fb.id,
+      body: 'Edited summer follow-up',
+      photos: [],
+      approvePhotoUsage: false
+    });
+    const withdrawn = (await calendar()).find((event) => event.id === scheduled.id)!;
+    assert.equal(withdrawn.status, 'draft');
+    await mut('changeMarketingActivity', 'MarketingActivityInput', {
+      id: scheduled.id,
+      expectedRevision: withdrawn.revision,
+      action: 'approve',
+      accountId: fb.id
+    });
+    assert.equal((await calendar()).find((event) => event.id === scheduled.id)?.postId, linkedPost);
+    const pendingPost = (await posts()).find((post) => post.id === linkedPost)!;
+    await mut('scheduleSocialPost', 'ScheduleSocialInput', {
+      id: linkedPost,
+      expectedRevision: pendingPost.revision,
+      cancel: false,
+      scheduledAt: '2027-06-03T10:00:00Z'
+    });
+    assert((await calendar()).find((event) => event.id === scheduled.id)?.dueAt.startsWith('2027-06-03'));
+    const interrupted = await mut('addMarketingActivity', 'ManualMarketingActivity', {
+      lineId: line.id,
+      quarter: '2027-04-01',
+      channel: 'facebook',
+      body: 'Unconfirmed post',
+      dueAt: '2027-06-02T10:00:00Z'
+    });
+    await mut('changeMarketingActivity', 'MarketingActivityInput', {
+      id: interrupted.id,
+      expectedRevision: interrupted.revision,
+      action: 'approve',
+      accountId: fb.id
+    });
+    const interruptedPost = (await calendar()).find((event) => event.id === interrupted.id)!.postId;
+    // Simulate process loss immediately after the durable publication claim.
+    await fixture.query(
+      "UPDATE social_posts SET status='sending',claim_id=gen_random_uuid(),claim_expires_at=now()-interval '1 second' WHERE tenant_id=$1 AND id=$2",
+      [t, interruptedPost]
+    );
+    await Promise.all([drainMarketing(worker, t), drainMarketing(worker, t)]);
+    assert.equal((await calendar()).find((event) => event.id === interrupted.id)?.status, 'missed');
+    assert.equal((await posts()).find((post) => post.id === interruptedPost)?.providerRef, null);
     await gql('mutation($id:ID!){disconnectSocial(id:$id){id}}', { id: fb.id });
+    assert.equal((await posts()).find((p) => p.id === linkedPost)?.status, 'cancelled');
+    assert.equal(
+      (await calendar()).some((event) => event.id === scheduled.id),
+      false
+    );
     assert.equal(
       (
         await gql<{ publishingAccounts: { id: string }[] }>('query{publishingAccounts{id}}')

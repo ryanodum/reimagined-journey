@@ -265,6 +265,31 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
   const exported = req.data.exportReportOrDocument;
   assert.equal(exported.rows, 2);
   assert.equal(exported.destination, email);
+  {
+    const previousMode = process.env.FSM_QUOTE_MESSAGES_MODE;
+    const previousAccounts = process.env.FSM_QUOTE_MESSAGING_ACCOUNTS;
+    try {
+      process.env.FSM_QUOTE_MESSAGES_MODE = 'production';
+      process.env.FSM_QUOTE_MESSAGING_ACCOUNTS = '{}';
+      assert.ok(await drainReportExport(worker, tenant));
+      const pending = await fixture.query(
+        'SELECT e.status,e.error_message,f.attempts,f.retry_at>now() deferred FROM report_exports e JOIN report_export_files f USING(tenant_id,id) WHERE e.tenant_id=$1 AND e.id=$2',
+        [tenant, exported.id]
+      );
+      assert.deepEqual(pending.rows[0], {
+        status: 'queued', error_message: 'sender_unavailable', attempts: 1, deferred: true,
+      });
+      assert.equal(await drainReportExport(worker, tenant), false);
+    } finally {
+      if (previousMode === undefined) delete process.env.FSM_QUOTE_MESSAGES_MODE;
+      else process.env.FSM_QUOTE_MESSAGES_MODE = previousMode;
+      if (previousAccounts === undefined) delete process.env.FSM_QUOTE_MESSAGING_ACCOUNTS;
+      else process.env.FSM_QUOTE_MESSAGING_ACCOUNTS = previousAccounts;
+    }
+    await fixture.query('UPDATE report_export_files SET retry_at=now() WHERE tenant_id=$1 AND id=$2', [
+      tenant, exported.id,
+    ]);
+  }
   assert.ok(await drainReportExport(worker, tenant));
   assert.equal(
     (

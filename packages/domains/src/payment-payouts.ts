@@ -297,6 +297,7 @@ export async function postInstantPayout(
     document: 'payout/' + local.id,
     event,
     date: f.day,
+    externalSettlement: true,
     currency: f.currency,
     memo: 'Instant payout ' + f.id,
     reversalOf: paid ? undefined : settled.entry_id,

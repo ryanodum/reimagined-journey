@@ -163,7 +163,10 @@ export async function inviteUnit(
     const u = (
       await db.query(
         `INSERT INTO central_units(tenant_id,location_id,inviter_id,invitation_digest,invite_expires_at,name)
-    VALUES($1,$2,$3,$4,now()+interval '7 days',$5) ON CONFLICT(tenant_id,location_id) DO UPDATE SET invitation_digest=excluded.invitation_digest,invite_expires_at=excluded.invite_expires_at,revoked_at=NULL,accepted_at=NULL,consented_by=NULL WHERE central_units.accepted_at IS NULL OR central_units.revoked_at IS NOT NULL RETURNING id`,
+    VALUES($1,$2,$3,$4,now()+interval '7 days',$5) ON CONFLICT(tenant_id,location_id) DO UPDATE SET
+      name=excluded.name,inviter_id=excluded.inviter_id,invitation_digest=excluded.invitation_digest,
+      invite_expires_at=excluded.invite_expires_at,revoked_at=NULL,accepted_at=NULL,consented_by=NULL
+    WHERE central_units.accepted_at IS NULL OR central_units.revoked_at IS NOT NULL RETURNING id`,
         [h.t, loc, c.actor.memberId, hash(token), name],
       )
     ).rows[0];

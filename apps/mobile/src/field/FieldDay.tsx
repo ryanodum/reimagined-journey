@@ -89,6 +89,7 @@ export function FieldDay({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
+    [discardId, setDiscardId] = useState<string | null>(null),
     [selected, setSelected] = useState<string | null>(null);
   const online =
     Platform.OS === 'web'
@@ -177,10 +178,14 @@ export function FieldDay({
           );
           if (active.current) await cache.store.saveSnapshot(await snapshot(await cache.store.installKey()));
         }
-        await reload();
       } catch (e) {
         setError(describe(e));
       } finally {
+        try {
+          await reload();
+        } catch (e) {
+          setError(describe(e));
+        }
         running.current = false;
         setBusy(false);
         if (rerun.current) {
@@ -230,6 +235,15 @@ export function FieldDay({
       .map((v) => v.id),
   );
   const pending = ops.filter((o) => !['done', 'superseded'].includes(o.status)).length;
+  const visibleOps = showQueue
+    ? [
+        ...ops.filter((o) => !['done', 'superseded'].includes(o.status)),
+        ...ops
+          .filter((o) => ['done', 'superseded'].includes(o.status))
+          .slice(-30)
+          .reverse(),
+      ]
+    : [];
   const next = visits.find((v) => !completed.has(v.id));
   const day = snap?.localDay ?? dayAt(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone);
   const badge = <SyncBadge online={online} pending={pending} busy={busy} onPress={queuePage} />;
@@ -264,7 +278,9 @@ export function FieldDay({
   return (
     <View style={f.canvas}>
       <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={f.body}>
-        {showQueue && <FieldBack label={t('Back to more')} title={t('More')} onPress={() => choose('More')} />}
+        {showQueue && (
+          <FieldBack label={t('Back to more')} title={t('More')} onPress={() => choose('More')} />
+        )}
         <View style={f.headerRow}>
           <View style={f.details}>
             {!showQueue && tab !== 'More' && <Text style={s.small}>{readableDay(day)}</Text>}
@@ -296,35 +312,37 @@ export function FieldDay({
             </Text>
             <View style={f.list}>
               {ops.length ? (
-                ops
-                  .slice(-30)
-                  .reverse()
-                  .map((o) => (
-                    <View key={o.id} style={s.line}>
-                      <View style={f.listRow}>
-                        <FieldIcon name={o.body.kind} />
-                        <View style={f.details}>
-                          <Text style={s.strong}>
-                            {t(
-                              o.body.kind === 'timer_event'
-                                ? o.body.action === 'start'
-                                  ? 'Timer started'
-                                  : 'Timer stopped'
-                                : o.kind === 'complete_visit'
-                                  ? 'Visit completion'
-                                  : o.kind === 'save_checklist'
-                                    ? 'Checklist saved'
-                                    : 'Visit note saved',
-                            )}
-                          </Text>
-                          <Text style={s.small}>{visits.find((v) => v.id === o.visitId)?.title}</Text>
-                        </View>
-                        <Text style={s.small}>
-                          {o.status === 'done' ? t('Synced') : stateLabel(o.status)}
+                visibleOps.map((o) => (
+                  <View key={o.id} style={s.line}>
+                    <View style={f.listRow}>
+                      <FieldIcon name={o.body.kind} />
+                      <View style={f.details}>
+                        <Text style={s.strong}>
+                          {t(
+                            o.body.kind === 'timer_event'
+                              ? o.body.action === 'start'
+                                ? 'Timer started'
+                                : 'Timer stopped'
+                              : o.kind === 'complete_visit'
+                                ? 'Visit completion'
+                                : o.kind === 'save_checklist'
+                                  ? 'Checklist saved'
+                                  : 'Visit note saved',
+                          )}
                         </Text>
+                        <Text style={s.small}>{visits.find((v) => v.id === o.visitId)?.title}</Text>
                       </View>
-                      {!!o.error && <Text style={s.small}>{t(o.error)}</Text>}
-                      {o.status === 'conflict' && (
+                      <Text style={s.small}>
+                        {o.status === 'done'
+                          ? t('Synced')
+                          : o.status === 'superseded'
+                            ? t('Discarded')
+                            : stateLabel(o.status)}
+                      </Text>
+                    </View>
+                    {!!o.error && <Text style={s.small}>{t(o.error)}</Text>}
+                    {o.status === 'conflict' && (
+                      <View style={s.stack}>
                         <Button
                           disabled={!online || busy}
                           onPress={async () => {
@@ -340,9 +358,38 @@ export function FieldDay({
                         >
                           {t('Retry against current visit')}
                         </Button>
-                      )}
-                    </View>
-                  ))
+                        {discardId === o.id ? (
+                          <>
+                            <Text style={s.small}>
+                              {t('Discard this unsent change and its unshared files?')}
+                            </Text>
+                            <Button
+                              disabled={busy}
+                              onPress={async () => {
+                                try {
+                                  if (!cache) return;
+                                  await cache.store.discardConflict(o.id);
+                                  setDiscardId(null);
+                                  await reload();
+                                  if (online) void synchronize();
+                                } catch (e) {
+                                  setError(describe(e));
+                                }
+                              }}
+                            >
+                              {t('Confirm discard')}
+                            </Button>
+                            <Button onPress={() => setDiscardId(null)}>{t('Keep change')}</Button>
+                          </>
+                        ) : (
+                          <Button disabled={busy} onPress={() => setDiscardId(o.id)}>
+                            {t('Discard unsent change')}
+                          </Button>
+                        )}
+                      </View>
+                    )}
+                  </View>
+                ))
               ) : (
                 <View style={f.listRow}>
                   <Text style={s.p}>{t('No changes waiting to send.')}</Text>
@@ -477,6 +524,7 @@ function Visit({
       .map((q) => form.name + ' · ' + q.prompt);
   });
   const timer = currentVisitTimer(v, ops);
+  const showTimer = v.allowTimer && (!completed || (v.completed && timer != null && timer === v.activeTimerId));
   async function run(fn: () => Promise<void>) {
     setBusy(true);
     setError('');
@@ -549,9 +597,9 @@ function Visit({
                 }
               />
             ))}
-            {v.allowTimer && (
+            {showTimer && (
               <Button
-                disabled={busy || completed}
+                disabled={busy}
                 onPress={() =>
                   run(async () => {
                     const stop = Boolean(timer);

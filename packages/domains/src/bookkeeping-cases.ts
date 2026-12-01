@@ -51,12 +51,19 @@ export async function setupBooks(
 async function bookTxn(db: PoolClient, c: BookContext, transactionId: string) {
   const row = (
     await db.query(
-      `SELECT b.*,f.account_id AS bank_account,f.currency,e.id engagement FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id)
+      `SELECT b.*,to_char(b.effective_on,'YYYY-MM-DD') AS bank_day,f.account_id AS bank_account,f.currency,e.id engagement FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id)
  JOIN bookkeeping_engagements e ON(e.tenant_id,e.id)=(f.tenant_id,f.engagement_id) WHERE b.tenant_id=$1 AND b.id=$2 AND e.id=$3 FOR UPDATE OF b`,
       [c.tenant, id(transactionId), c.engagement]
     )
   ).rows[0];
   return row ?? lost('Bank transaction unavailable.');
+}
+async function closedBookDate(db: PoolClient, tenant: string, date: string) {
+  const period = await db.query(
+    "SELECT FROM book_periods WHERE tenant_id=$1 AND $2::date BETWEEN starts_on AND ends_on AND state='closed'",
+    [tenant, date]
+  );
+  return Boolean(period.rowCount);
 }
 async function entry(
   db: PoolClient,
@@ -80,6 +87,8 @@ async function entry(
     args.accounts.every((x) => x.amount === 0n)
   )
     return bad('Book entry must balance.');
+  if (await closedBookDate(db, t, day(args.date)))
+    return conflict('The bookkeeping month is closed. Choose an open adjustment date.');
   await db.query(
     'INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by,book_operator,reversal_of) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
     [
@@ -137,9 +146,11 @@ export async function categorizeBankTransaction(
     if ((v.state === 'posted' || v.state === 'matched') && !v.needs_amendment)
       return conflict('This transaction is already posted.');
     let amount = BigInt(v.amount_minor),
-      effective = v.effective_on instanceof Date ? v.effective_on.toISOString().slice(0, 10) : v.effective_on;
+      effective = v.bank_day as string;
+    const adjustment = i.amendOn ? day(i.amendOn) : null;
+    if (adjustment && adjustment < effective) return bad('The adjustment cannot precede the bank transaction.');
     if (v.needs_amendment) {
-      if (!i.amendOn || v.state !== 'posted')
+      if (!adjustment || v.state !== 'posted')
         return conflict(
           'A posted correction needs an open adjustment date; matched transactions require source-document reconciliation.'
         );
@@ -156,7 +167,7 @@ export async function categorizeBankTransaction(
         key: 'bank-undo/' + i.commandId,
         event: 'bank.correction_reversal',
         ref: 'bank/' + v.id,
-        date: day(i.amendOn),
+        date: adjustment,
         currency: v.currency,
         memo: 'Correct bank transaction ' + v.memo,
         reversal: v.entry_id,
@@ -165,7 +176,7 @@ export async function categorizeBankTransaction(
           { id: v.approved_category_id, amount },
         ],
       });
-      effective = i.amendOn;
+      effective = adjustment;
       if (v.removed_at) {
         await db.query(
           "UPDATE bank_transactions SET needs_amendment=false,state='imported',entry_id=NULL WHERE tenant_id=$1 AND id=$2",
@@ -178,7 +189,11 @@ export async function categorizeBankTransaction(
         return { id: v.id, state: 'removed' };
       }
       amount = BigInt(v.source_snapshot.amountMinor);
-    } else if (v.removed_at) return conflict('The institution removed this transaction.');
+    } else if (v.removed_at) {
+      return conflict('The institution removed this transaction.');
+    } else if (adjustment && await closedBookDate(db, c.tenant, effective)) {
+      effective = adjustment;
+    }
     let posted: string, state: string;
     if (i.match) {
       const match = (

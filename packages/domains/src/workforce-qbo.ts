@@ -126,9 +126,10 @@ export async function exportQboPayroll(
     if (p.status === 'open') return conflict('Prepare and approve the payroll period first.');
     const elig = (
       await db.query(
-        `SELECT e.id,e.note,to_char(e.started_at AT TIME ZONE a.timezone,'YYYY-MM-DD') date,
+        `SELECT e.id,e.note,to_char(coalesce(b.local_day,(e.started_at AT TIME ZONE a.timezone)::date),'YYYY-MM-DD') date,
     floor(extract(epoch from e.ended_at-e.started_at))::int seconds,m.display_name,mp.external_id,mp.verified_employee_name
     FROM time_entries e JOIN tenants a ON a.id=e.tenant_id JOIN members m ON(m.tenant_id,m.id)=(e.tenant_id,e.member_id)
+    LEFT JOIN overtime_buckets b ON(b.tenant_id,b.time_entry_id)=(e.tenant_id,e.id)
     LEFT JOIN accounting_mappings mp ON(mp.tenant_id,mp.local_id)=(e.tenant_id,e.member_id) AND mp.connection_id=$3 AND mp.entity_type='employee'
     WHERE e.tenant_id=$1 AND e.pay_period_id=$2 AND e.is_payable AND e.approved_at IS NOT NULL AND e.ended_at IS NOT NULL ORDER BY e.started_at,e.id`,
         [t, p.id, key]

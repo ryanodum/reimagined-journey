@@ -624,6 +624,7 @@ export async function operatorAction(
   if (operation === 'preview/read') return previewSection(db, c, i.previewToken ?? '', i.section ?? '');
   if (operation === 'message')
     return comment(db, c.tenant_id, c.id, words(i.body, 6000), { operator: c.operator_id });
+  if (operation === 'close' && c.status === 'closed') return { status: 'closed' };
   if (c.status === 'closed') stop('conflict', 'This case is closed.');
   if (operation === 'map-import' && c.queue === 'migration') {
     await operatorPolicy(db, c, 'AP-143', 'write');
@@ -647,6 +648,10 @@ export async function operatorAction(
       c.tenant_id,
       c.id,
     ]);
+    await db.query(
+      "UPDATE onboarding_sessions SET status='canceled' WHERE tenant_id=$1 AND case_id=$2 AND status='scheduled'",
+      [c.tenant_id, c.id],
+    );
     await db.query(
       'UPDATE support_grants SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND case_id=$2 AND revoked_at IS NULL',
       [c.tenant_id, c.id],

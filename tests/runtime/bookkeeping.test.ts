@@ -312,6 +312,30 @@ test('Managed bookkeeping | Assigned human, read-only feeds, escalation, exact c
     await q('UPDATE book_bank_items SET due_at=now() WHERE tenant_id=$1 AND id=$2', [tenant, linked.itemId]);
     await drainManagedBooks(worker, tenant);
     assert.equal((await home()).transactions.length, 4);
+    // A bank statement correction and a newly reported transaction arrive after May was closed.
+    await simulated(cash.id, 'income', '130000', 'Service income from installation', 'modified');
+    await simulated(cash.id, 'late-income', '150', 'Late bank item');
+    await graph('refreshBookFeed', 'BookItemInput', { itemId: linked.itemId });
+    const amended = await home();
+    const correction = amended.transactions.find((x: { needsAmendment: boolean }) => x.needsAmendment);
+    const late = amended.transactions.find((x: { memo: string }) => x.memo === 'Late bank item');
+    const income = amended.accounts.find((x: { code: string }) => x.code === 'BK-SALES');
+    for (const tx of [late, correction]) {
+      assert.ok(tx);
+      const input = { transactionId: tx.id, accountId: income.id };
+      const locked = await op('transactions/categorize', {
+        commandId: uuid(),
+        ...input,
+        amendOn: '2025-05-30',
+      });
+      assert.equal(locked.status, 409, await locked.text());
+      await action('transactions/categorize', { ...input, amendOn: '2025-06-01' });
+    }
+    assert.deepEqual((await report('profit_loss')).metrics, pl.metrics);
+    const june = await json(
+      await op('reports/view', { kind: 'profit_loss', period: 'month', anchor: '2025-06-01' }),
+    );
+    assert.equal(june.metrics.incomeMinor, '5150');
     assert.equal((await q('SELECT count(*)::int n FROM members WHERE identity_id=$1', [clerk])).rows[0].n, 0);
     await q(
       "UPDATE addon_subscriptions SET effective_during=tstzrange(lower(effective_during),now(),'[)') WHERE tenant_id=$1 AND addon='bookkeeping'",

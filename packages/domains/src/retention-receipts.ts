@@ -24,10 +24,18 @@ export async function receiveRetentionEvent(
     'INSERT INTO retention_receipts(tenant_id,provider_event_id,delivery_id,event_type,received_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING delivery_id',
     [t, i.eventId, d.id, i.event, i.at]
   );
-  if (!insert.rowCount) return true;
+  if (!insert.rowCount) {
+    const replay = await db.query(
+      'SELECT FROM retention_receipts WHERE tenant_id=$1 AND provider_event_id=$2 AND delivery_id=$3 AND event_type=$4',
+      [t, i.eventId, d.id, i.event]
+    );
+    return !!replay.rowCount;
+  }
   if (i.event === 'delivered' || i.event === 'failed')
     await db.query(
-      "UPDATE retention_deliveries SET state=$3 WHERE tenant_id=$1 AND id=$2 AND state='accepted'",
+      `UPDATE retention_deliveries SET state=$3,
+         last_error=CASE WHEN $3='delivered' THEN NULL ELSE last_error END
+         WHERE tenant_id=$1 AND id=$2 AND (state='accepted' OR state='failed' AND $3='delivered')`,
       [t, d.id, i.event]
     );
   if (d.campaign_recipient_id) {

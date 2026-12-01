@@ -60,9 +60,21 @@ with sync_playwright() as pw:
     assert observation.value.ok, observation.value.status
     live.get_by_text('When do you prune?',exact=True).click()
     expect(live.get_by_text('Saturday morning.',exact=True)).to_be_visible()
-    live.get_by_role('button',name='Ask a question').click()
-    live.get_by_label('Message',exact=True).fill('When do you prune junipers?')
-    live.get_by_role('button',name='Send',exact=True).click()
+    # A visitor may start typing before the server returns the new conversation.
+    openings = []
+    live.route('**/api/site/*/chat', lambda route: openings.append(route))
+    with live.expect_request(lambda req: req.url.endswith('/chat')):
+        live.get_by_role('button',name='Ask a question').click()
+    message = live.get_by_label('Message',exact=True)
+    message.fill('When do you prune junipers?')
+    assert len(openings) == 1
+    with live.expect_response(lambda response: response.url.endswith('/chat')) as opened:
+        openings[0].continue_()
+    assert opened.value.ok, opened.value.status
+    send = live.get_by_role('button',name='Send',exact=True)
+    expect(send).to_be_enabled()
+    expect(message).to_have_value('When do you prune junipers?')
+    send.click()
     expect(live.get_by_role('dialog')).to_contain_text('Saturday morning.')
     browser.close()
 print('Verified responsive draft editing, metadata, FAQ and chat in the live published website.')

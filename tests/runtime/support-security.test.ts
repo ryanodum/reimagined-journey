@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID as id } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
@@ -179,14 +180,14 @@ test('Case-scoped support preview, assisted import, verified owner payout, remem
   assert.equal(caseDetail.audit.filter((x: any) => x.outcome === 'allowed').length, 1);
   assert.ok(caseDetail.audit.filter((x: any) => x.outcome === 'denied').length >= 4);
   const day = (n: number) => new Date(Date.now() + n * 86400000).toISOString();
+  const firstSlot = day(1);
+  const bookTraining = (caseId: string, startsAt: string) =>
+    g('mutation($i:SupportTrainingInput!){scheduleDedicatedOnboarding(input:$i)}', {
+      i: { caseId, startsAt, minutes: 60 },
+    });
+  const trainingIds: string[] = [];
   for (let n = 1; n <= 4; n++)
-    assert.ok(
-      (
-        await g('mutation($i:SupportTrainingInput!){scheduleDedicatedOnboarding(input:$i)}', {
-          i: { caseId: training.id, startsAt: day(n), minutes: 60 },
-        })
-      ).id,
-    );
+    trainingIds.push((await bookTraining(training.id, n === 1 ? firstSlot : day(n))).id);
   await q("UPDATE subscriptions SET plan='Connect' WHERE tenant_id=$1", [workspace]);
   await g(
     'mutation($i:SupportTrainingInput!){scheduleDedicatedOnboarding(input:$i)}',
@@ -195,6 +196,25 @@ test('Case-scoped support preview, assisted import, verified owner payout, remem
     true,
   );
   await g('mutation{openPriorityCase(summary:"Restricted",channel:"phone")}', {}, 'owner', true);
+  const completion = await action(training.id, 'training', { sessionId: trainingIds[3], status: 'completed' });
+  assert.equal(completion.status, 200);
+  const closed = await Promise.all([action(training.id, 'close', {}), action(training.id, 'close', {})]);
+  const sessions = (await g('query($c:ID!){supportCase(id:$c)}', $c(training.id))).training;
+  assert.deepEqual(
+    sessions.map((session: { status: string }) => session.status).sort(),
+    ['canceled', 'canceled', 'canceled', 'completed'],
+  );
+  assert.deepEqual(closed.map((response) => response.status), [200, 200]);
+  const nextTraining = await open('onboarding', 'Remaining allowance');
+  assert.equal((await http('/v1/support/claim', {}, operatorToken)).data.id, nextTraining.id);
+  assert.ok((await bookTraining(nextTraining.id, firstSlot)).id);
+  // Reconstruct a reservation left by the previous release and apply the forward repair.
+  await q("UPDATE onboarding_sessions SET status='scheduled' WHERE tenant_id=$1 AND id=$2", [
+    workspace, trainingIds[1],
+  ]);
+  const repair = await readFile(new URL('../../db/190-support-case-sessions.sql', import.meta.url), 'utf8');
+  assert.equal((await admin.query(repair)).rowCount, 1);
+  assert.equal((await admin.query(repair)).rowCount, 0);
   await q("UPDATE subscriptions SET plan='Plus' WHERE tenant_id=$1", [workspace]);
   const scheduled = await g('mutation($i:SupportTrainingInput!){bookApiSpecialistTour(input:$i)}', {
     i: { caseId: tour.id, startsAt: day(6), minutes: 30 },

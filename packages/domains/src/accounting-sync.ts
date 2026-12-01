@@ -387,9 +387,9 @@ async function buildDocs(
   } else if (j.kind === 'payment') {
     const r = await row(
       db,
-      `SELECT p.*,to_char(received_at AT TIME ZONE t.timezone,'YYYY-MM-DD') AS day,
+      `SELECT p.*,to_char(j.effective_on,'YYYY-MM-DD') AS day,
     EXISTS(SELECT FROM client_credits cc WHERE cc.tenant_id=p.tenant_id AND cc.payment_id=p.id AND kind='deposit') deposit
-    FROM payments p JOIN tenants t ON t.id=p.tenant_id WHERE p.tenant_id=$1 AND p.id=$2`,
+    FROM payments p JOIN journal_entries j ON(j.tenant_id,j.id)=(p.tenant_id,p.posted_entry_id) WHERE p.tenant_id=$1 AND p.id=$2`,
       t,
       id,
     );
@@ -446,7 +446,7 @@ async function buildDocs(
   } else if (j.kind === 'refund') {
     const r = await row(
       db,
-      `SELECT r.*,p.client_id,p.currency,to_char(r.requested_at,'YYYY-MM-DD') AS day FROM refunds r JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id) WHERE r.tenant_id=$1 AND r.id=$2 AND r.state='settled'`,
+      `SELECT r.*,p.client_id,p.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM refunds r JOIN journal_entries j ON(j.tenant_id,j.id)=(r.tenant_id,r.entry_id) JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id) WHERE r.tenant_id=$1 AND r.id=$2 AND r.state='settled'`,
       t,
       id,
     );
@@ -473,8 +473,8 @@ async function buildDocs(
       r = await row(
         db,
         fee
-          ? "SELECT amount_minor::text amount,currency,to_char(charged_on,'YYYY-MM-DD') AS day FROM processor_fees WHERE tenant_id=$1 AND id=$2"
-          : "SELECT net_minor::text amount,currency,to_char(arrival_on,'YYYY-MM-DD') AS day FROM payouts WHERE tenant_id=$1 AND id=$2 AND state='paid'",
+          ? "SELECT f.amount_minor::text amount,f.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM processor_fees f JOIN journal_entries j ON(j.tenant_id,j.id)=(f.tenant_id,f.entry_id) WHERE f.tenant_id=$1 AND f.id=$2"
+          : "SELECT p.net_minor::text amount,p.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM payouts p JOIN journal_entries j ON(j.tenant_id,j.id)=(p.tenant_id,p.entry_id) WHERE p.tenant_id=$1 AND p.id=$2 AND p.state='paid'",
         t,
         id,
       );
@@ -491,7 +491,7 @@ async function buildDocs(
   } else if (j.kind === 'repayment') {
     const r = await row(
       db,
-      `SELECT f.principal_minor,f.fee_minor,o.currency,to_char(f.paid_on,'YYYY-MM-DD') AS day FROM funding_repayments f JOIN funding_offers o ON(o.tenant_id,o.id)=(f.tenant_id,f.offer_id) JOIN journal_entries j ON(j.tenant_id,j.id)=(f.tenant_id,f.entry_id) WHERE f.tenant_id=$1 AND f.id=$2 AND j.posted`,
+      `SELECT f.principal_minor,f.fee_minor,o.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM funding_repayments f JOIN funding_offers o ON(o.tenant_id,o.id)=(f.tenant_id,f.offer_id) JOIN journal_entries j ON(j.tenant_id,j.id)=(f.tenant_id,f.entry_id) WHERE f.tenant_id=$1 AND f.id=$2 AND j.posted`,
       t,
       id,
     );
