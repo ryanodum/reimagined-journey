@@ -68,6 +68,7 @@ export interface BookObject {
   dueDay?: string;
   email?: string;
   catalogType?: string;
+  lifecycle?: 'void';
 }
 export interface RemoteAck {
   id: string;
@@ -159,6 +160,10 @@ export function qboRequest(
         IncomeAccountRef: contact(account(a.revenue, 'revenue')),
       },
     };
+  if (d.kind === 'invoice' && d.lifecycle==='void') {
+    if (!m) throw new BookError('manual','Voiding requires the existing QuickBooks invoice ID.');
+    return {path:'invoice',body:{...version(m)}};
+  }
   if (d.kind === 'invoice') {
     if (!d.customer) throw new BookError('validation', 'Map the invoice customer.');
     const lines: Record<string, unknown>[] = (d.lines ?? []).map((l) => ({
@@ -255,6 +260,10 @@ export function xeroRequest(
         SalesDetails: { UnitPrice: price(d.priceMinor), AccountCode: account(a.revenue, 'revenue') },
       },
     };
+  if (d.kind === 'invoice' && d.lifecycle==='void') {
+    if (!m) throw new BookError('manual','Voiding requires the existing Xero invoice ID.');
+    return {path:'Invoices/'+encodeURIComponent(m.id),key:'Invoices',idField:'InvoiceID',body:{InvoiceID:m.id,Status:'VOIDED'}};
+  }
   if (d.kind === 'invoice' || d.kind === 'refund') {
     if (!d.customer) throw new BookError('validation', 'Map the Xero contact.');
     const refund = d.kind === 'refund',
@@ -314,7 +323,7 @@ export function xeroRequest(
   throw new BookError('manual', 'Reconcile this ' + d.kind + ' in Xero separately.');
 }
 type Json = Record<string, any>;
-async function jsonFetch(url: URL, init: RequestInit): Promise<Json> {
+async function jsonFetch(url: URL, init: RequestInit, expectArray = false): Promise<Json> {
   let res: Response;
   try {
     res = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(10000) });
@@ -330,8 +339,16 @@ async function jsonFetch(url: URL, init: RequestInit): Promise<Json> {
           : 'validation',
       'Accounting provider returned HTTP ' + res.status + '.',
     );
-  const body = (await res.json()) as Json;
-  if (body.Fault || body.HasErrors || body.Elements?.some((e: Json) => e.HasValidationErrors))
+  let body: Json;
+  try {
+    body = await res.json();
+  } catch {
+    throw new BookError('temporary', 'Accounting provider returned an unreadable response.');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body) !== expectArray ||
+      (body.Elements != null && !Array.isArray(body.Elements)))
+    throw new BookError('temporary', 'Accounting provider returned an unexpected response.');
+  if (body.Fault || body.HasErrors || body.Elements?.some((e: Json) => e?.HasValidationErrors))
     throw new BookError('validation', 'The accounting provider rejected the object.');
   return body;
 }
@@ -359,8 +376,9 @@ class LiveBooks implements BookRail {
         headers: { Authorization: 'Bearer ' + c.access, Accept: 'application/json' },
       });
       const rows = (r.QueryResponse?.[name] ?? []) as Json[];
+      if (!Array.isArray(rows)) throw new BookError('temporary', 'Provider returned an invalid directory page.');
       for (const x of rows) {
-        if (!x.Id || !(x.Name ?? x.DisplayName))
+        if (!x?.Id || !(x.Name ?? x.DisplayName))
           throw new BookError('validation', 'Provider returned an invalid directory row.');
         result.push({
           id: x.Id,
@@ -397,8 +415,9 @@ class LiveBooks implements BookRail {
           original.JournalEntry) as Json;
         if (String(unchanged?.Id ?? '') !== m.id || unchanged.SyncToken == null)
           throw new BookError('validation', 'The mapped QuickBooks record is no longer available.');
-        Object.assign(req.body, { SyncToken: String(unchanged.SyncToken), sparse: true });
+        Object.assign(req.body, { SyncToken: String(unchanged.SyncToken), ...(d.lifecycle === 'void' ? {} : {sparse:true}) });
       }
+      if (d.lifecycle === 'void') url.searchParams.set('operation','void');
       url.searchParams.set('requestid', key);
       url.searchParams.set('minorversion', '75');
       const res = await jsonFetch(url, {
@@ -412,6 +431,8 @@ class LiveBooks implements BookRail {
       });
       const obj = (res.Customer ?? res.Item ?? res.Invoice ?? res.Payment ?? res.JournalEntry) as Json;
       if (!obj?.Id) throw new BookError('temporary', 'Missing QuickBooks acknowledgment.');
+      if (d.lifecycle === 'void' && (String(obj.Id)!==m?.id || obj.TotalAmt == null || Number(obj.TotalAmt)!==0))
+        throw new BookError('manual','QuickBooks did not confirm the mapped invoice was voided.');
       return { id: String(obj.Id), version: String(obj.SyncToken ?? '0') };
     }
     const req = xeroRequest(d, a, m),
@@ -425,13 +446,15 @@ class LiveBooks implements BookRail {
       'Idempotency-Key': key,
     };
     const res = await jsonFetch(url, {
-      method: 'PUT',
+      method: d.lifecycle==='void' ? 'POST' : 'PUT',
       headers: head,
       body: JSON.stringify({ [req.key]: [req.body] }),
     });
     const row = res[req.key]?.[0];
     if (!row?.[req.idField] || row.HasValidationErrors)
       throw new BookError('validation', 'Xero rejected the accounting object.');
+    if (d.lifecycle === 'void' && (String(row.InvoiceID)!==m?.id || row.Status!=='VOIDED'))
+      throw new BookError('manual','Xero did not confirm the mapped invoice was voided.');
     if (d.kind === 'refund') {
       const payment = await jsonFetch(new URL('https://api.xero.com/api.xro/2.0/Payments'), {
         method: 'PUT',
@@ -588,8 +611,8 @@ export async function exchangeBookToken(
   if (p === 'xero' && grant === 'code') {
     const response = (await jsonFetch(new URL('https://api.xero.com/connections'), {
       headers: { Authorization: 'Bearer ' + r.access_token },
-    })) as unknown as { tenantId: string; tenantType: string }[];
-    const orgs = response.filter((x) => x.tenantType === 'ORGANISATION');
+    }, true)) as unknown as { tenantId: string; tenantType: string }[];
+    const orgs = response.filter((x) => x?.tenantType === 'ORGANISATION');
     if (realm && !orgs.some((x) => x.tenantId === realm))
       throw new BookError('authentication', 'Xero organization unavailable.');
     if (!realm && orgs.length !== 1)

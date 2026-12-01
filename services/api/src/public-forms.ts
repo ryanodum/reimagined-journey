@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool,PoolClient } from 'pg';
 import { authorize } from '../../../packages/policy/src/index.ts';
 import type { AccountState,Grant,TrustedPolicyContext } from '../../../packages/policy/src/types.ts';
-import { requireIntakeReceipt,submitIntake,withPublishedIntake } from '../../../packages/domains/src/intake.ts';
+import { receiptServices,requireIntakeReceipt,submitIntake,withPublishedIntake } from '../../../packages/domains/src/intake.ts';
 import { IntakeError } from '../../../packages/domains/src/intake-validation.ts';
 import type { PublishedIntake } from '../../../packages/domains/src/intake.ts';
 import type { SubmissionInput } from '../../../packages/domains/src/intake-validation.ts';
@@ -23,7 +23,7 @@ const object=(properties:Record<string,unknown>,required:string[])=>({type:'obje
 const serviceList={type:'array',maxItems:100,items:object({serviceId:uuid,quantity:{type:'integer',minimum:1}},['serviceId','quantity'])};
 const params=object({token:{type:'string',minLength:64,maxLength:64,pattern:'^[a-f0-9]{64}$'}},['token']);
 const point=object({latitude:lat,longitude:lon},['latitude','longitude']);
-const slotsBody=object({fromDay:string,days:{type:'integer',minimum:1,maximum:31},latitude:lat,longitude:lon,
+const slotsBody=object({fromDay:string,days:{type:'integer',minimum:1,maximum:31},firstAvailableDay:{type:'boolean'},latitude:lat,longitude:lon,
   services:serviceList,memberId:uuid},['fromDay','days','latitude','longitude','services']);
 export const submission=object({
   submissionKey:uuid, version:{type:'integer',minimum:1},name:string,email:string,phone:string,summary:{type:'string',maxLength:5000},
@@ -131,8 +131,10 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
     return withPublishedIntake(pool,req.params.token,async(db,form)=>{
       await allowPublic(db,form,'OPS030',[]);
       const receipt=await requireIntakeReceipt(db,form,req.body.requestId,req.body.receiptToken);
-      if(form.bookingType==='request') return {requestId:req.body.requestId,status:receipt.status};
-      return bookingConfirmation(db,form.tenantId,req.body.requestId);
+      const services=await receiptServices(db,form.tenantId,req.body.requestId);
+      const record=await bookingConfirmation(db,form.tenantId,req.body.requestId);
+      const confirmation=record.scheduleItemId||record.jobId||record.assessmentId?record:{requestId:req.body.requestId,status:receipt.status};
+      return services.length?{...confirmation,services}:confirmation;
     },true);
   });
   app.post<{Params:Token;Body:SubmissionInput}>('/public/forms/:token/requests',{

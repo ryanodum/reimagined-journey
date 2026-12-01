@@ -17,6 +17,7 @@ export default function Security() {
     [value, setValue] = useState('daily'),
     [handle, issue] = useState(''),
     [purpose, mode] = useState('enroll'),
+    [backup,setBackup]=useState(''),[rotated,setRotated]=useState(false),
     [digits, code] = useState(''),
     [error, notice] = useState(''),
     [busy, lock] = useState(false);
@@ -25,12 +26,12 @@ export default function Security() {
   useEffect(() => {
     refresh().catch((e) => notice(message(e)));
   }, []);
-  async function run(fn: () => Promise<void>) {
+  async function run(fn: () => Promise<void | boolean>) {
     lock(true);
     notice('');
     try {
-      await fn();
-      await refresh();
+      const keep=await fn();
+      if(keep!==false && !rotated)await refresh();
     } catch (e) {
       notice(message(e));
     } finally {
@@ -41,6 +42,7 @@ export default function Security() {
     <section className="ab">
       <h1>Account security</h1>
       <Alert>{error}</Alert>
+      {backup && <section aria-label="Phone recovery code"><h2>Save your recovery code</h2><p>Store this single-use code separately from your phone. You need it and your password to restore verification if the phone is lost.</p><code>{backup}</code>{rotated && <p><a href="/login">Sign in again with your replacement phone</a></p>}</section>}
       <p>
         <a href="/account/recover">Recover or reset your password</a>
       </p>
@@ -80,6 +82,13 @@ export default function Security() {
               ) : (
                 <>
                   <p>Verified phone {view.phone}</p>
+                  {!rotated && !handle && <form onSubmit={e=>{e.preventDefault();const key=(e.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
+                    void run(async()=>{const r=await staffPost<{handle:string;purpose:string}>('changePhone',{phone,password,backup:key==='backup'});issue(r.handle);mode(r.purpose);code('');setPass('');});}}>
+                    <label>Current password<input required type="password" autoComplete="current-password" value={password} onChange={e=>setPass(e.target.value)}/></label>
+                    <label>Replacement phone with country code<input type="tel" value={phone} onChange={e=>update(e.target.value)}/></label>
+                    <button value="replace" disabled={busy||!phone}>Verify current phone to replace it</button>
+                    <button value="backup" disabled={busy}>Verify current phone for a recovery code</button>
+                  </form>}
                   <p>Payout schedule · {view.payoutSchedule ?? 'Processor default'}</p>
                   <label>
                     New payout schedule
@@ -115,16 +124,20 @@ export default function Security() {
                   onSubmit={(e) => {
                     e.preventDefault();
                     void run(async () => {
-                      await graph('mutation($i:OwnerVerificationInput!){verifyOwnerChallenge(input:$i)}', {
-                        i: { handle, code: digits, ...(purpose === 'payout' ? { schedule: value } : {}) },
+                      const response=await graph<{verifyOwnerChallenge:{handle?:string;purpose?:string;recoveryCode?:string}}>('mutation($i:OwnerVerificationInput!){verifyOwnerChallenge(input:$i)}', {
+                        i:{handle,code:digits,...(purpose==='payout'?{schedule:value}:{}),...(['phone_old','phone_new','backup'].includes(purpose)?{purpose}:{})}
                       });
-                      issue('');
+                      const next=response.verifyOwnerChallenge;
+                      issue(next.handle??''); if(next.purpose)mode(next.purpose);
+                      if(next.recoveryCode)setBackup(next.recoveryCode);
+                      if(purpose==='phone_new'){setRotated(true);setView(null);}
                       code('');
+                      if(purpose==='phone_new')return false;
                     });
                   }}
                 >
                   <label>
-                    Verification code
+                    {purpose==='phone_old'?'Code from current phone':purpose==='phone_new'?'Code from replacement phone':'Verification code'}
                     <input
                       required
                       inputMode="numeric"

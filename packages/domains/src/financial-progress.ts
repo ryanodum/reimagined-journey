@@ -174,8 +174,8 @@ export async function progressSchedule(db: PoolClient, t: string, job: string) {
   const stages = (
     await db.query(
       `SELECT s.id,s.label,s.sequence,s.calculation kind,s.percent_basis AS "basisPoints",s.amount_minor::text AS "amountMinor",to_char(s.due_on,'YYYY-MM-DD') AS "dueOn",
- s.issued_at AS "issuedAt",s.target_credit_id AS "creditId",i.id AS "invoiceId",i.number,coalesce(i.state,'scheduled') status,
- CASE WHEN i.id IS NOT NULL THEN invoice_unallocated(i.tenant_id,i.id)::text END AS "outstandingMinor" FROM progress_stages s LEFT JOIN invoices i ON(i.tenant_id,i.progress_stage_id)=(s.tenant_id,s.id)
+ CASE WHEN i.id IS NOT NULL THEN s.issued_at END AS "issuedAt",s.target_credit_id AS "creditId",i.id AS "invoiceId",i.number,coalesce(i.state,CASE WHEN s.issued_at IS NOT NULL THEN 'replacement ready' ELSE 'scheduled' END) status,
+ CASE WHEN i.id IS NOT NULL THEN invoice_unallocated(i.tenant_id,i.id)::text END AS "outstandingMinor" FROM progress_stages s LEFT JOIN invoices i ON(i.tenant_id,i.progress_stage_id)=(s.tenant_id,s.id) AND i.state<>'void'
  WHERE s.tenant_id=$1 AND s.contract_id=$2 ORDER BY s.sequence`,
       [t, r.id]
     )
@@ -205,16 +205,21 @@ export async function issueStage(
       )
     ).rows[0];
   if (!s) return lost('Installment unavailable.');
+  let replacesInvoiceId: string | undefined;
   if (s.issued_at) {
-    const iv = (
-      await db.query('SELECT id FROM invoices WHERE tenant_id=$1 AND progress_stage_id=$2', [t, s.id])
-    ).rows[0];
-    return readInvoiceMoney(db, t, iv.id);
+    const previous = (await db.query(
+      `SELECT i.id,i.state FROM invoices i WHERE i.tenant_id=$1 AND i.progress_stage_id=$2
+       AND NOT EXISTS(SELECT FROM invoices next WHERE next.tenant_id=i.tenant_id AND next.replaces_invoice_id=i.id)`, [t,s.id]
+    )).rows[0];
+    if (!previous) return conflict('Issued installment lacks an invoice.');
+    if (previous.state !== 'void') return readInvoiceMoney(db,t,previous.id);
+    replacesInvoiceId = previous.id;
   }
   if (
     (
       await db.query(
-        'SELECT FROM progress_stages WHERE tenant_id=$1 AND contract_id=$2 AND sequence<$3 AND issued_at IS NULL',
+        `SELECT FROM progress_stages p WHERE p.tenant_id=$1 AND p.contract_id=$2 AND sequence<$3
+         AND NOT EXISTS(SELECT FROM invoices i WHERE i.tenant_id=$1 AND i.progress_stage_id=p.id AND i.state<>'void')`,
         [t, r.id, s.sequence]
       )
     ).rowCount
@@ -230,7 +235,8 @@ export async function issueStage(
     propertyId: j.property_id,
     jobId: j.id,
     memberId: actor,
-    sourceKey: 'stage/' + s.id,
+    sourceKey: 'stage/' + s.id + (replacesInvoiceId ? '/after/' + replacesInvoiceId : ''),
+    ...(replacesInvoiceId ? {replacesInvoiceId} : {}),
     issuedOn: d,
     dueOn: due > d ? due : d,
     currency: j.currency,
@@ -240,7 +246,7 @@ export async function issueStage(
     lines: [{ description: s.label, quantity: '1', unitPriceMinor: net.toString(), taxable: tax > 0n }],
   });
   if (s.target_credit_id) await applyDeposit(db, t, inv, s.target_credit_id, job, actor, d);
-  await db.query('UPDATE progress_stages SET issued_at=now() WHERE tenant_id=$1 AND id=$2', [t, s.id]);
+  if (!s.issued_at) await db.query('UPDATE progress_stages SET issued_at=now() WHERE tenant_id=$1 AND id=$2', [t, s.id]);
   return readInvoiceMoney(db, t, inv.id);
 }
 export async function newProgress(

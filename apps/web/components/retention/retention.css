@@ -1,0 +1,3 @@
+.retention, .retention section, .retention fieldset { min-inline-size: 0; }
+.retention-metrics { inline-size: 100%; max-inline-size: 100%; overflow-x: auto; }
+.retention-metrics:focus-visible { outline: 2px solid var(--fw-link); outline-offset: 2px; }

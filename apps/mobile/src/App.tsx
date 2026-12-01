@@ -24,6 +24,7 @@ import { Directory } from './Directory';
 import { TeamHistory } from './TeamHistory';
 import { MobileSupport } from './Support';
 import { MobileAssistant } from './Assistant';
+import {useFieldConnection} from './field/connection';
 import { FieldDay } from './field/FieldDay';
 import { Draft, type Page } from './Draft';
 import { convert, getAddresses, getQuote, reusableCommand, type Place, type StaffQuote } from './quotes';
@@ -50,7 +51,8 @@ export default function App() {
 function Frame() {
   useLanguage();
   const [fonts, fontError] = useFonts(fieldworkFonts);
-  const [fieldStart, setFieldStart] = useState<FieldTab>('Today');
+  const [fieldStart, setFieldStart] = useState<FieldTab>();
+  const online = useFieldConnection();
   useEffect(() => {
     if (Platform.OS === 'web' && 'serviceWorker' in navigator) {
       void navigator.serviceWorker.register('/field-sw.js').catch(() => {});
@@ -248,6 +250,7 @@ function Frame() {
                   <Text style={s.strong}>{t('Field workspace')}</Text>
                   <Text style={s.small}>{stateLabel(viewer.roleKey)}</Text>
                 </View>
+                {!online && <Text style={s.small}>{t('These tools need an internet connection. Assigned visits and field notes are available offline.')}</Text>}
                 <View style={s.row}>
                   <ToolTile
                     title={t('Quotes')}
@@ -338,7 +341,7 @@ function Frame() {
             )}
             <Text style={{ fontFamily: serif, fontSize: 25, color: colors.ink }}>Fieldwork.</Text>
             {viewer && !quote ? (
-              <Pressable accessibilityRole="button" accessibilityLabel={t('Sign out')} onPress={signout}>
+              <Pressable accessibilityRole="button" accessibilityLabel={t('Sign out')} style={{minHeight:44,justifyContent:'center'}} onPress={signout}>
                 <Text style={{ color: colors.ink, fontSize: 14 }}>{t('Sign out')}</Text>
               </Pressable>
             ) : (
@@ -366,6 +369,10 @@ function Frame() {
             <Loading />
           ) : !viewer ? (
             <Login signed={setViewer} />
+          ) : !online && !quote ? (
+            <View style={s.panel}><Heading>{t('Connection required')}</Heading>
+              <Text style={s.p}>{t('Reconnect to use this tool. You can still work on downloaded visits.')}</Text>
+              <Button onPress={()=>{setFieldStart('Today');setWorkspace('field');}}>{t('Return to assigned visits')}</Button></View>
           ) : !quote ? (
             <>
               {workspace === 'quotes' ? (
@@ -413,6 +420,8 @@ function Frame() {
                   </View>
                 </View>
               )}
+              {!online && <Notice text={t('Reconnect to continue editing this quote. Your changes remain on this screen.')} />}
+              <View style={online ? s.stack : {display:'none'}}>
               {quote.status === 'approved' && (
                 <View style={s.panel}>
                   <Text style={s.strong}>{t('Approved quote')}</Text>
@@ -519,6 +528,7 @@ function Frame() {
                   dirtyChanged={setDirty}
                 />
               )}
+              </View>
             </View>
           )}
         </ScrollView>

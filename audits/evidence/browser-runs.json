@@ -1,0 +1,342 @@
+{
+  "revision": "2a9f00558110d92f4a05dccddf8238643628b2fa",
+  "date": "2026-12-01",
+  "driver": "Chromium / repository Playwright suites",
+  "setup": "Five production builds with isolated PostgreSQL fixture databases, Redis and local provider simulators.",
+  "groups": [
+    {
+      "group": "customers",
+      "suites": [
+        {
+          "suite": "public_booking",
+          "completed": true
+        },
+        {
+          "suite": "staff-browser",
+          "completed": true
+        },
+        {
+          "suite": "form_editor",
+          "completed": true
+        },
+        {
+          "suite": "client_hub",
+          "completed": true
+        },
+        {
+          "suite": "document_settings",
+          "completed": true
+        },
+        {
+          "suite": "team_history",
+          "completed": true
+        },
+        {
+          "suite": "office_today",
+          "completed": true
+        }
+      ],
+      "description": "Staff sign in, see Today/setup, search and edit a customer/property/contact, send a Hub invite, preview read-only access, approve a request and convert it to a quote. Publish and revise a multipage booking form while retaining the link. Desktop and phone browsers compete for a slot, and the losing form removes it. The customer uses mailbox verification and Hub appointment controls. Document defaults, record history and account activity persist."
+    },
+    {
+      "group": "sales",
+      "suites": [
+        {
+          "suite": "quote_editor",
+          "completed": true
+        },
+        {
+          "suite": "quote_approval",
+          "completed": true
+        },
+        {
+          "suite": "pipeline",
+          "completed": true
+        },
+        {
+          "suite": "seller_conversion",
+          "completed": true
+        },
+        {
+          "suite": "pricebook",
+          "completed": true
+        }
+      ],
+      "description": "Author a quote with media and pricing, preview and deliver it, and let the recipient change an option and sign through the Hub. Configure pipeline stages and inspect opportunities/outcomes. Inspect seller conversion with scoped access. Create a service assembly and reverse a historical quote import."
+    },
+    {
+      "group": "dispatch",
+      "suites": [
+        {
+          "suite": "dispatch",
+          "completed": true
+        },
+        {
+          "suite": "dispatch_backlog",
+          "completed": true
+        },
+        {
+          "suite": "calendar_tools",
+          "completed": true
+        },
+        {
+          "suite": "operational_layout",
+          "completed": true
+        }
+      ],
+      "description": "Move and resize work, apply bulk dispatch edits, page and reorder the backlog, and arrange a master route. Persist display preferences, use a revocable public iCal feed and download a day sheet. Compare team calendar and linked job/quote/billing/workforce context at wide and compact widths."
+    },
+    {
+      "group": "field",
+      "suites": [
+        {
+          "suite": "jobs",
+          "completed": true
+        },
+        {
+          "suite": "workforce",
+          "completed": true
+        },
+        {
+          "suite": "field_records",
+          "completed": true
+        },
+        {
+          "suite": "field_terminals",
+          "completed": true
+        },
+        {
+          "suite": "media_library",
+          "completed": true
+        }
+      ],
+      "description": "Create recurring visits, preserve the separate billing cadence, dispatch a service round and import jobs. Approve time, prepare a payroll period and mark it paid. Upload and mark up a photo, pin a note and read a mention, publish a checklist and save a chemical record. Configure/revoke an approved terminal and search/download a media-library asset. These scripts use staff web."
+    },
+    {
+      "group": "billing",
+      "suites": [
+        {
+          "suite": "billing",
+          "completed": true
+        },
+        {
+          "suite": "invoice_checkout",
+          "completed": true
+        },
+        {
+          "suite": "invoice_attachments",
+          "completed": true
+        },
+        {
+          "suite": "invoice_imports",
+          "completed": true
+        }
+      ],
+      "description": "Issue staged billing against a deposit and a revised scope, and inspect the trial balance. A Hub customer retries a declined charge, pays partially and then in full, and reads a receipt with correct PDF amounts. Publish client attachments and related work, check recipient access to their links, import and reverse historical invoices."
+    },
+    {
+      "group": "money",
+      "suites": [
+        {
+          "suite": "financial_services",
+          "completed": true
+        }
+      ],
+      "description": "A reauthenticated owner checks local Capital offers, requests a Treasury transfer, freezes a spend card, persists its daily limit and requests an additional physical card. The issuer/lender rail is local."
+    },
+    {
+      "group": "reporting",
+      "suites": [
+        {
+          "suite": "reports",
+          "completed": true
+        },
+        {
+          "suite": "custom_reports",
+          "completed": true
+        },
+        {
+          "suite": "tax_expenses",
+          "completed": true
+        },
+        {
+          "suite": "report_schedules",
+          "completed": true
+        },
+        {
+          "suite": "office_design",
+          "completed": true
+        },
+        {
+          "suite": "request_bucket",
+          "completed": true
+        }
+      ],
+      "description": "Select from the 25 reports, filter invoice detail, choose columns and inspect CSV; save a goal and open geographic revenue. Create, revise, publish and refresh a custom report. Inspect taxes and expense exports. Schedule a CSV and inspect delivery, then pause/revoke. Check visible filtered totals, request inbox pagination and desktop/phone settings and directory routes."
+    },
+    {
+      "group": "developer",
+      "suites": [
+        {
+          "suite": "assistant_access",
+          "completed": true
+        },
+        {
+          "suite": "developer_console",
+          "completed": true
+        },
+        {
+          "suite": "assistant_insights",
+          "completed": true
+        }
+      ],
+      "description": "Staff use scoped assistant insights and coaching; a crew user sees product support. Register a private app, authorize scoped access, inspect the actual MCP tool listing, complete independent publication review and query the isolated GraphiQL sandbox. Tool listing and some provider checks use API calls alongside browser consent."
+    },
+    {
+      "group": "engagement",
+      "suites": [
+        {
+          "suite": "automations",
+          "completed": true
+        },
+        {
+          "suite": "receptionist",
+          "completed": true
+        },
+        {
+          "suite": "retention",
+          "completed": true
+        },
+        {
+          "suite": "receptionist_operations",
+          "completed": true
+        }
+      ],
+      "description": "Save an automation with local delay, condition and ordered actions and reopen the revision. Provision/test a receptionist line, read a transcript, publish tenant knowledge, change voice/forwarding and verify phone possession through the local rail. Preview a consented campaign audience, schedule a campaign, connect a local verified review listing and save referral rewards."
+    },
+    {
+      "group": "central",
+      "suites": [
+        {
+          "suite": "central",
+          "completed": true
+        }
+      ],
+      "description": "The head office invites a branch, the branch accepts in a separate session, and the head office assigns a 5% issued-invoice rule, generates a **zero-dollar** statement, exports the financial CSV and queues a scoped review comparison."
+    },
+    {
+      "group": "backoffice",
+      "suites": [
+        {
+          "suite": "bookkeeping",
+          "completed": true
+        },
+        {
+          "suite": "support_security",
+          "completed": true
+        }
+      ],
+      "description": "Bookkeeper and subscriber use separate sessions to set up accounts, consent to a read-only local bank feed and exchange messages. The subscriber reads a financial statement and downloads an annual tax packet. Customer approval, bounded specialist preview, support chat, SMS owner verification, trusted login and recovery use staff/operator surfaces."
+    },
+    {
+      "group": "accounting",
+      "suites": [
+        {
+          "suite": "recurring_billing",
+          "completed": true
+        },
+        {
+          "suite": "accounting",
+          "completed": true
+        },
+        {
+          "suite": "quickbooks_migration",
+          "completed": true
+        }
+      ],
+      "description": "A customer authorizes and later withdraws a recurring wallet mandate, and staff see a worker-settled invoice. Configure and reopen local QBO/Xero settings, inspect differences in supported import/backfill, and opt a legacy QBO connection into the newer workflow."
+    },
+    {
+      "group": "servicing",
+      "suites": [
+        {
+          "suite": "invoice_delivery",
+          "completed": true
+        },
+        {
+          "suite": "customer_bank",
+          "completed": true
+        },
+        {
+          "suite": "spanish_operations",
+          "completed": true
+        }
+      ],
+      "description": "Issue and customize invoice delivery, enable both overdue reminders, verify a US bank from a synthetic check image and settle a Hub invoice through saved methods. Change one member's language, create a recurring job and use translated billing/import screens while preserving user-entered content."
+    },
+    {
+      "group": "marketplace",
+      "suites": [
+        {
+          "suite": "marketplace_continued",
+          "completed": true
+        },
+        {
+          "suite": "property_bids",
+          "completed": true
+        },
+        {
+          "suite": "partner_marketing",
+          "completed": true
+        }
+      ],
+      "description": "Install and configure local partner accounts, sync a marketing audience, and import two actual images via signed simulated project-photo events. Order and download a property measurement PDF, transfer selected bid services to a job, configure third-party mail/review rules and submit a request through a partner website embed."
+    },
+    {
+      "group": "customer-integrations",
+      "suites": [
+        {
+          "suite": "customer_partners",
+          "completed": true
+        },
+        {
+          "suite": "marketplace_providers",
+          "completed": true
+        },
+        {
+          "suite": "supplier_materials",
+          "completed": true
+        }
+      ],
+      "description": "Configure customer marketing partners, reconcile a simulated inbound SMS/referral and appointment settings, receive an authenticated lead callback and open its actual intake record. Refresh supplier catalog/stock, draft and issue a purchase order, receive material and insert a supplier item into a quote."
+    },
+    {
+      "group": "marketing-tools",
+      "suites": [
+        {
+          "suite": "marketing_studio",
+          "completed": true
+        },
+        {
+          "suite": "request_ai",
+          "completed": true
+        },
+        {
+          "suite": "websites",
+          "completed": true
+        }
+      ],
+      "description": "Save brand guidelines, social consent and draft, generate quarterly suggestions, verify a simulated local listing and generate a campaign. Produce a reviewable quote from intake and set opt-in drafting. Edit/publish a site, compare draft with published metadata/content and ask the published site's chat a tenant-specific question."
+    },
+    {
+      "group": "customer-notices",
+      "suites": [
+        {
+          "suite": "service_notices",
+          "completed": true
+        }
+      ],
+      "description": "Configure routing/reminders, send a visit notice, confirm the appointment from a locally delivered recipient link, submit a job survey from its recipient link and persist a contact's reminder opt-out."
+    }
+  ]
+}

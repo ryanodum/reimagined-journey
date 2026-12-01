@@ -82,7 +82,9 @@ test('Managed bookkeeping | Assigned human, read-only feeds, escalation, exact c
       return JSON.parse(x);
     };
     const staff = (
-      await json(await call('/v1/session/login', undefined, { email: mail, password: pass, tenantId: tenant }))
+      await json(
+        await call('/v1/session/login', undefined, { email: mail, password: pass, tenantId: tenant })
+      )
     ).accessToken;
     const operator = (
       await json(
@@ -126,7 +128,10 @@ test('Managed bookkeeping | Assigned human, read-only feeds, escalation, exact c
     assert.equal((await json(await call('/v1/bookkeepers/cases', operator))).length, 1);
     assert.equal((await op('', undefined, stranger)).status, 404);
     assert.equal((await call('/v1/bookkeepers/cases/' + separate.id, operator)).status, 404);
-    assert.equal((await call('/v1/bookkeepers/login', undefined, { email: mail, password: pass })).status, 403);
+    assert.equal(
+      (await call('/v1/bookkeepers/login', undefined, { email: mail, password: pass })).status,
+      403
+    );
     await action('setup', {});
     assert.equal((await home()).engagement.state, 'ready');
     assert.equal((await home()).activeQuickBooksConnections, 1);
@@ -289,7 +294,12 @@ test('Managed bookkeeping | Assigned human, read-only feeds, escalation, exact c
       ).rows[0].n,
       1
     );
-    await graph('sendBookMessage', 'BookMessageInput', { body: 'Text without consent', channel: 'sms' }, true);
+    await graph(
+      'sendBookMessage',
+      'BookMessageInput',
+      { body: 'Text without consent', channel: 'sms' },
+      true
+    );
     await q(
       "UPDATE fsm.book_operators SET message_phone='+12025550140',phone_consent_at=now() WHERE identity_id=$1",
       [clerk]
@@ -333,9 +343,185 @@ test('Managed bookkeeping | Assigned human, read-only feeds, escalation, exact c
     }
     assert.deepEqual((await report('profit_loss')).metrics, pl.metrics);
     const june = await json(
-      await op('reports/view', { kind: 'profit_loss', period: 'month', anchor: '2025-06-01' }),
+      await op('reports/view', { kind: 'profit_loss', period: 'month', anchor: '2025-06-01' })
     );
     assert.equal(june.metrics.incomeMinor, '5150');
+    // Review an independent pair of feeds through a complete July close.
+    const secondLink = await graph('createBookLink', 'BookLinkInput', { mode: 'simulator' });
+    const secondItem = await graph('finishBookLink', 'BookExchangeInput', {
+      challengeId: secondLink.id,
+      publicToken: 'local-consent-' + secondLink.linkToken,
+      linkSessionId: secondLink.linkToken,
+    });
+    const july = await action('months/open', { month: '2025-07' });
+    const julyFeeds = (await home()).feeds.filter((x: any) => x.itemId === secondItem.itemId);
+    const checking = julyFeeds.find((x: any) => x.type === 'depository');
+    const chargeCard = julyFeeds.find((x: any) => x.type === 'credit');
+    const bankChange = (
+      feedId: string,
+      ref: string,
+      amountMinor: string,
+      kind = 'added',
+      date = '2025-07-05'
+    ) =>
+      graph('simulateBookFeed', 'BookSimulationInput', {
+        itemId: secondItem.itemId,
+        feedId,
+        ref,
+        amountMinor,
+        kind,
+        date,
+        memo: ref,
+      });
+    const importChanges = () => graph('refreshBookFeed', 'BookItemInput', { itemId: secondItem.itemId });
+    const transaction = async (memo: string) => (await home()).transactions.find((x: any) => x.memo === memo);
+    const feedBalance = async (feedId: string) =>
+      (await home()).reconciliations.find((x: any) => x.periodId === july.id && x.feedId === feedId);
+
+    assert.equal((await feedBalance(checking.id)).status, 'pending');
+    await action('months/reconcile', { periodId: july.id, feedId: checking.id, statementMinor: '0' });
+    await bankChange(checking.id, 'July receipt', '1000');
+    await bankChange(checking.id, 'Unknown July debit', '-100');
+    await importChanges();
+    const receipt = await transaction('July receipt');
+    const originalReceipt = await action('transactions/categorize', {
+      transactionId: receipt.id,
+      accountId: income.id,
+    });
+    assert.deepEqual(
+      (({ status, statementMinor, ledgerMinor }) => [status, statementMinor, ledgerMinor])(
+        await feedBalance(checking.id)
+      ),
+      ['stale', '0', '1000']
+    );
+    const inquiry = await action('transactions/escalate', {
+      transactionId: (await transaction('Unknown July debit')).id,
+      question: 'What was the cancelled debit?',
+    });
+    await graph('answerBookTask', 'BookAnswerInput', {
+      taskId: inquiry.id,
+      answer: 'Cancelled by our bank.',
+    });
+    await bankChange(checking.id, 'Unknown July debit', '-100', 'removed');
+    await q('UPDATE book_bank_items SET due_at=now() WHERE tenant_id=$1 AND id=$2', [
+      tenant,
+      secondItem.itemId,
+    ]);
+    await drainManagedBooks(worker, tenant);
+    assert.equal(await transaction('Unknown July debit'), undefined);
+    const resolved = (await home()).tasks.find((x: any) => x.id === inquiry.id);
+    assert.equal(resolved.state, 'resolved');
+    assert.equal(resolved.answer, 'Cancelled by our bank.');
+    assert.match(resolved.resolutionReason, /institution removed/);
+
+    await bankChange(checking.id, 'July receipt', '1000', 'removed');
+    await importChanges();
+    assert.equal((await transaction('July receipt')).needsAmendment, true);
+    await bankChange(checking.id, 'July receipt', '1100');
+    await importChanges();
+    assert.equal((await transaction('July receipt')).removed, false);
+    assert.equal((await transaction('July receipt')).needsAmendment, true);
+    await bankChange(checking.id, 'July receipt', '1000', 'modified');
+    await importChanges();
+    const reinstated = await transaction('July receipt');
+    assert.equal(reinstated.needsAmendment, false);
+    assert.equal(reinstated.entryId, originalReceipt.entryId);
+    assert.equal((await feedBalance(checking.id)).ledgerMinor, '1000');
+    assert.ok(
+      (await home()).tasks
+        .filter((x: any) => x.transactionId === receipt.id)
+        .every((x: any) => x.state === 'resolved')
+    );
+    // Changes for the same reference can share one page.
+    await bankChange(checking.id, 'July receipt', '1000', 'removed');
+    await bankChange(checking.id, 'July receipt', '1000');
+    await importChanges();
+    assert.equal((await transaction('July receipt')).needsAmendment, false);
+    assert.equal((await transaction('July receipt')).entryId, originalReceipt.entryId);
+
+    await bankChange(checking.id, 'Transfer out', '-5000');
+    await bankChange(chargeCard.id, 'Transfer received', '5000');
+    await importChanges();
+    const sending = await transaction('Transfer out'),
+      receiving = await transaction('Transfer received');
+    const transfer = await action('transactions/categorize', {
+      transactionId: sending.id,
+      accountId: chargeCard.accountId,
+    });
+    await action('transactions/categorize', {
+      transactionId: receiving.id,
+      accountId: checking.accountId,
+      match: { entryId: transfer.entryId, sequence: 2 },
+    });
+    await bankChange(checking.id, 'Transfer out', '-5100', 'modified');
+    await bankChange(chargeCard.id, 'Transfer received', '5100', 'modified');
+    await importChanges();
+    const replacement = await action('transactions/categorize', {
+      transactionId: sending.id,
+      accountId: chargeCard.accountId,
+      amendOn: '2025-07-06',
+    });
+    const rematch = {
+      commandId: uuid(),
+      transactionId: receiving.id,
+      accountId: checking.accountId,
+      amendOn: '2025-07-06',
+      match: { entryId: replacement.entryId, sequence: 2 },
+    };
+    assert.equal(
+      (await op('transactions/categorize', { ...rematch, match: { entryId: transfer.entryId, sequence: 2 } }))
+        .status,
+      409
+    );
+    assert.equal((await transaction('Transfer received')).entryId, transfer.entryId);
+    const reviewed = await action('transactions/categorize', rematch);
+    assert.deepEqual(await action('transactions/categorize', rematch), reviewed);
+    const history = async () =>
+      (
+        await q(
+          'SELECT entry_id,released_at,release_reason FROM book_matches WHERE tenant_id=$1 AND transaction_id=$2 ORDER BY released_at NULLS LAST',
+          [tenant, receiving.id]
+        )
+      ).rows;
+    const matches = await history();
+    assert.equal(matches.length, 2);
+    assert.equal(matches[0].entry_id, transfer.entryId);
+    assert.ok(matches[0].released_at);
+    assert.equal(matches[1].entry_id, replacement.entryId);
+    assert.equal(matches[1].released_at, null);
+
+    // Unmatching a removed bank item preserves the external source journal. Its
+    // source owner reverses the transfer separately before statement review.
+    await bankChange(chargeCard.id, 'Transfer received', '5100', 'removed');
+    await importChanges();
+    const release = { transactionId: receiving.id, accountId: checking.accountId, amendOn: '2025-07-07' };
+    assert.equal((await op('transactions/categorize', { commandId: uuid(), ...release })).status, 400);
+    await action('transactions/categorize', {
+      ...release,
+      removalNote: 'Bank withdrew the duplicate transfer record.',
+    });
+    assert.equal((await feedBalance(chargeCard.id)).ledgerMinor, '5100');
+    assert.equal((await history())[1].release_reason, 'Bank withdrew the duplicate transfer record.');
+    await bankChange(checking.id, 'Transfer out', '-5100', 'removed');
+    await importChanges();
+    await action('transactions/categorize', {
+      transactionId: sending.id,
+      accountId: chargeCard.accountId,
+      amendOn: '2025-07-07',
+    });
+    assert.equal((await feedBalance(checking.id)).ledgerMinor, '1000');
+    assert.equal((await feedBalance(chargeCard.id)).ledgerMinor, '0');
+    for (const account of (await home()).reconciliations.filter((x: any) => x.periodId === july.id))
+      await action('months/reconcile', {
+        periodId: july.id,
+        feedId: account.feedId,
+        statementMinor: account.ledgerMinor,
+      });
+    assert.equal((await feedBalance(checking.id)).statementMinor, '1000');
+    assert.equal((await feedBalance(checking.id)).status, 'reviewed');
+    await action('months/close', { periodId: july.id });
+    assert.equal((await home()).periods.find((x: any) => x.id === july.id).state, 'closed');
+
     assert.equal((await q('SELECT count(*)::int n FROM members WHERE identity_id=$1', [clerk])).rows[0].n, 0);
     await q(
       "UPDATE addon_subscriptions SET effective_during=tstzrange(lower(effective_during),now(),'[)') WHERE tenant_id=$1 AND addon='bookkeeping'",

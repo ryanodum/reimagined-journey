@@ -25,6 +25,7 @@ interface Receipt {
   receiptToken: string;
   status: string;
   booking: Confirmation;
+  services?: {name:string;quantity:number;unitDurationMinutes:number;unitPriceMinor:string;currency:string}[];
 }
 interface IntakeDetail {
   id: string;
@@ -426,6 +427,7 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     const winner = raced.findIndex((r) => r.status === 201);
     const serviceReceipt = await body<Receipt>(raced[winner], 201);
     assert(serviceReceipt.booking.jobId && serviceReceipt.booking.visitId);
+    assert.deepEqual(serviceReceipt.services,[{name:'Seasonal garden inspection',quantity:1,unitDurationMinutes:30,unitPriceMinor:'4500',currency:'USD'}]);
     const conflict = await body<{ error: { code: string } }>(raced[1 - winner], 409);
     assert.equal(conflict.error.code, 'NO_AVAILABILITY');
     const priorEvents = await count('outbox_events');
@@ -474,6 +476,12 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
       assert.equal(matches.length, 1, 'one opportunity represents this intake request');
       return matches[0];
     }
+    const directCard = await opportunity(serviceReceipt.requestId);
+    assert.deepEqual([directCard.workflowStage, directCard.valueMinor], ['won', '4500']);
+    const bookedOutcome = async () => (await graph<{pipelineOutcomes:{won:number;totals:{currency:string;wonMinor:string}[]}}>(
+      'query{pipelineOutcomes(filter:{search:"Public booking customer"}){won totals{currency wonMinor}}}', {}
+    )).pipelineOutcomes;
+    assert.deepEqual(await bookedOutcome(), {won:1,totals:[{currency:'USD',wonMinor:'4500'}]});
     const proposed = await opportunity();
     assert.equal(proposed.quoteId, suggestion.quoteId);
     assert.equal(proposed.workflowStage, 'draft');
@@ -658,8 +666,17 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
        FROM pipeline_stages s WHERE (o.tenant_id,o.request_id)=($1,$2) AND s.tenant_id=o.tenant_id AND s.system_key='draft'`,
       [tenant, inquiry.id, generated.quoteId]
     );
-    const reconcile = await readFile(new URL('../../db/192-booked-ai-opportunities.sql', import.meta.url), 'utf8');
+    const historical = (await fixture.query(
+      'UPDATE pipeline_opportunities SET value_minor=NULL WHERE tenant_id=$1 AND request_id=$2 RETURNING closed_at::text AS closed_at',
+      [tenant,serviceReceipt.requestId]
+    )).rows[0];
+    assert.equal((await opportunity(serviceReceipt.requestId)).valueMinor, null);
+    const reconcile = await readFile(new URL('../../db/201-a-booking-pipeline.sql', import.meta.url), 'utf8');
     await fixture.query(reconcile);
+    assert.deepEqual(await opportunity(serviceReceipt.requestId), directCard, 'reconciliation repairs the missing historical value on the same card');
+    assert.deepEqual(await bookedOutcome(), {won:1,totals:[{currency:'USD',wonMinor:'4500'}]});
+    const repairedClose = await fixture.query('SELECT closed_at::text AS closed_at FROM pipeline_opportunities WHERE tenant_id=$1 AND request_id=$2',[tenant,serviceReceipt.requestId]);
+    assert.deepEqual(repairedClose.rows[0], historical);
     const repaired = await opportunity(inquiry.id);
     await fixture.query(reconcile);
     assert.deepEqual(await opportunity(inquiry.id), repaired);
@@ -682,6 +699,24 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     }, accessToken);
     assert.equal((await second.json()).errors?.[0]?.extensions?.code, 'CONFLICT');
     assert.equal((await fixture.query('SELECT FROM jobs WHERE tenant_id=$1 AND request_id=$2',[tenant,inquiry.id])).rowCount, 1);
+    // A cached slot loses eligibility when its service is withdrawn, even without a new form revision.
+    const scan={fromDay:'2027-02-02',days:30,firstAvailableDay:true,latitude:0.5,longitude:0.5,services};
+    const next=await body<{slots:{startsAt:string;memberId:string}[]}>(await post(page(direct)+'/slots',scan),200);
+    assert(next.slots.length>0 && next.slots.every(s=>s.startsAt.startsWith('2027-02-08')));
+    await mutate('setBookableService','SetBookableServiceInput',{
+      commandId:randomUUID(),serviceId:service.id,name:'Updated service name',durationMinutes:60,
+      quantityAllowed:true,published:false,unitPriceMinor:'9900'
+    },'id');
+    assert.deepEqual((await body<{services:unknown[]}>(await fetch(origin+page(direct)),200)).services,[]);
+    await body(await post(page(direct)+'/slots',scan),400);
+    const beforeWithdrawalAttempt=await Promise.all([count('jobs'),count('requests'),count('visits'),count('outbox_events')]);
+    await body(await post(page(direct)+'/requests',{...directInput(randomUUID()),booking:{startsAt:next.slots[0].startsAt,memberId:next.slots[0].memberId}}),400);
+    assert.deepEqual(await Promise.all([count('jobs'),count('requests'),count('visits'),count('outbox_events')]),beforeWithdrawalAttempt);
+    assert.deepEqual((await body<Receipt>(await post(page(direct)+'/requests',contenders[winner]),201)),serviceReceipt);
+    const lookup=await body<{services:Receipt['services']}>(await post(page(direct)+'/receipt',{
+      receiptToken:serviceReceipt.receiptToken,requestId:serviceReceipt.requestId
+    }),200);
+    assert.deepEqual(lookup.services,serviceReceipt.services,'Receipt lookup uses the originally submitted prices and names.');
   } finally {
     await server?.close();
     await Promise.all([fixture.end(), appPool.end(), identityPool.end()]);

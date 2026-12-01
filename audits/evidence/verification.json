@@ -1,0 +1,89 @@
+{
+  "baseline": "2a9f00558110d92f4a05dccddf8238643628b2fa",
+  "run_date": "2026-12-01",
+  "production_builds_passed": [
+    "web",
+    "sites",
+    "portal",
+    "central",
+    "backoffice"
+  ],
+  "core_typescript": "passed",
+  "manifest_consistency": "passed",
+  "blueprint_tests_passed": 474,
+  "policy_tests_passed": 19,
+  "worker_tests_passed": 1,
+  "postgres_migrations_applied": 132,
+  "runtime": {
+    "passed": 211,
+    "failed": 0,
+    "existing_repository_tests": 208,
+    "additional_tests_in_disposable_copy": 3,
+    "acceptance_scenarios_passed": [
+      "E2E-01",
+      "E2E-02",
+      "E2E-03",
+      "E2E-04",
+      "E2E-05",
+      "E2E-06",
+      "E2E-07",
+      "E2E-08",
+      "E2E-09",
+      "E2E-10",
+      "E2E-11",
+      "E2E-12"
+    ]
+  },
+  "browser": {
+    "registered_desktop_files_passed": 58,
+    "desktop_workflow_groups": 17,
+    "mobile_scenarios_exercised": 11,
+    "mobile_scenarios_passed_unchanged": 5,
+    "mobile_scenarios_verified_by_scoped_or_interactive_followup": 6,
+    "office_viewport_checks": 27,
+    "office_widths_css_pixels": [
+      390,
+      768,
+      1280
+    ],
+    "built_in_report_datasets_exercised": 25,
+    "initial_report_datasets_with_rows": 13,
+    "initial_report_datasets_empty": 12
+  },
+  "additional_checks": {
+    "support_case_volume": {
+      "http_status_before": 200,
+      "newer_closed_assignments": 500,
+      "http_status_after": 404,
+      "still_assigned": true
+    },
+    "clients_report_timezone": {
+      "timezone": "America/Los_Angeles",
+      "created_local": "2026-11-30T18:00:00-08:00",
+      "november_30_rows": 0,
+      "december_1_rows": 1
+    },
+    "cash_recording": {
+      "slip_minor": 750,
+      "invoice_total_minor": 7500,
+      "first_receipt_balance_minor": 6750,
+      "same_form_second_receipt_balance_minor": 6000,
+      "distinct_receipts": 2
+    },
+    "direct_booking": {
+      "service_line_minor": 9000,
+      "won_opportunities": 1,
+      "reported_won_minor": 0
+    },
+    "quote_assembly": {
+      "picker_minor": 10000,
+      "saved_minor": 7200
+    },
+    "central_royalty": {
+      "november_minor": 1880,
+      "december_minor": 0,
+      "independent_runs": 2
+    }
+  },
+  "execution_scope": "Disposable PostgreSQL 16 with PostGIS and pgvector, Redis, locally seeded tenants, production Next builds and Expo Web. Runtime fixture databases shared one disposable server. The clean schema template preserved all 132 application migrations and reused two already-created cluster roles. No live provider or physical device verification."
+}

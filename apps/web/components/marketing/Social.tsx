@@ -70,7 +70,7 @@ export function Social({ accounts, rev, run, busy }: Actions & { accounts: Accou
     <section className="studio-panel">
       <h2>Social publishing</h2>
       {error && <p role="alert">{error}</p>}
-      <fieldset>
+      <fieldset id="publishing-destinations" tabIndex={-1}>
         <legend>Publishing destinations</legend>
         <div className="studio-row">
           <button
@@ -216,6 +216,7 @@ export function Social({ accounts, rev, run, busy }: Actions & { accounts: Accou
       )}
       <fieldset>
         <legend>Posts</legend>
+        {!accounts.length && <p><a href="#publishing-destinations">Connect a publishing destination</a> to create your first post draft.</p>}
         <div className="studio-row">
           <label>
             Search posts

@@ -130,6 +130,22 @@ test('Automation revisions, six AND predicates, local DST schedules, original-ch
   );
   assert.equal(dst.rows[0].am.toISOString(), '2026-04-01T12:00:00.000Z');
   assert.equal(dst.rows[0].pm.toISOString(), '2026-04-01T23:00:00.000Z');
+  const appId = randomUUID(), grantId = randomUUID(), subscriptionId = randomUUID();
+  await admin.query(
+    `INSERT INTO oauth_apps(id,developer_id,registered_tenant,slug,display_name,visibility,allowed_scopes,redirect_uris)
+     SELECT $1,identity_id,$2,$3,'Archive listener','private',ARRAY['hooks:manage'],ARRAY[]::text[]
+       FROM members WHERE tenant_id=$2 AND id=$4`,
+    [appId, tenant, 'archive-' + appId, owner.member]
+  );
+  await admin.query(
+    "INSERT INTO oauth_grants(tenant_id,id,app_id,member_id,scopes) VALUES($1,$2,$3,$4,ARRAY['hooks:manage'])",
+    [tenant, grantId, appId, owner.member]
+  );
+  await admin.query(
+    `INSERT INTO webhook_subscriptions(tenant_id,id,grant_id,topic,schema_date,endpoint_uri,signing_secret_ref)
+     VALUES($1,$2,$3,'quote.archived','2026-11-01','https://archive.example.test/webhook','local-archive-test')`,
+    [tenant, subscriptionId, grantId]
+  );
   async function issue(name = 'Pump service') {
     const q = randomUUID(),
       delivery = randomUUID();
@@ -191,6 +207,29 @@ test('Automation revisions, six AND predicates, local DST schedules, original-ch
     [{ state: 'delivered', body: 'Hello Avery from Blue Acre', recipient, attempts: 2 }]
   );
   assert.equal(await drainAutomation(worker, tenant), false);
+  const archivedWebhook = await admin.query(
+    `SELECT e.payload,d.status,d.payload->>'topic' AS topic,d.payload->>'recordId' AS record_id,
+       d.payload->>'revision' AS revision
+     FROM outbox_events e JOIN webhook_deliveries d ON (d.tenant_id,d.event_id)=(e.tenant_id,e.id)
+     WHERE e.tenant_id=$1 AND e.aggregate_id=$2 AND e.topic='quote.archived' AND d.subscription_id=$3`,
+    [tenant, q, subscriptionId]
+  );
+  assert.deepEqual(archivedWebhook.rows, [{
+    payload: {quoteId: q, revision: 1, reasonCode: 'Automation: ' + rule.name},
+    status: 'queued', topic: 'quote.archived', record_id: q, revision: '1'
+  }]);
+  const workerConn = await worker.connect();
+  try {
+    await workerConn.query('BEGIN');
+    await workerConn.query("SELECT set_config('fsm.tenant_id',$1,true)", [tenant]);
+    await assert.rejects(workerConn.query(
+      `INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,payload,correlation_id)
+       VALUES($1,'quote.archived','quote',$2,2,'{}',gen_random_uuid())`, [tenant,q]
+    ), (error: unknown) => (error as {code:string}).code === '42501');
+    await workerConn.query('ROLLBACK');
+  } finally {
+    workerConn.release();
+  }
   const skip = await issue('Filter inspection');
   await drainAutomation(worker, tenant);
   assert.equal(

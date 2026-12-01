@@ -370,8 +370,10 @@ export function Pricebook() {
                     {draft.parts.map((p, index) => {
                       const change = (v: Partial<typeof p>) =>
                         update({ parts: draft.parts.map((x, j) => (j === index ? { ...x, ...v } : x)) });
+                      const componentName = items.find((item) => item.id === p.itemId)?.name;
+                      const rowName = componentName ? `Component ${index + 1}: ${componentName}` : `Component ${index + 1}`;
                       return (
-                        <div className="pricebook-part" key={index}>
+                        <div className="pricebook-part" key={index} role="group" aria-label={rowName}>
                           <label>
                             Component
                             <select
@@ -415,6 +417,7 @@ export function Pricebook() {
                           <button
                             className="text-button"
                             type="button"
+                            aria-label={componentName ? `Remove ${componentName} (component ${index + 1})` : `Remove component ${index + 1}`}
                             onClick={() => update({ parts: draft.parts.filter((_, j) => j !== index) })}
                           >
                             Remove

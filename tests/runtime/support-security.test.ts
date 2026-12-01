@@ -129,6 +129,16 @@ test('Case-scoped support preview, assisted import, verified owner payout, remem
     assert.equal(claimed.status, 200, JSON.stringify(claimed));
     if (!i) assert.equal(claimed.data.id, priority.id);
   }
+  await q(`INSERT INTO support_cases(tenant_id,requester_id,channel,queue,summary,status,assigned_specialist,created_at)
+    SELECT $1,$2,'chat','priority','Newer case','closed',$3,clock_timestamp()+n*interval '1 microsecond'
+    FROM generate_series(1,500)n`, [workspace, accounts.owner.id, operator]);
+  assert.equal((await http('/v1/support/cases/' + priority.id, undefined, operatorToken)).status, 200);
+  const newest = (await http('/v1/support/cases', undefined, operatorToken)).data;
+  assert.equal(newest.length, 500);
+  const cursor = new URLSearchParams({ before: newest[499].sort_time, beforeId: newest[499].id });
+  const older = (await http('/v1/support/cases?' + cursor, undefined, operatorToken)).data;
+  assert.ok(older.some((item: {id:string}) => item.id === priority.id));
+  assert.equal((await http('/v1/support/cases?limit=600', undefined, operatorToken)).status, 400);
   assert.equal((await http('/v1/support/cases/' + priority.id, undefined, operator2)).status, 404);
   assert.equal((await http('/v1/support/cases/' + priority.id, undefined, accounts.owner.token)).status, 401);
   const action = (c: string, op: string, body: unknown) =>
@@ -277,6 +287,14 @@ test('Case-scoped support preview, assisted import, verified owner payout, remem
     [workspace, gateway],
   );
   assert.equal((await g('{securityStatus}')).phone, null);
+  assert.equal((await http('/v1/security/enroll',{phone:'invalid',password},accounts.owner.token)).status,400);
+  const priorMode=process.env.FSM_SECURITY_SMS_MODE;
+  process.env.FSM_SECURITY_SMS_MODE='disabled-test-rail';
+  try {assert.equal((await http('/v1/security/enroll',{phone:'+15550101999',password},accounts.owner.token)).status,503);}
+  finally {if(priorMode===undefined)delete process.env.FSM_SECURITY_SMS_MODE;else process.env.FSM_SECURITY_SMS_MODE=priorMode;}
+  for(let n=0;n<5;n++)assert.equal((await http('/v1/security/enroll',{phone:'+15550101111',password},accounts.owner.token)).status,200);
+  assert.equal((await http('/v1/security/enroll',{phone:'+15550101111',password},accounts.owner.token)).status,429);
+  await q("UPDATE auth_challenges SET expires_at=now()-interval '1 second' WHERE tenant_id=$1 AND purpose='enroll'",[workspace]);
   const phone = '+15550101111',
     enroll = await http('/v1/security/enroll', { phone, password }, accounts.owner.token);
   assert.equal(enroll.status, 200, JSON.stringify(enroll));
@@ -293,7 +311,8 @@ test('Case-scoped support preview, assisted import, verified owner payout, remem
   const confirm = 'mutation($i:OwnerVerificationInput!){verifyOwnerChallenge(input:$i)}',
     code = await otp(enroll.data.handle);
   await g(confirm, { i: { handle: enroll.data.handle, code } }, 'admin', true);
-  await g(confirm, { i: { handle: enroll.data.handle, code } });
+  const initialBackup=(await g(confirm, { i: { handle: enroll.data.handle, code } })).recoveryCode;
+  assert.equal(initialBackup.length,43);
   await g(confirm, { i: { handle: enroll.data.handle, code } }, 'owner', true);
   const encrypted = (
     await q('SELECT phone_ciphertext FROM security_factors WHERE tenant_id=$1 AND member_id=$2', [
@@ -395,6 +414,35 @@ test('Case-scoped support preview, assisted import, verified owner payout, remem
     { 'x-fieldwork-device-trust': trusted.data.deviceProof },
   );
   assert.equal(rememberedSwitch.status, 200);
+  const newPhone='+15550102222';
+  const begin=await http('/v1/security/change-phone',{phone:newPhone,password},accounts.owner.token);
+  assert.equal(begin.status,200);assert.equal(begin.data.maskedPhone,'•••1111');
+  await g(confirm,{i:{handle:begin.data.handle,purpose:'phone_new',code:await otp(begin.data.handle)}},'owner',true);
+  const next=await g(confirm,{i:{handle:begin.data.handle,purpose:'phone_old',code:await otp(begin.data.handle)}});
+  assert.equal(next.maskedPhone,'•••2222');
+  await g(confirm,{i:{handle:begin.data.handle,purpose:'phone_old',code:await otp(begin.data.handle)}},'owner',true);
+  const rotated=await g(confirm,{i:{handle:next.handle,purpose:'phone_new',code:await otp(next.handle)}});
+  assert(rotated.verified&&rotated.recoveryCode!==initialBackup);
+  assert.equal((await http('/v1/me',undefined,trusted.data.accessToken)).status,401);
+  await q("UPDATE auth_challenges SET expires_at=now()-interval '1 second' WHERE tenant_id=$1 AND purpose='login'",[workspace]);
+  const credentials={tenantId:workspace,email:accounts.owner.email,password};
+  process.env.FSM_SECURITY_SMS_MODE='disabled-test-rail';
+  try {assert.equal((await http('/v1/session/login',credentials)).status,503);}
+  finally {if(priorMode===undefined)delete process.env.FSM_SECURITY_SMS_MODE;else process.env.FSM_SECURITY_SMS_MODE=priorMode;}
+  const afterRotation=await http('/v1/session/login',credentials,undefined,{'x-fieldwork-device-trust':trusted.data.deviceProof});
+  assert.equal(afterRotation.status,202);assert.equal(afterRotation.data.maskedPhone,'•••2222');
+  const recovery={...credentials,phone:'+15550103333'};
+  assert.equal((await http('/v1/security/recover-phone',{...recovery,recoveryCode:initialBackup})).status,403);
+  const recovered=await http('/v1/security/recover-phone',{...recovery,recoveryCode:rotated.recoveryCode});
+  assert.equal(recovered.status,200);assert.equal(recovered.data.maskedPhone,'•••3333');
+  const proof={handle:recovered.data.handle,code:await otp(recovered.data.handle)};
+  assert.equal((await http('/v1/security/confirm-recovered-phone',proof)).status,200);
+  assert.equal((await http('/v1/security/confirm-recovered-phone',proof)).status,403);
+  assert.equal((await http('/v1/security/recover-phone',{...recovery,phone:'+15550104444',recoveryCode:rotated.recoveryCode})).status,403);
+  // Distinguish backing service unavailability from a rejected verification proof.
+  const connect=pool.connect.bind(pool);pool.connect=(async()=>{throw new Error('Database unavailable');}) as typeof pool.connect;
+  try {assert.equal((await http('/v1/security/confirm-login',{handle:afterRotation.data.handle,code:'123456'})).status,503);}
+  finally {pool.connect=connect as typeof pool.connect;}
   const request = (email: string) => http('/v1/credential/recover', { tenantId: workspace, email });
   assert.deepEqual((await request('unknown@security.test')).data, (await request(accounts.owner.email)).data);
   assert.equal(await drainSecurityRecovery(worker, workspace), true);

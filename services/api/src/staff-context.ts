@@ -1,3 +1,4 @@
+import { partnerCredentialContext } from '../../../packages/domains/src/partner-credential-context.ts';
 import { GraphQLError } from 'graphql';
 import type { Pool, PoolClient } from 'pg';
 import type { TrustedPolicyContext } from '../../../packages/policy/src/types.ts';
@@ -47,7 +48,7 @@ export async function withStaffContext<T>(
     await db.query('BEGIN');
     await db.query("SELECT set_config('fsm.tenant_id',$1,true),set_config('fsm.audit_session',$2,true)", [ctx.actor.tenantId,ctx.actor.sessionId]);
     const policy = await currentPolicy(db, ctx, write);
-    const data = await work(db, policy);
+    const data = await partnerCredentialContext.run(ctx.appPool, () => work(db, policy));
     await db.query('COMMIT');
     return data;
   } catch (err) {

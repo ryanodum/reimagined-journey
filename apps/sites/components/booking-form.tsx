@@ -246,6 +246,21 @@ export function BookingForm({
       timeStyle: 'short',
       timeZone: form.timezone
     }).format(new Date(start));
+  const receiptLines = receipt?.services ?? [];
+  const estimate = new Map<string,bigint>();
+  for (const line of receiptLines) {
+    estimate.set(line.currency,(estimate.get(line.currency) ?? 0n)+BigInt(line.unitPriceMinor)*BigInt(line.quantity));
+  }
+  const duration = receipt?.booking?.startsAt && receipt.booking.endsAt
+    ? Math.round((Date.parse(receipt.booking.endsAt)-Date.parse(receipt.booking.startsAt))/60000)
+    : receiptLines.reduce((minutes,line)=>minutes+line.unitDurationMinutes*line.quantity,0);
+
+  if (serviceRequired && !form.services.length && !receipt) return (
+    <Content className="unavailable">
+      <h1>Online booking is currently unavailable</h1>
+      <p>{business} has no services available on this form. Contact the business to arrange service.</p>
+    </Content>
+  );
   return (
     <div
       className="site"
@@ -311,6 +326,15 @@ export function BookingForm({
                     </dd>
                   </>
                 )}
+                {receiptLines.length > 0 && <>
+                  <dt>Selected services</dt>
+                  <dd><ul aria-label="Selected services">{receiptLines.map((line,i) => <li key={i}>
+                    {line.name} × {line.quantity} · {formatMoney((BigInt(line.unitPriceMinor)*BigInt(line.quantity)).toString(),line.currency)}
+                  </li>)}</ul></dd>
+                  <dt>Estimated service total</dt>
+                  <dd>{[...estimate].map(([currency,total])=>formatMoney(total.toString(),currency)).join(' + ')}</dd>
+                </>}
+                {duration > 0 && <><dt>{appointment ? 'Appointment duration' : 'Estimated service duration'}</dt><dd>{duration} minutes</dd></>}
                 <dt>Request reference</dt>
                 <dd>{receipt.requestId}</dd>
               </dl>

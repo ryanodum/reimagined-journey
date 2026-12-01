@@ -89,6 +89,7 @@ export async function postJournal(
     lines: Posting[];
     reversalOf?: string | null;
     externalSettlement?: boolean;
+    writeoffParentId?: string;
   }
 ) {
   const lines = i.lines.filter((l) => l.amount !== 0n);
@@ -115,7 +116,7 @@ export async function postJournal(
       )).rows[0]!.day
     : sourceDay;
   await db.query(
-    'INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by,reversal_of,source_effective_on) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+    'INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by,reversal_of,source_effective_on,writeoff_parent_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
     [
       i.tenantId,
       entry,
@@ -128,6 +129,7 @@ export async function postJournal(
       i.actor ?? null,
       i.reversalOf ?? null,
       i.externalSettlement ? sourceDay : null,
+      i.writeoffParentId ?? null,
     ]
   );
   for (const [n, l] of lines.entries()) {

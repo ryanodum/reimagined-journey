@@ -377,7 +377,21 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   ).rows;
   assert.equal(receipts.length, 1);
   assert.equal(receipts[0].body.id, first.event_id);
+  const newRequest = () => call('create_request', { requestId:uuid(),clientId:added.id,propertyId:property.id,summary:'Follow-up service' });
+  const beforeDisable = await newRequest();
   await graph('admin', 'mutation($id:ID!){disableWebhook(id:$id)}', { id: hook.id });
+  const whileDisabled = await newRequest();
+  const replacement = await g('subscribeWebhook', {grantId:authorized.grantId,topic:'request.submitted',mode:'simulator'},'DeveloperHookInput');
+  assert.notEqual(replacement.id, hook.id);
+  assert.notEqual(replacement.secret, hook.secret);
+  const afterEnable = await newRequest();
+  while (await drainDeveloperHook(worker, tenant, base)) {}
+  assert.deepEqual((await sql("SELECT subscription_id,status,payload->>'recordId' record FROM webhook_deliveries WHERE tenant_id=$1 AND payload->>'recordId'=ANY($2::text[]) ORDER BY status",
+    [tenant,[beforeDisable.id,whileDisabled.id,afterEnable.id]])).rows,[
+    {subscription_id:hook.id,status:'dead',record:beforeDisable.id},
+    {subscription_id:replacement.id,status:'delivered',record:afterEnable.id}
+  ]);
+  await graph('admin', 'mutation($id:ID!){disableWebhook(id:$id)}', { id: replacement.id });
 
   const quoteArgs = {
     depositMode: 'percent',
@@ -421,6 +435,30 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   await graph('field_crew', '{deletedRecords}', {}, true);
   const dev = (query: string, variables = {}, bearer = access) =>
     http('/api/developer/graphql/2026-11-01', { query, variables }, bearer);
+  const costQuery='query($n:Int){search(kind:"clients",limit:$n){id label}}';
+  for (const [n, expected] of [[1,3],[50,150],[undefined,60]] as const) {
+    const page = await dev(costQuery,n ? {n} : {});
+    assert.equal(page.code,200);
+    assert.equal(Number(page.headers.get('X-Query-Cost')),expected);
+  }
+  // A normal read shares the workspace lock with another live reader. Use a local
+  // statement timeout to distinguish a mistaken exclusive lock without hanging.
+  const held = await fixture.connect();
+  try {
+    await held.query('BEGIN');
+    await held.query('SELECT FROM tenants WHERE id=$1 FOR SHARE',[tenant]);
+    const pending = dev('query { search(kind:"clients",limit:1){id} }');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let result;
+    try {
+      result=await Promise.race([pending,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('Developer read blocked by compatible workspace read')),3000)})]);
+    } finally {
+      clearTimeout(timer);
+      await held.query('ROLLBACK');
+      await pending;
+    }
+    assert.ok(result.value.data.search);
+  } finally { held.release(); }
   const viaGraph = await dev('mutation($input:PartnerQuoteInput!){createQuote(input:$input){id}}', {
     input: quoteArgs,
   });
@@ -470,6 +508,9 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
     id: done.value.data.queueExport.id,
   });
   assert.equal(pull.value.data.exportResult.status, 'done');
+  assert.equal(Number(pull.headers.get('X-Query-Cost')), 152); // export + status + 50 × (records,id,label)
+  const single = await dev('query($id:ID!){exportResult(id:$id,limit:1){status records{id label}}}',{id:done.value.data.queueExport.id});
+  assert.equal(Number(single.headers.get('X-Query-Cost')), 5);
   assert.equal(pull.value.data.exportResult.records.length, 50);
   const getPage = (after: string | null) =>
     dev(

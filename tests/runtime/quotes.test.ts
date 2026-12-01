@@ -442,6 +442,10 @@ test('staff quotes across revisions, commercial gates, consent, margin masking, 
     )
   ).archiveQuote;
   assert.equal(archived.status, 'archived');
+  const archivedEvents = await admin.query(
+    "SELECT aggregate_version::text,payload FROM outbox_events WHERE tenant_id=$1 AND topic='quote.archived' AND aggregate_id=$2",
+    [tenantId, core.id]);
+  assert.deepEqual(archivedEvents.rows,[{aggregate_version:'1',payload:{quoteId:core.id, revision:1, reasonCode:'postponement'}}]);
   assert.equal(
     (
       await gql<{ reopenQuote: Quote }>(

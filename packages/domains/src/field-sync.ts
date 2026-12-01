@@ -15,7 +15,7 @@ import {
   uuid,
   type FieldRecordContext,
 } from './field-records-access.ts';
-import { appendFieldNote, listVisitChecklists, saveChecklistAnswers } from './field-records.ts';
+import { appendFieldNote, listFieldNotes, listVisitChecklists, saveChecklistAnswers } from './field-records.ts';
 import { applyOfflineTimer } from './workforce.ts';
 import { completeJobVisit } from './jobs-visits.ts';
 
@@ -161,16 +161,20 @@ export async function fieldDaySnapshot(
       target: bound.target,
     });
     const checklists = await listVisitChecklists(db, ctx, row.id);
+    let notes: DayVisit['notes'] = [];
+    try {
+      notes = await listFieldNotes(db,ctx,{kind:'visit',id:row.id});
+    } catch (error) {
+      if ((error as {code?:string}).code !== 'FORBIDDEN') throw error;
+    }
     visits.push({
+      notes,
       ...row,
       allowNotes: !row.completed && allowNotes,
       allowTimer: allowTimer && (!row.completed || !!row.activeTimerId),
       activeTimerId: allowTimer ? row.activeTimerId : null,
       allowComplete: !row.completed && nested(policy, done, 'OPS055', bound.target).allowed,
-      checklists: checklists.map((form) => ({
-        ...form,
-        questions: form.questions.map((q) => ({ ...q, assets: [] })),
-      })),
+      checklists,
     });
   }
   return {

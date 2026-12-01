@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { Pool } from 'pg';
+import { drainDeveloperHook } from '../../packages/domains/src/developer-events.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
 import type { PublicQuote, QuoteActionResult } from '../../packages/contracts/src/quote-proposal.ts';
 import { buildServer } from '../../services/api/src/server.ts';
@@ -248,6 +249,7 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
         kind: 'assembly',
         currency: 'USD',
         name: 'Raised bed',
+        markupBps: 2000,
         components: [
           { itemId: wood.id, quantity: '2', markupBps: 10000 },
           { itemId: labor.id, quantity: '1', markupBps: 0 }
@@ -256,7 +258,7 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
       'id'
     );
     const lines = [
-      { name: 'Raised bed', catalogItemId: assembly.id, quantity: '1' },
+      { name: 'Raised bed', catalogItemId: assembly.id, quantity: '1', unitPriceMinor: '10000', unitCostMinor: '6000' },
       {
         name: 'Compost',
         quantity: '1',
@@ -329,6 +331,15 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
       ).quote;
     const quoted = await loadStaff();
     assert.equal(quoted.lines.length, 3);
+    assert.equal(quoted.lines.find(l => l.name === 'Raised bed')?.unitPriceMinor, '10000', 'saved assembly retains component-derived price across draft and template writes');
+    // Older drafts could store the catalog default markup alongside the component-derived price.
+    const originalAssembly = quoted.lines.find(l => l.name === 'Raised bed')!;
+    await db.query('UPDATE quote_lines SET markup_rate=0.20 WHERE tenant_id=$1 AND id=$2', [tenant, originalAssembly.id]);
+    quote = await mutate<Quote>('saveQuoteDraft','SaveQuoteDraftInput',{
+      requestId: uuid(),quoteId:quote.id,expectedRevision:quote.revision,clientMessage:'Installation proposal',lines:quoted.lines.map(l =>
+        l.id===originalAssembly.id ? {id:l.id,unitCostMinor:l.unitCostMinor,unitPriceMinor:l.unitPriceMinor,markupRate:'0.20'} : {id:l.id})
+    },baseFields);
+    assert.equal((await loadStaff()).lines.find(l=>l.id===originalAssembly.id)?.unitPriceMinor,'10000');
     assert(quoted.canEditCosts);
     assert.equal(quoted.marginMinor, '7500');
     assert.equal(quoted.marginBps, 5000);
@@ -575,6 +586,17 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
       )
     );
     assert.deepEqual([restored.totalMinor, restored.depositMinor], ['15000', '3000']);
+    const partner = async (name:string, type:string, input:Json) =>
+      (await graph<Record<string,{id:string;grantId:string;appId:string}>>(
+        'mutation($i:'+type+'!){'+name+'(input:$i)}',{i:input}))[name]!;
+    const redirect='http://127.0.0.1:8932/quote-callback';
+    const scopes=['hooks:manage','search_quotes'];
+    const application=await partner('registerDeveloperApp','DeveloperAppInput',{
+      name:'Quote notifications',slug:'quote-'+tenant,redirectUris:[redirect],scopes,confidential:false});
+    const consent=await partner('authorizePartner','AppConsentInput',{clientId:application.appId,redirectUri:redirect,
+      scopes,state:uuid(),codeChallenge:createHash('sha256').update(randomBytes(48)).digest('base64url')});
+    await partner('subscribeWebhook','DeveloperHookInput',{grantId:consent.grantId,topic:'quote.change_requested',mode:'simulator'});
+    await partner('subscribeWebhook','DeveloperHookInput',{grantId:consent.grantId,topic:'quote.archived',mode:'simulator'});
     const change = {
       requestId: uuid(),
       expectedRevision: quote.revision,
@@ -583,6 +605,24 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
     assert.equal((await request(prefix + '/changes', change, preview.sessionToken)).status, 403);
     const changed = await json<QuoteActionResult>(await request(prefix + '/changes', change, session));
     assert.equal(changed.status, 'changes_requested');
+    await json<QuoteActionResult>(await request(prefix + '/changes', change, session));
+    const emitted = await db.query(
+      "SELECT aggregate_id,payload FROM outbox_events WHERE tenant_id=$1 AND topic='quote.change_requested' AND payload->>'quoteId'=$2",
+      [tenant, quote.id]);
+    assert.equal(emitted.rowCount, 1);
+    assert.equal(emitted.rows[0].payload.revision, changed.revision);
+    assert.equal(emitted.rows[0].aggregate_id, emitted.rows[0].payload.changeId);
+    const archiveCandidate=await mutate<Quote>('createQuote','CreateQuoteInput',{requestId:uuid(),clientId:client.id,propertyId:property.id,lines:[{name:'Inspection',quantity:'1',unitPriceMinor:'1000'}]},baseFields);
+    const archiving={requestId:uuid(),quoteId:archiveCandidate.id,expectedRevision:archiveCandidate.revision,reason:'Customer withdrew'};
+    await mutate('archiveQuote','ArchiveQuoteInput',archiving,baseFields.replace('number ',''));
+    await mutate('archiveQuote','ArchiveQuoteInput',archiving,baseFields.replace('number ',''));
+    while(await drainDeveloperHook(worker,tenant,origin)) {}
+    const hookReceipts=await db.query(
+      "SELECT body->>'topic' topic, body->>'recordId' record, body->>'revision' revision,attempts FROM developer_sim_hook_receipts WHERE tenant_id=$1 ORDER BY topic",
+      [tenant]);
+    assert.deepEqual(hookReceipts.rows,[
+      {topic:'quote.archived',record:archiveCandidate.id,revision:String(archiveCandidate.revision),attempts:1},
+      {topic:'quote.change_requested',record:quote.id,revision:String(changed.revision),attempts:1}]);
     const oldRevision = quote.revision;
     quote = await mutate<Quote>(
       'saveQuoteDraft',

@@ -3,8 +3,7 @@ import '../operations.css';
 import { useWebLocale } from '../WebLocale';
 import { InvoiceTaxSelect } from '../TaxSettings';
 import Link from 'next/link';
-import { PaymentReceipts } from './PaymentReceipts';
-import { recordedPaymentMethods } from '../../../../packages/contracts/src/recorded-payments';
+import { CashEntry, type CashDraft } from './CashEntry';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
@@ -14,7 +13,7 @@ import ProgressBilling from './ProgressBilling';
 import StatementExport from './StatementExport';
 import InvoiceHistory from './InvoiceHistory';
 import InvoiceBatches from './InvoiceBatches';
-import { amount, minor, mutate, val, type Home, type Run, type Statement } from './model';
+import { amount, minor, mutate, val, type Home, type Invoice, type Run, type Statement } from './model';
 export default function Billing() {
   const { t } = useWebLocale();
   const [home, setHome] = useState<Home>(),
@@ -88,9 +87,13 @@ export default function Billing() {
     </section>
   );
 }
+function partiallyPaid(invoice: Invoice) {
+  return invoice.state === 'issued' && BigInt(invoice.outstandingMinor) > 0n &&
+    BigInt(invoice.outstandingMinor) < BigInt(invoice.totalMinor);
+}
 function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number }) {
   const { t, systemValue } = useWebLocale();
-  const paymentRequest = useRef<{ id: string; fingerprint: string } | null>(null);
+  const cashDrafts = useRef(new Map<string, CashDraft>());
   const [source, setSource] = useState('manual'),
     [client, setClient] = useState(h.clients.find((x) => x.canCreate)?.id ?? ''),
     [job, setJob] = useState(''),
@@ -101,7 +104,7 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
   const clients = new Map(h.clients.map((c) => [c.id, c.name]));
   const filtered = h.invoices.filter(
     (i) =>
-      (filter === 'all' || (filter === 'past due' ? i.pastDue : i.state === filter)) &&
+      (filter === 'all' || (filter === 'past due' ? i.pastDue : filter === 'partially paid' ? partiallyPaid(i) : i.state === filter)) &&
       (i.number + ' ' + (clients.get(i.clientId) ?? '')).toLowerCase().includes(search.toLowerCase())
   );
   const invoice = filtered.find((i) => i.id === selected) ?? filtered[0];
@@ -184,9 +187,9 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
             <label>
               {t('Status')}
               <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-                {['all', 'issued', 'past due', 'paid', 'written_off', 'void'].map((x) => (
+                {['all', 'issued', 'partially paid', 'past due', 'paid', 'written_off', 'void'].map((x) => (
                   <option value={x} key={x}>
-                    {systemValue(x.replace('_', ' '))}
+                    {x === 'partially paid' ? t('Partially paid') : systemValue(x.replace('_', ' '))}
                   </option>
                 ))}
               </select>
@@ -218,7 +221,8 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
                           className="ops-pill"
                           data-tone={i.pastDue ? 'late' : i.state === 'paid' ? 'done' : 'neutral'}
                         >
-                          {i.pastDue ? t('Past due') : systemValue(i.state)}
+                          {i.pastDue ? t('Past due') : partiallyPaid(i) ? t('Partially paid') : systemValue(i.state)}
+                          {i.pastDue && partiallyPaid(i) ? ' · ' + t('Partially paid') : ''}
                         </span>
                         {i.isProgress ? t(' · Progress') : ''}
                       </td>
@@ -244,8 +248,7 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
               <dt>{t('Outstanding')}</dt>
               <dd>{amount(invoice.outstandingMinor, invoice.currency)}</dd>
             </dl>
-            <InvoiceHistory key={invoice.id} invoice={invoice} today={h.today} run={run} />
-            <PaymentReceipts invoice={invoice.id} refresh={revision} />
+            <InvoiceHistory key={invoice.id} invoice={invoice} today={h.today} run={run} refresh={revision} />
             <Link href={'/invoices/' + invoice.id + '/tax'}>{t('Invoice tax details')}</Link>
           </aside>
         ) : (
@@ -257,66 +260,8 @@ function Invoices({ h, run, revision }: { h: Home; run: Run; revision: number })
       </div>
       <Link href="/settings/taxes">{t('Tax settings')}</Link>
       {invoice?.state === 'issued' && invoice.canRecord && (
-        <form
-          className="wf-card"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const f = new FormData(e.currentTarget);
-            void run(async () => {
-              const input = {
-                invoiceId: invoice.id,
-                amountMinor: minor(val(f, 'amount'), invoice.currency),
-                tipMinor: val(f, 'tip') ? minor(val(f, 'tip'), invoice.currency) : '0',
-                method: val(f, 'method'),
-                receivedOn: val(f, 'day'),
-                reference: val(f, 'reference')
-              };
-              const fingerprint = JSON.stringify(input);
-              if (paymentRequest.current?.fingerprint !== fingerprint)
-                paymentRequest.current = { id: crypto.randomUUID(), fingerprint };
-              const result = await mutate('recordExternalPayment', 'FinancialRecordPayment', {
-                ...input,
-                commandId: paymentRequest.current.id
-              });
-              paymentRequest.current = null;
-              return result;
-            }, t('Payment recorded.'));
-          }}
-        >
-          <h2>
-            {t('Record a received payment · ')}
-            {invoice.number}
-          </h2>
-          <div className="wf-fields">
-            <label>
-              {t('Amount received')}
-              <input required type="number" step="any" min="0" name="amount" />
-            </label>
-            <label>
-              {t('Tip')}
-              <input type="number" step="any" min="0" name="tip" />
-            </label>
-            <label>
-              {t('Payment method')}
-              <select name="method">
-                {Object.entries(recordedPaymentMethods).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {t('Received on')}
-              <input name="day" type="date" required defaultValue={h.today} />
-            </label>
-            <label>
-              {t('Reference')}
-              <input name="reference" />
-            </label>
-          </div>
-          <button>{t('Record payment')}</button>
-        </form>
+        <CashEntry key={invoice.id} invoice={invoice} customer={clients.get(invoice.clientId) ?? ''}
+          today={h.today} drafts={cashDrafts.current} run={run} />
       )}
       {invoice?.state === 'issued' &&
         invoice.canCredit &&

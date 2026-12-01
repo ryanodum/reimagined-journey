@@ -510,6 +510,13 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string)
     )
       fail('CONFLICT', 'Refund differs from the reserved allocation.');
     if (r.state === 'settled') return;
+    const invoice = r.allocation_id ? (await db.query(
+      `SELECT i.id,i.state,i.revision,h.entry_id AS writeoff FROM payment_allocations a
+       JOIN invoices i ON(i.tenant_id,i.id)=(a.tenant_id,a.invoice_id)
+       LEFT JOIN invoice_changes h ON(h.tenant_id,h.invoice_id,h.revision)=(i.tenant_id,i.id,i.revision)
+       AND h.new_state='written_off' WHERE a.tenant_id=$1 AND a.id=$2 FOR UPDATE OF i`,
+      [t,r.allocation_id]
+    )).rows[0] : null;
     const entry = await post('payment.refunded', 'payment/' + pay.id, [
       {
         account: r.credit_id ? 'client_credit_liability' : 'accounts_receivable',
@@ -524,6 +531,18 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string)
       r.id,
       entry,
     ]);
+    if (invoice?.state === 'written_off' && BigInt(f.principal) > 0n) {
+      if (!invoice.writeoff) fail('CONFLICT','The written-off invoice lacks its original journal.');
+      await postJournal(db, {
+        tenantId:t, key:'writeoff-refund/'+r.id, document:'invoice/'+invoice.id,
+        event:'invoice.writeoff_adjusted', date:f.day, externalSettlement:true, currency:f.currency,
+        memo:'Maintain write-off after principal refund', writeoffParentId:invoice.writeoff,
+        lines:[
+          {account:'bad_debt_expense',amount:BigInt(f.principal),clientId:pay.client_id},
+          {account:'accounts_receivable',amount:-BigInt(f.principal),clientId:pay.client_id}
+        ]
+      });
+    }
     if (r.allocation_id) {
       const reopened = (
         await db.query(

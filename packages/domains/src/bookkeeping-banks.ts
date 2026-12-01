@@ -213,15 +213,15 @@ export async function synchronizeBookItem(db: PoolClient, t: string, item: strin
       );
       const previous = (
         await db.query(
-          'SELECT state,source_snapshot,id FROM bank_transactions WHERE tenant_id=$1 AND feed_id=$2 AND external_ref=$3 FOR UPDATE',
+          "SELECT state,amount_minor::text, to_char(coalesce(reviewed_bank_date,effective_on),'YYYY-MM-DD') reviewed_day,id FROM bank_transactions WHERE tenant_id=$1 AND feed_id=$2 AND external_ref=$3 FOR UPDATE",
           [t, feed.id, v.ref]
         )
       ).rows[0];
       if (previous && ['posted', 'matched'].includes(previous.state)) {
         const changed =
-          previous.source_snapshot.amountMinor !== v.amountMinor || previous.source_snapshot.date !== v.date;
+          BigInt(previous.amount_minor) !== BigInt(v.amountMinor) || previous.reviewed_day !== v.date;
         await db.query(
-          'UPDATE bank_transactions SET needs_amendment=needs_amendment OR $3,source_snapshot=$4 WHERE tenant_id=$1 AND id=$2',
+          'UPDATE bank_transactions SET needs_amendment=$3,source_snapshot=$4,removed_at=NULL WHERE tenant_id=$1 AND id=$2',
           [t, previous.id, changed, JSON.stringify(v)]
         );
         if (changed)
@@ -229,12 +229,17 @@ export async function synchronizeBookItem(db: PoolClient, t: string, item: strin
             "INSERT INTO book_tasks(tenant_id,engagement_id,transaction_id,audience,description,state) SELECT $1,$2,$3,'bookkeeper','Reconcile a bank correction to a posted transaction.','open' WHERE NOT EXISTS(SELECT FROM book_tasks WHERE tenant_id=$1 AND transaction_id=$3 AND state='open')",
             [t, row.engagement_id, previous.id]
           );
+        else
+          await db.query(
+            "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='The latest bank record agrees with the reviewed transaction.' WHERE tenant_id=$1 AND transaction_id=$2 AND audience='bookkeeper' AND state<>'resolved'",
+            [t, previous.id]
+          );
       } else
         await db.query(
           `INSERT INTO bank_transactions(tenant_id,feed_id,external_ref,effective_on,memo,amount_minor,suggested_category_id,model_version,confidence,state,source_snapshot)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(tenant_id,feed_id,external_ref) DO UPDATE SET effective_on=EXCLUDED.effective_on,memo=EXCLUDED.memo,amount_minor=EXCLUDED.amount_minor,
     suggested_category_id=EXCLUDED.suggested_category_id,confidence=EXCLUDED.confidence,model_version=EXCLUDED.model_version,source_snapshot=EXCLUDED.source_snapshot,removed_at=NULL,
-    state=CASE WHEN bank_transactions.state='escalated' THEN 'escalated' ELSE EXCLUDED.state END`,
+    state=CASE WHEN bank_transactions.state='escalated' AND bank_transactions.removed_at IS NULL THEN 'escalated' ELSE EXCLUDED.state END`,
           [
             t,
             feed.id,
@@ -263,6 +268,12 @@ export async function synchronizeBookItem(db: PoolClient, t: string, item: strin
         await db.query(
           "INSERT INTO book_tasks(tenant_id,engagement_id,transaction_id,audience,description,state) SELECT $1,$2,$3,'bookkeeper','Reconcile a removed bank transaction against posted books.','open' WHERE NOT EXISTS(SELECT FROM book_tasks WHERE tenant_id=$1 AND transaction_id=$3 AND state='open')",
           [t, row.engagement_id, x.id]
+        );
+      const unposted = rows.filter((x) => !x.needs_amendment).map((x) => x.id);
+      if (unposted.length)
+        await db.query(
+          "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='The institution removed this unposted transaction.' WHERE tenant_id=$1 AND transaction_id=ANY($2::uuid[]) AND state<>'resolved'",
+          [t, unposted]
         );
       removed += rows.length;
     }

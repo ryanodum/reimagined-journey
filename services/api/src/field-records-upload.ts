@@ -48,7 +48,7 @@ export function registerFieldAssets(app: FastifyInstance, session: Session) {
         ));
       }
     );
-    api.get<{ Params: FieldParent & { assetId: string } }>(
+    api.get<{ Params: FieldParent & { assetId: string }; Querystring:{size?:string} }>(
       '/v1/field-records/:kind/:id/assets/:assetId/preview',
       async (req, reply) => {
         const ctx = await session(req),
@@ -57,8 +57,9 @@ export function registerFieldAssets(app: FastifyInstance, session: Session) {
           const asset = await getFieldAsset(db, { actor: ctx.actor, policy: p }, parent, assetId);
           if (!['image/jpeg', 'image/png', 'image/heic', 'image/heif'].includes(asset.mimeType))
             fail('INVALID_INPUT', 'Only photos have previews.');
-          return fieldImagePreview(db, ctx.actor.tenantId, asset);
+          return fieldImagePreview(db, ctx.actor.tenantId, asset, req.query.size==='offline');
         });
+        if(req.query.size==='offline') return reply.header('Cache-Control','private, no-store').send({uri:'data:image/jpeg;base64,'+bytes.toString('base64')});
         return reply
           .type('image/png')
           .header('X-Content-Type-Options', 'nosniff')

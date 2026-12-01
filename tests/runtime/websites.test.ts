@@ -7,7 +7,7 @@ import { hashPassword } from '../../packages/domains/src/identity.ts';
 import { buildServer } from '../../services/api/src/server.ts';
 import { drainSitePublications } from '../../services/worker/src/websites.ts';
 import { siteSuffix } from '../../packages/domains/src/websites.ts';
-test('Paid sites publish immutable reviewed pages, serve current embeds and scoped chat booking, and activate verified Entri/IONOS hostnames', async () => {
+test('Paid sites publish immutable reviewed pages, serve current embeds and scoped chat booking, and activate verified Entri/IONOS hostnames', async (testContext) => {
   const fixture = new Pool({ connectionString: process.env.FSM_TEST_DATABASE_URL }),
     worker = new Pool({
       connectionString: process.env.FSM_TEST_DATABASE_URL,
@@ -394,6 +394,61 @@ test('Paid sites publish immutable reviewed pages, serve current embeds and scop
       'rejected'
     );
     assert.equal((await (await fetch(origin + path + '/pages/home')).json()).revision, 1);
+    const mode = process.env.FSM_SITE_MODERATION_MODE;
+    const priorKey = process.env.FSM_OPENAI_API_KEY;
+    const originalFetch = globalThis.fetch;
+    let upstream = 401;
+    const moderation = testContext.mock.method(
+      globalThis,
+      'fetch',
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === 'https://api.openai.com/v1/moderations')
+          return Response.json({}, { status: upstream });
+        return originalFetch(input, init);
+      }
+    );
+    async function resubmit() {
+      r = (
+        await gql('mutation($c:ID!,$r:ID!){forkSiteRevision(commandId:$c,releaseId:$r){' + shape + '}}', {
+          c: randomUUID(),
+          r: snapshot.id
+        })
+      ).forkSiteRevision;
+      r = await mutation('submitSiteForPublication', 'SiteRevision', key());
+    }
+    try {
+      process.env.FSM_SITE_MODERATION_MODE = 'openai';
+      process.env.FSM_OPENAI_API_KEY = 'test-local-moderation';
+      await resubmit();
+      assert.equal(await drainSitePublications(worker, t), 1);
+      let detail = (await gql('query($id:ID!){previewSiteRelease(id:$id){state reviewReason}}', { id: r.id }))
+        .previewSiteRelease;
+      assert.equal(detail.state, 'rejected');
+      assert.match(detail.reviewReason, /Contact support/);
+      upstream = 503;
+      await resubmit();
+      for (let i = 1; i <= 4; i++) {
+        await fixture.query('UPDATE site_releases SET next_review_at=now() WHERE tenant_id=$1 AND id=$2', [
+          t,
+          r.id
+        ]);
+        await drainSitePublications(worker, t);
+        detail = (await gql('query($id:ID!){previewSiteRelease(id:$id){state reviewReason}}', { id: r.id }))
+          .previewSiteRelease;
+        assert.equal(detail.state, i < 4 ? 'review' : 'rejected');
+        assert.match(detail.reviewReason, i < 4 ? /retry is scheduled/ : /Retry publication/);
+      }
+      assert.equal((await (await fetch(origin + path + '/pages/home')).json()).revision, 1);
+    } finally {
+      moderation.mock.restore();
+      if (mode === undefined) delete process.env.FSM_SITE_MODERATION_MODE;
+      else process.env.FSM_SITE_MODERATION_MODE = mode;
+      if (priorKey === undefined) delete process.env.FSM_OPENAI_API_KEY;
+      else process.env.FSM_OPENAI_API_KEY = priorKey;
+    }
+    await resubmit();
+    assert.equal(await drainSitePublications(worker, t), 1);
+    assert.equal((await (await fetch(origin + path + '/pages/home')).json()).revision, r.revision);
     await fixture.query(
       "UPDATE subscriptions SET state='trial',valid_during=tstzrange(now()-interval '1 day',now()+interval '12 days','[)') WHERE tenant_id=$1",
       [t]

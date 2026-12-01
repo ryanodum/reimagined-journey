@@ -106,8 +106,8 @@ export async function saveReviewRule(
     async () =>
       (
         await db.query(
-          `INSERT INTO review_request_rules(tenant_id,configured_by,profile_id,event_name,initial_channel,delay_minutes,follow_up_days,message,followup_message,enabled)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(tenant_id,event_name) DO UPDATE SET configured_by=excluded.configured_by,profile_id=excluded.profile_id,initial_channel=excluded.initial_channel,delay_minutes=excluded.delay_minutes,follow_up_days=excluded.follow_up_days,message=excluded.message,followup_message=excluded.followup_message,enabled=excluded.enabled RETURNING id`,
+          `INSERT INTO review_request_rules(tenant_id,configured_by,profile_id,event_name,initial_channel,delay_minutes,follow_up_days,message,followup_message,enabled,activated_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,${retentionClock}) ON CONFLICT(tenant_id,event_name) DO UPDATE SET configured_by=excluded.configured_by,profile_id=excluded.profile_id,initial_channel=excluded.initial_channel,delay_minutes=excluded.delay_minutes,follow_up_days=excluded.follow_up_days,message=excluded.message,followup_message=excluded.followup_message,activated_at=CASE WHEN excluded.enabled AND NOT review_request_rules.enabled THEN excluded.activated_at ELSE review_request_rules.activated_at END,enabled=excluded.enabled RETURNING id`,
           [
             t,
             c.actor.memberId,
@@ -159,7 +159,7 @@ export async function queueReview(
     await db.query(
       `SELECT r.*,p.review_url,extract(hour from ($3::timestamptz AT TIME ZONE ten.timezone)) AS local_hour FROM review_request_rules r
  JOIN tenants ten ON ten.id=r.tenant_id JOIN business_profiles p ON(p.tenant_id,p.id)=(r.tenant_id,r.profile_id)
- JOIN social_accounts a ON(a.tenant_id,a.id)=(p.tenant_id,p.social_account_id) WHERE r.tenant_id=$1 AND r.event_name=$2 AND r.enabled AND p.verification_state='verified' AND a.verified_at IS NOT NULL AND a.revoked_at IS NULL`,
+ JOIN social_accounts a ON(a.tenant_id,a.id)=(p.tenant_id,p.social_account_id) WHERE r.tenant_id=$1 AND r.event_name=$2 AND r.enabled AND r.activated_at<=$3::timestamptz AND p.verification_state='verified' AND a.verified_at IS NOT NULL AND a.revoked_at IS NULL`,
       [t, topic, occurred]
     )
   ).rows[0];
@@ -176,16 +176,16 @@ export async function queueReview(
   if (
     (
       await db.query(
-        'SELECT FROM review_asks WHERE tenant_id=$1 AND client_id=$2 AND next_eligible_at>$3 LIMIT 1',
-        [t, clientId, initial]
+        'SELECT FROM review_asks WHERE tenant_id=$1 AND client_id=$2 AND dispatch_reserved_at IS NOT NULL AND next_eligible_at>$3 LIMIT 1',
+        [t, clientId, await retentionNow(db)]
       )
     ).rowCount
   )
     return;
   const ask = randomUUID();
   const created = await db.query(
-    `INSERT INTO review_asks(tenant_id,id,client_id,rule_id,source_event_id,initial_at,next_eligible_at) VALUES($1,$2,$3,$4,$5,$6,$6::timestamptz+interval '6 months') ON CONFLICT DO NOTHING RETURNING id`,
-    [t, ask, clientId, r.id, eventId, initial]
+    `INSERT INTO review_asks(tenant_id,id,client_id,rule_id,source_event_id,initial_at,next_eligible_at,rule_activation) VALUES($1,$2,$3,$4,$5,$6,$6::timestamptz+interval '6 months',$7) ON CONFLICT DO NOTHING RETURNING id`,
+    [t, ask, clientId, r.id, eventId, initial, r.activated_at]
   );
   if (!created.rowCount) return;
   for (const [seq, delay] of [0, ...r.follow_up_days].entries())

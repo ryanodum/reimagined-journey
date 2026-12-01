@@ -732,6 +732,18 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
     assert.equal(revisedDraft.taxMinor,'812');
     assert.equal(revisedDraft.lines.find((line:{description:string})=>line.description==='Explicit zero').taxMinor,'0');
     await graph('setDocumentTaxes','DocumentTaxInput',{kind:'invoice',recordId:fixedDraft,profileId:group.id,expectedVersion:1},/current draft/i);
+    const installment = await graph('issueFinancialStage','FinancialIssueStage',{jobId:taxedJob,stageId:taxPlan.stages[0].id,issuedOn:when});
+    const approved = await graph('changeInvoiceStatus','InvoiceStatusInput',{invoiceId:installment.id,expectedRevision:installment.revision,action:'void',effectiveOn:when,reason:'Customer requested correction.'});
+    const attempted = await graph('issueFinancialStage','FinancialIssueStage',{jobId:taxedJob,stageId:taxPlan.stages[0].id,issuedOn:when});
+    const counts=(await sql("SELECT count(*)::int n, sum(total_minor) FILTER (WHERE state IN ('paid','issued'))::text collectible FROM invoices WHERE tenant_id=$1 AND progress_stage_id=ANY($2::uuid[])",[t,taxPlan.stages.map((x:any)=>x.id)])).rows[0];
+    assert.equal(approved.state,'void');
+    assert.notEqual(attempted.id,approved.id);
+    assert.equal(attempted.totalMinor,approved.totalMinor);
+    assert.equal(attempted.taxMinor,approved.taxMinor);
+    assert.equal(counts.n,3);
+    assert.equal(counts.collectible,taxPlan.totalMinor);
+    assert.equal((await graph('issueFinancialStage','FinancialIssueStage',{jobId:taxedJob,stageId:taxPlan.stages[0].id,issuedOn:when})).id,attempted.id);
+    assert.equal((await sql('SELECT replaces_invoice_id FROM invoices WHERE tenant_id=$1 AND id=$2',[t,attempted.id])).rows[0].replaces_invoice_id,approved.id);
   } finally {
     await server?.close();
     await Promise.all([admin.end(), app.end(), ident.end(), worker.end()]);

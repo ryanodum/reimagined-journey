@@ -47,7 +47,8 @@ export interface Receipt {
   requestId: string;
   receiptToken?: string;
   status: string;
-  booking?: { startsAt: string | null; timezone: string | null };
+  services?: {name:string;quantity:number;unitDurationMinutes:number;unitPriceMinor:string;currency:string}[];
+  booking?: { startsAt: string | null; endsAt?: string | null; timezone: string | null };
 }
 export { today } from '../../../packages/i18n/src/local-day';
 export class PublicCommandError extends Error {

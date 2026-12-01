@@ -4,6 +4,7 @@ import { createHmac, randomUUID as uuid } from 'node:crypto';
 import { Pool } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
+import { bookRail, type BookRail } from '../../packages/connectors/src/accounting.ts';
 import { drainAccounting, drainBookCallback } from '../../packages/domains/src/accounting-sync.ts';
 import { drainSimulatedSettlement } from '../../packages/domains/src/processor-settlement.ts';
 import { drainInvoiceCallback } from '../../services/worker/src/invoice-callbacks.ts';
@@ -337,6 +338,19 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
     });
     assert.equal(callback.status, 200);
     assert.equal((await callback.json()).applied, false);
+    // A different, late event above is stale. Replay of the original acknowledgment
+    // after the mapping advanced must still return its original accepted decision.
+    const firstAck = (await q('SELECT applied FROM accounting_callbacks WHERE tenant_id=$1 AND connection_id=$2 AND event_ref=$3',
+      [tid, conn, 'sim-' + old.id])).rows[0];
+    assert.equal(firstAck?.applied, true);
+    const replayBody = JSON.stringify({eventId:'sim-' + old.id, itemId:old.id, sequence:record.sequence});
+    const replay = await fetch(origin + '/v1/accounting/' + tid + '/' + conn + '/webhook', {
+      method:'POST',headers:{'content-type':'application/json',
+        'x-fsm-books-signature':createHmac('sha256',record.callback_key).update(replayBody).digest('base64')},
+      body:replayBody,
+    });
+    assert.equal(replay.status, 200);
+    assert.equal((await replay.json()).applied, firstAck.applied);
     assert.equal((await detail()).displayName, 'Maple Local Final');
     assert.equal((await view()).queue.find((x: any) => x.id === failed.id).state, 'sent');
     const later = (await q("SELECT to_char(current_date+3,'YYYY-MM-DD') AS day", [])).rows[0].day;
@@ -537,6 +551,45 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
         { original_posted: true, correction_posted: true, basis: 'movements', state: 'inquiry_closed' },
       ]);
     }
+    // Verify voids on both sides of initial export and preserve both immutable deposit journal dates.
+    for (const drainBeforeVoid of [true,false]) {
+      const fresh = await issue('10000');
+      const releaseDay='2026-12-01';
+      const order = (await mutation('prepareProcessorDeposit','ProcessorDepositInput',{
+        commandId:uuid(),clientId:client,amountMinor:'2000',currency:'USD'
+      })).orderId;
+      await settle({kind:'deposit',orderId:order});
+      const credit = (await summary()).deposits.find((d: {id:string}) => d.id===order);
+      await mutation('applyFinancialCredit','FinancialCredit',{
+        commandId:uuid(),invoiceId:fresh.id,creditId:credit.creditId,amountMinor:'2000',appliedOn:day
+      });
+      if (drainBeforeVoid) await pump();
+      const {revision}=(await q('SELECT revision FROM invoices WHERE tenant_id=$1 AND id=$2',[tid,fresh.id])).rows[0];
+      await mutation('changeInvoiceStatus','InvoiceStatusInput',{commandId:uuid(),invoiceId:fresh.id,
+        expectedRevision:revision,action:'void',effectiveOn:releaseDay,reason:'Duplicate sale'});
+      await pump();
+      const books=await remote();
+      const synced=books.filter((r: any)=>r.kind==='invoice'&&r.data.id===fresh.id);
+      assert.equal(synced.length,1);
+      assert.equal(synced[0].data.lifecycle,'void');
+      assert.equal(synced[0].data.totalMinor,'0');
+      const queue=(await q("SELECT state FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND local_id=$3 AND entity_type='invoice' AND reason='void'",[tid,conn,fresh.id])).rows;
+      assert.deepEqual(queue,[{state:'sent'}]);
+      if (provider==='qbo') {
+        const application=(await q('SELECT entry_id,release_entry_id FROM credit_applications WHERE tenant_id=$1 AND invoice_id=$2',[tid,fresh.id])).rows[0];
+        const applied=books.find((r:any)=>r.data.id===application.entry_id);
+        const released=books.find((r:any)=>r.data.id===application.release_entry_id);
+        assert.notEqual(applied.id,released.id);
+        assert.deepEqual([applied.data.day,released.data.day],[day,releaseDay]);
+        assert.deepEqual(applied.data.postings,[{account:'deposit',amountMinor:'2000'},{account:'receivable',amountMinor:'-2000'}]);
+        assert.deepEqual(released.data.postings,[{account:'deposit',amountMinor:'-2000'},{account:'receivable',amountMinor:'2000'}]);
+        const ref=await mutation('requestRefund','RefundRequestInput',{commandId:uuid(),paymentId:credit.paymentId,creditId:credit.creditId,principalMinor:'1000',tipMinor:'0'});
+        assert.equal(await drainSimulatedSettlement(worker,tid,origin),true);
+        await pump();
+        const refunded=(await remote()).find((r:any)=>r.kind==='refund'&&r.data.id===ref.id);
+        assert.deepEqual(refunded.data.postings,[{account:'deposit',amountMinor:'1000'},{account:'clearing',amountMinor:'-1000'}]);
+      }
+    }
     // The processor confirms an old deposit after two consecutive bookkeeping periods have closed.
     await q(
       `INSERT INTO book_periods(tenant_id,starts_on,ends_on,state,closed_by,closed_at)
@@ -576,6 +629,48 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
         (remote: any) => remote.kind === 'deposit' && remote.data.principalMinor === '1250',
       );
       assert.equal(externalDeposit?.data.day, '2026-10-01');
+    }
+    if (provider === 'qbo') {
+      await pump();
+      const makeCustomer = async (name:string) => graph(
+        'mutation($i:CreateClientInput!){createClient(input:$i){id}}',
+        {i:{requestId:uuid(),displayName:name,kind:'company'}});
+      const deferred=await makeCustomer('Provider response retry');
+      const following=await makeCustomer('Next customer export');
+      const live=bookRail(false), prototype=Object.getPrototypeOf(bookRail(true)) as BookRail;
+      const simulatedSend=prototype.send;
+      const originalFetch=globalThis.fetch;
+      const transport=t.mock.method(globalThis,'fetch', (url: RequestInfo | URL, init?:RequestInit) =>
+        new URL(String(url)).hostname.endsWith('intuit.com')
+          ? Promise.resolve(new Response('{"Customer":',{status:200}))
+          : originalFetch(url,init));
+      const adapter=t.mock.method(prototype,'send',function(this:BookRail,...args:Parameters<BookRail['send']>){
+        const [db,connection,doc,config,key,mapping]=args;
+        return doc.id===deferred.id
+          ? live.send(db,{...connection,account:'123',access:'fixture'},doc,config,key,mapping)
+          : simulatedSend.call(this,...args);
+      });
+      const item=async (id:string)=>(await q('SELECT id,state,attempt_count FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND local_id=$3 ORDER BY sequence DESC LIMIT 1',[tid,conn,id])).rows[0];
+      try {
+        assert.equal(await drainAccounting(worker,tid),true);
+        assert.equal((await item(deferred.id)).state,'retry');
+        assert.equal(await drainAccounting(worker,tid),true);
+        const successful=await item(following.id);
+        assert.equal(successful.state,'sent');
+        while(await drainBookCallback(worker,tid,origin)) {}
+        assert.equal((await q('SELECT applied FROM accounting_callbacks WHERE tenant_id=$1 AND event_ref=$2',
+          [tid,'sim-'+successful.id])).rows[0].applied,true);
+        for(let attempt=2;attempt<=8;attempt++){
+          await q("UPDATE accounting_sync_items SET retry_at=now() WHERE tenant_id=$1 AND local_id=$2 AND state='retry'",[tid,deferred.id]);
+          assert.equal(await drainAccounting(worker,tid),true);
+        }
+        const parked=await item(deferred.id);
+        assert.equal(parked.state,'dead_letter');
+        assert.equal(parked.attempt_count,8);
+      } finally {
+        adapter.mock.restore();
+        transport.mock.restore();
+      }
     }
   }
 });

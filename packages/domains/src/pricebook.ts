@@ -179,13 +179,14 @@ async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, im
     markup,
     image ?? old?.imageAssetId ?? null
   ];
-  if (old)
-    await db.query(
+  if (old) {
+    const updated = await db.query(
       `UPDATE catalog_items SET name=$3,description=$4,sku=$5,unit_cost_minor=$6,unit_price_minor=$7,
-  markup_rate=$8::numeric/10000,image_asset_id=$9,revision=revision+1 WHERE tenant_id=$1 AND id=$2`,
-      params
+  markup_rate=$8::numeric/10000,image_asset_id=$9,revision=revision+1 WHERE tenant_id=$1 AND id=$2 AND revision=$10`,
+      [...params, i.expectedRevision]
     );
-  else
+    if (!updated.rowCount) throw new QuotePricingError('CONFLICT', 'This item has changed. Reload it before saving.');
+  } else
     await db.query(
       `INSERT INTO catalog_items(tenant_id,id,name,description,sku,unit_cost_minor,unit_price_minor,markup_rate,image_asset_id,currency,kind)
   VALUES($1,$2,$3,$4,$5,$6,$7,$8::numeric/10000,$9,$10,$11)`,

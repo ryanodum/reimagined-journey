@@ -29,22 +29,24 @@ export function toLine(
 ): Line {
   return { ...line, price: major(line.unitPriceMinor, currency), cost: major(line.unitCostMinor, currency) };
 }
-export function wireLines(lines: Line[], currency: string, costs: boolean): QuoteLineInput[] {
+export function wireLines(lines: Line[], currency: string, costs: boolean, prices: boolean): QuoteLineInput[] {
   return lines.map((l) => ({
     id: l.id,
     name: l.name,
     description: l.description,
     quantity: l.quantity,
     catalogItemId: l.catalogItemId,
-    ...(l.price !== '' ? { unitPriceMinor: minor(l.price, currency) } : {}),
+    ...(prices ? {
+      ...(l.price !== '' ? { unitPriceMinor: minor(l.price, currency) } : {}),
+      taxBps: l.taxBps,
+      useDocumentTax: l.useDocumentTax,
+      discountBps: l.discountBps
+    } : {}),
     ...(costs && l.cost !== '' ? { unitCostMinor: minor(l.cost, currency), markupRate: l.markupRate } : {}),
     optional: !!l.optional,
     preselected: !!l.optional && !!l.preselected,
     imageId: l.imageId,
-    sectionId: l.sectionId,
-    taxBps: l.taxBps,
-    useDocumentTax: l.useDocumentTax,
-    discountBps: l.discountBps
+    sectionId: l.sectionId
   }));
 }
 function Upload({

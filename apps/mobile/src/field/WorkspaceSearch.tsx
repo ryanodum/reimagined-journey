@@ -87,8 +87,9 @@ export function WorkspaceSearch({
   today,
   cached,
   openVisit,
-  mode,
+  mode, search, setSearch,
 }: {
+  search:string; setSearch:(v:string)=>void;
   online: boolean;
   mode: 'search' | 'itinerary';
   today: string;
@@ -96,8 +97,7 @@ export function WorkspaceSearch({
   openVisit: (id: string) => void;
 }) {
   const tab = mode;
-  const [search, setSearch] = useState(''),
-    [issue, setIssue] = useState(''),
+  const [issue, setIssue] = useState(''),
     [pending, setPending] = useState(false);
   const [matches, setMatches] = useState<{ clients: Client[]; jobs: Job[] } | null>(null),
     [customer, setCustomer] = useState<CustomerDetail | null>(null),

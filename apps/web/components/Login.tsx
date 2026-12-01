@@ -107,7 +107,7 @@ export function Login() {
             </button>
           </form>
           <p>
-            <a href="/account/recover">Forgot your password?</a>
+            <a href="/account/recover">Forgot your password?</a> <a href="/account/recover-phone">Recover your verification phone</a>
           </p>
         </div>
       </div>

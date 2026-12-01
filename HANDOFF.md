@@ -1,8 +1,12 @@
 # Field service platform handoff
 
+The December 1 code and user-journey findings are tracked by their original IDs in the [audit remediation register](audits/REMEDIATION.md). The corresponding lifecycle changes appear in the [state-machine record](STATE-MACHINES.md#december-1-remediation-transitions).
+
 The platform maps **448 feature IDs in 29 functional areas** to the supplied workbook and Markdown inventory. Every ID now includes a runtime behavior, its implementation and test evidence. The previous checkpoint, `298edad`, had 407 such IDs. The 41 additions are listed below. All 53 documented source discrepancies have recorded design decisions.
 
 **Production parity remains open.** Coverage here counts distinct feature IDs with tested behavior. A feature can contain multiple rules, user surfaces, devices or external delivery steps. The top-level API and route names describe the blueprint. The shipped entry points and the scope of each proof appear in `verifiedRuntimeSubset` in the [feature manifest](parity-manifest.json).
+
+The December 1 repair passed all 12 benchmark scenarios, 59 desktop browser journeys and 11 phone browser journeys. Deployment of the repair requires applying the 12 migrations after the audited revision. The existing-records section describes corrections applied during upgrade and circumstances requiring an operator decision. [Verification](audits/evidence/remediation-verification.json) · [Existing records](audits/REMEDIATION.md#existing-records-after-upgrade)
 
 ## Fieldwork application design
 

@@ -596,6 +596,21 @@ test('E2E-07 | Frozen labor, trailing job margins, overtime and irreversible pay
     assert.equal((await breakHome()).currentTimer, null);
     token = fieldToken;
     await graph('query($d:ID!){workCrewClockChoices(deviceId:$d)}', { d: dev }, /unavailable/);
+    token = ownerToken;
+    const invoice = await graph('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',{
+      i:{commandId:uuid(),jobId:rec,clientId:client,propertyId:property,issuedOn:'2026-11-07',dueOn:'2026-11-30',currency:'USD',
+      lines:[{description:'Completed November 6 maintenance visit',quantity:'1',unitPriceMinor:'30000',taxable:false}]},
+    });
+    const earlier=await margin(rec);
+    const currentJob=(await graph('query($id:ID!){job(id:$id){version}}',{id:rec})).job;
+    await graph('mutation($i:ConfigureBillingScheduleInput!){configureBillingSchedule(input:$i){id}}',{
+      i:{requestId:uuid(),jobId:rec,expectedVersion:currentJob.version,billing:{mode:'periodic',fixedAmountMinor:'45000',frequency:'MONTHLY',tzid:'UTC',anchorDate:'2026-11-01'}},
+    });
+    const after=await margin(rec);
+    assert.equal(invoice.issueFinancialInvoice.totalMinor,'30000');
+    assert.equal(earlier.revenueMinor,'30000');
+    assert.equal(after.revenueMinor,earlier.revenueMinor);
+    assert.equal(after.profitMinor,earlier.profitMinor);
   } finally {
     await server?.close();
     await Promise.all([admin.end(), worker.end(), app.end(), identity.end()]);

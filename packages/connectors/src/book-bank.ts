@@ -208,10 +208,13 @@ export class LocalReadOnlyBank implements ReadOnlyBank {
     const changes = rows.slice(0, 25);
     if (changes.some((x) => x.kind === 'error'))
       throw new BankError('The simulated financial institution is temporarily unavailable.');
+    // A reference can be removed and reinstated between polls. Return its final
+    // event on this page so grouping by kind preserves the institution's final state.
+    const latest = [...new Map(changes.map((x) => [x.payload.account + '/' + x.payload.ref, x])).values()];
     return {
-      added: changes.filter((x) => x.kind === 'added').map((x) => x.payload),
-      modified: changes.filter((x) => x.kind === 'modified').map((x) => x.payload),
-      removed: changes.filter((x) => x.kind === 'removed').map((x) => x.payload.ref),
+      added: latest.filter((x) => x.kind === 'added').map((x) => x.payload),
+      modified: latest.filter((x) => x.kind === 'modified').map((x) => x.payload),
+      removed: latest.filter((x) => x.kind === 'removed').map((x) => x.payload.ref),
       cursor: changes.at(-1)?.id ?? cursor,
       more: rows.length > 25,
     };

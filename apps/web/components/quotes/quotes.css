@@ -388,3 +388,15 @@
   .quote-line-basics{grid-template-columns: 1fr 1fr auto}
   .quote-line-basics label:first-child{grid-column: 1/-1}
 }
+
+.quote-leave-dialog {
+  max-width: min(32rem, 90vw);
+  padding: 1.5rem;
+  border: 1px solid var(--fw-line);
+  border-radius: .75rem;
+  color: var(--fw-ink);
+  background: var(--fw-card);
+}
+.quote-leave-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.quote-revision-field { margin-block: .75rem; padding: .75rem; overflow-wrap: anywhere; }
+.quote-revision-field label { display: inline-flex; align-items: center; gap: .375rem; margin-inline-end: .75rem; }

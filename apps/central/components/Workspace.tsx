@@ -3,10 +3,10 @@ import { FieldworkWordmark } from '@fsm/ui/brand';
 import NetworkReport,{reports} from './NetworkReport';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 type Unit = { id: string; name: string; locationId: string; state: string };
-type Head = { tenantId: string; canManage: boolean; canViewFinances: boolean; locations: Unit[] };
+type Head = { defaultFrom:string;defaultUntil:string;tenantId: string; canManage: boolean; canViewFinances: boolean; locations: Unit[] };
 type Measure = { currency: string; basis: string; pretaxMinor: string; taxMinor: string; count: number };
 type Total = { unitId: string; name: string; totals: Measure[] };
-type Line = { name: string; basis: string; sourceKey: string; basisMinor: string; royaltyMinor: string };
+type Line = { id:string;businessDate:string;name: string; basis: string; sourceKey: string; basisMinor: string; royaltyMinor: string };
 const labels: Record<string, string> = {
   overview: 'Overview',
   'locations/invitations': 'Locations',
@@ -15,6 +15,7 @@ const labels: Record<string, string> = {
   ...Object.fromEntries(Object.entries(reports).map(([route,report])=>[route,report.label])),
   'royalties/rules': 'Royalty rules',
   'royalties/statements': 'Royalty statements',
+  'royalties/source':'Royalty source',
   exports: 'Export reports',
   join: 'Accept an invitation',
 };
@@ -57,7 +58,7 @@ export default function Workspace({ route }: { route: string }) {
     [busy, setBusy] = useState(false),
     [accounts, setAccounts] = useState<{ id: string; name: string }[]>([]);
   const [totals, setTotals] = useState<Total[]>([]),
-    [statement, setStatement] = useState<{ currency: string; royaltyMinor: string; lines: Line[] } | null>(
+    [statement, setStatement] = useState<{ id:string;location:string;from:string;until:string;currency: string; royaltyMinor: string; lines: Line[] } | null>(
       null,
     );
   const reload = useCallback(async () => {
@@ -66,7 +67,7 @@ export default function Workspace({ route }: { route: string }) {
     setSigned(true);
     if (route !== 'join') {
       const w = await graph(
-        '{headOfficeWorkspace{tenantId canManage canViewFinances locations{id locationId name state}}}',
+        '{headOfficeWorkspace{defaultFrom defaultUntil tenantId canManage canViewFinances locations{id locationId name state}}}',
       );
       setModel(w.headOfficeWorkspace);
     }
@@ -112,11 +113,12 @@ export default function Workspace({ route }: { route: string }) {
       </label>
     );
   }
-  const year = new Date().getUTCFullYear();
+  const businessDate = model ? new Date(Date.parse(model.defaultUntil + 'T00:00:00Z') - 86400000) : null;
+  const year = businessDate?.getUTCFullYear();
   const period = (
     <div className="pair">
-      {field('from', 'Period start', 'date', true, year + '-01-01')}
-      {field('until', 'Period end (exclusive)', 'date', true, year + 1 + '-01-01')}
+      {field('from', 'Period start', 'date', true, year ? year + '-01-01' : '')}
+      {field('until', 'Period end (exclusive)', 'date', true, year ? year + 1 + '-01-01' : '')}
     </div>
   );
   function onForm(fn: (d: FormData) => Promise<void>) {
@@ -254,7 +256,7 @@ export default function Workspace({ route }: { route: string }) {
             {msg}
           </p>
         )}
-        {model?.canViewFinances && route in reports && <NetworkReport key={route} route={route as keyof typeof reports} locations={approved} graph={graph}/>}
+        {model?.canViewFinances && route in reports && <NetworkReport key={route} route={route as keyof typeof reports} locations={approved} defaultFrom={model.defaultFrom} defaultUntil={model.defaultUntil} graph={graph}/>}
         {route === 'join' && (
           <form
             onSubmit={onForm(async () => {
@@ -460,8 +462,9 @@ export default function Workspace({ route }: { route: string }) {
             <button disabled={busy || !approved.length}>Assign rule</button>
           </form>
         )}
+        {model?.canViewFinances && route === 'royalties/source' && <RoyaltySource/>}
         {model?.canViewFinances && route === 'royalties/statements' && (
-          <form
+          <form onChange={()=>setStatement(null)}
             onSubmit={onForm(async (d) => {
               setStatement(
                 await run(
@@ -474,20 +477,28 @@ export default function Workspace({ route }: { route: string }) {
                     until: d.get('until'),
                     currency: d.get('currency'),
                   },
-                  'currency royaltyMinor lines{name basis sourceKey basisMinor royaltyMinor}',
+                  'id location from until currency royaltyMinor lines{id businessDate name basis sourceKey basisMinor royaltyMinor}',
                 ),
               );
             })}
           >
-            {selectLocation()}
+            <fieldset disabled={busy}>{selectLocation()}
             {period}
             {field('currency', 'Currency', 'text', true, 'USD')}
-            <button disabled={busy || !approved.length}>Calculate statement</button>
+            <button disabled={busy || !approved.length}>Calculate statement</button></fieldset>
           </form>
         )}
-        {statement && (
+        {statement && route==='royalties/statements' && (
           <section>
             <h2>Total royalties {cash(statement.royaltyMinor, statement.currency)}</h2>
+            <p>{statement.location} · {statement.from} to {statement.until} (exclusive)</p>
+            <button type="button" onClick={()=>{
+              const records=[['Location','Period start','Period end (exclusive)','Currency','Recognized on','Rule','Basis','Source','Pre-tax minor','Royalty minor'],
+                ...statement.lines.map(l=>[statement.location,statement.from,statement.until,statement.currency,l.businessDate,l.name,l.basis,l.sourceKey,l.basisMinor,l.royaltyMinor]),
+                [statement.location,statement.from,statement.until,statement.currency,'','Total','','','',statement.royaltyMinor]];
+              const body=records.map(r=>r.map(s=>'"'+String(s).replaceAll('"','""')+'"').join(',')).join('\r\n')+'\r\n';
+              const url=URL.createObjectURL(new Blob([body],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='royalties-'+statement.id+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+            }}>Download statement CSV</button>
             <div className="fw-table-wrap"><table className="fw-table">
               <thead>
                 <tr>
@@ -500,7 +511,7 @@ export default function Workspace({ route }: { route: string }) {
               <tbody>
                 {statement.lines.map((l) => (
                   <tr key={l.name + l.sourceKey}>
-                    <td>{l.name}</td>
+                    <td><a href={'/royalties/source?statement='+statement.id+'&line='+l.id}>{l.name}</a></td>
                     <td>{basisLabels[l.basis]}</td>
                     <td>{cash(l.basisMinor, statement.currency)}</td>
                     <td>{cash(l.royaltyMinor, statement.currency)}</td>
@@ -513,4 +524,15 @@ export default function Workspace({ route }: { route: string }) {
       </main>
     </div>
   );
+}
+
+function RoyaltySource(){
+  const [source,set]=useState<{location:string;name:string;day:string;basis:string;source:string;basisMinor:string;royaltyMinor:string;currency:string;document:{id:string;number:string;totalMinor:string;currency:string;state:string;issued:string}|null}|null>(null),[error,setError]=useState('');
+  useEffect(()=>{const q=new URLSearchParams(window.location.search);let active=true;
+    void graph('query($s:ID!,$l:ID!){royaltySource(statementId:$s,lineId:$l)}',{s:q.get('statement'),l:q.get('line')}).then(r=>{if(active)set(r.royaltySource)}).catch(e=>{if(active)setError(e.message)});
+    return ()=>{active=false};},[]);
+  if(error)return <p role="alert">{error}</p>;if(!source)return <p role="status">Loading source…</p>;
+  return <section><h2>{source.document?'Invoice '+source.document.number:'Royalty recognition'}</h2><p>{source.location} · {source.name} · {source.day}</p>
+    {source.document && <p>Issued {source.document.issued} · {source.document.state} · {cash(source.document.totalMinor,source.document.currency)}</p>}
+    <p>{basisLabels[source.basis]} · Basis {cash(source.basisMinor,source.currency)} · Royalty {cash(source.royaltyMinor,source.currency)}</p><p>Source {source.source}</p></section>;
 }

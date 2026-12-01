@@ -1,5 +1,8 @@
 
-from staff_transport import staff_bytes
+from staff_transport import staff_bytes, staff_graph
+from datetime import date
+from uuid import uuid4
+import re
 import os
 from playwright.sync_api import expect, sync_playwright
 
@@ -23,6 +26,29 @@ def main():
         page.get_by_label('Date basis').select_option('issued')
         page.get_by_label('Show account benchmark').check()
         page.get_by_role('button', name='Apply filters').click()
+        page.get_by_label('From', exact=True).fill('1980-01-01')
+        page.get_by_label('Through', exact=True).fill('1980-01-02')
+        page.get_by_role('button', name='Apply filters').click()
+        expect(page.get_by_text('No account records for these dates.')).to_be_visible()
+
+        def create(name, input_type, fields):
+            q = 'mutation($i:' + input_type + '!){' + name + '(input:$i){id}}'
+            return staff_graph(page, q, {'i': {'requestId': str(uuid4()), **fields}})[name]['id']
+        customer = create('createClient', 'CreateClientInput', {'kind':'person','displayName':'Report currency fixture'})
+        prop = create('createProperty', 'CreatePropertyInput', {'clientId':customer,'addressLine':'1 Test Ave','city':'Portland','countryCode':'US'})
+        today = date.today().isoformat()
+        staff_graph(page,'mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',{'i':{
+            'commandId':str(uuid4()), 'clientId':customer, 'propertyId':prop, 'issuedOn':today, 'dueOn':today,
+            'currency':'USD', 'lines':[{'description':'Report fixture','quantity':'1','unitPriceMinor':'12345','taxable':False}]
+        }})
+        page.get_by_label('From', exact=True).fill(today)
+        page.get_by_label('Through', exact=True).fill(today)
+        page.get_by_role('textbox', name='Status', exact=True).fill('Issued')
+        page.get_by_text('Choose columns', exact=True).click()
+        page.get_by_label('Currency', exact=True).uncheck()
+        page.get_by_role('button', name='Apply filters').click()
+        expect(page.get_by_role('columnheader', name='Currency', exact=True)).to_have_count(0)
+        expect(page.get_by_role('cell', name=re.compile(r'^USD\s+123\.45$')).first).to_be_visible()
         page.get_by_role('button', name='Email selected columns').click()
         download = page.get_by_role('link', name='Download CSV')
         expect(download).to_be_visible()

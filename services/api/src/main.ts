@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import { apiDatabasePool } from './database-pool.ts';
 import { buildServer } from './server.ts';
 
 const appUrl = process.env.FSM_DATABASE_URL;
@@ -8,8 +8,8 @@ if (!appUrl || !identityUrl || appUrl === identityUrl) {
 }
 const port = Number(process.env.PORT ?? process.env.FSM_PORT ?? 4000);
 if (!Number.isInteger(port) || port<1 || port>65535) throw new Error('Invalid API port');
-const appPool = new Pool({connectionString:appUrl,max:12,connectionTimeoutMillis:5000});
-const identityPool = new Pool({connectionString:identityUrl,max:6,connectionTimeoutMillis:5000});
+const appPool = apiDatabasePool('application', appUrl, 12);
+const identityPool = apiDatabasePool('identity', identityUrl, 6);
 const host = process.env.FSM_HOST ?? '127.0.0.1';
 try {
   const server = await buildServer({appPool,identityPool,

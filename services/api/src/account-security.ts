@@ -1,14 +1,14 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { buildSchema, execute, GraphQLError, Kind, parse, validate } from 'graphql';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
-import { authenticate, resetPassword } from '../../../packages/domains/src/identity.ts';
+import { authenticate, login, IdentityError, revokeSession, resetPassword } from '../../../packages/domains/src/identity.ts';
 import { DeveloperError, inTenant, uuid } from '../../../packages/domains/src/developer-oauth.ts';
 import { admit } from './budget.ts';
 import { requestSource } from './source.ts';
 import * as sec from '../../../packages/domains/src/account-security.ts';
 export const securitySchema = `
- input OwnerVerificationInput {handle:String!,code:String!,schedule:String}
+ input OwnerVerificationInput {handle:String!,code:String!,schedule:String,purpose:String}
  extend type Query {securityStatus:Answers!}
  extend type Mutation {issuePayoutVerification(schedule:String!):Answers!,verifyOwnerChallenge(input:OwnerVerificationInput!):Answers!}
 `;
@@ -38,34 +38,41 @@ export const securityResolvers = {
   },
 };
 const token = (req: FastifyRequest) => /^Bearer ([\w.-]+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
-export function registerAccountSecurity(app: FastifyInstance, pool: Pool, identity: Pool) {
-  app.post<{ Body: { phone: string; password: string } }>('/v1/security/enroll', async (req, r) => {
-    try {
-      const actor = await authenticate(identity, token(req));
-      return await withStaffContext(
-        { actor, appPool: pool, transport: 'authenticated_service' },
-        true,
-        (db, p) => sec.enroll(db, p, actor, identity, req.body),
-      );
-    } catch (e) {
-      return r
-        .code(403)
-        .send({ error: { message: e instanceof DeveloperError ? e.message : 'Enrollment denied.' } });
-    }
+export function ownerFailure(reply:FastifyReply,e:unknown) {
+  const code=e instanceof DeveloperError?e.code:e instanceof IdentityError?'forbidden':e instanceof GraphQLError?e.extensions.code:'unavailable';
+  const options:Record<string,[number,string]>={invalid_request:[400,'Invalid verification request.'],invalid_params:[400,'Invalid verification request.'],conflict:[409,'The verification setup changed.'],rate_limited:[429,'Wait before requesting another code.'],forbidden:[403,'Unable to verify owner credentials.'],FORBIDDEN:[403,'Unable to verify owner credentials.']};
+  const [status,message]=options[String(code)]??[503,'Verification service temporarily unavailable.'];
+  if(status===429)reply.header('retry-after','300');
+  return reply.header('cache-control','no-store').code(status).send({error:{message}});
+}
+export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:Pool) {
+  const actorCtx=(actor:Awaited<ReturnType<typeof authenticate>>):ApiContext=>({actor,appPool:pool,transport:'authenticated_service'});
+  app.post<{Body:{phone:string;password:string}}>('/v1/security/enroll',async(req,r)=>{
+    try {const a=await authenticate(identity,token(req)); return await withStaffContext(actorCtx(a),true,(db,p)=>sec.enroll(db,p,a,identity,req.body));}
+    catch(e){return ownerFailure(r,e);}
   });
-  app.post<{ Body: { handle: string; code: string; remember?: boolean } }>(
-    '/v1/security/confirm-login',
-    async (req, r) => {
-      try {
-        const result = await sec.confirmLogin(pool, req.body);
-        if ('denied' in result)
-          return r.code(403).send({ error: { message: 'Expired or invalid verification code.' } });
-        return r.header('cache-control', 'no-store').send(result);
-      } catch {
-        return r.code(403).send({ error: { message: 'Expired or invalid verification code.' } });
-      }
-    },
-  );
+  app.post<{Body:{phone?:string;password:string;backup?:boolean}}>('/v1/security/change-phone',async(req,r)=>{
+    try {const a=await authenticate(identity,token(req));const {phone,password,backup}=req.body;return r.header('cache-control','no-store').send(await withStaffContext(actorCtx(a),true,(db,p)=>sec.beginPhoneChange(db,p,a,identity,{phone,password,backup})));}
+    catch(e){return ownerFailure(r,e);}
+  });
+  app.post<{Body:{tenantId:string;email:string;phone:string;password:string;recoveryCode:string}}>('/v1/security/recover-phone',async(req,r)=>{
+    let issued:string|undefined;
+    try{
+      const rate=await admit(pool,'login_source','phone-recovery/'+requestSource(req),1);if(!rate.allowed)return r.header('retry-after',rate.wait_seconds).code(429).send({error:{message:'Try again later.'}});
+      const i=req.body;
+      if(!i || typeof i.recoveryCode!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(i.recoveryCode)) throw new IdentityError();
+      const session=await login(identity,i);issued=session.accessToken;
+      const a=await authenticate(identity,issued);
+      const result=await withStaffContext(actorCtx(a),true,(db,p)=>sec.beginPhoneChange(db,p,a,identity,{password:i.password,phone:i.phone,recoveryCode:i.recoveryCode}));
+      return r.header('cache-control','no-store').send(result);
+    }catch(e){if(issued)await revokeSession(identity,issued).catch(()=>{});return ownerFailure(r,e);}
+  });
+  app.post<{Body:{handle:string;code:string;remember?:boolean}}>('/v1/security/confirm-login',async(req,r)=>{
+    try {const result=await sec.confirmLogin(pool,req.body);if('denied' in result)return r.code(403).send({error:{message:'Expired or invalid verification code.'}});return r.header('cache-control','no-store').send(result);}catch(e){return ownerFailure(r,e);}
+  });
+  app.post<{Body:{handle:string;code:string}}>('/v1/security/confirm-recovered-phone',async(req,r)=>{
+    try {const result=await sec.confirmRecoveredPhone(pool,req.body);if('denied' in result)return ownerFailure(r,new IdentityError());return r.header('cache-control','no-store').send(result);}catch(e){return ownerFailure(r,e);}
+  });
   app.post<{ Body: { tenantId: string; email: string } }>('/v1/credential/recover', async (req, r) => {
     const b = req.body ?? {},
       email = String(b.email ?? '')

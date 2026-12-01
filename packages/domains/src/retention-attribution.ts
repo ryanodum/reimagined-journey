@@ -204,6 +204,7 @@ export async function retentionDashboard(db: PoolClient, c: FieldScopeContext) {
     )
   ).rows;
   return {
+    draftScope: t+'/'+c.actor.memberId,
     campaigns,
     credits: allowed,
     attributions,

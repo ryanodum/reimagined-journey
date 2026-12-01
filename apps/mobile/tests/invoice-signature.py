@@ -6,7 +6,10 @@ import subprocess
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
-from expenses import login
+from expenses import login, ROOT
+import sys
+sys.path.insert(0, str(ROOT/'tests/browser'))
+from staff_transport import staff_graph
 
 
 def main():
@@ -17,11 +20,7 @@ def main():
         login(staff, origin + '/login', False)
         staff.wait_for_url(re.compile('/today'))
         def graph(query, variables=None):
-            response=staff.request.post(origin+'/api/staff/graphql',headers={'origin':origin},
-                                        data={'query':query,'variables':variables or {}})
-            body=response.json()
-            assert response.ok and not body.get('errors'),body.get('errors')
-            return body['data']
+            return staff_graph(staff, query, variables)
         customer=graph('{clientDirectory(search:"Avery Morgan",limit:1){id}}')['clientDirectory'][0]['id']
         invoice=graph('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',{'i':{
             'commandId':str(uuid4()),'clientId':customer,'issuedOn':date.today().isoformat(),'currency':'USD',

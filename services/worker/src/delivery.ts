@@ -14,8 +14,8 @@ interface StoredEvent {
 interface Enqueue { (pointer: EventPointer): Promise<void> }
 
 export function readTenants(value: string): ReadonlySet<string> {
-  const tenants = value.split(',').map((x) => x.trim().toLowerCase());
-  if (!tenants.every((id) => uuid.test(id))) throw new Error('FSM_WORKER_TENANTS requires comma-separated tenant UUIDs');
+  const tenants = value.trim().split(/,|\r?\n/).map((x) => x.trim().toLowerCase());
+  if (!tenants.every((id) => uuid.test(id))) throw new Error('FSM_WORKER_TENANTS requires a list of tenant UUIDs');
   return new Set(tenants);
 }
 
@@ -71,9 +71,10 @@ export class OutboxWorker {
     await this.transaction(pointer.tenantId, async (db) => {
       await db.query(`
         UPDATE outbox_events e SET attempt_count=attempt_count+1,last_error_code=$3,lease_until=NULL,
+          invalid_delivery_attempts=invalid_delivery_attempts+CASE WHEN $3='unsupported_event' THEN 1 ELSE 0 END,
           relay_generation=relay_generation+1, next_attempt_at=clock_timestamp()+make_interval(secs=>power(2,least(attempt_count,8))::int),
-          published_at=CASE WHEN attempt_count+1 >= $4 THEN NULL ELSE published_at END,
-          dead_at=CASE WHEN attempt_count+1 >= $4 THEN clock_timestamp() ELSE NULL END
+          published_at=CASE WHEN $3='unsupported_event' AND invalid_delivery_attempts+1 >= $4 THEN NULL ELSE published_at END,
+          dead_at=CASE WHEN $3='unsupported_event' AND invalid_delivery_attempts+1 >= $4 THEN clock_timestamp() ELSE NULL END
         WHERE e.tenant_id=$1 AND e.id=$2 AND e.topic=$5 AND e.dead_at IS NULL
           AND ($6::bigint IS NULL OR relay_generation=$6::bigint)
           AND NOT EXISTS(SELECT FROM consumer_receipts WHERE tenant_id=e.tenant_id AND event_id=e.id AND consumer=$7)`,

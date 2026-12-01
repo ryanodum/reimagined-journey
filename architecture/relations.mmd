@@ -89,6 +89,8 @@ erDiagram
   capital_collection_cycles
   catalog_items
   catchup_assignments
+  central_csv_exports
+  central_csv_parts
   central_facts
   central_member_units
   central_memberships
@@ -666,6 +668,7 @@ erDiagram
   catalog_items |o..o{ purchase_order_lines : "tenant_id,catalog_item_id"
   catalog_items |o..o{ quote_lines : "tenant_id,catalog_item_id"
   catalog_items ||..o{ services : "tenant_id,catalog_item_id"
+  central_csv_exports ||..o{ central_csv_parts : "tenant_id,id"
   central_facts ||..o{ royalty_basis_events : "tenant_id,fact_id"
   central_facts ||..o{ royalty_lines : "tenant_id,fact_id"
   central_memberships ||..o{ central_member_units : "tenant_id,membership_id"
@@ -940,6 +943,7 @@ erDiagram
   invoices ||..o{ invoice_sim_intents : "tenant_id,invoice_id"
   invoices ||..o{ invoice_sources : "tenant_id,invoice_id"
   invoices ||..o{ invoice_tax_lines : "tenant_id,invoice_id"
+  invoices |o..o{ invoices : "tenant_id,replaces_invoice_id"
   invoices ||..o{ lender_disclosures : "tenant_id,invoice_id"
   invoices ||..o{ payment_allocations : "tenant_id,invoice_id,client_id,currency"
   invoices |o..o{ payment_attempts : "tenant_id,invoice_id"
@@ -1001,6 +1005,7 @@ erDiagram
   journal_entries |o..o{ invoice_changes : "tenant_id,entry_id"
   journal_entries |o..o{ invoices : "tenant_id,issue_entry_id"
   journal_entries |o..o{ journal_entries : "tenant_id,reversal_of"
+  journal_entries |o..o{ journal_entries : "tenant_id,writeoff_parent_id"
   journal_entries ||..o{ journal_lines : "tenant_id,entry_id"
   journal_entries ||..o{ payment_allocations : "tenant_id,entry_id"
   journal_entries |o..o{ payment_disputes : "tenant_id,entry_id"
@@ -1115,6 +1120,7 @@ erDiagram
   members ||..o{ campaign_pictures : "tenant_id,approved_by"
   members ||..o{ campaign_triggers : "tenant_id,sponsor_id"
   members |o..o{ catchup_assignments : "tenant_id,approved_by"
+  members ||..o{ central_csv_exports : "tenant_id,requester"
   members ||..o{ central_memberships : "tenant_id,invited_by"
   members ||..o{ central_memberships : "tenant_id,member_id"
   members ||..o{ central_units : "tenant_id,inviter_id"
@@ -1723,6 +1729,7 @@ erDiagram
   tenants ||..o{ capital_collection_cycles : "tenant_id"
   tenants ||..o{ catalog_items : "tenant_id"
   tenants ||..o{ catchup_assignments : "tenant_id"
+  tenants ||..o{ central_csv_exports : "tenant_id"
   tenants ||..o{ central_facts : "tenant_id"
   tenants ||..o{ central_member_units : "tenant_id"
   tenants ||..o{ central_memberships : "tenant_id"

@@ -694,5 +694,17 @@
   "Discard unsent change": "Descartar el cambio sin enviar",
   "Stop all running visit timers before completing this visit.": "Detén todos los temporizadores de la visita antes de completarla.",
   "This visit is already completed.": "Esta visita ya está completada.",
-  "A visit timer requires an open visit.": "Para iniciar el temporizador, la visita debe estar abierta."
+  "A visit timer requires an open visit.": "Para iniciar el temporizador, la visita debe estar abierta.",
+  "Offline visit records": "Registros de la visita sin conexión",
+  "Photo previews on this device": "Vistas previas de fotos en este dispositivo",
+  "Save photo previews while online. This device can store up to 16 MB of previews.": "Guarda vistas previas mientras tengas conexión. Este dispositivo admite hasta 16 MB de vistas previas.",
+  "Save photo previews": "Guardar vistas previas de fotos",
+  "Offline photo storage is full or the photo is no longer available.": "El almacenamiento de fotos sin conexión está lleno o la foto ya no está disponible.",
+  "These tools need an internet connection. Assigned visits and field notes are available offline.": "Estas herramientas necesitan conexión a internet. Las visitas asignadas y las notas de campo están disponibles sin conexión.",
+  "Connection required": "Se requiere conexión",
+  "Reconnect to use this tool. You can still work on downloaded visits.": "Vuelve a conectarte para usar esta herramienta. Puedes seguir trabajando en las visitas descargadas.",
+  "Return to assigned visits": "Volver a las visitas asignadas",
+  "This visit is unavailable.": "Esta visita no está disponible.",
+  "Original file available online": "Archivo original disponible en línea",
+  "Reconnect to continue editing this quote. Your changes remain on this screen.": "Vuelve a conectarte para continuar editando este presupuesto. Tus cambios permanecen en esta pantalla."
 }

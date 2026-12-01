@@ -19,6 +19,20 @@ type Data = {
   marketingLines: Line[];
   marketingServices: { id: string; name: string }[];
 };
+const tabs = [
+  'Brand Center',
+  'Social publishing',
+  'Marketing calendar',
+  'Showcases',
+  'Google Business Profile',
+  'Performance'
+];
+const slug = (tab: string) => tab.toLowerCase().replaceAll(' ', '-');
+function requestedTab() {
+  return (
+    tabs.find((tab) => slug(tab) === new URLSearchParams(location.search).get('section')) ?? 'Brand Center'
+  );
+}
 export function Studio() {
   const [tab, setTab] = useState('Brand Center'),
     [v, refresh] = useState(0),
@@ -26,6 +40,23 @@ export function Studio() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [info, setInfo] = useState('');
+  function choose(tab: string) {
+    const url = new URL(location.href);
+    url.searchParams.set('section', slug(tab));
+    if (url.href !== location.href) history.pushState(null, '', url);
+    setTab(tab);
+    setError('');
+    setInfo('');
+  }
+  useEffect(() => {
+    function restore() {
+      const requested = requestedTab();
+      setTab(data && !data.suite && requested !== 'Performance' ? 'Google Business Profile' : requested);
+    }
+    restore();
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, [data?.suite]);
   useEffect(() => {
     let live = true;
     graph<{
@@ -45,7 +76,6 @@ export function Studio() {
           : { marketingBrand: null, publishingAccounts: [], marketingLines: [], marketingServices: [] };
         if (live) {
           setData({ ...base, ...paid, suite: base.retentionAvailable });
-          if (!base.retentionAvailable) setTab('Google Business Profile');
         }
       })
       .catch((e) => {
@@ -76,26 +106,12 @@ export function Studio() {
         {data?.suite && <a href="/marketing/retention">Campaigns, reviews and referrals</a>}
       </header>
       <nav className="studio-row" aria-label="Marketing workspaces">
-        {(data?.suite
-          ? [
-              'Brand Center',
-              'Social publishing',
-              'Marketing calendar',
-              'Showcases',
-              'Google Business Profile',
-              'Performance'
-            ]
-          : ['Google Business Profile', 'Performance']
-        ).map((k) => (
+        {(data?.suite ? tabs : ['Google Business Profile', 'Performance']).map((k) => (
           <button
             key={k}
             className={k === tab ? 'primary' : 'secondary'}
             aria-pressed={tab === k}
-            onClick={() => {
-              setTab(k);
-              setInfo('');
-              setError('');
-            }}
+            onClick={() => choose(k)}
           >
             {k}
           </button>
@@ -105,7 +121,7 @@ export function Studio() {
       <Feedback>{info}</Feedback>
       {data &&
         (tab === 'Performance' ? (
-          <Performance choose={setTab} />
+          <Performance choose={choose} />
         ) : tab === 'Showcases' ? (
           <Showcases
             accounts={data.publishingAccounts}

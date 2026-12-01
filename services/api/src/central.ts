@@ -2,7 +2,7 @@ import {authorizeNamed} from '../../../packages/policy/src/index.ts';
 import {requireAdmin,setMemberPermission,TeamError,type PermissionInput} from '../../../packages/domains/src/team.ts';
 import {authenticate} from '../../../packages/domains/src/identity.ts';
 import {contracts} from '../../../packages/domains/src/central.ts';
-import {centralNetworkReport,exportCentralNetworkReport,type NetworkScope,type ReportKind} from '../../../packages/domains/src/central-reports.ts';
+import {centralNetworkReport,centralCsvPart,exportCentralNetworkReport,type NetworkScope,type ReportKind} from '../../../packages/domains/src/central-reports.ts';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
@@ -18,7 +18,7 @@ import {
   changeCentralAccess,
   centralFinancials,
   assignRoyalty,
-  royaltyStatement,
+  royaltyStatement,royaltySource,
   linkedAccounts,
   type CentralContext,
 } from '../../../packages/domains/src/central.ts';
@@ -26,21 +26,21 @@ import { requestDataExport, readExportPart, csv } from '../../../packages/domain
 export const centralSchema = `
  type SharedSeat {originMemberId:ID!,destinationMemberId:ID!,destinationId:ID!,name:String!,role:String!,location:String!}
  type OperatingUnit {id:ID!,locationId:ID!,name:String!,state:String!}
- type HeadOffice {tenantId:ID!,canManage:Boolean!,canViewFinances:Boolean!,locations:[OperatingUnit!]!}
+ type HeadOffice {defaultFrom:String!,defaultUntil:String!,tenantId:ID!,canManage:Boolean!,canViewFinances:Boolean!,locations:[OperatingUnit!]!}
  type CentralResult {id:ID!,state:String!}
  type CentralAccount {id:ID!,name:String!,role:String!}
  type SwitchedSession {tenantId:ID!,accessToken:String,expiresAt:String,verificationRequired:Boolean,handle:String,maskedPhone:String}
  type UnitMeasure {currency:String!,basis:String!,pretaxMinor:String!,taxMinor:String!,count:Int!}
  type UnitFinancial {unitId:ID!,name:String!,totals:[UnitMeasure!]!}
- type RoyaltyAmount {name:String!,basis:String!,sourceKey:String!,basisMinor:String!,royaltyMinor:String!}
- type RoyaltyStatement {id:ID!,unitId:ID!,currency:String!,royaltyMinor:String!,lines:[RoyaltyAmount!]!}
+ type RoyaltyAmount {id:ID!,businessDate:String!,name:String!,basis:String!,sourceKey:String!,basisMinor:String!,royaltyMinor:String!}
+ type RoyaltyStatement {location:String!,from:String!,until:String!,id:ID!,unitId:ID!,currency:String!,royaltyMinor:String!,lines:[RoyaltyAmount!]!}
  type PortableExport {id:ID!,digest:String!,filename:String!}
  type NetworkMetric {id:ID,number:String,client:String,status:String,issued:String,due:String,created:String,approved:String,assigned:String,month:String,source:String,currency:String,count:Int,leads:Int,quoted:Int,booked:Int,closedJobs:Int,issuedMinor:String,jobValueMinor:String,averageJobMinor:String,estimatedMinor:String,revenueMinor:String,valueMinor:String,converted:Int,conversionRateBps:Int,subtotalMinor:String,discountMinor:String,taxMinor:String,totalMinor:String,balanceMinor:String,reviews:Int,rating:Float,responses:Int,responseRateBps:Int,averageResponseSeconds:Int,campaign_id:ID,name:String,sent:Int,delivered:Int,opened:Int,clicked:Int,attributedRevenue:Answers}
  type NetworkUnitReport {unitId:ID!,name:String!,eligible:Boolean!,summary:[NetworkMetric!]!,records:[NetworkMetric!]!}
- type NetworkReport {from:String!,until:String!,units:[NetworkUnitReport!]!}
- input NetworkScope {unitIds:[ID!],from:String,until:String}
+ type NetworkReport {nextCursor:String,from:String!,until:String!,units:[NetworkUnitReport!]!}
+ input NetworkScope {after:String,limit:Int,unitIds:[ID!],from:String,until:String}
  input ExportNetworkReportInput {commandId:ID!,kind:String!,scope:NetworkScope!,email:Boolean}
- type CentralCsv {filename:String!,contentBase64:String!}
+ type CentralCsv {exportId:ID,filename:String!,contentBase64:String!}
  input InviteUnitInput {commandId:ID!,locationId:ID!,email:String!,name:String!}
  input DisconnectUnitInput {commandId:ID!,unitId:ID!}
  input AcceptUnitInput {headId:ID!,unitId:ID!,token:String!}
@@ -49,7 +49,7 @@ export const centralSchema = `
  input RoyaltyRuleInput {commandId:ID!,unitIds:[ID!]!,name:String!,basis:String!,rateBps:Int!,effectiveFrom:String!,effectiveUntil:String}
  input RoyaltyStatementInput {commandId:ID!,unitId:ID!,from:String!,until:String!,currency:String!}
  input DataExportInput {commandId:ID!}
- extend type Query {originalWorkspaceSeats:[SharedSeat!]!,locationPerformance(input:NetworkScope!):NetworkReport!,centralLeadFunnel(input:NetworkScope!):NetworkReport!,centralLeadAttribution(input:NetworkScope!):NetworkReport!,centralSourceTrends(input:NetworkScope!):NetworkReport!,networkQuotes(input:NetworkScope!):NetworkReport!,networkInvoices(input:NetworkScope!):NetworkReport!,networkReviewMetrics(input:NetworkScope!):NetworkReport!,networkCampaignMetrics(input:NetworkScope!):NetworkReport!,headOfficeWorkspace:HeadOffice!,centralFinancialOverview(input:FinancialScopeInput!):[UnitFinancial!]!,linkedBusinessAccounts:[CentralAccount!]!}
+ extend type Query {royaltySource(statementId:ID!,lineId:ID!):Answers!,originalWorkspaceSeats:[SharedSeat!]!,locationPerformance(input:NetworkScope!):NetworkReport!,centralLeadFunnel(input:NetworkScope!):NetworkReport!,centralLeadAttribution(input:NetworkScope!):NetworkReport!,centralSourceTrends(input:NetworkScope!):NetworkReport!,networkQuotes(input:NetworkScope!):NetworkReport!,networkInvoices(input:NetworkScope!):NetworkReport!,networkReviewMetrics(input:NetworkScope!):NetworkReport!,networkCampaignMetrics(input:NetworkScope!):NetworkReport!,headOfficeWorkspace:HeadOffice!,centralFinancialOverview(input:FinancialScopeInput!):[UnitFinancial!]!,linkedBusinessAccounts:[CentralAccount!]!}
  extend type Mutation {disconnectOperatingUnit(input:DisconnectUnitInput!):CentralResult!,exportSourceTrends(input:ExportNetworkReportInput!):CentralCsv!,exportNetworkReport(input:ExportNetworkReportInput!):CentralCsv!,inviteOperatingUnit(input:InviteUnitInput!):CentralResult!,acceptOperatingUnit(input:AcceptUnitInput!):CentralResult!,changeCentralMemberAccess(input:CentralMemberInput!):CentralResult!,assignRoyaltyRule(input:RoyaltyRuleInput!):CentralResult!,calculateRoyaltyStatement(input:RoyaltyStatementInput!):RoyaltyStatement!,switchBusinessAccount(tenantId:ID!):SwitchedSession!,requestDataExport(input:DataExportInput!):PortableExport!,exportLinkedAccounts(input:FinancialScopeInput!):CentralCsv!}
 `;
 function scope<T>(c: ApiContext, write: boolean, f: (db: PoolClient, c: CentralContext) => Promise<T>) {
@@ -67,6 +67,7 @@ function network(kind:ReportKind){return input((db,c,i:NetworkScope)=>centralNet
 export function centralResolvers(identityPool: Pool) {
   return {
     Query: {
+      royaltySource:(_:unknown,v:{statementId:string;lineId:string},c:ApiContext)=>scope(c,false,(db,b)=>royaltySource(db,b,v.statementId,v.lineId)),
       locationPerformance:network('performance'),
       centralLeadFunnel:network('funnel'),
       centralLeadAttribution:network('sources'),
@@ -144,6 +145,18 @@ export function registerCentralRoutes(
     if(!authorized)return reply.code(403).send({error:{code:'FORBIDDEN'}});
     try{return await withStaffContext({...original,actor:dest},true,db=>setMemberPermission(db,dest,permission,original.actor.sessionId));}
     catch(e){if(e instanceof TeamError)return reply.code(e.code==='FORBIDDEN'?403:e.code==='NOT_FOUND'?404:e.code==='CONFLICT'?409:400).send({error:{code:e.code,message:e.message}});throw e;}
+  });
+  app.get<{Params:{id:string}}>('/v1/central/exports/:id',async(req,reply)=>{
+    const c=await session(req);
+    const load=(part:number)=>scope(c,false,(db,b)=>centralCsvPart(db,b,req.params.id,part));
+    let first;
+    try { first=await load(0); } catch {return reply.code(404).send({error:'Report unavailable.'});}
+    if(!first.content) return reply.code(404).send();
+    async function* download(initial:Buffer) {
+      yield initial;
+      for(let part=1;;part++) {const next=await load(part);if(!next.content) return;yield next.content;}
+    }
+    return reply.header('cache-control','private,no-store').header('content-disposition','attachment; filename="'+first.filename+'"').type('text/csv;charset=utf-8').send(Readable.from(download(first.content)));
   });
   app.get<{ Params: { id: string } }>('/v1/exports/:id', async (req, reply) => {
     const c = await session(req),

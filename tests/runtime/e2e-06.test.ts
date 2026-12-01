@@ -264,6 +264,17 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
   const finished = refreshed.visits.find((row) => row.id === visit.id)!;
   assert.equal(finished.completed, true);
   assert.equal(finished.allowComplete, false);
+  assert.equal(finished.notes?.[0].body,'Flushed the valve.');
+  const attachment=finished.checklists[0].questions.find(q=>q.id===f.photoQuestion)!.assets[0];
+  assert.equal(attachment.name,'valve.jpg');
+  await store.saveSnapshot(refreshed);
+  const thumb=await http<{uri:string}>('/v1/field-records/visit/'+finished.id+'/assets/'+attachment.id+'/preview?size=offline');
+  assert.equal((Buffer.from(thumb.uri.split(',')[1],'base64')).subarray(0,2).toString('hex'),'ffd8');
+  assert.equal(await store.cachePreview(finished.id,attachment.id,thumb.uri),true);
+  const offlineStore=await openStore();
+  assert.equal((await offlineStore.previewUris(finished.id))[attachment.id],thumb.uri);
+  assert.equal((await offlineStore.snapshot())?.visits.find(v=>v.id===finished.id)?.notes?.[0].body,'Flushed the valve.');
+
   await assert.rejects(
     () =>
       http('/v1/field/sync', {

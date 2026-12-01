@@ -17,7 +17,7 @@ export function url(path: string) {
     throw new Error(t("Configure a secure field API origin."));
   return base + path;
 }
-class SignInRequired extends Error {}
+class SignInRequired extends Error {readonly code='UNAUTHENTICATED';}
 export async function request<T>(path: string, method: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';

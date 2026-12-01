@@ -40,7 +40,7 @@ export interface OfflineTransport {
     visit: string,
     purpose: 'note' | 'checklist',
     photo: StoredPhoto,
-    commandId: string
+    commandId: string,
   ): Promise<string>;
 }
 export type QueueEntry = {
@@ -64,16 +64,22 @@ export function currentVisitTimer(visit: DayVisit, operations: QueueEntry[]) {
     if (entry.visitId !== visit.id) continue;
     // Replay stops at the first rejected command for this visit.
     if (entry.status === 'conflict') break;
-    if (
-      entry.status === 'superseded' ||
-      entry.status === 'done' ||
-      entry.body.kind !== 'timer_event'
-    )
+    if (entry.status === 'superseded' || entry.status === 'done' || entry.body.kind !== 'timer_event')
       continue;
     if (entry.body.action === 'start') active = entry.body.timerId;
     else if (active === entry.body.timerId) active = null;
   }
   return active;
+}
+export function visitMedia(v: DayVisit) {
+  return [
+    ...new Map(
+      [
+        ...(v.notes ?? []).flatMap((n) => n.assets ?? []),
+        ...v.checklists.flatMap((c) => c.questions.flatMap((q) => q.assets ?? [])),
+      ].map((a) => [a.id, a]),
+    ).values(),
+  ];
 }
 function matchesCompletedVisitClock(visit: DayVisit, body: FieldCommandBody) {
   return (
@@ -84,6 +90,9 @@ function matchesCompletedVisitClock(visit: DayVisit, body: FieldCommandBody) {
     body.timerId === visit.activeTimerId
   );
 }
+// Keep recent reconciled activity for the queue display. Outstanding work is never evicted.
+export const recentHistoryLimit = 128;
+export const previewBudget = 16 * 1024 * 1024;
 export const mediaBudget = 500000000;
 const schema = `PRAGMA foreign_keys=ON;
  PRAGMA busy_timeout=3000;
@@ -95,6 +104,11 @@ const schema = `PRAGMA foreign_keys=ON;
  CREATE TRIGGER IF NOT EXISTS enforce_spool_size BEFORE INSERT ON spool_files WHEN (SELECT coalesce(sum(length),0) FROM spool_files WHERE hash<>NEW.hash)+NEW.length>500000000 BEGIN SELECT RAISE(ABORT,'Device attachment cache limit reached');END;
  CREATE TABLE IF NOT EXISTS op_photos(id TEXT NOT NULL REFERENCES field_ops(id),hash TEXT NOT NULL REFERENCES spool_files(hash),PRIMARY KEY(id,hash));
  CREATE TABLE IF NOT EXISTS remote_photos(visit_id TEXT NOT NULL,hash TEXT NOT NULL,purpose TEXT NOT NULL,upload_id TEXT NOT NULL,asset_id TEXT,PRIMARY KEY(visit_id,hash,purpose));
+ CREATE TABLE IF NOT EXISTS visit_drafts(visit_id TEXT PRIMARY KEY,body TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS draft_files(visit_id TEXT NOT NULL REFERENCES visit_drafts(visit_id) ON DELETE CASCADE,hash TEXT NOT NULL REFERENCES spool_files(hash),PRIMARY KEY(visit_id,hash));
+ CREATE TABLE IF NOT EXISTS visit_previews(visit_id TEXT NOT NULL,asset_id TEXT NOT NULL,uri TEXT NOT NULL,PRIMARY KEY(visit_id,asset_id));
+ CREATE INDEX IF NOT EXISTS field_visit_sequence ON field_ops(visit_id,sequence);
+ CREATE INDEX IF NOT EXISTS checklist_receipts ON field_ops(json_extract(result,'$.resourceId'),sequence) WHERE status='done';
  CREATE INDEX IF NOT EXISTS queue_read ON field_ops(status,next_attempt,sequence);`;
 export function dayAt(date: Date, timezone: string) {
   const p = new Intl.DateTimeFormat('en-CA', {
@@ -133,7 +147,7 @@ export class FieldDayStore {
     sql: LocalSql,
     spool: PhotoSpool,
     uuid: () => string,
-    clock: () => Date = () => new Date()
+    clock: () => Date = () => new Date(),
   ) {
     this.sql = sql;
     this.spool = spool;
@@ -165,17 +179,155 @@ export class FieldDayStore {
       WHERE status IN ('retry','sending') AND json_extract(result,'$.operationId')=id
       AND json_extract(result,'$.kind')=json_extract(body,'$.kind')`);
     await this.sql.run("UPDATE field_ops SET status='retry',next_attempt=0 WHERE status='sending'");
+    await this.tx(async () => {
+      await this.sql.run(
+        "DELETE FROM op_photos WHERE id IN (SELECT id FROM field_ops WHERE status IN ('done','superseded'))",
+      );
+      await this.dropUnreferencedFiles();
+      await this.pruneHistory();
+    });
     await this.cleanup();
+  }
+  async revokeReadCache() {
+    await this.tx(async () => {
+      await this.sql.run('DELETE FROM local_snapshot');
+      await this.sql.run('DELETE FROM visit_previews');
+      await this.sql.run('DELETE FROM visit_drafts');
+      await this.dropUnreferencedFiles();
+    });
+    await this.cleanup();
+  }
+  // Store navigation with the already tenant/member-specific database, including offline restarts.
+  async preference(key: 'tab' | 'search') {
+    return (await this.sql.all<{ v: string }>('SELECT v FROM installation WHERE k=?', key))[0]?.v ?? '';
+  }
+  setPreference(key: 'tab' | 'search', value: string) {
+    return this.tx(() => this.sql.run('INSERT OR REPLACE INTO installation VALUES(?,?)', key, value));
+  }
+  async draft(visitId: string) {
+    await this.lock;
+    const body =
+      (
+        await this.sql.all<{ body: string }>('SELECT body FROM visit_drafts WHERE visit_id=?', visitId)
+      )[0]?.body ?? '';
+    const files = await this.sql.all<StoredPhoto>(
+      'SELECT s.hash,s.length size,s.mime mimeType,s.name FROM draft_files d JOIN spool_files s ON d.hash=s.hash WHERE d.visit_id=?',
+      visitId,
+    );
+    return { body, files: files.map((p) => ({ ...p })) };
+  }
+  async saveDraft(visitId: string, body: string, photo?: StoredPhoto) {
+    await this.tx(async () => {
+      const v = (await this.snapshot())?.visits.find((v) => v.id === visitId);
+      if (!v?.allowNotes || v.completed || dayAt(this.clock(), v.timezone) !== v.localDay)
+        throw new Error('This visit is unavailable.');
+      await this.sql.run(
+        'INSERT INTO visit_drafts VALUES(?,?) ON CONFLICT(visit_id) DO UPDATE SET body=excluded.body',
+        visitId,
+        body,
+      );
+      if (photo) {
+        await this.retainPhoto(photo);
+        await this.sql.run('INSERT OR IGNORE INTO draft_files VALUES(?,?)', visitId, photo.hash);
+      }
+    });
+    if (photo) this.spool.release?.(photo.hash);
+  }
+  private async retainPhoto(p: StoredPhoto) {
+    if (!/^[a-f0-9]{64}$/.test(p.hash) || !Number.isSafeInteger(p.size) || p.size < 1)
+      throw new Error('Invalid photo.');
+    if ((await this.sql.all('SELECT hash FROM spool_files WHERE hash=?', p.hash)).length) return;
+    // Prioritize queued/draft originals over optional remote previews at the device limit.
+    if ((await this.cacheUsage()) + p.size > mediaBudget)
+      await this.sql.run('DELETE FROM visit_previews');
+    await this.sql.run('INSERT INTO spool_files VALUES(?,?,?,?)', p.hash, p.size, p.name, p.mimeType);
+    await this.spool.store(p);
+  }
+  async previewUris(visitId: string) {
+    return Object.fromEntries(
+      (
+        await this.sql.all<{ asset_id: string; uri: string }>(
+          'SELECT asset_id,uri FROM visit_previews WHERE visit_id=?',
+          visitId,
+        )
+      ).map((p) => [p.asset_id, p.uri]),
+    );
+  }
+  private async dropUnreferencedFiles() {
+    return this.sql.all<{ hash: string }>(
+      'DELETE FROM spool_files WHERE NOT EXISTS(SELECT 1 FROM op_photos p WHERE p.hash=spool_files.hash) AND NOT EXISTS(SELECT 1 FROM draft_files d WHERE d.hash=spool_files.hash) RETURNING hash',
+    );
+  }
+  async cachePreview(visitId: string, assetId: string, uri: string) {
+    return this.tx(async () => {
+      const v = (await this.snapshot())?.visits.find((v) => v.id === visitId);
+      if (
+        !v ||
+        !visitMedia(v).some((a) => a.id === assetId) ||
+        !/^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(uri) ||
+        uri.length > 512 * 1024
+      )
+        return false;
+      if (
+        (
+          await this.sql.all(
+            'SELECT 1 FROM visit_previews WHERE visit_id=? AND asset_id=?',
+            visitId,
+            assetId,
+          )
+        ).length
+      )
+        return true;
+      const used = (
+        await this.sql.all<{ n: number }>('SELECT coalesce(sum(length(uri)),0) n FROM visit_previews')
+      )[0].n;
+      if (used + uri.length > previewBudget || (await this.cacheUsage()) + uri.length > mediaBudget)
+        return false;
+      await this.sql.run('INSERT INTO visit_previews VALUES(?,?,?)', visitId, assetId, uri);
+      return true;
+    });
+  }
+  private async pruneHistory() {
+    // Preserve timer overlays until an authoritative snapshot includes their receipt and
+    // checklist revisions while a later local submission still depends on that checklist.
+    await this.sql.run(
+      `WITH visits AS (
+         SELECT v.value data, json_extract(v.value,'$.id') id,
+           substr(rtrim(json_extract(s.data,'$.asOf'),'Z')||'000000',1,26) as_of
+         FROM local_snapshot s,json_each(s.data,'$.visits') v
+       ), forms AS (
+         SELECT json_extract(c.value,'$.id') id,json_extract(c.value,'$.revision') revision
+         FROM visits v,json_each(v.data,'$.checklists') c
+       ), live_receipts AS (
+         SELECT o.sequence,o.visit_id,json_extract(o.body,'$.kind') kind,json_extract(o.result,'$.resourceId') resource,
+           json_extract(o.result,'$.revision') revision,
+           substr(rtrim(json_extract(o.result,'$.appliedAt'),'Z')||'000000',1,26) applied
+         FROM field_ops o WHERE o.status='done'
+       ), keep AS (
+         SELECT max(o.sequence) seq FROM live_receipts o JOIN visits v ON v.id=o.visit_id
+           WHERE o.kind IN ('timer_event','complete_visit') AND o.applied>v.as_of GROUP BY o.visit_id,o.kind
+         UNION SELECT max(o.sequence) FROM live_receipts o LEFT JOIN forms f ON f.id=o.resource
+           WHERE o.kind='save_checklist' AND (o.revision>f.revision OR EXISTS(
+             SELECT 1 FROM field_ops p WHERE p.status NOT IN ('done','superseded') AND json_extract(p.body,'$.instanceId')=o.resource))
+           GROUP BY o.resource
+       )
+       DELETE FROM field_ops WHERE status IN ('done','superseded')
+         AND sequence < coalesce((SELECT min(sequence) FROM (SELECT sequence FROM field_ops WHERE status IN ('done','superseded') ORDER BY sequence DESC LIMIT ?)),0)
+         AND sequence NOT IN (SELECT seq FROM keep)`,
+      recentHistoryLimit,
+    );
+    await this.sql
+      .run(`DELETE FROM remote_photos WHERE NOT EXISTS(SELECT 1 FROM op_photos p JOIN field_ops o ON p.id=o.id WHERE o.visit_id=remote_photos.visit_id AND p.hash=remote_photos.hash)
+      AND NOT EXISTS(SELECT 1 FROM field_ops o,json_tree(o.body,'$.answers') a WHERE o.visit_id=remote_photos.visit_id AND o.status!='superseded' AND a.atom='local:'||remote_photos.hash)`);
   }
   async installKey() {
     return this.tx(async () => {
       await this.sql.run("INSERT OR IGNORE INTO installation VALUES('install',?)", this.uuid());
-      return (await this.sql.all<{ v: string }>("SELECT v FROM installation WHERE k='install'"))[0]
-        .v;
+      return (await this.sql.all<{ v: string }>("SELECT v FROM installation WHERE k='install'"))[0].v;
     });
   }
   async saveSnapshot(snapshot: FieldSnapshot) {
-    await this.tx(async () => {
+    const lostFiles = await this.tx(async () => {
       const old = await this.snapshot();
       if (
         old &&
@@ -185,11 +337,22 @@ export class FieldDayStore {
       )
         throw new Error('Snapshot belongs to another device or staff account.');
       if (old && snapshotTime(snapshot.asOf) < snapshotTime(old.asOf)) return;
+      await this.sql.run('INSERT OR REPLACE INTO local_snapshot VALUES(1,?)', JSON.stringify(snapshot));
+      const ids = snapshot.visits.filter((v) => v.allowNotes && !v.completed).map((v) => v.id);
       await this.sql.run(
-        'INSERT OR REPLACE INTO local_snapshot VALUES(1,?)',
-        JSON.stringify(snapshot)
+        'DELETE FROM visit_drafts WHERE visit_id NOT IN (SELECT value FROM json_each(?))',
+        JSON.stringify(ids),
       );
+      const visible = snapshot.visits.flatMap((v) => visitMedia(v).map((a) => [v.id, a.id]));
+      await this.sql.run(
+        `DELETE FROM visit_previews WHERE NOT EXISTS(SELECT 1 FROM json_each(?) j WHERE json_extract(j.value,'$[0]')=visit_id AND json_extract(j.value,'$[1]')=asset_id)`,
+        JSON.stringify(visible),
+      );
+      const removed = await this.dropUnreferencedFiles();
+      await this.pruneHistory();
+      return removed.length;
     });
+    if (lostFiles) await this.cleanup();
   }
   async snapshot() {
     const r = await this.sql.all<{ data: string }>('SELECT data FROM local_snapshot WHERE id=1');
@@ -200,8 +363,8 @@ export class FieldDayStore {
     const since = snapshotTime(snap.asOf);
     const timers = await this.sql.all<{ visitId: string; body: string }>(
       `SELECT visit_id AS visitId,body FROM field_ops WHERE status='done'
-       AND json_extract(body,'$.kind')='timer_event'
-       AND rtrim(json_extract(result,'$.appliedAt'),'Z')>? ORDER BY sequence`,
+       AND json_extract(body,'$.kind') IN ('timer_event','complete_visit')
+       AND substr(rtrim(json_extract(result,'$.appliedAt'),'Z')||'000000',1,26)>? ORDER BY sequence`,
       since,
     );
     for (const op of timers) {
@@ -209,14 +372,18 @@ export class FieldDayStore {
       const body = JSON.parse(op.body) as FieldCommandBody;
       if (visit && body.kind === 'timer_event') {
         if (body.action === 'start') visit.activeTimerId = body.timerId;
-        else if (visit.activeTimerId === body.timerId) visit.activeTimerId = null;
+        else visit.activeTimerId = null;
+      } else if (visit && body.kind === 'complete_visit') {
+        visit.completed = true;
+        visit.allowNotes = false;
+        visit.allowComplete = false;
       }
     }
     return snap;
   }
-  async queue(): Promise<QueueEntry[]> {
+  async queue(activeOnly = false): Promise<QueueEntry[]> {
     const r = await this.sql.all<OpsRow>(
-      `SELECT o.*,coalesce((SELECT json_group_array(hash) FROM op_photos p WHERE p.id=o.id),'[]') photos FROM field_ops o ORDER BY sequence`
+      `SELECT o.*,coalesce((SELECT json_group_array(hash) FROM op_photos p WHERE p.id=o.id),'[]') photos FROM field_ops o ${activeOnly ? "WHERE status NOT IN ('done','superseded')" : ''} ORDER BY sequence`,
     );
     return r.map((v) => {
       const body = JSON.parse(v.body) as FieldCommandBody;
@@ -239,8 +406,10 @@ export class FieldDayStore {
   async cacheUsage() {
     return Number(
       (
-        await this.sql.all<{ size: number }>('SELECT coalesce(sum(length),0) size FROM spool_files')
-      )[0].size
+        await this.sql.all<{ size: number }>(
+          'SELECT (SELECT coalesce(sum(length),0) FROM spool_files)+(SELECT coalesce(sum(length(uri)),0) FROM visit_previews) size',
+        )
+      )[0].size,
     );
   }
   async enqueue(visitId: string, body: FieldCommandBody, photos: StoredPhoto[] = []) {
@@ -249,10 +418,11 @@ export class FieldDayStore {
         v = snap?.visits.find((x) => x.id === visitId);
       if (!v || dayAt(this.clock(), v.timezone) !== v.localDay)
         throw new Error('Open today’s assigned visit online before recording work.');
-      const old = (await this.queue()).filter(
-        (o) => o.visitId === visitId && o.status !== 'superseded'
-      );
-      if ((v.completed || old.some((o) => o.kind === 'complete_visit')) && !matchesCompletedVisitClock(v, body))
+      const old = (await this.queue()).filter((o) => o.visitId === visitId && o.status !== 'superseded');
+      if (
+        (v.completed || old.some((o) => o.kind === 'complete_visit')) &&
+        !matchesCompletedVisitClock(v, body)
+      )
         throw new Error('The visit already has a completion recorded.');
       if (body.kind === 'add_note' && (!v.allowNotes || (!body.body.trim() && !photos.length)))
         throw new Error('Enter a note or attach a photo.');
@@ -279,27 +449,23 @@ export class FieldDayStore {
         id,
         v.id,
         v.version,
-        JSON.stringify(body)
+        JSON.stringify(body),
       );
-      const toWrite: StoredPhoto[] = [];
       for (const p of new Map(photos.map((file) => [file.hash, file])).values()) {
-        if (!/^[a-f0-9]{64}$/.test(p.hash) || !Number.isSafeInteger(p.size) || p.size < 1)
-          throw new Error('Invalid photo.');
-        const exists = (await this.sql.all('SELECT hash FROM spool_files WHERE hash=?', p.hash))
-          .length;
-        if (!exists) {
-          await this.sql.run(
-            'INSERT INTO spool_files VALUES(?,?,?,?)',
-            p.hash,
-            p.size,
-            p.name,
-            p.mimeType
-          );
-          toWrite.push(p);
-        }
+        await this.retainPhoto(p);
         await this.sql.run('INSERT INTO op_photos VALUES(?,?)', id, p.hash);
       }
-      for (const p of toWrite) await this.spool.store(p);
+      if (body.kind === 'add_note') {
+        await this.sql.run(
+          `DELETE FROM visit_drafts WHERE visit_id=? AND body=? AND NOT EXISTS(
+          SELECT 1 FROM draft_files d WHERE d.visit_id=visit_drafts.visit_id
+          AND NOT EXISTS(SELECT 1 FROM op_photos o WHERE o.id=? AND o.hash=d.hash))`,
+          visitId,
+          body.body,
+          id,
+        );
+        await this.dropUnreferencedFiles();
+      }
       return id;
     })
       .then((id) => {
@@ -314,7 +480,7 @@ export class FieldDayStore {
   private async cleanup() {
     return this.serialize(async () => {
       const keep = new Set(
-        (await this.sql.all<{ hash: string }>('SELECT hash FROM spool_files')).map((p) => p.hash)
+        (await this.sql.all<{ hash: string }>('SELECT hash FROM spool_files')).map((p) => p.hash),
       );
       for (const f of await this.spool.keys()) if (!keep.has(f)) await this.spool.remove(f);
     });
@@ -331,7 +497,7 @@ export class FieldDayStore {
     const snap = await this.snapshot();
     if (!snap) return;
     const blocked = new Set<string>();
-    for (const op of await this.queue()) {
+    for (const op of await this.queue(true)) {
       if (op.status === 'done' || op.status === 'superseded') continue;
       if (op.status === 'conflict' || (!force && op.nextAttempt > this.clock().getTime())) {
         blocked.add(op.visitId);
@@ -340,7 +506,7 @@ export class FieldDayStore {
       if (!online()) break;
       if (blocked.has(op.visitId)) continue;
       await this.tx(() =>
-        this.sql.run("UPDATE field_ops SET status='sending',attempts=attempts+1 WHERE id=?", op.id)
+        this.sql.run("UPDATE field_ops SET status='sending',attempts=attempts+1 WHERE id=?", op.id),
       );
       try {
         let body = JSON.parse(JSON.stringify(op.body)) as FieldCommandBody;
@@ -359,15 +525,15 @@ export class FieldDayStore {
               op.visitId,
               hash,
               purpose,
-              this.uuid()
-            )
+              this.uuid(),
+            ),
           );
           const ref = (
             await this.sql.all<{ upload_id: string; asset_id: string | null }>(
               'SELECT upload_id,asset_id FROM remote_photos WHERE visit_id=? AND hash=? AND purpose=?',
               op.visitId,
               hash,
-              purpose
+              purpose,
             )
           )[0];
           const asset =
@@ -379,26 +545,24 @@ export class FieldDayStore {
               asset,
               op.visitId,
               hash,
-              purpose
-            )
+              purpose,
+            ),
           );
         }
         if (body.kind === 'add_note')
           body = { ...body, assetIds: [...new Set([...body.assetIds, ...uploaded.values()])] };
         if (body.kind === 'save_checklist') {
           const instanceId = body.instanceId;
-          const previous = (await this.queue())
-            .filter(
-              (o) =>
-                o.sequence < op.sequence &&
-                o.kind === 'save_checklist' &&
-                o.status === 'done' &&
-                o.result?.resourceId === instanceId
+          const previous = (
+            await this.sql.all<{ revision: number }>(
+              `SELECT json_extract(result,'$.revision') revision FROM field_ops WHERE status='done' AND json_extract(result,'$.resourceId')=? AND sequence<? ORDER BY sequence DESC LIMIT 1`,
+              instanceId,
+              op.sequence,
             )
-            .at(-1);
+          )[0];
           const remoteFiles = await this.sql.all<{ hash: string; asset_id: string }>(
             "SELECT hash,asset_id FROM remote_photos WHERE visit_id=? AND purpose='checklist' AND asset_id IS NOT NULL",
-            op.visitId
+            op.visitId,
           );
           for (const file of remoteFiles) uploaded.set(file.hash, file.asset_id);
           const resolved = (value: unknown) => {
@@ -407,13 +571,13 @@ export class FieldDayStore {
             if (!asset)
               throw new SyncIssue(
                 'CONFLICT',
-                'A selected photo is unavailable. Review the checklist before replay.'
+                'A selected photo is unavailable. Review the checklist before replay.',
               );
             return asset;
           };
           body = {
             ...body,
-            expectedRevision: Math.max(body.expectedRevision, previous?.result?.revision ?? 0),
+            expectedRevision: Math.max(body.expectedRevision, previous?.revision ?? 0),
             answers: body.answers.map((a) => ({
               ...a,
               value: Array.isArray(a.value) ? a.value.map(resolved) : a.value,
@@ -448,20 +612,18 @@ export class FieldDayStore {
             conflict ? 'conflict' : 'retry',
             e instanceof Error ? e.message : 'Sync failed.',
             this.clock().getTime() + Math.min(60000, 2000 * 2 ** Math.min(op.attempts, 5)),
-            op.id
-          )
+            op.id,
+          ),
         );
       }
     }
+    await this.tx(() => this.pruneHistory());
     // A physical cleanup failure may be retried without resending a committed command.
     await this.cleanup();
   }
   async discardConflict(id: string) {
     await this.tx(async () => {
-      const rows = await this.sql.all<{ status: string }>(
-        'SELECT status FROM field_ops WHERE id=?',
-        id,
-      );
+      const rows = await this.sql.all<{ status: string }>('SELECT status FROM field_ops WHERE id=?', id);
       if (rows[0]?.status !== 'conflict') throw new Error('This operation is not awaiting review.');
       await this.sql.run(
         "UPDATE field_ops SET status='superseded',error=NULL,next_attempt=0 WHERE id=?",
@@ -473,9 +635,7 @@ export class FieldDayStore {
   }
   private async releaseOperationPhotos(id: string) {
     await this.sql.run('DELETE FROM op_photos WHERE id=?', id);
-    await this.sql.run(
-      'DELETE FROM spool_files WHERE NOT EXISTS(SELECT 1 FROM op_photos p WHERE p.hash=spool_files.hash)',
-    );
+    await this.dropUnreferencedFiles();
   }
   async rebase(id: string) {
     await this.tx(async () => {
@@ -499,7 +659,7 @@ export class FieldDayStore {
         v.version,
         JSON.stringify(b),
         'pending',
-        id
+        id,
       );
       await this.sql.run('UPDATE op_photos SET id=? WHERE id=?', next, id);
     });

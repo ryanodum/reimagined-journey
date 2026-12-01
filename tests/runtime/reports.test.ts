@@ -96,6 +96,17 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
           ($4::date - interval '5 days') AT TIME ZONE 'America/Los_Angeles',
           ($5::date + time '23:30') AT TIME ZONE 'America/Los_Angeles')`, [tenant, person, source, before.first, before.last]);
       const after = await overview();
+      // Creation and conversion both use the workspace's calendar, across the UTC midnight boundary.
+      const boundary = randomUUID();
+      await fixture.query(`INSERT INTO clients(tenant_id,id,display_name,kind,lifecycle,created_at)
+        VALUES($1,$2,'Evening lead','person','lead',($3::date + time '23:30') AT TIME ZONE 'America/Los_Angeles')`,
+        [tenant, boundary, before.last]);
+      for (const dataset of ['clients', 'lead-sources']) {
+        const selected = await view({dataset, clientId:boundary, status:'Lead', from:before.last, to:before.last, columns:['label','date']});
+        assert.equal(selected.totalRows, 1);
+        assert.equal(selected.rows[0].date, before.last);
+      }
+      await fixture.query('DELETE FROM clients WHERE tenant_id=$1 AND id=$2', [tenant, boundary]);
       assert.equal(after.clients, before.clients + 1);
       assert.deepEqual(after.sources.find((r: {label:string}) => r.label === 'Cross-month referral'), {label:'Cross-month referral',n:1});
       for (const dataset of ['clients', 'lead-sources']) {

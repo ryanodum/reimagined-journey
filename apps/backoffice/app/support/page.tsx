@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-type Case = { id: string; summary: string; queue: string; status: string; business: string };
+type Case = { id: string; summary: string; queue: string; status: string; business: string; sort_time: string };
 type Detail = Case & {
   messages: { body: string; author: string; at: string }[];
   access: { id: string; expiresAt: string; revokedAt: string | null; actions: string[] }[];
@@ -24,6 +24,7 @@ export default function Desk() {
     [email, setEmail] = useState(''),
     [password, setPass] = useState(''),
     [rows, setRows] = useState<Case[]>([]),
+    [hasMore, setHasMore] = useState(false),
     [record, show] = useState<Detail | null>(null),
     [error, notice] = useState(''),
     [busy, lock] = useState(false),
@@ -32,6 +33,16 @@ export default function Desk() {
     [data, setData] = useState<Record<string, unknown>[] | null>(null),
     [header, setHeader] = useState(''),
     [field, setField] = useState('displayName');
+  async function loadCases(after?: Case) {
+    const params = new URLSearchParams({ limit: '51' });
+    if (after) {
+      params.set('before', after.sort_time);
+      params.set('beforeId', after.id);
+    }
+    const page: Case[] = await api('cases?' + params.toString());
+    setRows(previous => after ? [...previous, ...page.slice(0, 50)] : page.slice(0, 50));
+    setHasMore(page.length > 50);
+  }
   async function load(id: string) {
     show(await api('cases/' + id));
   }
@@ -41,7 +52,7 @@ export default function Desk() {
     try {
       await fn();
       if (refresh) {
-        setRows(await api('cases'));
+        await loadCases();
         if (record) await load(record.id);
       }
     } catch (e) {
@@ -66,7 +77,7 @@ export default function Desk() {
               await api('login', { email, password });
               sign(true);
               setPass('');
-              setRows(await api('cases'));
+              await loadCases();
             }, false);
           }}
         >
@@ -95,11 +106,14 @@ export default function Desk() {
       ) : (
         <>
           <button
+            disabled={busy}
             onClick={() =>
               void work(async () => {
                 await api('logout', {});
                 sign(false);
                 show(null);
+                setRows([]);
+                setHasMore(false);
                 setData(null);
                 setPreview(null);
               }, false)
@@ -117,15 +131,18 @@ export default function Desk() {
                     const r = await api('claim', {});
                     if (r.id) {
                       await load(r.id);
-                      setRows(await api('cases'));
+                      await loadCases();
                     } else notice('No waiting case matches your assignment.');
                   }, false)
                 }
               >
                 Claim next case
               </button>
-              <button onClick={() => void work(async () => {})}>Refresh cases</button>
+              <button disabled={busy} onClick={() => void work(async () => {})}>Refresh cases</button>
             </div>
+            {hasMore && <button disabled={busy} onClick={() => void work(() => loadCases(rows.at(-1)), false)}>
+              Load older cases
+            </button>}
             {rows.length > 0 && (
               <div className="fw-table-wrap">
                 <table className="fw-table">
@@ -141,6 +158,7 @@ export default function Desk() {
                       <tr key={r.id}>
                         <td>
                           <button
+                            disabled={busy}
                             onClick={() =>
                               void work(async () => {
                                 setPreview(null);

@@ -29,8 +29,15 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }
     return NextResponse.json({ error: { message: 'Unknown action.' } }, { status: 404 });
   if (!token && action !== 'login')
     return NextResponse.json({ error: { message: 'Support sign-in required.' } }, { status: 401 });
+  const target = new URL('/v1/support/' + action, process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000');
+  if (action === 'cases' && !write) {
+    for (const key of ['limit', 'before', 'beforeId']) {
+      const value = req.nextUrl.searchParams.get(key);
+      if (value !== null) target.searchParams.set(key, value);
+    }
+  }
   const result = await fetch(
-    new URL('/v1/support/' + action, process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000'),
+    target,
     {
       method: req.method,
       headers: {

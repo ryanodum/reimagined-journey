@@ -310,3 +310,32 @@ test('Stripe verifies dispute state and posts only balance movements returned fo
   assert.equal(evidenceKeys[2], evidenceKeys[3]);
   assert.notEqual(evidenceKeys[0], evidenceKeys[2]);
 });
+
+test('Mapped invoice voids use provider lifecycle actions and require confirmation', async t => {
+  const calls: {url: URL; method: string; body: any; headers: Headers}[]=[];
+  let confirmed=true;
+  t.mock.method(globalThis,'fetch',async (input: URL, init: RequestInit) => {
+    const url=new URL(input), method=init.method ?? 'GET';
+    calls.push({url,method,body:init.body ? JSON.parse(String(init.body)) : undefined,headers:new Headers(init.headers)});
+    if (url.pathname.endsWith('/invoice/81')) return Response.json({Invoice:{Id:'81',SyncToken:'17',TotalAmt:100}});
+    if (url.pathname.endsWith('/invoice')) return Response.json({Invoice:{Id:'81',SyncToken:'18',TotalAmt:confirmed ? 0 : 100}});
+    return Response.json({Invoices:[{InvoiceID:'x81',Status:confirmed ? 'VOIDED' : 'AUTHORISED'}]});
+  });
+  const rail=bookRail(false), db={} as PoolClient;
+  const doc:BookObject={kind:'invoice',id:'local-invoice',title:'INV-81',currency:'USD',day:'2026-12-01',lifecycle:'void',totalMinor:'0'};
+  const c:BookConnection={id:'connection',tenant:'fixture',account:'1234',provider:'qbo',access:'token'};
+  assert.deepEqual(await rail.send(db,c,doc,simAccounts,'void-command',{id:'81',version:'3'}),{id:'81',version:'18'});
+  assert.equal(calls[1].method,'POST');
+  assert.equal(calls[1].url.searchParams.get('operation'),'void');
+  assert.equal(calls[1].url.searchParams.get('requestid'),'void-command');
+  assert.deepEqual(calls[1].body,{Id:'81',SyncToken:'17'});
+  const xero={...c,provider:'xero' as const};
+  await rail.send(db,xero,doc,simAccounts,'void-command',{id:'x81',version:'3'});
+  assert.equal(calls[2].method,'POST');
+  assert.equal(calls[2].url.pathname,'/api.xro/2.0/Invoices/x81');
+  assert.equal(calls[2].headers.get('Idempotency-Key'),'void-command');
+  assert.deepEqual(calls[2].body.Invoices,[{InvoiceID:'x81',Status:'VOIDED'}]);
+  confirmed=false;
+  await assert.rejects(rail.send(db,c,doc,simAccounts,'void-c',{id:'81',version:'3'}),/did not confirm/);
+  await assert.rejects(rail.send(db,xero,doc,simAccounts,'void-c',{id:'x81',version:'3'}),/did not confirm/);
+});

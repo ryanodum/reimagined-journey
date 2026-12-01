@@ -2,6 +2,27 @@
 
 This audit follows commands from staff, portal and mobile clients through PostgreSQL, the offline SQLite store, workers and provider callbacks. The comparison point is commit `b9f27e40669c7905afbfbdabfea4ea1029ea68ac`. Issue IDs below refer to this audit.
 
+## December 1 remediation transitions
+
+The follow-up code and user-journey audits used revision `2a9f005`. The original register farther down uses the earlier comparison revision and its own issue numbers. The December findings and their individual executable regressions are indexed separately. [Remediation register](audits/REMEDIATION.md)
+
+| Lifecycle | Command or event | Result and invariant |
+| --- | --- | --- |
+| Booking and opportunity | Submit a previously offered slot, or convert a direct booking | Reservation checks service availability under lock. The resulting won opportunity uses the booked selection’s amount and currency. Recomputing an older opportunity preserves the original close date. |
+| Pricebook and quote | Update a catalog item, apply an assembly or save a stale draft | A catalog write must match the expected revision. Quote creation freezes the component-derived selling price. A competing quote save returns the latest revision for reconciliation, while local edits stay available. |
+| Quote delivery to developers | Accept a change request or move a quote to archived | The transition records an outbox event in the same transaction. Each change request has its own identity, including another request against the same document revision. An archive transition yields one event on replay. |
+| Installment and write-off | Void an issued stage, or refund principal allocated to a written-off invoice | Each replacement installment links to its void predecessor. A refund adds a balanced supplement to the original write-off. Reopening reverses the original and its supplements. |
+| Job profitability and external books | Recompute recurring profit, void a synced invoice, release or refund a deposit | An invoice keeps its original revenue classification. The mapped external invoice receives its void revision. Applying and releasing a deposit produce distinct dated journals. Refunding unused credit debits its liability. |
+| Bank review and month close | Receive a removal, restoration or correction | Removing an unposted item resolves its question. A restored item’s latest amount and date govern review. On an accepted rematch, the old match is released and the replacement saved together. Close checks each account’s current reconciliation. |
+| Cash receipt | Submit a slip, lose the response, retry or select another invoice | The cash draft and command key belong to one invoice. A retry retrieves the same payment. Acknowledgment clears that draft. Partial payment appears in collections and receipt history while the invoice remains issued. |
+| Field device | Enter a handoff, restart offline, synchronize or compact history | The unsent draft stays with the authorized member and visit until queued. Settled history is bounded, while outstanding commands and their media remain available. Cached notes and previews follow current scope and storage limits. |
+| Review requests | Activate a rule, dispatch a queued ask, reopen or close its job again | The worker considers closures after activation, validates the current closure and reserves the per-client window at dispatch. Cancelling an obsolete pre-dispatch ask leaves the next valid closure eligible. |
+| Retention delivery | Claim a send, lose the provider response or process a signed receipt | The claim and message identity commit before transport. Ambiguous acceptance stays uncertain until its callback establishes the outcome. Retrying the worker does not send the same message again. |
+| Receptionist and sites | Cross a billing anniversary, or encounter a publication error | Each allowance cycle clips the original anniversary independently. Permanent moderation errors and exhausted transient retries release the pending draft for revision while the prior published release stays live. |
+| Background delivery and connectors | Lose Redis, disable and recreate a subscription, rotate a token or replay a sync acknowledgment | Transport outages retry without spending the invalid-event budget. Disabling a subscription preserves old delivery history. A rotated credential commits before downstream work. A duplicate acknowledgment returns its stored decision. |
+| Identity and seat ownership | Deactivate a shared member, invite against a future band, or replace an owner’s phone | An eligible peer becomes the shared permission administrator. Reserved seats must fit applicable future contracts. Verified phone replacement rotates recovery credentials and revokes prior trust. |
+| Franchise reporting and royalties | Revise one unit’s rule, refund credit or change statement criteria | Revisions end only the selected units’ assignments. Unused-credit refunds do not reverse unrelated paid-invoice basis. Displayed results belong to their submitted report period and units. |
+
 ## Reading the tables
 
 A transition may be encoded by a status value, a timestamp, a related row, or the absence of a row. A queue claim can be a transaction lock and never appear as a stored state. A provider acknowledgement and a committed local outcome are separate events. The tables distinguish those cases. A test that uses a local provider simulator establishes the local outcome for that event sequence.

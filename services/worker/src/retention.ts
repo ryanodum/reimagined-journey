@@ -5,6 +5,7 @@ import {
   simulatedMessagingFailure,
   quoteSenderAvailable,
   canUseCampaignSender,
+  type DeliveryResult,
   type Envelope,
   type QuoteMessenger
 } from '../../../packages/connectors/src/quote-messenger.ts';
@@ -17,6 +18,7 @@ import {
 } from '../../../packages/domains/src/retention-core.ts';
 import { addressPermission } from '../../../packages/domains/src/retention-campaigns.ts';
 import { attributeBooking, refreshRevenue } from '../../../packages/domains/src/retention-attribution.ts';
+import { updateCampaignRun } from '../../../packages/domains/src/retention-receipts.ts';
 import { earnReward } from '../../../packages/domains/src/retention-rewards.ts';
 import {
   queueReview,
@@ -126,21 +128,29 @@ export class SimulatedRetentionMessenger implements QuoteMessenger {
     return { state: 'sent' as const, providerRef: 'retention-' + m.id };
   }
 }
-async function updateCampaignRun(db: PoolClient, t: string, recipientId: string) {
-  await db.query(
-    'SELECT d.id FROM campaign_drafts d JOIN campaign_runs run ON(run.tenant_id,run.campaign_id)=(d.tenant_id,d.id) JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) WHERE r.tenant_id=$1 AND r.id=$2 FOR UPDATE OF d',
-    [t, recipientId]
-  );
-  await db.query(
-    `UPDATE campaign_drafts d SET state=CASE WHEN EXISTS(SELECT FROM campaign_recipients recipient JOIN retention_deliveries m ON(m.tenant_id,m.campaign_recipient_id)=(recipient.tenant_id,recipient.id) WHERE recipient.tenant_id=run.tenant_id AND recipient.run_id=run.id AND m.state='queued') THEN 'running' ELSE 'complete' END FROM campaign_runs run JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) WHERE(d.tenant_id,d.id)=(run.tenant_id,run.campaign_id) AND NOT run.automated AND r.tenant_id=$1 AND r.id=$2`,
-    [t, recipientId]
-  );
-  await db.query(
-    "UPDATE marketing_activities a SET status=CASE WHEN EXISTS(SELECT FROM campaign_recipients cr JOIN retention_deliveries m ON(m.tenant_id,m.campaign_recipient_id)=(cr.tenant_id,cr.id) WHERE cr.tenant_id=$1 AND cr.run_id=run.id AND m.state IN('accepted','delivered')) THEN 'published' ELSE 'missed' END FROM campaign_runs run JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) JOIN campaign_drafts d ON(d.tenant_id,d.id)=(run.tenant_id,run.campaign_id) WHERE(a.tenant_id,a.campaign_id)=(d.tenant_id,d.id) AND d.state='complete' AND a.status='scheduled' AND r.tenant_id=$1 AND r.id=$2",
-    [t, recipientId]
-  );
+interface SendClaim {
+  envelope: Envelope;
+  campaignRecipient: string | null;
+  reviewAsk: string | null;
+  initial: boolean;
+  attempt: number;
 }
-async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenger) {
+async function claimDelivery(db: PoolClient, t: string): Promise<SendClaim | boolean> {
+  const lease = (
+    await db.query(
+      `SELECT id,campaign_recipient_id FROM retention_deliveries WHERE tenant_id=$1 AND state='submitting'
+     AND claim_expires_at<=${retentionClock} ORDER BY claim_expires_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      [t]
+    )
+  ).rows[0];
+  if (lease) {
+    await db.query(
+      "UPDATE retention_deliveries SET state='uncertain',claim_expires_at=NULL,last_error='submission_interrupted' WHERE tenant_id=$1 AND id=$2",
+      [t, lease.id]
+    );
+    if (lease.campaign_recipient_id) await updateCampaignRun(db, t, lease.campaign_recipient_id);
+    return true;
+  }
   const d = (
     await db.query(
       `SELECT d.* FROM retention_deliveries d WHERE d.tenant_id=$1 AND d.state='queued' AND d.due_at<=${retentionClock}
@@ -171,7 +181,14 @@ async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenge
       await db.query(
         `SELECT FROM review_asks a JOIN review_request_rules r ON(r.tenant_id,r.id)=(a.tenant_id,a.rule_id)
  JOIN business_profiles p ON(p.tenant_id,p.id)=(r.tenant_id,r.profile_id) JOIN social_accounts s ON(s.tenant_id,s.id)=(p.tenant_id,p.social_account_id)
- WHERE a.tenant_id=$1 AND a.id=$2 AND r.enabled AND a.completed_at IS NULL AND p.verification_state='verified' AND s.revoked_at IS NULL
+ LEFT JOIN fsm.retention_outbox src ON(src.tenant_id,src.id)=(a.tenant_id,a.source_event_id)
+ WHERE a.tenant_id=$1 AND a.id=$2 AND r.enabled AND (a.rule_activation IS NULL OR a.rule_activation=r.activated_at)
+ AND (r.event_name<>'job.closed' OR (src.topic='job.closed' AND EXISTS(
+   SELECT FROM jobs j WHERE j.tenant_id=src.tenant_id AND j.id=src.aggregate_id AND j.status='closed'
+     AND NOT EXISTS(SELECT FROM fsm.retention_outbox later WHERE later.tenant_id=src.tenant_id
+       AND later.topic='job.closed' AND later.aggregate_id=src.aggregate_id
+       AND (later.payload->>'revision')::bigint>(src.payload->>'revision')::bigint))))
+ AND a.completed_at IS NULL AND p.verification_state='verified' AND s.revoked_at IS NULL
  AND ($3=0 OR EXISTS(SELECT FROM retention_deliveries prev WHERE(prev.tenant_id,prev.review_ask_id,prev.reminder_no)=(a.tenant_id,a.id,$3-1) AND prev.state='delivered'))`,
         [t, d.review_ask_id, d.reminder_no]
       )
@@ -196,6 +213,17 @@ async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenge
       if (!['FORBIDDEN', 'NOT_FOUND'].includes((e as { code: string }).code)) throw e;
       active = false;
     }
+  if (active && d.review_ask_id && d.reminder_no === 0) {
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [t + '/review/' + d.client_id]);
+    const reserved = await db.query(
+      `UPDATE review_asks a SET dispatch_reserved_at=${retentionClock},next_eligible_at=${retentionClock}+interval '6 months'
+       WHERE tenant_id=$1 AND id=$2 AND NOT EXISTS(SELECT FROM review_asks other WHERE other.tenant_id=a.tenant_id
+       AND other.client_id=a.client_id AND other.id<>a.id AND other.dispatch_reserved_at IS NOT NULL
+       AND other.next_eligible_at>${retentionClock}) RETURNING id`,
+      [t, d.review_ask_id]
+    );
+    active = !!reserved.rowCount;
+  }
   if (!active) {
     await db.query(
       "UPDATE retention_deliveries SET state='cancelled',last_error='permission_or_consent' WHERE tenant_id=$1 AND id=$2",
@@ -204,61 +232,91 @@ async function sendDelivery(db: PoolClient, t: string, transport?: QuoteMessenge
     if (d.campaign_recipient_id) await updateCampaignRun(db, t, d.campaign_recipient_id);
     return true;
   }
-  const now = await retentionNow(db),
-    expired = d.first_attempt_at && now.getTime() - d.first_attempt_at.getTime() > 23 * 3600000;
-  const messenger =
-    transport ??
-    (process.env.FSM_QUOTE_MESSAGES_MODE === 'production'
-      ? new ProductionQuoteMessenger()
-      : new SimulatedRetentionMessenger());
   const link = await trackingLink(db, t, d.id, d.public_token, d.review_ask_id ? 'review' : 'unsubscribe');
-  const result = expired
-    ? { state: 'uncertain' as const, code: 'receipt_window_expired' }
-    : await messenger.send(db, {
-        tenantId: t,
-        id: d.id,
-        channel: d.channel,
-        callbackKind: 'retention',
-        recipient: d.address,
-        subject: d.subject,
-        body: d.body + '\n\n' + (d.review_ask_id ? 'Already left a review? ' : 'Unsubscribe: ') + link,
-        ...(d.body_html ? { html: d.body_html + '<p><a href="' + link + '">Unsubscribe</a></p>' } : {}),
-        files: []
-      });
+  const envelope: Envelope = {
+    tenantId: t,
+    id: d.id,
+    channel: d.channel,
+    callbackKind: 'retention',
+    recipient: d.address,
+    subject: d.subject,
+    body: d.body + '\n\n' + (d.review_ask_id ? 'Already left a review? ' : 'Unsubscribe: ') + link,
+    ...(d.body_html ? { html: d.body_html + '<p><a href="' + link + '">Unsubscribe</a></p>' } : {}),
+    files: []
+  };
+  await db.query(
+    `UPDATE retention_deliveries SET state='submitting',attempts=attempts+1,
+       first_attempt_at=coalesce(first_attempt_at,${retentionClock}),claim_expires_at=${retentionClock}+interval '5 minutes'
+       WHERE tenant_id=$1 AND id=$2`,
+    [t, d.id]
+  );
+  return {
+    envelope,
+    campaignRecipient: d.campaign_recipient_id,
+    reviewAsk: d.review_ask_id,
+    initial: d.reminder_no === 0,
+    attempt: d.attempts + 1
+  };
+}
+async function finishDelivery(db: PoolClient, t: string, claim: SendClaim, result: DeliveryResult) {
+  const id = claim.envelope.id;
   const state =
     result.state === 'sent'
       ? 'accepted'
       : result.state === 'uncertain'
         ? 'uncertain'
-        : result.state === 'retryable' && d.attempts < 5
+        : result.state === 'retryable' && claim.attempt < 6
           ? 'queued'
           : 'failed';
-  await db.query(
-    `UPDATE retention_deliveries SET state=$3,first_attempt_at=coalesce(first_attempt_at,${retentionClock}),attempts=attempts+1,
- provider_ref=$4,last_error=$5,due_at=${retentionClock}+make_interval(secs=>10*power(2,attempts)::int) WHERE tenant_id=$1 AND id=$2`,
+  const stored = await db.query(
+    `UPDATE retention_deliveries SET state=$3,claim_expires_at=NULL,provider_ref=$4,last_error=$5,
+       due_at=${retentionClock}+make_interval(secs=>10*power(2,attempts-1)::int)
+       WHERE tenant_id=$1 AND id=$2 AND state='submitting' AND attempts=$6 RETURNING id`,
     [
       t,
-      d.id,
+      id,
       state,
       result.state === 'sent' ? result.providerRef : null,
-      result.state === 'sent' ? null : result.code
+      result.state === 'sent' ? null : result.code,
+      claim.attempt
     ]
   );
-  if (d.campaign_recipient_id) {
+  if (!stored.rowCount) {
+    // A signed delivery receipt may settle an in-flight submission before the HTTP result returns.
+    if (result.state === 'sent') {
+      await db.query(
+        "UPDATE retention_deliveries SET provider_ref=$3 WHERE tenant_id=$1 AND id=$2 AND provider_ref IS NULL AND state IN('delivered','failed','uncertain')",
+        [t, id, result.providerRef]
+      );
+      if (claim.campaignRecipient)
+        await db.query(
+          'UPDATE campaign_recipients SET provider_message_id=coalesce(provider_message_id,$3) WHERE tenant_id=$1 AND id=$2',
+          [t, claim.campaignRecipient, result.providerRef]
+        );
+    }
+    if (claim.campaignRecipient) await updateCampaignRun(db, t, claim.campaignRecipient);
+    return;
+  }
+  if (claim.reviewAsk && claim.initial && (state === 'queued' || state === 'failed'))
+    await db.query('UPDATE review_asks SET dispatch_reserved_at=NULL WHERE tenant_id=$1 AND id=$2', [
+      t,
+      claim.reviewAsk
+    ]);
+  const now = await retentionNow(db);
+  if (claim.campaignRecipient) {
     if (result.state === 'sent')
       await db.query('UPDATE campaign_recipients SET provider_message_id=$3 WHERE tenant_id=$1 AND id=$2', [
         t,
-        d.campaign_recipient_id,
+        claim.campaignRecipient,
         result.providerRef
       ]);
-    if (state === 'failed' || state === 'uncertain')
+    if (state === 'failed')
       await db.query(
         "INSERT INTO campaign_receipts(tenant_id,recipient_id,event_type,provider_event_id,occurred_at) VALUES($1,$2,'failed',$3,$4) ON CONFLICT DO NOTHING",
-        [t, d.campaign_recipient_id, 'failure/' + d.id, now]
+        [t, claim.campaignRecipient, 'failure/' + id, now]
       );
-    await updateCampaignRun(db, t, d.campaign_recipient_id);
+    await updateCampaignRun(db, t, claim.campaignRecipient);
   }
-  return true;
 }
 export async function drainRetentionCallback(
   pool: Pool,
@@ -328,9 +386,23 @@ export async function drainRetention(
     } catch (e) {
       if (!['FORBIDDEN', 'NOT_FOUND'].includes((e as { code: string }).code)) throw e;
     }
-    const sent = await sendDelivery(db, t, opts.messenger);
-    return event || booked || sent;
+    return event || booked;
   });
+  const claim = await transaction(pool, t, (db) => claimDelivery(db, t));
+  if (typeof claim !== 'boolean') {
+    const rail =
+      opts.messenger ??
+      (process.env.FSM_QUOTE_MESSAGES_MODE === 'production'
+        ? new ProductionQuoteMessenger()
+        : new SimulatedRetentionMessenger());
+    let outcome: DeliveryResult;
+    try {
+      outcome = await transaction(pool, t, (db) => rail.send(db, claim.envelope));
+    } catch {
+      outcome = { state: 'uncertain', code: 'submission_interrupted' };
+    }
+    await transaction(pool, t, (db) => finishDelivery(db, t, claim, outcome));
+  }
   const callback = await drainRetentionCallback(pool, t, opts.apiOrigin, opts.post);
-  return processed || callback;
+  return processed || !!claim || callback;
 }

@@ -337,6 +337,7 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
                 </button>
               </div>
             </div>
+            {usage && !config.number && <p><Link href="/receptionist/settings">Add a dedicated number in Settings</Link> to test a local call.</p>}
             {rows.length ? (
               <ul className="voice-list">
                 {rows.map((r) => (

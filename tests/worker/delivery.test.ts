@@ -68,6 +68,14 @@ test('deactivation delivery survives a lost relay and Redis loss, scopes effects
   expected.set(await connectorJob(tenantId,await connection(tenantId,owner),'ready'),ready);
   expected.set(await connectorJob(otherTenant,await connection(otherTenant,member),'retry'),{ status:'retry',last_error_class:null });
 
+  // SQL launcher output can be CSV or the rows printed by earlier launchers.
+  for (const separator of [',','\n']) {
+    const set=readTenants(`\n${[tenantId,otherTenant].join(separator)}\r\n`);
+    assert.deepEqual([...set],[tenantId,otherTenant]);
+    const multi=new OutboxWorker(workers,set);
+    assert.equal(await multi.claim(otherTenant),undefined);
+  }
+  assert.throws(() => readTenants(`${tenantId},,${otherTenant}`), /tenant UUIDs/);
   const runtime=new OutboxWorker(workers,readTenants(tenantId));
   const queue=connectRelay(required('FSM_REDIS_URL'),tenantId);
   const subscriber=connectConsumer(required('FSM_REDIS_URL'),tenantId,runtime);
@@ -90,6 +98,16 @@ test('deactivation delivery survives a lost relay and Redis loss, scopes effects
   expected.set(await connectorJob(tenantId,revoked,'ready'),{ status:'dead', last_error_class:'grant_revoked' });
   await assert.rejects(runtime.claim(otherTenant),/outside worker assignment/);
 
+  // Loss of transport for longer than the poison-message budget cannot retire a valid event.
+  for (let i=0; i<9; i++) {
+    const offlineLease=await runtime.claim(tenantId);
+    assert.ok(offlineLease);
+    await assert.rejects(runtime.publish(offlineLease, async () => { throw new Error('offline'); }), /offline/);
+    const row=(await fixture.query(`UPDATE outbox_events SET next_attempt_at=now()-interval '1 second'
+      WHERE tenant_id=$1 AND id=$2 RETURNING dead_at,invalid_delivery_attempts`,[tenantId,offlineLease.eventId])).rows[0];
+    assert.equal(row.dead_at,null);
+    assert.equal(row.invalid_delivery_attempts,0);
+  }
   const first=await runtime.claim(tenantId);
   assert.ok(first);
   const pointer={tenantId,eventId:first.eventId};

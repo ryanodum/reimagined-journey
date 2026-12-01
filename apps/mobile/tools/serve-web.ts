@@ -6,7 +6,7 @@ import { stat,readdir,readFile } from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import { isAbsolute, relative, resolve, extname } from 'node:path';
 import { URL, fileURLToPath } from 'node:url';
-import { Readable, Transform } from 'node:stream';
+
 import { pipeline } from 'node:stream/promises';
 const root = process.env.FSM_EXPO_DIST ?? fileURLToPath(new URL('../dist/', import.meta.url));
 const target = new URL(process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000');
@@ -70,6 +70,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   const query=new URL(req.url??'/',origin).searchParams;
   if(path==='/v1/field/snapshot'||path==='/v1/field/sync'||card||fieldAsset)allowed.set(path,'POST');if(fieldInvoice||fieldRead||libraryRead)allowed.set(path,'GET');
   const forward=new URL(path,target);if(fieldAsset)forward.searchParams.set('purpose',query.get('purpose')??'note');if(fieldInvoice)forward.searchParams.set('deviceId',query.get('deviceId')??'');
+  if(fieldRead && path.endsWith('/preview') && query.get('size')==='offline') forward.searchParams.set('size','offline');
   if(libraryRead){forward.searchParams.set('origin',query.get('origin')??'');forward.searchParams.set('view',query.get('view')??'original');}
   const expenseFile=/^\/v1\/expenses\/uploads\/[a-f0-9-]{36}\/files\/(?:[1-9]|1[0-9]|2[0-5])$/i.test(path);
   if(path==='/v1/expenses/access')allowed.set(path,'GET');
@@ -110,47 +111,111 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   const max = expenseFile?500000000:fieldAsset?(query.get('purpose')==='checklist'?49999999:500000000):media ? (media[1] === 'line' || media[1] === 'attachment' ? 100 : 25) * 1000000 : 1024 * 1024;
   if (Number(req.headers['content-length'] ?? 0) > max)
     return fail(res, 413, 'Request exceeds the upload limit.');
-  let size = 0;
-  const limit = new Transform({
-    transform(chunk, _enc, callback) {
+  const deadline = AbortSignal.timeout(
+    expenseFile || fieldAsset || fieldRead || libraryRead ? 300000 : media ? 120000 : 25000,
+  );
+  const disconnected = new AbortController();
+  const cancel = () => {
+    if (!res.writableFinished) disconnected.abort();
+  };
+  req.once('aborted', cancel);
+  res.once('close', cancel);
+  let exceeded = false;
+  // Undici accepts an async iterable directly. Avoid Node/Web stream adapters that
+  // can emit an unhandled error when the client disconnects or the upstream times out.
+  async function* body() {
+    let size = 0;
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       size += chunk.length;
-      callback(size > max ? new Error('Upload limit reached') : null, chunk);
-    },
-  });
+      if (size > max) {
+        exceeded = true;
+        throw new Error('Request exceeds the upload limit.');
+      }
+      yield chunk;
+    }
+  }
   const options: RequestInit & { duplex?: 'half' } = {
     method,
     headers,
     redirect: 'error',
-    signal: AbortSignal.timeout(expenseFile||fieldAsset||fieldRead||libraryRead ? 300000 : media ? 120000 : 25000),
+    signal: AbortSignal.any([deadline, disconnected.signal]),
   };
   if (method !== 'GET') {
-    options.body = Readable.toWeb(req.pipe(limit)) as ReadableStream<Uint8Array>;
+    options.body = body() as unknown as BodyInit;
     options.duplex = 'half';
   }
-  const upstream = await fetch(forward.href,options);
-  res.setHeader('cache-control', 'private, no-store');
-  if(['/v1/session/login','/v1/session/switch-location'].includes(path)&&upstream.status===202){res.writeHead(202,{'content-type':'application/json'});res.end(JSON.stringify(await upstream.json()));return;}
-  if ((path === '/v1/session/login' || path==='/v1/security/confirm-login' || path==='/v1/session/switch-location') && upstream.ok) {
-    const data = (await upstream.json()) as { accessToken: string; expiresAt: string; deviceProof?:string; viewer?:{memberId:string;tenantId:string;roleKey:string} };
-    res.setHeader(
-      'Set-Cookie',
-      [cookie + '=' + data.accessToken + '; Expires=' + new Date(data.expiresAt).toUTCString() + cookieFlags,...(data.deviceProof?['fw_mobile_device='+data.deviceProof+'; Max-Age=2592000'+cookieFlags]:[])]
-    );
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({expiresAt:data.expiresAt,viewer:data.viewer}));
-    return;
+  try {
+    const upstream = await fetch(forward.href, options);
+    const wait = upstream.headers.get('retry-after');
+    if (wait) res.setHeader('retry-after', wait);
+    res.setHeader('cache-control', 'private, no-store');
+    if (['/v1/session/login', '/v1/session/switch-location'].includes(path) && upstream.status === 202) {
+      res.writeHead(202, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(await upstream.json()));
+      return;
+    }
+    if (
+      (path === '/v1/session/login' ||
+        path === '/v1/security/confirm-login' ||
+        path === '/v1/session/switch-location') &&
+      upstream.ok
+    ) {
+      const data = (await upstream.json()) as {
+        accessToken: string;
+        expiresAt: string;
+        deviceProof?: string;
+        viewer?: { memberId: string; tenantId: string; roleKey: string };
+      };
+      res.setHeader('Set-Cookie', [
+        cookie + '=' + data.accessToken + '; Expires=' + new Date(data.expiresAt).toUTCString() + cookieFlags,
+        ...(data.deviceProof
+          ? ['fw_mobile_device=' + data.deviceProof + '; Max-Age=2592000' + cookieFlags]
+          : []),
+      ]);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ expiresAt: data.expiresAt, viewer: data.viewer }));
+      return;
+    }
+    if (path === '/v1/session/logout' || (bearer && upstream.status === 401))
+      res.setHeader('Set-Cookie', cookie + '=; Max-Age=0' + cookieFlags);
+    res.writeHead(upstream.status, {
+      'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
+      'x-content-type-options': 'nosniff',
+    });
+    if (upstream.body)
+      await pipeline(
+        async function* () {
+          const reader = upstream.body!.getReader();
+          try {
+            for (;;) {
+              const part = await reader.read();
+              if (part.done) break;
+              yield part.value;
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
+          }
+        },
+        res,
+        { signal: options.signal! },
+      );
+    else res.end();
+  } catch (error) {
+    if (res.destroyed || disconnected.signal.aborted) return;
+    if (!res.headersSent && exceeded) return fail(res, 413, 'Request exceeds the upload limit.');
+    if (!res.headersSent && deadline.aborted)
+      return fail(res, 504, 'The field service took too long to respond.');
+    throw error;
+  } finally {
+    req.off('aborted', cancel);
+    res.off('close', cancel);
   }
-  if (path === '/v1/session/logout' || (bearer && upstream.status === 401))
-    res.setHeader('Set-Cookie', cookie + '=; Max-Age=0' + cookieFlags);
-  res.writeHead(upstream.status, {
-    'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
-    'x-content-type-options': 'nosniff',
-  });
-  if (upstream.body)
-    await pipeline(Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream), res);
-  else res.end();
 }
 createServer(async (req, res) => {
+  const closeOnError = () => { if (!res.destroyed) res.destroy(); };
+  req.on('error', closeOnError);
+  res.on('error', closeOnError);
   try {
     res.setHeader('cross-origin-embedder-policy','require-corp');res.setHeader('cross-origin-opener-policy','same-origin');
     const path = new URL(req.url ?? '/', origin).pathname;

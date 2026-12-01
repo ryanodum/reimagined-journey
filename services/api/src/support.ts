@@ -145,16 +145,16 @@ export function registerSupport(app: FastifyInstance, pool: Pool, identity: Pool
       return failure(p, e);
     }
   });
-  app.get('/v1/support/cases', async (r, p) => {
+  app.get<{ Querystring: { limit?: string; before?: string; beforeId?: string } }>('/v1/support/cases', async (r, p) => {
     try {
-      return await s.operatorCases(identity, bearer(r));
+      return await s.operatorCases(identity, bearer(r), r.query);
     } catch (e) {
       return failure(p, e);
     }
   });
   app.post('/v1/support/claim', async (r, p) => {
     try {
-      await s.operatorCases(identity, bearer(r));
+      await s.requireOperatorSession(identity, bearer(r));
       return (await identity.query('SELECT fsm.claim_support_case($1) AS id', [s.operatorDigest(bearer(r))]))
         .rows[0];
     } catch (e) {

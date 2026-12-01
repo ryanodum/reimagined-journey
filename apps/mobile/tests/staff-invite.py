@@ -34,7 +34,7 @@ def run():
         url=re.search(r'https?://[^\s]+/join#[\da-f-]{36}\.[A-Za-z0-9_-]{43}',message)[0]
         # The acceptance link arrives through the simulator mailbox only.
         assert urlsplit(url).netloc==urlsplit(web).netloc
-        worker=browser.new_context(locale='en-US')
+        worker=browser.new_context(locale='en-US',viewport={'width':390,'height':844})
         join=worker.new_page();join.goto(url)
         expect(join.get_by_role('heading',name='Únete a tu equipo')).to_be_visible()
         assert not urlsplit(join.url).fragment
@@ -43,8 +43,9 @@ def run():
         join.get_by_label('Confirma la contraseña').fill(password)
         join.get_by_role('button',name='Aceptar la invitación e iniciar sesión').click()
         join.wait_for_url('**/schedule',timeout=40000)
-        assert 'fieldwork_staff' in {c['name'] for c in worker.cookies(web)}
-        assert all(c['httpOnly'] for c in worker.cookies(web) if c['name']=='fieldwork_staff')
+        cookies=[c for c in worker.cookies() if c['name']=='fieldwork_staff' and c['domain']==urlsplit(web).hostname]
+        assert len(cookies)==1 and cookies[0]['httpOnly']
+        assert join.url.startswith(web+'/schedule')
         app=worker.new_page();app.goto(mobile)
         app.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT'])
         app.get_by_label('Email',exact=True).fill(email)
@@ -54,7 +55,8 @@ def run():
         app.get_by_role('tab',name='Más',exact=True).click()
         app.get_by_role('button',name='Idioma',exact=True).click()
         app.get_by_role('button',name='Inglés',exact=True).click()
-        app.reload();expect(app.get_by_role('heading',name='Your day',exact=True)).to_be_visible()
+        app.reload();expect(app.get_by_role('heading',name='More',exact=True)).to_be_visible()
+        app.get_by_role('tab',name='Today',exact=True).click();expect(app.get_by_role('heading',name='Your day',exact=True)).to_be_visible()
         page.reload();expect(page.get_by_role('row').filter(has_text='Luisa Martínez')).to_contain_text('Active')
         browser.close()
 if __name__=='__main__':run()

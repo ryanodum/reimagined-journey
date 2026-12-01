@@ -52,7 +52,7 @@ fi
 if [[ "$mode" == browser-run ]]; then
   case "${2:-}" in
     customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/document_settings.py tests/browser/team_history.py tests/browser/office_today.py) ;;
-    sales) suites=(tests/browser/quote_editor.py tests/browser/quote_approval.py tests/browser/pipeline.py tests/browser/seller_conversion.py tests/browser/pricebook.py) ;;
+    sales) suites=(tests/browser/quote_editor.py tests/browser/quote_editor_recovery.py tests/browser/quote_approval.py tests/browser/pipeline.py tests/browser/seller_conversion.py tests/browser/pricebook.py) ;;
     dispatch) suites=(tests/browser/dispatch.py tests/browser/dispatch_backlog.py tests/browser/calendar_tools.py tests/browser/operational_layout.py) ;;
     field) suites=(tests/browser/jobs.py tests/browser/workforce.py tests/browser/field_records.py tests/browser/field_terminals.py tests/browser/media_library.py) ;;
     billing) suites=(tests/browser/billing.py tests/browser/invoice_checkout.py tests/browser/invoice_attachments.py tests/browser/invoice_imports.py) ;;
@@ -194,16 +194,21 @@ else
     echo "Local Client Hub mailbox: bash tools/local-hub-mail.sh $container avery@example.test"
     echo "Local quote mailbox: bash tools/local-quote-messages.sh $container avery@example.test"
   fi
-  FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-owner.ts
+  seeded_tenant=$(node --input-type=module -e "import {randomUUID} from 'node:crypto'; process.stdout.write(randomUUID())")
+  FSM_BOOTSTRAP_TENANT_ID="$seeded_tenant" FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-owner.ts
   if [[ "$mode" == workspace || "${2:-}" == backoffice ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-books.ts; fi
   if [[ "$mode" == workspace || "${2:-}" == money || "${2:-}" == servicing ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-money.ts; fi
-  FSM_WORKER_TENANTS=$("${sql[@]}" -Atc "SELECT id FROM tenants ORDER BY id")
+  FSM_WORKER_TENANTS=$("${sql[@]}" -Atc "SELECT string_agg(id::text,',' ORDER BY id) FROM tenants")
   export FSM_WORKER_TENANTS
   node services/worker/src/main.ts &
   worker_pid=$!
   if [[ "$local_workspace" == true ]]; then
     export FSM_DEFAULT_FORM_TOKEN
-    FSM_DEFAULT_FORM_TOKEN=$("${sql[@]}" -Atc 'SELECT l.public_token FROM intake_links l JOIN booking_forms f ON (f.tenant_id,f.id)=(l.tenant_id,l.form_id) WHERE f.is_default')
+    FSM_DEFAULT_FORM_TOKEN=$("${sql[@]}" -At -v tenant="$seeded_tenant" <<'FORM'
+SELECT l.public_token FROM intake_links l JOIN booking_forms f ON (f.tenant_id,f.id)=(l.tenant_id,l.form_id)
+WHERE f.tenant_id=:'tenant'::uuid AND f.is_default;
+FORM
+)
     export FSM_WEB_ORIGIN="http://127.0.0.1:${FSM_WEB_PORT:-3100}"
     export FSM_SITES_ORIGIN="http://127.0.0.1:${FSM_SITES_PORT:-3101}"
     export FSM_PORTAL_ORIGIN="http://127.0.0.1:${FSM_PORTAL_PORT:-3102}"
@@ -223,7 +228,7 @@ else
     echo "Staff workspace http://127.0.0.1:${FSM_WEB_PORT:-3100}/today"
   fi
   if [[ "$mode" == browser-test ]]; then
-    export FSM_WEB_ORIGIN="http://127.0.0.1:$FSM_WEB_PORT" FSM_TEST_TENANT="$FSM_WORKER_TENANTS" FSM_TEST_EMAIL="owner@fsm.test"
+    export FSM_WEB_ORIGIN="http://127.0.0.1:$FSM_WEB_PORT" FSM_TEST_TENANT="$seeded_tenant" FSM_TEST_EMAIL="owner@fsm.test"
     export FSM_TEST_PASSWORD="$FSM_DEMO_PASSWORD" FSM_TEST_MAIL_CONTAINER="$container"
     if [[ -z "${FSM_CHROMIUM:-}" ]] && command -v chromium >/dev/null; then export FSM_CHROMIUM; FSM_CHROMIUM=$(command -v chromium); fi
     node services/api/src/main.ts &
@@ -247,6 +252,7 @@ for port in map(int,sys.argv[1:]):
             time.sleep(.2)
 PYREADY
     kill -0 "$api_pid"
+    kill -0 "$worker_pid"
     for suite in "${suites[@]}"; do
       python "$suite"
       echo "Passed $suite"

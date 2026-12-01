@@ -37,7 +37,7 @@ export const retentionSchema = `
  type RetentionCredit{id:ID!,referrerId:ID!,referrer:String!,referredId:ID!,jobId:ID!,currency:String!,rewardMinor:String,basisPoints:Int,redemptionId:ID,invoiceId:ID,appliedMinor:String}
  type RetentionAttribution{jobId:ID!,title:String!,campaignId:ID!,revenueMinor:String!,currency:String!,bookedAt:String!,freezeAt:String!}
  type RetentionListing{id:ID!,name:String!,state:String!}
- type RetentionDashboard{campaigns:[CampaignMetrics!]!,credits:[RetentionCredit!]!,attributions:[RetentionAttribution!]!,listings:[RetentionListing!]!,referredClients:Int!,referredJobs:Int!,earnedCredits:Int!,referralRevenueMinor:String!,currency:String!}
+ type RetentionDashboard{draftScope:ID!,campaigns:[CampaignMetrics!]!,credits:[RetentionCredit!]!,attributions:[RetentionAttribution!]!,listings:[RetentionListing!]!,referredClients:Int!,referredJobs:Int!,earnedCredits:Int!,referralRevenueMinor:String!,currency:String!}
  type MarketingRecipient{id:ID!,contactId:ID!,name:String!,email:String!}
  input MarketingContactInput{commandId:ID!,clientId:ID!,contactId:ID!,optedIn:Boolean!,consentSource:String!}
  input RetentionFilter{field:String!,op:String!,value:String!}
@@ -270,7 +270,14 @@ export function registerRetentionRoutes(app: FastifyInstance, pool: Pool) {
         const at = new Date(value.created_at);
         if (!Number.isFinite(at.getTime())) return reply.code(400).send();
         const ok = await publicTx(pool, t, (db) =>
-          receiveRetentionEvent(db, t, { event, eventId, providerRef: value.data.email_id, at })
+          receiveRetentionEvent(db, t, {
+            event,
+            eventId,
+            providerRef: value.data.email_id,
+            at,
+            deliveryId:
+              /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value.data.tags?.message_id ?? '') ? value.data.tags.message_id : undefined
+          })
         );
         return reply.code(ok ? 204 : 404).send();
       }

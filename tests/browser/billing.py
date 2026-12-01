@@ -78,5 +78,65 @@ with sync_playwright() as p:
         with page.expect_download() as printed:
             page.get_by_role("button",name=label).click()
         assert Path(printed.value.path()).read_bytes().startswith(b"%PDF-")
+    # A cashier's unfinished slip belongs to the selected customer until confirmed.
+    page.get_by_role("button",name="Invoices",exact=True).click()
+    customer_b = create("createClient","CreateClientInput",{"displayName":"Cash recipient "+uid()[:6],"kind":"person"})
+    form=page.locator("form#new-invoice")
+    invoices=[]
+    for customer_id, price in [(customer,"50"),(customer_b,"75")]:
+        form.locator("select").first.select_option(customer_id)
+        form.get_by_label("Item description",exact=True).fill("Cash-slip verification")
+        form.get_by_label("Unit price",exact=False).fill(price)
+        with page.expect_response(lambda res: "/api/staff/graphql" in res.url and "issueFinancialInvoice" in (res.request.post_data or "")) as response:
+            form.get_by_role("button",name="Issue invoice").click()
+        invoices.append(response.value.json()["data"]["issueFinancialInvoice"]["number"])
+        expect(page.get_by_text("Invoice issued.",exact=True)).to_be_visible()
+    cash=page.locator("form").filter(has=page.get_by_role("heading",name=re.compile("Record a received payment")))
+    page.get_by_role("button",name=invoices[0],exact=True).click()
+    cash.get_by_label("Amount received").fill("7.50")
+    cash.get_by_label("Reference").fill("Counter slip 17")
+    page.get_by_role("button",name=invoices[1],exact=True).click()
+    expect(cash.get_by_label("Amount received")).to_have_value("")
+    expect(cash.get_by_label("Reference")).to_have_value("")
+    expect(cash.get_by_role("button",name="Record payment")).to_be_disabled()
+    page.get_by_role("button",name=invoices[0],exact=True).click()
+    expect(cash.get_by_label("Amount received")).to_have_value("7.50")
+    expect(cash.get_by_label("Reference")).to_have_value("Counter slip 17")
+    # Drop the response after the real server committed. The replay must reuse its command ID.
+    submitted=[]
+    def lost_ack(route):
+        req=route.request
+        if 'recordExternalPayment' not in (req.post_data or ''):
+            return route.continue_()
+        submitted.append(req.post_data_json["variables"]["i"]["commandId"])
+        if len(submitted)==1:
+            assert route.fetch().ok
+            return route.abort()
+        route.continue_()
+    page.route("**/api/staff/graphql",lost_ack)
+    submit=cash.get_by_role("button",name="Record payment")
+    submit.click()
+    expect(page.get_by_role("alert").first).to_be_visible()
+    expect(cash.get_by_label("Amount received")).to_have_value("7.50")
+    submit.click()
+    expect(page.get_by_text("Payment recorded.",exact=True)).to_be_visible()
+    expect(cash.get_by_label("Amount received")).to_have_value("")
+    expect(cash.get_by_label("Reference")).to_have_value("")
+    expect(submit).to_be_disabled()
+    assert len(submitted)==2 and submitted[0]==submitted[1]
+    page.unroute("**/api/staff/graphql",lost_ack)
+    current=page.locator(".invoice-list tr").filter(has=page.get_by_role("button",name=invoices[0],exact=True))
+    expect(current).to_contain_text("$42.50")
+    expect(current).to_contain_text("Partially paid")
+    history=page.locator("section").filter(has=page.get_by_role("heading",name="Invoice history · "+invoices[0],exact=True)).last
+    expect(history.get_by_role("heading",name="Payment receipts")).to_be_visible()
+    expect(history.locator("#invoice-receipts form")).to_have_count(1)
+    cash.get_by_label("Amount received").fill("7.50")
+    cash.get_by_label("Reference").fill("Counter slip 18")
+    # Two pointer clicks before the UI settles exercise the synchronous in-flight guard.
+    submit.click(click_count=2,delay=20)
+    expect(current).to_contain_text("$35.00")
+    expect(history.locator("#invoice-receipts form")).to_have_count(2)
+    expect(submit).to_be_disabled()
     print("Staff billing browser passed deposit, scope revision, frozen installment and balanced statement.")
     browser.close()

@@ -17,7 +17,7 @@ import { ownerSmsRail } from '../../connectors/src/owner-verification.ts';
 import { connectedStripe } from '../../connectors/src/stripe-connect.ts';
 import type { Merchant } from '../../connectors/src/wallet.ts';
 type Session = { accessToken: string; expiresAt: string | Date; tenantId?: string };
-type Purpose = 'enroll' | 'login' | 'payout';
+type Purpose = 'enroll' | 'login' | 'payout' | 'phone_old' | 'phone_new' | 'recovery_new' | 'backup';
 const hash = (s: string) => createHash('sha256').update(s).digest(),
   secret = () => randomBytes(32).toString('base64url');
 async function vault(db: PoolClient, t: string) {
@@ -164,6 +164,24 @@ export async function enroll(
   if (await factor(db, a)) stop('conflict', 'An SMS factor is already enrolled.');
   return issue(db, a, 'enroll', i.phone, 'enroll');
 }
+export async function beginPhoneChange(db:PoolClient,p:TrustedPolicyContext,a:IdentityPrincipal,identity:Pool,i:{phone?:string;password:string;backup?:boolean;recoveryCode?:string}) {
+  await eligible(db,p,a);
+  const creds=(await identity.query('SELECT password_hash FROM identities WHERE id=$1',[a.identityId])).rows[0];
+  if(!await verifyPassword(i.password,creds?.password_hash??null)) stop('forbidden','Unable to verify owner credentials.');
+  const old=await factor(db,a);
+  if(!old) stop('forbidden','Unable to verify owner credentials.');
+  if(i.backup) return issue(db,a,'backup',old,'backup');
+  const next=String(i.phone??'');
+  if(!/^\+[1-9][0-9]{7,14}$/.test(next)||next===old) stop('invalid_request','Enter a different phone number including country code.');
+  if(i.recoveryCode!==undefined) {
+    const row=(await db.query('SELECT recovery_digest FROM security_factors WHERE tenant_id=$1 AND member_id=$2 FOR UPDATE',[a.tenantId,a.memberId])).rows[0];
+    if(!row?.recovery_digest||!timingSafeEqual(row.recovery_digest,hash(i.recoveryCode))) stop('forbidden','Unable to verify owner credentials.');
+    return issue(db,a,'recovery_new',next,'recovery_new');
+  }
+  const challenge=await issue(db,a,'phone_old',old,'phone_old'),id=challenge.handle.split('.')[1]!;
+  await db.query('UPDATE security_challenge_contexts SET replacement_ciphertext=$3 WHERE tenant_id=$1 AND id=$2',[a.tenantId,id,encrypt(await vault(db,a.tenantId),id,next)]);
+  return challenge;
+}
 type Schedule = 'daily' | 'weekly' | 'monthly';
 export async function issuePayoutCode(
   db: PoolClient,
@@ -177,7 +195,7 @@ export async function issuePayoutCode(
   if (!phone) stop('forbidden', 'Enroll and verify an SMS factor first.');
   return issue(db, a, 'payout', phone, account.id + '/' + schedule);
 }
-type Confirm = { handle: string; code: string; remember?: boolean; schedule?: Schedule };
+type Confirm = { purpose?:'phone_old'|'phone_new'|'backup'; handle: string; code: string; remember?: boolean; schedule?: Schedule };
 const denied = { denied: true as const };
 async function verify(
   db: PoolClient,
@@ -187,10 +205,11 @@ async function verify(
   actor: IdentityPrincipal | null,
   p?: TrustedPolicyContext,
 ) {
-  if (!/^\d{6}$/.test(String(i.code)) || !i.handle.startsWith(t + '.')) return denied;
+  if (typeof i?.handle!=='string' || !/^\d{6}$/.test(String(i.code)) || !i.handle.startsWith(t + '.')) return denied;
+  await db.query('SELECT FROM tenants WHERE id=$1 FOR UPDATE',[t]);
   const r = (
     await db.query(
-      `SELECT h.id,h.session_id,h.challenge_digest,h.failures,h.expires_at,x.phone_ciphertext,x.session_ciphertext,x.arguments_hash,x.member_id
+      `SELECT h.id,h.session_id,h.challenge_digest,h.failures,h.expires_at,x.phone_ciphertext,x.replacement_ciphertext,x.session_ciphertext,x.arguments_hash,x.member_id
  FROM auth_challenges h JOIN security_challenge_contexts x ON(x.tenant_id,x.id)=(h.tenant_id,h.id) JOIN access_sessions s ON(s.tenant_id,s.id,s.member_id)=(h.tenant_id,h.session_id,x.member_id) JOIN members m ON(m.tenant_id,m.id)=(x.tenant_id,x.member_id)
  WHERE h.tenant_id=$1 AND x.handle_digest=$2 AND h.purpose=$3 AND h.consumed_at IS NULL AND h.failures<5 AND h.expires_at>clock_timestamp() AND m.state='active' AND m.role_key='owner' AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() FOR UPDATE OF h`,
       [t, hash(i.handle), purpose],
@@ -257,12 +276,23 @@ async function verify(
       [t, account.id, i.schedule, actor.memberId],
     );
   }
-  if (purpose === 'enroll') {
-    const phone = decrypt(k, r.id, r.phone_ciphertext);
-    await db.query(
-      'INSERT INTO security_factors(tenant_id,member_id,phone_ciphertext,verified_at) VALUES($1,$2,$3,clock_timestamp()) ON CONFLICT(tenant_id,member_id) DO NOTHING',
-      [t, r.member_id, encrypt(k, t + '/' + r.member_id, phone)],
-    );
+  let recoveryCode:string|undefined;
+  if(purpose==='enroll') {
+    recoveryCode=secret();
+    const n=await db.query('INSERT INTO security_factors(tenant_id,member_id,phone_ciphertext,verified_at,recovery_digest) VALUES($1,$2,$3,clock_timestamp(),$4) ON CONFLICT(tenant_id,member_id) DO NOTHING',[t,r.member_id,encrypt(k,t+'/'+r.member_id,decrypt(k,r.id,r.phone_ciphertext)),hash(recoveryCode)]);
+    if(!n.rowCount)return denied;
+  } else if(purpose==='backup' || purpose==='phone_new' || purpose==='recovery_new') {
+    recoveryCode=secret();
+    if(purpose==='backup') {
+      await db.query('UPDATE security_factors SET recovery_digest=$3 WHERE tenant_id=$1 AND member_id=$2',[t,r.member_id,hash(recoveryCode)]);
+      // Supersede any in-flight use of the previous backup code.
+      await db.query("UPDATE auth_challenges h SET consumed_at=clock_timestamp() FROM security_challenge_contexts x WHERE(h.tenant_id,h.id)=(x.tenant_id,x.id) AND x.tenant_id=$1 AND x.member_id=$2 AND h.purpose='recovery_new' AND h.consumed_at IS NULL",[t,r.member_id]);
+    } else {
+      await db.query('UPDATE security_factors SET phone_ciphertext=$3,verified_at=clock_timestamp(),recovery_digest=$4 WHERE tenant_id=$1 AND member_id=$2',[t,r.member_id,encrypt(k,t+'/'+r.member_id,decrypt(k,r.id,r.phone_ciphertext)),hash(recoveryCode)]);
+      await db.query('UPDATE security_remembered_devices SET expires_at=clock_timestamp() WHERE tenant_id=$1 AND member_id=$2 AND expires_at>clock_timestamp()',[t,r.member_id]);
+      await db.query('UPDATE auth_challenges h SET consumed_at=clock_timestamp() FROM security_challenge_contexts x WHERE(h.tenant_id,h.id)=(x.tenant_id,x.id) AND x.tenant_id=$1 AND x.member_id=$2 AND h.consumed_at IS NULL',[t,r.member_id]);
+      await db.query('UPDATE access_sessions SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND member_id=$2 AND revoked_at IS NULL',[t,r.member_id]);
+    }
   }
   await db.query('UPDATE auth_challenges SET consumed_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2', [
     t,
@@ -272,7 +302,8 @@ async function verify(
     "INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,safe_diff,request_id) VALUES($1,$2,'member',$3,'payment_gateway',$4,'{}',$5)",
     [t, r.member_id, 'security.' + purpose, account.id, r.id],
   );
-  if (purpose !== 'login') return { verified: true, schedule: purpose === 'payout' ? i.schedule : null };
+  if(purpose==='phone_old' && actor) return issue(db,actor,'phone_new',decrypt(k,r.id,r.replacement_ciphertext),'phone_new');
+  if (purpose !== 'login') return { verified: true,...(recoveryCode?{recoveryCode}:{}), schedule: purpose === 'payout' ? i.schedule : null };
   const proof = i.remember ? secret() : null;
   if (proof)
     await db.query(
@@ -287,12 +318,13 @@ export async function confirmOwner(
   a: IdentityPrincipal,
   i: Confirm,
 ) {
-  return verify(db, a.tenantId, i, i.schedule ? 'payout' : 'enroll', a, p);
+  if(i.purpose && !['phone_old','phone_new','backup'].includes(i.purpose))return denied;
+  return verify(db,a.tenantId,i,i.purpose??(i.schedule?'payout':'enroll'),a,p);
 }
 export async function confirmLogin(pool: Pool, i: Confirm) {
-  if (typeof i.handle !== 'string' || i.handle.length > 158) return denied;
+  if (typeof i?.handle !== 'string' || i.handle.length > 158) return denied;
   const split = i.handle.split('.');
-  if (split.length !== 3) return denied;
+  if (split.length !== 3 || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(split[0]!)) return denied;
   return inTenant(pool, uuid(split[0]), (db) => verify(db, split[0], i, 'login', null));
 }
 export async function status(db: PoolClient, p: TrustedPolicyContext, a: IdentityPrincipal) {
@@ -358,4 +390,10 @@ export async function drainSecurityRecovery(pool: Pool, t: string) {
     ]);
     return true;
   });
+}
+
+export async function confirmRecoveredPhone(pool:Pool,i:Confirm) {
+  const t=String(i?.handle??'').split('.')[0]!;
+  if(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(t))return denied;
+  return inTenant(pool,t,db=>verify(db,t,i,'recovery_new',null));
 }

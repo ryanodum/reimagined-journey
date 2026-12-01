@@ -60,6 +60,11 @@ def run():
         expect(page.get_by_role('heading',name='Line items')).to_be_visible()
         b('Add item').click()
         field('Item 1 name').fill('Irrigation survey '+marker)
+        context.set_offline(True)
+        verify('Reconnect to continue editing this quote. Your changes remain on this screen.')
+        expect(b('Save changes')).to_have_count(0)
+        context.set_offline(False)
+        expect(field('Item 1 name')).to_have_value('Irrigation survey '+marker)
         field('Unit price 1').fill('200.00')
         field('Internal unit cost 1').fill('50.00')
         upload('Upload image for item 1')
@@ -119,9 +124,12 @@ def run():
         peer.goto(staff_origin+'/quotes')
         peer.locator('a.quote-row').filter(has=peer.get_by_text(quote_number,exact=True)).click()
         # A fresh dev workspace compiles the quote route and its client bundle on first use.
-        expect(peer.get_by_role('heading',name='Quote '+quote_number,exact=True)).to_be_visible(timeout=90000)
+        expect(peer.get_by_role('heading',level=1,name='Quote '+quote_number,exact=True)).to_be_visible(timeout=90000)
         quote_id=peer.url.split('/')[-1]
         assert quote_id in media_quotes, 'Expo image retrieval must belong to the same staff quote'
+        details=peer.locator('details').filter(has=peer.locator('img.asset-thumb')).first
+        if not details.evaluate('el => el.open'):
+            details.locator('summary').click()
         line_photo=peer.get_by_role('img',name='Image for Irrigation survey '+marker)
         expect(line_photo).to_be_visible()
         expect(line_photo).to_have_js_property('complete',True)

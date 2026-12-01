@@ -12,6 +12,7 @@ import { test, describe, it, before, after } from 'node:test';
 import { Pool, type PoolClient } from 'pg';
 import { priceQuote, priceAssembly } from '../../packages/domains/src/quote-pricing.ts';
 import { snapshotCatalogItem, persistAssemblySnapshot } from '../../packages/domains/src/pricebook.ts';
+import { setBookableService } from '../../packages/domains/src/booking.ts';
 import { pricebookResolvers } from '../../services/api/src/pricebook-api.ts';
 import type { ApiContext } from '../../services/api/src/staff-context.ts';
 
@@ -158,6 +159,20 @@ describe('Pricebook and historical quote CSV', () => {
     numbers.map((n, i) => n + ',casey@example.test,USD,"Filter, oil",1,' + (1200 + i)).join('\n');
   const stage = (source: string) =>
     mut.stageQuoteCsv(null, { input: { commandId: randomUUID(), csv: source } }, ctx);
+  it('a booking catalog price change rejects stale Pricebook edits, including an idempotent booking retry', async () => {
+    const input = {commandId:randomUUID(),name:'Diagnostic visit',unitPriceMinor:'4500',durationMinutes:30,quantityAllowed:false,published:true};
+    const service = await tx(c => setBookableService(c,t,input));
+    const {catalog_item_id: catalogId} = (await fixture.query('SELECT catalog_item_id FROM services WHERE tenant_id=$1 AND id=$2',[t,service.id])).rows[0];
+    const first = await tx(c => snapshotCatalogItem(c,t,catalogId,'USD'));
+    const change = {...input,commandId:randomUUID(),serviceId:service.id,unitPriceMinor:'6000'};
+    await tx(c => setBookableService(c,t,change));
+    await tx(c => setBookableService(c,t,change));
+    await assert.rejects(mut.savePricebookItem(null,{input:{commandId:randomUUID(),id:catalogId,expectedRevision:first.revision,
+      name:first.name,kind:'service',currency:'USD',unitPriceMinor:first.unitPriceMinor}},ctx), /changed/);
+    const current = await tx(c => snapshotCatalogItem(c,t,catalogId,'USD'));
+    assert.equal(current.unitPriceMinor,'6000');
+    assert.equal(current.revision, first.revision+1);
+  });
   it('recalculates assembly prices when a component changes, retaining the exact accepted cost snapshot', async () => {
     const save = (input: Parameters<typeof mut.savePricebookItem>[1]['input']) =>
       mut.savePricebookItem(null, { input }, ctx);

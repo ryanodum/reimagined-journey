@@ -6,7 +6,8 @@ import { t, stateLabel } from '../locale';
 import { useCallback, useEffect, useRef, useState, type ReactNode, type ComponentRef } from 'react';
 import { FieldText as Text } from '../FieldText';
 import { Platform, ScrollView, View } from 'react-native';
-import { useNetworkState } from 'expo-network';
+import { useFieldConnection } from './connection';
+import { CachedRecords } from './CachedRecords';
 import { randomUUID } from 'expo-crypto';
 import type {
   FieldSnapshot,
@@ -32,36 +33,63 @@ import { describe, type Viewer } from '../transport';
 import { money } from '../quotes';
 
 type Cache = Awaited<ReturnType<typeof fieldStorage>>;
-const handles = new Map<string, Promise<Cache>>();
-function cacheFor(viewer: Viewer) {
-  const key = viewer.tenantId + '/' + viewer.memberId;
-  let task = handles.get(key);
-  if (!task) {
-    task = fieldStorage(viewer).catch((e) => {
-      handles.delete(key);
-      throw e;
-    });
-    handles.set(key, task);
+async function refreshDay(cache: Cache) {
+  try {
+    const fresh = await snapshot(await cache.store.installKey());
+    await cache.store.saveSnapshot(fresh);
+    return fresh;
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : null;
+    if (code === 'FORBIDDEN' || code === 'UNAUTHENTICATED' || code === '401' || code === '403')
+      await cache.store.revokeReadCache();
+    throw error;
   }
-  return task;
 }
+
 export function FieldDay({
   viewer,
   drawing,
   tools,
-  initialTab = 'Today',
+  initialTab,
 }: {
   viewer: Viewer;
   drawing: (v: boolean) => void;
   tools: ReactNode;
   initialTab?: FieldTab;
 }) {
-  const [tab, setTab] = useState<FieldTab>(initialTab),
+  // Browser reload can interrupt a pending SQLite write. Keep just navigation in
+  // this tab's synchronous session storage, using the same tenant/member partition.
+  const navKey = 'field-nav:' + viewer.tenantId + ':' + viewer.memberId + ':';
+  function quickRead(key: string) {
+    try {
+      return Platform.OS === 'web' ? window.sessionStorage.getItem(navKey + key) : null;
+    } catch {
+      return null;
+    }
+  }
+  function quickWrite(key: string, value: string) {
+    try {
+      if (Platform.OS === 'web') window.sessionStorage.setItem(navKey + key, value);
+    } catch {
+      // SQLite still holds the navigation state if the browser disables session storage.
+    }
+  }
+  const validTab = (value: string | null): value is FieldTab =>
+    !!value && ['Today', 'Schedule', 'Clients', 'Timesheet', 'More'].includes(value);
+  const [tab, setTab] = useState<FieldTab>(() => {
+    const saved = quickRead('tab');
+    return initialTab ?? (validTab(saved) ? saved : 'Today');
+  }),
     [showQueue, setQueue] = useState(false),
     [notify, setNotify] = useState(false),
     [inking, setInking] = useState(false);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const choseTab = useRef<FieldTab | null>(null), typedSearch = useRef<string | null>(null);
+  const [search, setSearch] = useState(() => quickRead('search') ?? '');
   const choose = (v: FieldTab) => {
+    choseTab.current = v;
+    quickWrite('tab', v);
+    void cache?.store.setPreference('tab', v).catch((e) => setError(describe(e)));
     setTab(v);
     setQueue(false);
     setSelected(null);
@@ -80,9 +108,8 @@ export function FieldDay({
     scroll.current?.scrollTo({ y: 0, animated: false });
   };
 
-  const network = useNetworkState();
-  const [browserOnline, setBrowserOnline] = useState(Platform.OS === 'web' ? navigator.onLine : true),
-    [cache, setCache] = useState<Cache | null>(null),
+  const online = useFieldConnection();
+  const [cache, setCache] = useState<Cache | null>(null),
     [snap, setSnap] = useState<FieldSnapshot | null>(null),
     [ops, setOps] = useState<QueueEntry[]>([]),
     [used, setUsed] = useState(0),
@@ -91,10 +118,6 @@ export function FieldDay({
     [notice, setNotice] = useState(''),
     [discardId, setDiscardId] = useState<string | null>(null),
     [selected, setSelected] = useState<string | null>(null);
-  const online =
-    Platform.OS === 'web'
-      ? browserOnline
-      : network.isConnected !== false && network.isInternetReachable !== false;
   const active = useRef(online);
   active.current = online;
   const [syncRound, setSyncRound] = useState(0);
@@ -102,20 +125,22 @@ export function FieldDay({
   const running = useRef(false),
     liveEvents = useRef(new Map<string, number>());
   useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    const change = () => setBrowserOnline(navigator.onLine);
-    window.addEventListener('online', change);
-    window.addEventListener('offline', change);
-    return () => {
-      window.removeEventListener('online', change);
-      window.removeEventListener('offline', change);
-    };
-  }, []);
-  useEffect(() => {
     let current = true;
-    cacheFor(viewer)
-      .then((c) => {
-        if (current) setCache(c);
+    fieldStorage(viewer)
+      .then(async (c) => {
+        const [savedTab, query] = await Promise.all([c.store.preference('tab'), c.store.preference('search')]);
+        if (!current) return;
+        const which = choseTab.current ?? initialTab ?? quickRead('tab') ?? savedTab;
+        if (validTab(which)) {
+          setTab(which);
+          quickWrite('tab', which);
+          void c.store.setPreference('tab', which).catch((e) => setError(describe(e)));
+        }
+        const term = typedSearch.current ?? quickRead('search') ?? query;
+        setSearch(term);
+        quickWrite('search', term);
+        void c.store.setPreference('search', term).catch((e) => setError(describe(e)));
+        setCache(c);
       })
       .catch((e) => {
         if (current) setError(describe(e));
@@ -148,8 +173,7 @@ export function FieldDay({
       try {
         await reload();
         if (active.current) {
-          const fresh = await snapshot(await cache.store.installKey());
-          await cache.store.saveSnapshot(fresh);
+          const fresh = await refreshDay(cache);
           const channel = transport(cache.spool);
           await cache.store.sync(
             {
@@ -176,7 +200,7 @@ export function FieldDay({
             () => active.current,
             force,
           );
-          if (active.current) await cache.store.saveSnapshot(await snapshot(await cache.store.installKey()));
+          if (active.current) await refreshDay(cache);
         }
       } catch (e) {
         setError(describe(e));
@@ -348,7 +372,7 @@ export function FieldDay({
                           onPress={async () => {
                             try {
                               if (!cache) return;
-                              await cache.store.saveSnapshot(await snapshot(await cache.store.installKey()));
+                              await refreshDay(cache);
                               await cache.store.rebase(o.id);
                               await synchronize(true);
                             } catch (e) {
@@ -421,6 +445,13 @@ export function FieldDay({
           />
         ) : tab === 'Schedule' || tab === 'Clients' ? (
           <WorkspaceSearch
+            search={search}
+            setSearch={(q) => {
+              typedSearch.current = q;
+              quickWrite('search', q);
+              setSearch(q);
+              void cache?.store.setPreference('search', q).catch((e) => setError(describe(e)));
+            }}
             key={tab}
             online={online}
             today={day}
@@ -494,6 +525,32 @@ function Visit({
     [busy, setBusy] = useState(false),
     [invoices, setInvoices] = useState<CollectibleInvoice[] | null>(null),
     [paymentNotice, setPaymentNotice] = useState('');
+  const [draftReady, setDraftReady] = useState(false);
+  const text = useRef('');
+  useEffect(() => {
+    let live = true;
+    void cache.store.draft(v.id).then((draft) => {
+      if (!live) return;
+      text.current = draft.body;
+      setNote(draft.body);
+      setFiles(draft.files);
+      setDraftReady(true);
+    }).catch((e) => {
+      if (live) setError(describe(e));
+    });
+    return () => { live = false; };
+  }, [cache, v.id]);
+  const updateNote = (value: string) => {
+    text.current = value;
+    setNote(value);
+    void cache.store.saveDraft(v.id, value).catch((e) => setError(describe(e)));
+  };
+  async function addPhoto(camera = false) {
+    const photo = await pick(camera);
+    if (!photo) return;
+    await cache.store.saveDraft(v.id, text.current, photo);
+    setFiles((previous) => [...previous.filter((f) => f.hash !== photo.hash), photo]);
+  }
   const paymentKey = useRef<{ id: string; key: string } | null>(null);
   const [presentation, setPresentation] = useState<{
     collectionId: string;
@@ -620,9 +677,9 @@ function Visit({
                 <Input
                   label={t('Visit note')}
                   multiline
-                  editable={!completed}
+                  editable={!completed && draftReady && !busy}
                   value={note}
-                  onChangeText={setNote}
+                  onChangeText={updateNote}
                 />
                 <Text style={s.small}>
                   {files.length}
@@ -630,11 +687,10 @@ function Visit({
                 </Text>
                 <View style={s.row}>
                   <Button
-                    disabled={busy || completed}
+                    disabled={!draftReady || busy || completed}
                     onPress={() =>
                       run(async () => {
-                        const f = await pick();
-                        if (f) setFiles((prev) => [...prev.filter((x) => x.hash !== f.hash), f]);
+                        await addPhoto();
                       })
                     }
                   >
@@ -645,8 +701,7 @@ function Visit({
                       disabled={busy || completed}
                       onPress={() =>
                         run(async () => {
-                          const f = await pick(true);
-                          if (f) setFiles((prev) => [...prev.filter((x) => x.hash !== f.hash), f]);
+                          await addPhoto(true);
                         })
                       }
                     >
@@ -655,11 +710,11 @@ function Visit({
                   )}
                 </View>
                 <Button
-                  disabled={busy || completed || (!note.trim() && !files.length)}
+                  disabled={!draftReady || busy || completed || (!note.trim() && !files.length)}
                   onPress={() =>
                     run(async () => {
                       await queue(v.id, { kind: 'add_note', body: note, assetIds: [] }, files);
-                      setNote('');
+                      text.current='';setNote('');
                       setFiles([]);
                     })
                   }
@@ -668,6 +723,7 @@ function Visit({
                 </Button>
               </View>
             )}
+            <CachedRecords visit={v} online={online} store={cache.store}/>
             <Directions stop={v} />
             {online && (
               <>

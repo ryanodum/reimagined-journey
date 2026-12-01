@@ -6,7 +6,7 @@ import {requestAiSchema,requestAiResolvers} from './request-ai.ts';
 import {serviceNoticeSchema,serviceNoticeResolvers,registerServiceNoticeRoutes} from './service-notices.ts';
 import {partnerSchema,partnerResolvers,registerPartnerMarketplace} from './partner-marketplace.ts';
 import {moneyServicesSchema,moneyServicesResolvers,registerMoneyServicesRoutes} from './money-services.ts';
-import {securitySchema,securityResolvers,registerAccountSecurity} from './account-security.ts';
+import {securitySchema,securityResolvers,registerAccountSecurity,ownerFailure} from './account-security.ts';
 import {protectOwnerLogin} from '../../../packages/domains/src/account-security.ts';
 import {supportSchema,supportResolvers,registerSupport} from './support.ts';
 import {websiteSchema,websiteResolvers,registerWebsites} from './websites.ts';
@@ -215,7 +215,12 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
       reply.header('retry-after',account.wait_seconds);
       return failure(reply,429,'rate_limited','Too many login attempts.');
     }
-    const session = await protectOwnerLogin(appPool, identityPool, await login(identityPool, request.body), String(request.headers['x-fieldwork-device-trust'] ?? ''));
+    let issued;
+    try {issued=await login(identityPool,request.body);}
+    catch(e){if(e instanceof IdentityError)throw e;return ownerFailure(reply,e);}
+    let session;
+    try {session=await protectOwnerLogin(appPool, identityPool, issued, String(request.headers['x-fieldwork-device-trust'] ?? ''));}
+    catch(e){await revokeSession(identityPool,issued.accessToken).catch(()=>{});return ownerFailure(reply,e);}
     if ('verificationRequired' in session) reply.code(202);
     return session;
   });

@@ -406,8 +406,10 @@ export async function refresh(key: Partner, c: Credential) {
     const raw = await json(url.href);
     return { ...c, ...token(raw.access_token ? raw : row(raw.data ?? raw.result)) };
   }
-  if (key === 'gusto' || key === 'docusign')
-    return { ...c, ...(await callOAuth(key, 'refresh_token', c.refresh)) };
+  if (key === 'gusto' || key === 'docusign') {
+    const next = await callOAuth(key, 'refresh_token', c.refresh);
+    return { ...c, ...next, refresh: next.refresh || c.refresh };
+  }
   return c;
 }
 function vaultKey() {

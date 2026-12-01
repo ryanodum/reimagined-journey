@@ -16,7 +16,7 @@ try {
   await db.query('LOCK TABLE tenants IN EXCLUSIVE MODE');
   if ((await db.query('SELECT 1 FROM tenants LIMIT 1')).rowCount) throw new Error('Bootstrap requires an empty database');
   const tenant = await db.query<{id:string}>(`
-    INSERT INTO tenants(display_name,country,currency) VALUES ('Linden Field Services','US','USD') RETURNING id`);
+    INSERT INTO tenants(id,display_name,country,currency) VALUES (coalesce($1::uuid,gen_random_uuid()),'Linden Field Services','US','USD') RETURNING id`, [process.env.FSM_BOOTSTRAP_TENANT_ID ?? null]);
   const id = tenant.rows[0].id;
   const identity = await db.query<{id:string}>('INSERT INTO identities(email,password_hash) VALUES ($1,$2) RETURNING id',[email,hash]);
   await db.query(`INSERT INTO subscriptions(tenant_id,plan,included_seats,state,commitment,valid_during,regular_monthly_equivalent)

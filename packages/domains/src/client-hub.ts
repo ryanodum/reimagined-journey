@@ -7,7 +7,7 @@ import type { AccountState, Grant, TrustedPolicyContext, PolicyRequest } from '.
 import { clientDetail, clientPolicyTarget } from './crm.ts';
 import { customerDocumentCustomFields } from './custom-fields.ts';
 import { decodeIntakePhoto } from './intake.ts';
-import { bookingAreaEligibility, bookingSlots, submitBooking } from './booking.ts';
+import { bookingAreaEligibility, bookingSlots, submitBooking, visibleFormServiceSnapshot, lockSelectedFormServices } from './booking.ts';
 import { sendHubMail } from './client-hub-mail.ts';
 import { digest, validateSubmission, uuid } from './intake-validation.ts';
 import type { IntakePage, SubmissionInput } from './intake-validation.ts';
@@ -168,7 +168,9 @@ export async function requestHubLogin(pool: Pool, input: { tenantId: string; ema
     const found = await db.query<{ client_id: string; id: string }>(
       `SELECT c.client_id,c.id FROM contacts c
       JOIN contact_methods m ON (m.tenant_id,m.contact_id)=(c.tenant_id,c.id)
-      WHERE c.tenant_id=$1 AND c.hub_access AND m.kind='email' AND m.normalized_value=$2 LIMIT 2`,
+      JOIN clients cl ON (cl.tenant_id,cl.id)=(c.tenant_id,c.client_id)
+      WHERE c.tenant_id=$1 AND c.hub_access AND cl.merged_into IS NULL
+        AND m.kind='email' AND m.normalized_value=$2 AND ${emailAddress}=$2 LIMIT 2`,
       [input.tenantId, normalized]
     );
     if (found.rowCount === 1) {
@@ -608,7 +610,7 @@ async function forms(db: PoolClient, t: string) {
   return (
     await db.query<HubForm>(
       `SELECT f.id,f.name,f.version,f.timezone,f.booking_type AS "bookingType",coalesce(v.definition->'pages','[]') AS pages,
- coalesce(v.definition->'services','[]') AS services FROM booking_forms f JOIN booking_form_versions v ON (v.tenant_id,v.form_id,v.version)=(f.tenant_id,f.id,f.version)
+ ${visibleFormServiceSnapshot} AS services FROM booking_forms f JOIN booking_form_versions v ON (v.tenant_id,v.form_id,v.version)=(f.tenant_id,f.id,f.version)
  WHERE f.tenant_id=$1 AND f.status='published' AND f.visible_in_hub ORDER BY f.is_default DESC,f.name,f.id`,
       [t]
     )
@@ -1163,6 +1165,7 @@ export async function submitHubRequest(pool: Pool, token: string, input: HubSubm
         throw new HubError('INVALID_INPUT', 'Invalid selected service');
       return { svc, quantity: choice.quantity };
     });
+    if (!input.booking) await lockSelectedFormServices(db,c.tenantId,form.id,selected.map(({svc})=>svc.id));
     const requestId = randomUUID();
     await db.query(
       `INSERT INTO requests(tenant_id,id,client_id,property_id,form_id,form_version,submitted_contact_id,origin,status,summary,answers,submission_key)

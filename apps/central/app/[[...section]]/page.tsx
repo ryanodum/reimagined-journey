@@ -7,7 +7,7 @@ const sections = [
   'members',
   'financials','performance','funnel','lead-sources','lead-sources/trends','quotes','invoices','reviews','campaigns',
   'royalties/rules',
-  'royalties/statements',
+  'royalties/statements','royalties/source',
   'exports',
 ];
 export default async function Page({ params }: { params: Promise<{ section?: string[] }> }) {

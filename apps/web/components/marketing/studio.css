@@ -117,3 +117,6 @@
     font-size: 10px;
   }
 }
+
+.studio, .studio-panel, .studio fieldset, .studio label { min-inline-size: 0; }
+.studio input[type='file'] { inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }

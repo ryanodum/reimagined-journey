@@ -42,7 +42,7 @@ async function device(t: TestContext, beforeRemove?: () => void) {
       },
     },
     randomUUID,
-    () => instant
+    () => instant,
   );
   await store.open();
   const visit: DayVisit = {
@@ -95,7 +95,12 @@ async function device(t: TestContext, beforeRemove?: () => void) {
 test('an acknowledged field timer survives loss of the snapshot refresh and can stop offline', async (t) => {
   const { store, visit, transport } = await device(t);
   const timerId = randomUUID();
-  const start = { kind: 'timer_event', action: 'start', timerId, instant: '2026-06-15T10:00:00Z' } as const;
+  const start = {
+    kind: 'timer_event',
+    action: 'start',
+    timerId,
+    instant: '2026-06-15T10:00:00Z',
+  } as const;
   await store.enqueue(visit.id, start);
   await store.sync(transport, () => true);
   await store.open();
@@ -113,10 +118,13 @@ test('SQLite refuses completion with an open local visit timer', async (t) => {
     timerId: randomUUID(),
     instant: '2026-06-15T10:00:00Z',
   });
-  await assert.rejects(store.enqueue(visit.id, { kind: 'complete_visit', acceptWarnings: false }), /timer/i);
+  await assert.rejects(
+    store.enqueue(visit.id, { kind: 'complete_visit', acceptWarnings: false }),
+    /timer/i,
+  );
   assert.deepEqual(
     (await store.queue()).map((x) => x.kind),
-    ['timer_event']
+    ['timer_event'],
   );
 });
 
@@ -152,7 +160,7 @@ test('a crew member can withdraw a rejected completion and correct their checkli
         throw new SyncIssue('CONFLICT', 'Required checklist answers are missing.');
       },
     },
-    () => true
+    () => true,
   );
   assert.equal((await store.queue())[0].status, 'conflict');
   await store.discardConflict(op);
@@ -167,7 +175,7 @@ test('a crew member can withdraw a rejected completion and correct their checkli
   await store.sync(transport, () => true);
   assert.deepEqual(
     (await store.queue()).map((x) => x.status),
-    ['superseded', 'done', 'done']
+    ['superseded', 'done', 'done'],
   );
   await assert.rejects(store.discardConflict((await store.queue())[1].id), /awaiting review/i);
 });
@@ -185,7 +193,7 @@ test('discarding a rejected photo preserves any other queued reference to the sa
         throw new SyncIssue('CONFLICT', 'Assignment changed.');
       },
     },
-    () => true
+    () => true,
   );
   await store.discardConflict(a);
   assert.equal(await store.cacheUsage(), 200);
@@ -211,7 +219,7 @@ test('a rejected clock-in does not render a running visit timer', async (t) => {
         throw new SyncIssue('CONFLICT', 'Assignment changed.');
       },
     },
-    () => true
+    () => true,
   );
   assert.equal((await store.queue())[0].status, 'conflict');
   assert.equal(currentVisitTimer(visit, await store.queue()), null);
@@ -251,7 +259,7 @@ test('cleanup retries a filesystem failure without replaying an acknowledged pho
   };
   await assert.rejects(
     store.sync(remote, () => true),
-    /storage is busy/i
+    /storage is busy/i,
   );
   assert.equal((await store.queue())[0].status, 'done');
   failCleanup = false;
@@ -270,7 +278,11 @@ test('opening an upgraded SQLite store heals legacy retries with an existing mat
   });
   await store.sync(transport, () => true);
   db.prepare("UPDATE field_ops SET status='retry',error='Storage was busy' WHERE id=?").run(op);
-  const retry = await store.enqueue(visit.id, { kind: 'add_note', body: 'Never acknowledged', assetIds: [] });
+  const retry = await store.enqueue(visit.id, {
+    kind: 'add_note',
+    body: 'Never acknowledged',
+    assetIds: [],
+  });
   db.prepare("UPDATE field_ops SET status='sending' WHERE id=?").run(retry);
   await store.open();
   assert.deepEqual(
@@ -278,7 +290,7 @@ test('opening an upgraded SQLite store heals legacy retries with an existing mat
     [
       [op, 'done'],
       [retry, 'retry'],
-    ]
+    ],
   );
 });
 
@@ -289,7 +301,12 @@ test('a completed cached visit can stop only the existing personal clock while o
     ...snapshot,
     visits: [{ ...visit, completed: true, allowComplete: false, activeTimerId: timerId }],
   });
-  const stop = { kind: 'timer_event', action: 'stop', timerId, instant: '2026-06-15T10:05:00.000Z' } as const;
+  const stop = {
+    kind: 'timer_event',
+    action: 'stop',
+    timerId,
+    instant: '2026-06-15T10:05:00.000Z',
+  } as const;
   await assert.rejects(store.enqueue(visit.id, { ...stop, action: 'start' }));
   await assert.rejects(store.enqueue(visit.id, { ...stop, timerId: randomUUID() }));
   await assert.rejects(store.enqueue(visit.id, { kind: 'add_note', body: 'New work', assetIds: [] }));
@@ -298,7 +315,7 @@ test('a completed cached visit can stop only the existing personal clock while o
   await store.sync(transport, () => true);
   assert.deepEqual(
     (await store.queue()).map((op) => op.status),
-    ['done']
+    ['done'],
   );
   assert.equal(currentVisitTimer((await store.snapshot())!.visits[0], await store.queue()), null);
 });
@@ -320,7 +337,7 @@ test('a stale offline clock-out can rebase only to a completed visit carrying th
         throw new SyncIssue('CONFLICT', 'Visit changed.');
       },
     },
-    () => true
+    () => true,
   );
   const completed = { ...visit, completed: true, allowComplete: false, version: 2 };
   await store.saveSnapshot({ ...snapshot, visits: [{ ...completed, activeTimerId: randomUUID() }] });
@@ -332,4 +349,160 @@ test('a stale offline clock-out can rebase only to a completed visit carrying th
   assert.equal(entries[0].status, 'done');
   assert.notEqual(entries[0].id, op);
   assert.equal(entries[0].version, 2);
+});
+
+test('visit drafts survive reopening and transfer their original files exactly once into the outbox', async (t) => {
+  const { store, visit, snapshot, files, transport } = await device(t);
+  const photo = { name: 'valve.jpg', mimeType: 'image/jpeg', size: 14, hash: 'c'.repeat(64) };
+  await store.saveDraft(visit.id, 'Turn off the valve', photo);
+  await store.setPreference('tab', 'Timesheet');
+  await store.setPreference('search', 'north');
+  await store.open();
+  assert.deepEqual(await store.draft(visit.id), { body: 'Turn off the valve', files: [photo] });
+  assert.equal(await store.preference('tab'), 'Timesheet');
+  assert.equal(await store.preference('search'), 'north');
+  const other = await device(t);
+  assert.deepEqual(await other.store.draft(visit.id), { body: '', files: [] });
+  await store.enqueue(visit.id, { kind: 'add_note', body: 'Turn off the valve', assetIds: [] }, [photo]);
+  assert.deepEqual(await store.draft(visit.id), { body: '', files: [] });
+  assert.equal(await store.cacheUsage(), 14);
+  await store.sync(transport, () => true);
+  assert.equal(files.size, 0);
+  await store.saveDraft(visit.id, 'Private draft', photo);
+  assert.ok(files.has(photo.hash));
+  await store.saveSnapshot({ ...snapshot, visits: [] });
+  assert.equal(files.size, 0);
+  assert.equal((await store.draft(visit.id)).body, '');
+});
+
+test('offline previews follow fresh record permission and share the hard device budget with draft originals', async (t) => {
+  const { store, visit, snapshot } = await device(t);
+  const asset = { id: randomUUID(), name: 'Valve.jpg', mimeType: 'image/jpeg', byteCount: 42 };
+  const note = {
+    id: randomUUID(),
+    body: 'Always enter through the east gate',
+    pinned: true,
+    revision: 1,
+    authorId: snapshot.memberId,
+    createdAt: snapshot.asOf,
+    assets: [asset],
+  };
+  await store.saveSnapshot({ ...snapshot, visits: [{ ...visit, notes: [note] }] });
+  const uri = 'data:image/jpeg;base64,/9j/2Q==';
+  assert.equal(await store.cachePreview(visit.id, asset.id, uri), true);
+  assert.equal(await store.cachePreview(visit.id, randomUUID(), uri), false);
+  assert.equal(
+    await store.cachePreview(visit.id, asset.id, 'data:image/jpeg;base64,' + 'A'.repeat(512 * 1024)),
+    false,
+  );
+  assert.equal((await store.previewUris(visit.id))[asset.id], uri);
+  await store.saveSnapshot({ ...snapshot, visits: [{ ...visit, notes: [] }] });
+  assert.deepEqual(await store.previewUris(visit.id), {});
+  assert.equal(await store.cachePreview(visit.id, asset.id, uri), false);
+  await store.saveSnapshot({ ...snapshot, visits: [{ ...visit, notes: [note] }] });
+  assert.equal(await store.cachePreview(visit.id, asset.id, uri), true);
+  await store.saveDraft(visit.id, 'Oversized original', {
+    hash: 'd'.repeat(64),
+    name: 'original',
+    mimeType: 'image/jpeg',
+    size: 500000000,
+  });
+  assert.equal((await store.previewUris(visit.id))[asset.id], undefined);
+  assert.equal(await store.cacheUsage(), 500000000);
+  await store.revokeReadCache();
+  assert.equal(await store.snapshot(), null);
+  assert.deepEqual(await store.previewUris(visit.id), {});
+  assert.equal(await store.cacheUsage(), 0);
+});
+
+test('opening a device with 10,000 settled records bounds replay and preserves outstanding checklists and photo references', async (t) => {
+  const { db, store, visit } = await device(t);
+  const id = randomUUID(),
+    body = JSON.stringify({ kind: 'add_note', body: 'Settled', assetIds: [] });
+  db.prepare(
+    `WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000)
+    INSERT INTO field_ops(id,visit_id,version,body,status) SELECT 'history-'||x,?,1,?,'done' FROM n`,
+  ).run(visit.id, body);
+  const keep = 'e'.repeat(64),
+    remove = 'f'.repeat(64);
+  for (const hash of [keep, remove])
+    db.prepare('INSERT INTO remote_photos VALUES(?,?,?,?,?)').run(
+      visit.id,
+      hash,
+      'checklist',
+      randomUUID(),
+      randomUUID(),
+    );
+  db.prepare('INSERT INTO field_ops(id,visit_id,version,body,status) VALUES(?,?,1,?,?)').run(
+    id,
+    visit.id,
+    JSON.stringify({
+      kind: 'save_checklist',
+      instanceId: randomUUID(),
+      expectedRevision: 1,
+      answers: [{ questionId: randomUUID(), value: ['local:' + keep] }],
+    }),
+    'conflict',
+  );
+  await store.open();
+  assert.equal((await store.queue()).length, 129);
+  assert.deepEqual(
+    (await store.queue(true)).map((e) => e.id),
+    [id],
+  );
+  assert.deepEqual(
+    db
+      .prepare('SELECT hash FROM remote_photos')
+      .all()
+      .map((p) => p.hash),
+    [keep],
+  );
+  await store.discardConflict(id);
+  await store.open();
+  assert.equal((await store.queue()).length, 128);
+  assert.deepEqual(db.prepare('SELECT hash FROM remote_photos').all(), []);
+});
+
+test('history pruning preserves an unsnapshotted completion and microsecond timer stop until the authoritative refresh', async (t) => {
+  const { db, store, visit, snapshot } = await device(t);
+  const timer = randomUUID();
+  await store.saveSnapshot({
+    ...snapshot,
+    asOf: '2026-06-15T11:00:00.123Z',
+    visits: [{ ...visit, activeTimerId: timer }],
+  });
+  for (const body of [
+    { kind: 'timer_event', action: 'stop', timerId: timer },
+    { kind: 'complete_visit' },
+  ]) {
+    const id = randomUUID();
+    db.prepare(
+      "INSERT INTO field_ops(id,visit_id,version,body,status,result) VALUES(?,?,1,?,'done',?)",
+    ).run(
+      id,
+      visit.id,
+      JSON.stringify(body),
+      JSON.stringify({
+        operationId: id,
+        kind: body.kind,
+        appliedAt: '2026-06-15T11:00:00.123456Z',
+        resourceId: visit.id,
+      }),
+    );
+  }
+  db.prepare(
+    `WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<150)
+    INSERT INTO field_ops(id,visit_id,version,body,status) SELECT 'more-'||x,?,1,'{"kind":"add_note"}','done' FROM n`,
+  ).run(visit.id);
+  await store.open();
+  assert.equal((await store.queue()).length, 130);
+  const held = (await store.snapshot())!.visits[0];
+  assert.equal(held.completed, true);
+  assert.equal(held.activeTimerId, null);
+  await store.saveSnapshot({
+    ...snapshot,
+    asOf: '2026-06-15T11:00:00.124Z',
+    visits: [{ ...visit, completed: true, activeTimerId: null }],
+  });
+  assert.equal((await store.queue()).length, 128);
 });

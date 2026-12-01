@@ -207,14 +207,19 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
         <h2>Transactions</h2>
         {!w.transactions.length && <p>No transactions have been imported.</p>}
         {w.transactions.map((x) => (
-          <article key={x.id}>
+          <article key={x.id} id={'book-transaction-' + x.id} tabIndex={-1}>
             <strong>{x.memo}</strong> · {money(x.amountMinor)} · {x.date}
             <p>
               {x.state}
               {x.suggestedAccount
                 ? ' · Suggested ' + w.accounts.find((a) => a.id === x.suggestedAccount)?.name
                 : ''}
-              {x.needsAmendment ? ' · Bank correction requires review' : ''}
+              {x.needsAmendment &&
+                (x.removed
+                  ? ' · Removed by the institution'
+                  : ' · Bank correction' +
+                    (x.sourceAmountMinor ? ' · ' + money(x.sourceAmountMinor) : '') +
+                    (x.sourceDate ? ' · ' + x.sourceDate : ''))}
             </p>
             {operator && (!['posted', 'matched'].includes(x.state) || x.needsAmendment) && (
               <details>
@@ -229,6 +234,7 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
                         transactionId: x.id,
                         accountId: value(f, 'account'),
                         amendOn: value(f, 'date') || undefined,
+                        removalNote: value(f, 'removalNote') || undefined,
                         match: value(f, 'entry')
                           ? { entryId: value(f, 'entry'), sequence: Number(value(f, 'sequence')) }
                           : undefined,
@@ -239,7 +245,11 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
                 >
                   <label>
                     Category
-                    <select name="account" defaultValue={x.suggestedAccount ?? ''} required>
+                    <select
+                      name="account"
+                      defaultValue={x.approvedAccount ?? x.suggestedAccount ?? ''}
+                      required
+                    >
                       <option value="">Choose an account</option>
                       {w.accounts.map((a) => (
                         <option key={a.id} value={a.id}>
@@ -248,24 +258,43 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
                       ))}
                     </select>
                   </label>
-                  {(x.needsAmendment || w.periods.some((period) => period.state === 'closed' && period.from <= x.date && x.date <= period.to)) && (
+                  {(x.needsAmendment ||
+                    w.periods.some(
+                      (period) => period.state === 'closed' && period.from <= x.date && x.date <= period.to
+                    )) && (
                     <label>
                       Adjustment date
                       <input type="date" name="date" required defaultValue={w.engagement.today} />
                     </label>
                   )}
-                  <details>
-                    <summary>Match an existing ledger entry</summary>
+                  {x.removed && x.state === 'matched' && (
                     <label>
-                      Journal ID
-                      <input name="entry" />
+                      Reason for releasing the bank match
+                      <input name="removalNote" required maxLength={500} />
                     </label>
-                    <label>
-                      Line number
-                      <input name="sequence" type="number" min="1" />
-                    </label>
-                  </details>
-                  <button>Confirm category or match</button>
+                  )}
+                  {!x.removed && (
+                    <details open={x.state === 'matched' && x.needsAmendment ? true : undefined}>
+                      <summary>
+                        {x.state === 'matched'
+                          ? 'Match the corrected journal line'
+                          : 'Match an existing ledger entry'}
+                      </summary>
+                      <label>
+                        Journal ID
+                        <input name="entry" required={x.state === 'matched'} />
+                      </label>
+                      <label>
+                        Line number
+                        <input name="sequence" type="number" min="1" required={x.state === 'matched'} />
+                      </label>
+                    </details>
+                  )}
+                  <button>
+                    {x.removed && x.state === 'matched'
+                      ? 'Release removed bank match'
+                      : 'Confirm category or match'}
+                  </button>
                 </form>
                 {!x.needsAmendment && x.state !== 'escalated' && (
                   <form
@@ -308,7 +337,14 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
     </>
   );
 }
-export function ClosePane({ w, operator, run }: PaneProps) {
+export function ClosePane({
+  w,
+  operator,
+  run,
+  reviewBlocker,
+}: PaneProps & {
+  reviewBlocker: (section: 'Overview' | 'Bank feeds', elementId: string) => void;
+}) {
   const [error, setError] = useState('');
   return (
     <div className="book-columns">
@@ -327,69 +363,131 @@ export function ClosePane({ w, operator, run }: PaneProps) {
             }}
           >
             <label>
-              Month
+              Month to open
               <input name="month" type="month" required defaultValue={w.engagement.today.slice(0, 7)} />
             </label>
             <button>Open month</button>
           </form>
         )}
-        {w.periods.map((p) => (
-          <article key={p.id}>
-            <strong>{p.from.slice(0, 7)}</strong> · {p.state} · Review due {p.dueAt?.slice(0, 10)}
-            {operator && p.state !== 'closed' && (
-              <details>
-                <summary>Reconcile and close</summary>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const f = new FormData(e.currentTarget);
-                    try {
-                      void run(
-                        'months/reconcile',
-                        {
-                          periodId: p.id,
-                          feedId: value(f, 'feed'),
-                          statementMinor: cents(value(f, 'closing')),
-                        },
-                        'Statement balance reconciled.'
-                      );
-                    } catch (x) {
-                      setError((x as Error).message);
-                    }
-                  }}
-                >
-                  <label>
-                    Bank account
-                    <select name="feed" required>
-                      {w.feeds
-                        .filter((f) => !f.disconnectedAt)
-                        .map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.name}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                  <label>
-                    Signed statement closing balance
-                    <input type="number" step=".01" name="closing" required />
-                  </label>
-                  <button>Reconcile statement</button>
-                </form>
+        {w.periods.map((p) => {
+          const balances = w.reconciliations.filter((b) => b.periodId === p.id);
+          const transactions = w.transactions.filter(
+            (x) =>
+              x.date >= p.from &&
+              x.date <= p.to &&
+              (x.needsAmendment || !['posted', 'matched'].includes(x.state))
+          );
+          const tasks = w.tasks.filter((t) => t.periodId === p.id && t.state !== 'resolved');
+          return (
+            <article key={p.id}>
+              <strong>{p.from.slice(0, 7)}</strong> · {p.state} · Review due {p.dueAt?.slice(0, 10)}
+              {balances.length > 0 && (
+                <table className="fw-table" aria-label={'Account reconciliations for ' + p.from.slice(0, 7)}>
+                  <thead>
+                    <tr>
+                      <th>Account</th>
+                      <th>Saved statement balance</th>
+                      <th>Ledger balance</th>
+                      <th>Review status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {balances.map((b) => (
+                      <tr key={b.feedId}>
+                        <td>{b.name}</td>
+                        <td>{b.statementMinor === null ? '—' : money(b.statementMinor)}</td>
+                        <td>{money(b.ledgerMinor)}</td>
+                        <td>
+                          {b.status === 'pending'
+                            ? 'Awaiting review'
+                            : b.status === 'stale'
+                              ? 'Balance changed'
+                              : 'Reconciled'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {operator && p.state !== 'closed' && (transactions.length > 0 || tasks.length > 0) && (
+                <section aria-label={'Items blocking close for ' + p.from.slice(0, 7)}>
+                  <h3>Items to resolve</h3>
+                  <ul>
+                    {transactions.map((x) => (
+                      <li key={x.id}>
+                        <button
+                          type="button"
+                          onClick={() => reviewBlocker('Bank feeds', 'book-transaction-' + x.id)}
+                        >
+                          Review {x.memo}
+                        </button>
+                      </li>
+                    ))}
+                    {tasks.map((t) => (
+                      <li key={t.id}>
+                        <button type="button" onClick={() => reviewBlocker('Overview', 'book-task-' + t.id)}>
+                          {t.description} ({t.state})
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {operator && p.state !== 'closed' && (
                 <details>
-                  <summary>Close reconciled month</summary>
-                  <button
-                    onClick={() =>
-                      run('months/close', { periodId: p.id }, 'Period closed and posted entries locked.')
-                    }
+                  <summary>Reconcile and close</summary>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const f = new FormData(e.currentTarget);
+                      try {
+                        void run(
+                          'months/reconcile',
+                          {
+                            periodId: p.id,
+                            feedId: value(f, 'feed'),
+                            statementMinor: cents(value(f, 'closing')),
+                          },
+                          'Statement balance reconciled.'
+                        );
+                      } catch (x) {
+                        setError((x as Error).message);
+                      }
+                    }}
                   >
-                    Confirm close
-                  </button>
+                    <label>
+                      Bank account
+                      <select name="feed" required>
+                        {w.feeds
+                          .filter((f) => !f.disconnectedAt)
+                          .map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <label>
+                      Signed statement closing balance
+                      <input type="number" step=".01" name="closing" required />
+                    </label>
+                    <button>Reconcile statement</button>
+                  </form>
+                  <details>
+                    <summary>Close reconciled month</summary>
+                    <button
+                      onClick={() =>
+                        run('months/close', { periodId: p.id }, 'Period closed and posted entries locked.')
+                      }
+                    >
+                      Confirm close
+                    </button>
+                  </details>
                 </details>
-              </details>
-            )}
-          </article>
-        ))}
+              )}
+            </article>
+          );
+        })}
       </section>
       <section className="book-card fw-card">
         <h2>Catch-up agreements</h2>

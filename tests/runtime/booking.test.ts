@@ -371,4 +371,38 @@ describe('PostGIS booking, scheduling and conversion', () => {
     assert.equal(job.status, 'converted');
     assert.deepEqual(await tx((db) => convertBookingRequest(db, tenant, cmd)), job);
   });
+  it('serializes a catalog withdrawal with a booking already holding an old selection', async () => {
+    const requestId = await request(serviceForm);
+    const withdrawal = await app.connect(), booking = await app.connect();
+    const input = {commandId:randomUUID(),requestId,memberId:staff,startsAt:'2099-07-21T14:00:00Z'};
+    let submission:Promise<void>|undefined;
+    try {
+      for (const db of [withdrawal,booking]) {
+        await db.query('BEGIN');
+        await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[tenant]);
+      }
+      const {pid}=(await booking.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0];
+      const {pid:blocker}=(await withdrawal.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0];
+      await setBookableService(withdrawal,tenant,{commandId:randomUUID(),serviceId:service,name:'Maintenance',
+        durationMinutes:30,quantityAllowed:true,unitPriceMinor:'12800',published:false});
+      // A rejected transaction is expected after the withdrawal wins. Capture its rejection before waiting.
+      submission=assert.rejects(submitBooking(booking,tenant,input,new LocalBookingRoutes()),code('INVALID_INPUT'));
+      void submission.catch(()=>{});
+      let waited=false;
+      for(let i=0;i<150 && !waited;i++){
+        waited=(await fixture.query<{waited:boolean}>('SELECT $2::int=ANY(pg_blocking_pids($1)) AS waited',[pid,blocker])).rows[0].waited;
+        if(!waited) await new Promise(resolve=>setTimeout(resolve,20));
+      }
+      assert(waited,'The booking must wait on the concurrent service withdrawal.');
+      await withdrawal.query('COMMIT');
+      await submission;
+      assert.equal((await fixture.query('SELECT FROM jobs WHERE tenant_id=$1 AND request_id=$2',[tenant,requestId])).rowCount,0);
+    } finally {
+      await withdrawal.query('ROLLBACK');
+      if(submission) await submission.catch(()=>{});
+      await booking.query('ROLLBACK');
+      withdrawal.release();booking.release();
+    }
+  });
+
 });

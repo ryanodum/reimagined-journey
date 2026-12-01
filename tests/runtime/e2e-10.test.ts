@@ -4,7 +4,8 @@ import { randomUUID, randomBytes, createHash, createHmac } from 'node:crypto';
 import { Pool, type PoolClient } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { withStaffContext, type ApiContext } from '../../services/api/src/staff-context.ts';
-import { drainRetention } from '../../services/worker/src/retention.ts';
+import type { QuoteMessenger } from '../../packages/connectors/src/quote-messenger.ts';
+import { drainRetention, SimulatedRetentionMessenger } from '../../services/worker/src/retention.ts';
 import { createJob, setJobStatus } from '../../packages/domains/src/jobs.ts';
 import { issueInvoiceDocument, readInvoiceMoney } from '../../packages/domains/src/financial-invoices.ts';
 import { financialViewer, staffIssueInvoice } from '../../packages/domains/src/financial-staff.ts';
@@ -197,6 +198,12 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
       1
     );
     await advance(0);
+    const historical = await customer('Historical reviews', 'Newton');
+    for (const age of [-400, -40]) {
+      await advance(age);
+      await closeJob((await makeJob(historical, 'Past work')).id);
+    }
+    await advance(0);
     const profile = await mut('connectReviewListing', 'GoogleListingInput', { locationId: 'local-main' });
     await mut('saveReviewRule', 'RetentionReviewInput', {
       event: 'job.closed',
@@ -208,6 +215,18 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
       followupMessage: 'We welcome your review.',
       enabled: true
     });
+    await drain();
+    assert.equal(
+      (
+        await fixture.query('SELECT FROM review_asks WHERE tenant_id=$1 AND client_id=$2', [
+          t,
+          historical.client
+        ])
+      ).rowCount,
+      0,
+      'New review rules cannot send retrospective asks.'
+    );
+
     const tag = id();
     await fixture.query("INSERT INTO client_tags(tenant_id,id,label) VALUES($1,$2,'Lawn care')", [t, tag]);
     for (const person of [recipient, declined, wrongCity]) {
@@ -501,6 +520,117 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
     assert.equal((await fixture.query('SELECT state FROM campaign_drafts WHERE tenant_id=$1 AND id=$2',[t,future])).rows[0].state,'complete');
     assert.equal((await fixture.query("SELECT FROM retention_mailbox WHERE tenant_id=$1 AND subject='Spring service 93'",[t])).rowCount,0);
 
+
+    async function rule(delayMinutes: number, channel: 'email' | 'sms' = 'email') {
+      await mut('saveReviewRule', 'RetentionReviewInput', {
+        event: 'job.closed',
+        profileId: profile.id,
+        channel,
+        delayMinutes,
+        followupDays: [],
+        message: 'Review this completed job.',
+        followupMessage: 'Review reminder.',
+        enabled: true
+      });
+    }
+    async function asksFor(client: string) {
+      return (
+        await fixture.query(
+          `SELECT d.id,d.state,d.attempts,a.dispatch_reserved_at,
+        to_char(a.next_eligible_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS until,
+        to_char(m.accepted_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS sent
+        FROM review_asks a JOIN retention_deliveries d ON(d.tenant_id,d.review_ask_id)=(a.tenant_id,a.id)
+        LEFT JOIN retention_mailbox m ON(m.tenant_id,m.id)=(d.tenant_id,d.id)
+        WHERE a.tenant_id=$1 AND a.client_id=$2 AND d.reminder_no=0 ORDER BY a.initial_at`,
+          [t, client]
+        )
+      ).rows;
+    }
+    const resumed = await customer('Reopened work', 'Boston');
+    await advance(100);
+    await rule(1440);
+    const delayed = await makeJob(resumed, 'Return visit');
+    await closeJob(delayed.id);
+    await drain();
+    assert.equal((await asksFor(resumed.client))[0].state, 'queued');
+    const version = Number(
+      (await fixture.query('SELECT version FROM jobs WHERE tenant_id=$1 AND id=$2', [t, delayed.id])).rows[0]
+        .version
+    );
+    await tx((db, c) =>
+      setJobStatus(db, c, { jobId: delayed.id, requestId: id(), expectedVersion: version, status: 'active' })
+    );
+    await advance(102);
+    await drain();
+    assert.equal((await asksFor(resumed.client))[0].state, 'cancelled');
+    assert.equal((await asksFor(resumed.client))[0].dispatch_reserved_at, null);
+    await closeJob(delayed.id);
+    await advance(104);
+    await drain();
+    assert.deepEqual(
+      (await asksFor(resumed.client)).map((r) => r.state),
+      ['cancelled', 'delivered']
+    );
+    const backlog = await customer('Overdue review queue', 'Boston');
+    await rule(0);
+    for (const when of [110, 320]) {
+      await advance(when);
+      await closeJob((await makeJob(backlog, 'Job in backlog')).id);
+    }
+    await advance(350);
+    await drain();
+    const actual = await asksFor(backlog.client);
+    assert.equal(
+      actual.filter((r) => r.state === 'delivered').length,
+      1,
+      'Backlog issued multiple initial asks to one client.'
+    );
+    assert.equal(actual.find((r) => r.state === 'delivered')?.sent, day(350));
+
+    const interrupted = await customer('Carrier interruption', 'Boston');
+    await fixture.query(
+      "INSERT INTO phone_numbers(tenant_id,e164,provider,provider_number_id,country,registration_state,inbound_target,provisioned_for)VALUES($1,$2,'local',$3,'US','verified','disabled','both')",
+      [t, '+16175553867', id()]
+    );
+    await fixture.query(
+      "UPDATE contacts SET communication_preferences=jsonb_build_object('smsAllowed',true) WHERE tenant_id=$1 AND id=$2",
+      [t, interrupted.contact]
+    );
+    await fixture.query(
+      "INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,is_primary) VALUES($1,$2,'phone','+16175553020',true)",
+      [t, interrupted.contact]
+    );
+    await rule(0, 'sms');
+    await closeJob((await makeJob(interrupted, 'Carrier accepts once')).id);
+    let transmissions = 0;
+    const messenger: QuoteMessenger = {
+      async send(_db, envelope) {
+        transmissions++;
+        assert.equal(envelope.channel, 'sms');
+        const leased = (await asksFor(interrupted.client))[0];
+        assert.equal(leased.state, 'submitting', 'Claim must be committed before contacting a carrier.');
+        assert.equal(leased.id, envelope.id);
+        const external = await fixture.connect();
+        try {
+          await external.query('BEGIN');
+          await external.query("SELECT set_config('fsm.tenant_id',$1,true)", [t]);
+          await new SimulatedRetentionMessenger().send(external, envelope);
+          await external.query('COMMIT');
+        } finally {
+          external.release();
+        }
+        throw Error('Carrier response lost after acceptance');
+      }
+    };
+    for(let n=0;n<15 && !transmissions;n++)
+      await drainRetention(worker,t,{apiOrigin:origin,messenger,post:async()=>new Response(null,{status:503})});
+    assert.equal(transmissions,1);
+    assert.equal((await asksFor(interrupted.client))[0].state,'uncertain');
+    await advance(351);
+    await drain();
+    const reconciled=(await asksFor(interrupted.client))[0];
+    assert.equal(reconciled.state,'delivered','Signed callback must reconcile the uncertain submission.');
+    assert.equal(reconciled.attempts,1,'Worker must not transmit an ambiguous review again.');
   } finally {
     await server.close();
     await Promise.all([fixture.end(), app.end(), auth.end(), worker.end()]);

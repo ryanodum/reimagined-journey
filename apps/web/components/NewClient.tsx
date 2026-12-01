@@ -4,7 +4,8 @@ import { useRouter } from 'next/navigation';
 import { useRef, useState, type FormEvent } from 'react';
 import { graph, message } from '../lib/staff';
 import { Alert, Icon } from './ui';
-export function NewClient() {
+export function NewClient({fromQuote=false, initialName=''}:{fromQuote?:boolean;initialName?:string}) {
+  const back=fromQuote?'/quotes/new?q='+encodeURIComponent(initialName):'/clients';
   const router = useRouter();
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
@@ -42,7 +43,7 @@ export function NewClient() {
         'mutation Create($input:CreateClientInput!){createClient(input:$input){id}}',
         { input: { ...data, requestId: pending.current.id } }
       );
-      router.replace('/clients/' + result.createClient.id);
+      router.replace(fromQuote?'/quotes/new?client='+encodeURIComponent(result.createClient.id):'/clients/' + result.createClient.id);
     } catch (e) {
       setError(message(e));
       setBusy(false);
@@ -50,9 +51,9 @@ export function NewClient() {
   }
   return (
     <>
-      <Link className="back" href="/clients">
+      <Link className="back" href={back}>
         <Icon name="back" />
-        Client directory
+        {fromQuote ? 'Back to new quote' : 'Client directory'}
       </Link>
       <header className="pagehead">
         <h1>Add client</h1>
@@ -61,7 +62,7 @@ export function NewClient() {
         <h2>Client details</h2>
         <label>
           Name
-          <input required name="name" maxLength={200} autoComplete="off" />
+          <input defaultValue={initialName} required name="name" maxLength={200} autoComplete="off" />
         </label>
         <div className="cols">
           <label>
@@ -101,7 +102,7 @@ export function NewClient() {
           <button className="primary" disabled={busy}>
             {busy ? 'Saving…' : 'Create client'}
           </button>
-          <Link className="secondary" href="/clients">
+          <Link className="secondary" href={back}>
             Cancel
           </Link>
         </div>

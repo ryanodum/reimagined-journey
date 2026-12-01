@@ -27,7 +27,7 @@ import {
   readDeveloperSnapshot,
 } from '../../../packages/domains/src/assistant-tools.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
-import { documentCost, type GraphBody } from './budget.ts';
+import { analyzeDocument, DocumentLimit, type GraphBody } from './budget.ts';
 import {
   subscribe,
   hooks,
@@ -233,10 +233,18 @@ async function budget(db: PoolClient, d: Delegation, cost: number, reply: Fastif
     cost,
   ]);
 }
+function decodeOAuthClient(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return stop('invalid_client', 'Invalid client authorization.');
+  }
+}
 function denied(reply: FastifyReply, e: unknown) {
   const known = e instanceof DeveloperError,
-    code = known ? e.code : 'invalid_request',
+    code = known ? e.code : e instanceof DocumentLimit ? 'invalid_request' : 'server_error',
     status =
+      code === 'server_error' ? 500 : code === 'unavailable' ? 503 :
       code === 'invalid_token' || code === 'invalid_client'
         ? 401
         : code === 'forbidden'
@@ -257,7 +265,8 @@ function denied(reply: FastifyReply, e: unknown) {
     .code(status)
     .send({
       error: code,
-      error_description: known ? e.message : 'The requested operation could not be completed.',
+      error_description: status >= 500 ? 'The service could not complete the request.'
+        : known || e instanceof DocumentLimit ? e.message : 'Invalid request.',
     });
 }
 export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identityPool?: Pool) {
@@ -353,8 +362,8 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
           if (at < 1 || i.client_secret) stop('invalid_client', 'Invalid client authorization.');
           i = {
             ...i,
-            client_id: decodeURIComponent(s.slice(0, at)),
-            client_secret: decodeURIComponent(s.slice(at + 1)),
+            client_id: decodeOAuthClient(s.slice(0, at)),
+            client_secret: decodeOAuthClient(s.slice(at + 1)),
           };
         }
         return reply
@@ -381,10 +390,9 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
   app.post<{ Body: GraphBody }>('/api/developer/graphql/2026-11-01', async (req, reply) => {
     try {
       const credential = token(req);
-      await withDelegation(appPool, credential, false, (db, d) =>
-        budget(db, d, documentCost(req.body), reply),
-      );
-      return await withDelegation(appPool, credential, true, async (db, d) => {
+      const analysis = analyzeDocument(req.body, 'developer');
+      await withDelegation(appPool, credential, false, (db, d) => budget(db, d, analysis.cost, reply));
+      return await withDelegation(appPool, credential, analysis.operation === 'mutation', async (db, d) => {
         if (!d.scope.includes('api:read')) stop('forbidden', 'API access is outside this grant.');
           checkMember(d.policy,'AP-137');
         const write =
@@ -465,7 +473,19 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
           operationName: req.body.operationName,
           rootValue: root,
         });
-        if (result.errors)
+        if (result.errors) {
+          // Validation/coercion and expected business rejections retain GraphQL's
+          // error envelope. An unexpected resolver failure rolls back and returns 5xx.
+          for (const { originalError } of result.errors) {
+            if (!originalError || originalError instanceof GraphQLError) continue;
+            if (originalError instanceof DeveloperError) {
+              if (['unavailable', 'server_error'].includes(originalError.code)) throw originalError;
+              continue;
+            }
+            if ('code' in originalError &&
+                ['FORBIDDEN','NOT_FOUND','INVALID_INPUT','CONFLICT','OUTSIDE_AREA'].includes(String(originalError.code))) continue;
+            throw originalError;
+          }
           throw new GraphOperationFailure(
             result.errors.map((e) =>
               e.originalError instanceof DeveloperError
@@ -473,6 +493,7 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
                 : 'Invalid GraphQL operation.',
             ),
           );
+        }
         return result;
       });
     } catch (e) {
