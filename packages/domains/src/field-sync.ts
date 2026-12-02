@@ -15,7 +15,7 @@ import {
   uuid,
   type FieldRecordContext,
 } from './field-records-access.ts';
-import { appendFieldNote, listVisitChecklists, saveChecklistAnswers } from './field-records.ts';
+import { appendFieldNote, listFieldNotes, listVisitChecklists, saveChecklistAnswers } from './field-records.ts';
 import { applyOfflineTimer } from './workforce.ts';
 import { completeJobVisit } from './jobs-visits.ts';
 
@@ -113,9 +113,9 @@ export async function fieldDaySnapshot(
   if (!d.rowCount) fail('FORBIDDEN', 'Device registration is unavailable.');
   await device(db, ctx, d.rows[0].id);
   const clock = (
-    await db.query<{ timezone: string; localDay: string; asOf: Date }>(
-      `SELECT timezone, (now() AT TIME ZONE timezone)::date::text AS "localDay",now() AS "asOf" FROM tenants WHERE id=$1`,
-      [t]
+    await db.query<{ timezone: string; localDay: string; asOf: string }>(
+      `SELECT timezone, (now() AT TIME ZONE timezone)::date::text AS "localDay",to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "asOf" FROM tenants WHERE id=$1`,
+      [t],
     )
   ).rows[0];
   const eligible = await db.query<
@@ -161,23 +161,27 @@ export async function fieldDaySnapshot(
       target: bound.target,
     });
     const checklists = await listVisitChecklists(db, ctx, row.id);
+    let notes: DayVisit['notes'] = [];
+    try {
+      notes = await listFieldNotes(db,ctx,{kind:'visit',id:row.id});
+    } catch (error) {
+      if ((error as {code?:string}).code !== 'FORBIDDEN') throw error;
+    }
     visits.push({
+      notes,
       ...row,
-      allowNotes,
-      allowTimer,
+      allowNotes: !row.completed && allowNotes,
+      allowTimer: allowTimer && (!row.completed || !!row.activeTimerId),
       activeTimerId: allowTimer ? row.activeTimerId : null,
-      allowComplete: nested(policy, done, 'OPS055', bound.target).allowed,
-      checklists: checklists.map((form) => ({
-        ...form,
-        questions: form.questions.map((q) => ({ ...q, assets: [] })),
-      })),
+      allowComplete: !row.completed && nested(policy, done, 'OPS055', bound.target).allowed,
+      checklists,
     });
   }
   return {
     tenantId: t,
     memberId: m,
     deviceId: d.rows[0].id,
-    asOf: clock.asOf.toISOString(),
+    asOf: clock.asOf,
     localDay: clock.localDay,
     timezone: clock.timezone,
     visits,
@@ -200,22 +204,33 @@ export async function replayFieldCommand(
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
     t + '/' + deviceId + '/' + op,
   ]);
-  const prior = await db.query<{ payload_hash: Buffer; result: FieldAck }>(
-    'SELECT payload_hash,result FROM field_sync_receipts WHERE tenant_id=$1 AND device_id=$2 AND operation_id=$3',
-    [t, deviceId, op]
+  const prior = await db.query<{ payload_hash: Buffer; result: FieldAck; appliedAt: string }>(
+    `SELECT payload_hash,result,to_char(applied_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "appliedAt"
+    FROM field_sync_receipts WHERE tenant_id=$1 AND device_id=$2 AND operation_id=$3`,
+    [t, deviceId, op],
   );
   if (prior.rowCount) {
     if (!prior.rows[0].payload_hash.equals(hash))
       fail('CONFLICT', 'This operation ID is already bound to different work.');
-    return prior.rows[0].result;
+    return { ...prior.rows[0].result, appliedAt: prior.rows[0].appliedAt };
   }
-  const assigned = await db.query<{ version: number; state: string }>(
-    `SELECT s.version::int,s.state FROM visits v JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
+  const assigned = await db.query<{ version: number; state: string; active_timer: string | null }>(
+    `SELECT s.version::int,s.state,CASE WHEN s.state='completed' THEN
+      (SELECT e.id FROM time_entries e WHERE e.tenant_id=s.tenant_id AND e.schedule_item_id=s.id
+         AND e.member_id=$3 AND e.ended_at IS NULL LIMIT 1) END AS active_timer
+     FROM visits v JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
  WHERE v.tenant_id=$1 AND v.id=$2 AND EXISTS (SELECT 1 FROM schedule_assignments a WHERE a.tenant_id=v.tenant_id AND a.member_id=$3 AND a.schedule_item_id=s.id) FOR UPDATE OF s`,
     [t, visit, m]
   );
   if (!assigned.rowCount || assigned.rows[0].state === 'cancelled')
     fail('CONFLICT', 'This visit is no longer assigned to your current schedule.');
+  if (
+    assigned.rows[0].state === 'completed' &&
+    !(input.body.kind === 'timer_event' &&
+      input.body.action === 'stop' &&
+      input.body.timerId === assigned.rows[0].active_timer)
+  )
+    fail('CONFLICT', 'This visit is already completed.');
   const actual = assigned.rows[0].version;
   if (actual !== input.baseVersion)
     fail(
@@ -299,9 +314,11 @@ export async function replayFieldCommand(
     revision = r.version;
   } else fail('INVALID_INPUT', 'Unsupported field operation.');
   const result = { operationId: op, kind: body.kind, resourceId: id, revision };
-  await db.query(
-    'INSERT INTO field_sync_receipts(tenant_id,device_id,operation_id,kind,payload_hash,result) VALUES($1,$2,$3,$4,$5,$6)',
-    [t, deviceId, op, body.kind, hash, JSON.stringify(result)]
+  const receipt = await db.query<{ appliedAt: string }>(
+    `INSERT INTO field_sync_receipts(tenant_id,device_id,operation_id,kind,payload_hash,result,applied_at)
+     VALUES($1,$2,$3,$4,$5,$6,clock_timestamp())
+     RETURNING to_char(applied_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "appliedAt"`,
+    [t, deviceId, op, body.kind, hash, JSON.stringify(result)],
   );
-  return result;
+  return { ...result, appliedAt: receipt.rows[0].appliedAt };
 }

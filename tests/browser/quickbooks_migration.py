@@ -44,7 +44,7 @@ with sync_playwright() as p:
     page.get_by_label('Email',exact=True).fill(email)
     page.get_by_label('Password').fill(password)
     page.get_by_role('button',name='Sign in').click()
-    page.wait_for_url('**/clients',timeout=120000)
+    page.wait_for_url('**/today',timeout=120000)
     page.goto(web+'/settings/accounting',wait_until='domcontentloaded')
     page.get_by_role('link',name='Review QuickBooks migration').click(timeout=90000)
     page.get_by_role('button',name='Switch to current sync').click(timeout=90000)

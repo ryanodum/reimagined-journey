@@ -1,5 +1,8 @@
 'use client';
 import Link from 'next/link';
+import { formatMinor } from '../lib/format-minor';
+import {useRouter} from 'next/navigation';
+import ReportOverview from './ReportOverview';
 import ReportSchedules from './ReportSchedules';
 import ReportClientFilter from './ReportClientFilter';
 import ReportChecklistFields, {type ChecklistFilter} from './ReportChecklistFields';
@@ -33,7 +36,7 @@ const heading = (s: string) =>
   titleCase(
     s
       .replace(/([a-z])([A-Z])/g, '$1 $2')
-      .replaceAll('Minor', ' (minor units)')
+      .replace(/ Minor$/, '')
       .replaceAll('Id', ' ID')
   );
 const value = (x: unknown): string =>
@@ -45,18 +48,10 @@ const value = (x: unknown): string =>
         ? JSON.stringify(x)
         : String(x);
 function amount(m: Metric) {
-  return m.amountMinor == null
-    ? ''
-    : (m.currency ?? '') +
-        ' ' +
-        (BigInt(m.amountMinor) < 0n ? '-' : '') +
-        ((BigInt(m.amountMinor) < 0n ? -BigInt(m.amountMinor) : BigInt(m.amountMinor)) / 100n).toString() +
-        '.' +
-        (BigInt(m.amountMinor) < 0n ? -BigInt(m.amountMinor) % 100n : BigInt(m.amountMinor) % 100n)
-          .toString()
-          .padStart(2, '0');
+  return m.amountMinor != null && m.currency ? formatMinor(m.amountMinor, m.currency, 'en-US', 'code') : '';
 }
 export default function Reports({ initialKey }: { initialKey?: string }) {
+  const router=useRouter();
   const [expenseFilters, setExpenseFilters] = useState<ExpenseFilters>({});
   const [exported, setExported] = useState<{ id: string; destination: string }>();
   const [checklist,setChecklist]=useState<ChecklistFilter>({checklistId:'',questionIds:[]});
@@ -100,6 +95,8 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
     setError('');
     setBusy(true);
     try {
+      const needsCurrency = columns.some(column => column.endsWith('Minor')) && !columns.includes('currency');
+      const queryColumns = needsCurrency ? [...columns, 'currency'] : columns;
       const input = {
         dataset: dataset.key,
         ...(dataset.key === 'expenses' ? expenseFilters : {}),
@@ -108,21 +105,17 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
         to: to || null,
         status: status.trim() || null,
         clientId: clientId.trim() || null,
-        columns,
+        columns: queryColumns,
         dateBasis: basis,
         includeAccountBenchmark: benchmark,
         offset: start,
         limit: 50
       };
       setExported(undefined);
-      setResult(
-        (
-          await graph<{ runBuiltInReport: Result }>(
-            'query($i:ReportSelection!){runBuiltInReport(input:$i)}',
-            { i: input }
-          )
-        ).runBuiltInReport
+      const { runBuiltInReport } = await graph<{ runBuiltInReport: Result }>(
+        'query($i:ReportSelection!){runBuiltInReport(input:$i)}', { i: input }
       );
+      setResult({ ...runBuiltInReport, columns: runBuiltInReport.columns.filter(column => !needsCurrency || column !== 'currency') });
       setOffset(start);
     } catch (e) {
       setError(message(e));
@@ -161,7 +154,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
     }
   }
   useEffect(() => {
-    if (dataset && columns.length) {
+    if (initialKey && dataset && columns.length) {
       void load(0);
     }
   }, [dataset]);
@@ -174,10 +167,12 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
       {!!m.unsentConvertedCount && <><dt>Converted before sending</dt><dd>{m.unsentConvertedCount}</dd></>}</div>;
   }
   return (
-    <section className="wf-page">
+    <section className="wf-page reports-workspace">
+      {!initialKey && <ReportOverview/>}
       <header>
-        <h1>Reports</h1>
+        {initialKey ? <h1>Reports</h1> : <h2>Report catalog</h2>}
         <nav className="wf-tabs">
+          {initialKey && <Link href="/reports">Reporting overview</Link>}
           <Link href="/reports/insights">Business insights</Link>
           <Link href="/reports/geography">Revenue by postal area</Link>
           <Link href="/reports/custom">Custom reports</Link>
@@ -192,17 +187,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
               Report
               <select aria-label="Report"
                 value={dataset.key}
-                onChange={(e) => {
-                  const d = catalog.find((r) => r.key === e.target.value)!;
-                  setDataset(d);
-                  setColumns(
-                    d.columns.filter((k) => !['id', 'clientId', 'jobId', 'actorId', 'objectId'].includes(k))
-                  );
-                  setBasis(d.dateBases[0]);
-                  setResult(undefined);
-                  setStatus('');
-                  history.replaceState(null, '', '/reports/' + d.key);
-                }}
+                onChange={e=>router.push('/reports/'+e.target.value)}
               >
                 {catalog.map((d) => (
                   <option key={d.key} value={d.key}>
@@ -211,7 +196,8 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                 ))}
               </select>
             </label>
-            <form
+            {!initialKey && <Link className="secondary" href={'/reports/'+dataset.key}>Open selected report</Link>}
+            {initialKey && <form
               onSubmit={(e) => {
                 e.preventDefault();
                 void load(0);
@@ -281,10 +267,10 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                   </p>
                 )}
               </fieldset>
-            </form>
+            </form>}
           </section>
           <ReportSchedules selection={{dataset:dataset.key,columns,dateBasis:basis,from:from||null,to:to||null,clientId:clientId||null,status:status||null}}/>
-          {result && (
+          {initialKey && result && (
             <section className="wf-card">
               <h2>{dataset.label}</h2>
               <p>
@@ -299,6 +285,9 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                       <dd>{amount(m)}</dd>
                     </div>
                   ))}
+                {result.benchmark?.length === 0 && (
+                  <div><dt>Account benchmark</dt><dd>No account records for these dates.</dd></div>
+                )}
                 {result.benchmark?.map((m) => (
                   <div key={'bench' + m.currency}>
                     <dt>Account benchmark</dt>
@@ -322,7 +311,9 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                     {result.rows.map((row, i) => (
                       <tr key={i}>
                         {result.columns.map((c) => (
-                          <td key={c}>{value(row[c])}</td>
+                          <td key={c}>{c.endsWith('Minor') && row[c] != null && typeof row.currency === 'string'
+                            ? formatMinor(String(row[c]), row.currency, 'en-US', 'code')
+                            : value(row[c])}</td>
                         ))}
                       </tr>
                     ))}

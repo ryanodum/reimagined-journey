@@ -231,7 +231,8 @@ export async function annotateFieldPhoto(
   });
 }
 
-export async function fieldImagePreview(db: PoolClient, t: string, asset: FieldAsset) {
+export async function fieldImagePreview(db: PoolClient, t: string, asset: FieldAsset, offline = false) {
+  if (offline) return withFieldImage(db,t,asset,path=>sharp(path,{limitInputPixels:64000000}).rotate().resize({width:512,height:512,fit:"inside",withoutEnlargement:true}).jpeg({quality:72}).toBuffer());
   return withFieldImage(db, t, asset, (path) =>
     sharp(path, { limitInputPixels: 64000000 })
       .rotate()

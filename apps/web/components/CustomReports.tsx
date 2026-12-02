@@ -59,7 +59,7 @@ function Chart({ output }: { output: ReportOutput }) {
     low = Math.min(0, ...values),
     high = Math.max(1, ...values),
     range = high - low;
-  const palette = ['#225c4e', '#b56c31', '#6278a0', '#97845a', '#a55e75', '#397989'];
+  const palette = ['var(--fw-link)', 'var(--fw-orange-dark)', 'var(--fw-done)', 'var(--fw-attention-text)', 'var(--fw-late)', 'var(--fw-secondary)'];
   const y = (v: number) => 135 - ((v - low) / range) * 113,
     x = (i: number) => 32 + (i * 490) / Math.max(1, rows.length - 1);
   return (
@@ -78,7 +78,7 @@ function Chart({ output }: { output: ReportOutput }) {
           output.chart === 'line' ? 'Report trend by ' + axis.label : 'Report values by ' + axis.label
         }
       >
-        <line x1="27" x2="526" y1={y(0)} y2={y(0)} stroke="#b1bab4" />
+        <line x1="27" x2="526" y1={y(0)} y2={y(0)} stroke="var(--fw-line)" />
         {series.map((c, i) =>
           output.chart === 'line' ? (
             <polyline

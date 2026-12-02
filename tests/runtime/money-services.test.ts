@@ -334,6 +334,33 @@ test('Money services | approved consumer completion and funding, Capital obligat
     );
     await callback('treasury', { type: 'transfer_returned', ref: x.ref, amountMinor: '20000' });
     assert.equal((await home()).treasury[0].balanceMinor, '190000');
+    const obsolete = {
+      type: 'balance' as const,
+      ref: 'fa_local',
+      amountMinor: '200000',
+      at: '2020-01-01T00:00:00Z',
+      eventId: uuid(),
+    };
+    const ledgerBefore = (await q('SELECT count(*)::int n FROM journal_entries WHERE tenant_id=$1', [t]))
+      .rows[0].n;
+    assert.equal((await callback('treasury', obsolete)).state, 'superseded');
+    assert.equal((await callback('treasury', obsolete)).state, 'superseded');
+    assert.equal((await home()).treasury[0].balanceMinor, '190000');
+    assert.equal(
+      (await q('SELECT count(*)::int n FROM journal_entries WHERE tenant_id=$1', [t])).rows[0].n,
+      ledgerBefore,
+    );
+    await callback(
+      'treasury',
+      {
+        type: 'balance',
+        ref: 'fa_local',
+        amountMinor: '200000',
+        at: new Date(Date.now() + 60000).toISOString(),
+      },
+      409,
+    );
+
     await callback('treasury', {
       type: 'treasury_credit',
       ref: 'payout-901',

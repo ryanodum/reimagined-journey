@@ -6,7 +6,10 @@ import time
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
-from expenses import login
+from expenses import login, ROOT
+import sys
+sys.path.insert(0, str(ROOT/'tests/browser'))
+from staff_transport import staff_graph
 
 
 def main():
@@ -17,15 +20,10 @@ def main():
         browser = pw.chromium.launch(executable_path=os.environ.get("FSM_CHROMIUM"))
         staff = browser.new_page()
         login(staff, origin + "/login", False)
-        staff.wait_for_url(re.compile(r"/clients(?:\?|$)"))
+        staff.wait_for_url("**/today")
 
         def graph(query, variables=None):
-            response = staff.request.post(origin + "/api/staff/graphql", headers={"Origin": origin},
-                                          data={"query": query, "variables": variables or {}})
-            assert response.ok, response.status
-            body = response.json()
-            assert not body.get("errors"), body.get("errors")
-            return body["data"]
+            return staff_graph(staff, query, variables)
 
         def command(name, typename, values):
             return graph("mutation($i:" + typename + "!){"+name+"(input:$i)}", {"i": values})[name]
@@ -59,7 +57,7 @@ def main():
         button(staff, invoice["number"]).click()
         form = staff.locator("form").filter(has=staff.get_by_role("heading", name="Record a received payment · "+invoice["number"]))
         form.get_by_label("Amount received").fill("60.00")
-        form.locator('select[name="method"]').select_option("zelle")
+        form.get_by_role('combobox', name=re.compile(r'^Payment method')).select_option('zelle')
         form.get_by_label("Reference").fill("ZELLE-779")
         button(form, "Record payment").click()
         expect(staff.get_by_text("Payment recorded.", exact=True)).to_be_visible()

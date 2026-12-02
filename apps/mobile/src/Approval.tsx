@@ -1,6 +1,7 @@
 import { t } from './locale';
 import { useEffect, useRef, useState } from 'react';
-import { Image, Text, View } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { Image, View } from 'react-native';
 import { money, preview, reusableCommand, sign, type PublicQuote, type StaffQuote } from './quotes';
 import { describe, imageSource, QuoteConflict } from './transport';
 import { SignaturePad, type Point } from './Signature';

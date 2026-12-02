@@ -3,6 +3,7 @@ export interface Appointment {
   revision: number;
   kind: string;
   localDay: string;
+  service?: string;
   startsAt: string | null;
   endsAt: string | null;
   timezone: string;
@@ -35,6 +36,14 @@ export interface HubForm {
   services: { id: string; name: string; durationMinutes: number; quantityAllowed: boolean }[];
 }
 export interface DocumentSummary {
+  currentRevision?: boolean;
+  dueOn?: string | null;
+  issuedOn?: string | null;
+  outstandingMinor?: string | null;
+  pastDue?: boolean;
+  discountMinor?: string | null;
+  taxMinor?: string | null;
+  lines?: { description: string; quantity: string | null; totalMinor: string }[];
   customFields?: { name: string; value: string | boolean; unit: string | null }[];
   id: string;
   number: string;
@@ -43,12 +52,20 @@ export interface DocumentSummary {
   totalMinor: string | null;
 }
 export interface Overview {
-  business: { name: string; contact: string | null; logoId: string | null; brandPrimary?: string | null; brandAccent?: string | null; quoteLabel?: string };
+  business: {
+    name: string;
+    contact: string | null;
+    logoId: string | null;
+    brandPrimary?: string | null;
+    brandAccent?: string | null;
+    quoteLabel?: string;
+  };
   client: { id: string; name: string };
   contact: { id: string; name: string };
   preview: boolean;
+  sharedQuoteId?: string;
   walletAvailable: boolean;
-  consumerFinancing?: {id:string;title:string;state:string;amountMinor:string}[];
+  consumerFinancing?: { id: string; title: string; state: string; amountMinor: string }[];
   expiresAt: string;
   properties: { id: string; label: string; address: string }[];
   forms: HubForm[];
@@ -73,14 +90,14 @@ export async function hubApi<T>(action: string, body?: unknown): Promise<T> {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body),
-          cache: 'no-store'
-        }
+          cache: 'no-store',
+        },
   );
   const data = result.status === 204 ? null : await result.json().catch(() => null);
   if (!result.ok)
     throw Object.assign(new Error(data?.error?.message ?? 'The request could not be completed.'), {
       code: data?.error?.code,
-      status: result.status
+      status: result.status,
     });
   return data;
 }
@@ -90,9 +107,58 @@ export function errorText(e: unknown) {
 export function stamp(
   iso: string,
   zone?: string,
-  opts: Intl.DateTimeFormatOptions = { dateStyle: 'medium' }
+  opts: Intl.DateTimeFormatOptions = { dateStyle: 'medium' },
 ) {
   return new Intl.DateTimeFormat('en-US', { ...opts, ...(zone ? { timeZone: zone } : {}) }).format(
-    new Date(iso)
+    new Date(iso),
   );
+}
+
+export function cash(minor: string, currency: string) {
+  const format = new Intl.NumberFormat('en-US', { style: 'currency', currency });
+  const places = format.resolvedOptions().maximumFractionDigits ?? 2;
+  const raw = BigInt(minor),
+    absolute = raw < 0n ? -raw : raw;
+  const unit = 10n ** BigInt(places);
+  const parts = format.formatToParts(absolute / unit);
+  return (
+    (raw < 0n ? '−' : '') +
+    parts
+      .map((p) => (p.type === 'fraction' ? String(absolute % unit).padStart(places, '0') : p.value))
+      .join('')
+  );
+}
+
+export function initials(name: string) {
+  return name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => word.charAt(0).toUpperCase())
+    .join('');
+}
+
+export function contactLink(contact?: string | null) {
+  const value = contact?.trim();
+  if (!value) return null;
+  if (/^[^\s@?]+@[^\s@?]+\.[^\s@?]+$/.test(value)) return 'mailto:' + value;
+  if (/^[+\d(][\d() +.-]{5,}$/.test(value)) return 'tel:' + value.replace(/[^+\d]/g, '');
+  return null;
+}
+
+export function calendarDay(date: string) {
+  return stamp(date.slice(0, 10) + 'T12:00:00Z', 'UTC', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+export function badgeText(color?: string | null) {
+  if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return undefined;
+  const channels = [1, 3, 5]
+    .map((i) => parseInt(color.slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722 > 0.179 ? '#080808' : '#ffffff';
 }

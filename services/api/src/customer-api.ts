@@ -1,3 +1,4 @@
+import { staffClientDirectory } from '../../../packages/domains/src/staff-directory.ts';
 import { GraphQLError } from 'graphql';
 import type { FastifyInstance,FastifyRequest } from 'fastify';
 import type { GraphQLResolveInfo } from 'graphql';
@@ -136,11 +137,13 @@ export const customerResolvers={
       }
       return available;
     }),
+    staffClientDirectory: (_:unknown,input:Parameters<typeof staffClientDirectory>[2],ctx:ApiContext)=>
+      withStaffContext(ctx,false,(db,p)=>staffClientDirectory(db,p,input)),
     clientDirectory:staff(op('OPS001','collection',['search','archived','limit','afterId','tag'],summary),crm.clientDirectory),
     clientDetail:staff(op('OPS001','client',['clientId'],[...summary,'properties','contacts','tags','attributions']),crm.clientDetail),
     duplicateCandidates:staff(op('OPS001','collection',['email','phone'],summary),crm.duplicateCandidates),
     leadSources:staff(op('OPS001','collection',[],['id','name','origin'],false,'leadSources'),crm.leadSources),
-    intakeRequests:staff(op('OPS022','collection',['limit','afterId'],requestList,false,'intakeRequests'),intake.listIntakeRequests),
+    intakeRequests:staff(op('OPS022','collection',['limit','afterId','bucket'],requestList,false,'intakeRequests'),intake.listIntakeRequests),
     intakeRequest:staff(op('OPS022','request',['requestId'],requestDetail,false,'intakeRequest'),
       (db,actor,i:{requestId:string})=>intake.getIntakeRequest(db,actor,i.requestId)),
     bookableServices:staff(op('OPS029','tenant',['formId'],service,false,'bookableServices'),

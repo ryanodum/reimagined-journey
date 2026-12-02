@@ -14,6 +14,7 @@ export default function Books({
 }) {
   const [w, setW] = useState<Workspace>(),
     [tab, setTab] = useState('Overview'),
+    [focusId, setFocusId] = useState(''),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false),
@@ -33,6 +34,19 @@ export default function Books({
       active = false;
     };
   }, []);
+  useEffect(() => {
+    if (!focusId) return;
+    const panel = document.getElementById(focusId);
+    const review = panel?.querySelector('details');
+    if (review) review.open = true;
+    panel?.focus();
+  }, [tab, focusId]);
+  function reviewBlocker(section: 'Overview' | 'Bank feeds', elementId: string) {
+    setTab(section);
+    setFocusId(elementId);
+    setError('');
+    setNotice('');
+  }
   async function run(name: string, input: Record<string, unknown>, ok: string) {
     setBusy(true);
     setError('');
@@ -43,6 +57,13 @@ export default function Books({
       setNotice(ok);
     } catch (x) {
       setError((x as Error).message);
+      if (name === 'months/close') {
+        try {
+          setW(await loader.current());
+        } catch {
+          /* Keep the close failure visible. */
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -50,7 +71,7 @@ export default function Books({
   if (!w)
     return (
       <section className="book-work">
-        <h1>Bookkeeping</h1>
+        <h1 className="fw-title">Bookkeeping</h1>
         <p role={error ? 'alert' : 'status'}>{error || 'Loading financial records…'}</p>
       </section>
     );
@@ -61,7 +82,7 @@ export default function Books({
       <header>
         <div>
           <span>{operator ? 'Assigned engagement' : 'Managed bookkeeping'}</span>
-          <h1>{operator ? w.engagement.company : 'Bookkeeping'}</h1>
+          <h1 className="fw-title">{operator ? w.engagement.company : 'Bookkeeping'}</h1>
         </div>
         <div className="book-case">
           {w.engagement.state} · {w.engagement.quoteRef}
@@ -74,6 +95,7 @@ export default function Books({
             aria-current={tab === p ? 'page' : undefined}
             onClick={() => {
               setTab(p);
+              setFocusId('');
               setNotice('');
               setError('');
             }}
@@ -95,47 +117,79 @@ export default function Books({
               ].map(([name, total]) => (
                 <div key={name}>
                   <span>{name} this month</span>
-                  <strong>{money(total)}</strong>
+                  <strong className="fw-number">{money(total)}</strong>
                 </div>
               ))}
             </div>
             <div className="book-columns">
-              <section className="book-card">
+              <section className="book-card fw-card">
                 <h2>Monthly results</h2>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Month</th>
-                      <th>Income</th>
-                      <th>Expense</th>
-                      <th>Profit</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {w.trend
-                      .slice()
-                      .reverse()
-                      .map((r) => (
-                        <tr key={r.month}>
-                          <td>{r.month}</td>
-                          <td>{money(r.incomeMinor)}</td>
-                          <td>{money(r.expenseMinor)}</td>
-                          <td>{money(r.profitMinor)}</td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
+                <div className="fw-table-wrap">
+                  <table className="fw-table">
+                    <thead>
+                      <tr>
+                        <th>Month</th>
+                        <th>Income</th>
+                        <th>Expense</th>
+                        <th>Profit</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {w.trend
+                        .slice()
+                        .reverse()
+                        .map((r) => (
+                          <tr key={r.month}>
+                            <td>{r.month}</td>
+                            <td>{money(r.incomeMinor)}</td>
+                            <td>{money(r.expenseMinor)}</td>
+                            <td>{money(r.profitMinor)}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
               </section>
-              <section className="book-card">
+              <section className="book-card fw-card">
                 <h2>Client tasks</h2>
                 {!w.tasks.length && <p>No open questions.</p>}
                 {w.tasks.map((t) => (
-                  <article key={t.id}>
+                  <article key={t.id} id={'book-task-' + t.id} tabIndex={-1}>
                     <strong>{t.description}</strong>
                     <p>
                       {t.state}
                       {t.answer ? ' · ' + t.answer : ''}
+                      {t.resolutionReason ? ' · ' + t.resolutionReason : ''}
                     </p>
+                    {operator &&
+                      t.state !== 'resolved' &&
+                      t.transactionId &&
+                      w.transactions.some((x) => x.id === t.transactionId) && (
+                        <button
+                          type="button"
+                          onClick={() => reviewBlocker('Bank feeds', 'book-transaction-' + t.transactionId)}
+                        >
+                          Review bank transaction
+                        </button>
+                      )}
+                    {operator && t.state !== 'resolved' && !t.transactionId && (
+                      <form
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void run(
+                            'tasks/resolve',
+                            { taskId: t.id, reason: value(new FormData(event.currentTarget), 'reason') },
+                            'Task resolved.'
+                          );
+                        }}
+                      >
+                        <label>
+                          Resolution
+                          <input name="reason" required maxLength={500} />
+                        </label>
+                        <button>Resolve task</button>
+                      </form>
+                    )}
                     {!operator && t.state === 'open' && (
                       <form
                         onSubmit={(e) => {
@@ -213,7 +267,9 @@ export default function Books({
                           ))}
                         </select>
                       </label>
-                      <button>{w.engagement.state === 'ready' ? 'Save chart account' : 'Set up books'}</button>
+                      <button>
+                        {w.engagement.state === 'ready' ? 'Save chart account' : 'Set up books'}
+                      </button>
                     </form>
                   </>
                 )}
@@ -221,10 +277,11 @@ export default function Books({
             </div>
           </>
         )}
-        {tab === 'Bank feeds' && <BankPane {...props} />} {tab === 'Monthly close' && <ClosePane {...props} />}{' '}
+        {tab === 'Bank feeds' && <BankPane {...props} />}{' '}
+        {tab === 'Monthly close' && <ClosePane {...props} reviewBlocker={reviewBlocker} />}{' '}
         {tab === 'Reports' && <ReportPane {...props} />}
         {tab === 'Messages' && (
-          <section className="book-card">
+          <section className="book-card fw-card">
             <h2>Bookkeeper conversation</h2>
             {w.messages.map((m) => (
               <article key={m.id}>
@@ -236,7 +293,11 @@ export default function Books({
               onSubmit={(e) => {
                 e.preventDefault();
                 const f = new FormData(e.currentTarget);
-                void run('messages', { body: value(f, 'body'), channel: value(f,'channel') }, 'Message sent.');
+                void run(
+                  'messages',
+                  { body: value(f, 'body'), channel: value(f, 'channel') },
+                  'Message sent.'
+                );
                 e.currentTarget.reset();
               }}
             >
@@ -244,7 +305,14 @@ export default function Books({
                 Message
                 <textarea name="body" required maxLength={5000} />
               </label>
-              <label>Delivery channel<select name="channel"><option value="in_app">Conversation only</option><option value="email">Email and conversation</option>{!operator&&<option value="sms">Text message and conversation</option>}</select></label>
+              <label>
+                Delivery channel
+                <select name="channel">
+                  <option value="in_app">Conversation only</option>
+                  <option value="email">Email and conversation</option>
+                  {!operator && <option value="sms">Text message and conversation</option>}
+                </select>
+              </label>
               <button>Send message</button>
             </form>
           </section>

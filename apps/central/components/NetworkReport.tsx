@@ -1,5 +1,5 @@
 'use client';
-import { useState, type FormEvent } from 'react';
+import { useState, useRef, type FormEvent } from 'react';
 export const reports = {
   performance: {
     label: 'Location performance',
@@ -144,27 +144,28 @@ function cell(k: string, r: Row) {
 export default function NetworkReport({
   route,
   locations,
-  graph,
+  defaultFrom, defaultUntil, graph,
 }: {
   route: keyof typeof reports;
   locations: { id: string; name: string }[];
-  graph: Graph;
+  defaultFrom:string; defaultUntil:string; graph: Graph;
 }) {
-  const report = reports[route],
-    today = new Date(),
-    fmt = (d: Date) => d.toISOString().slice(0, 10);
-  const [from, setFrom] = useState(fmt(new Date(today.getTime() - 89 * 86400000))),
-    [until, setUntil] = useState(fmt(new Date(today.getTime() + 86400000))),
+  const report = reports[route], generation=useRef(0);
+  const [nextCursor,setCursor]=useState<string|null>(null),[history,setHistory]=useState<(string|null)[]>([]);
+  const [from, setFrom] = useState(defaultFrom),
+    [until, setUntil] = useState(defaultUntil),
     [unitIds, setUnits] = useState<string[]>([]),
     [result, setResult] = useState<Unit[] | null>(null),
     [feedback, setFeedback] = useState(''),
     [busy, setBusy] = useState(false);
   const input = { from, until, ...(unitIds.length ? { unitIds } : {}) };
   function clear() {
+    generation.current++;setCursor(null);setHistory([]);setBusy(false);
     setResult(null);
     setFeedback('');
   }
-  async function run(action: 'view' | 'email' | 'save') {
+  async function run(action: 'view' | 'email' | 'save', pages:(string|null)[]=[null]) {
+    const ticket=++generation.current;
     setBusy(true);
     setFeedback('');
     try {
@@ -173,17 +174,19 @@ export default function NetworkReport({
         const data = await graph(
           'query($input:NetworkScope!){' +
             report.query +
-            '(input:$input){units{unitId name eligible records{' +
+            '(input:$input){nextCursor units{unitId name eligible records{' +
             fields +
             '} summary{' +
             fields +
             '}}}}',
-          { input },
+          { input:{...input,after:pages.at(-1),limit:50} },
         );
-        setResult((data[report.query] as { units: Unit[] }).units);
+        if(ticket!==generation.current)return;
+        const answer=data[report.query] as {units:Unit[];nextCursor:string|null};
+        setResult(answer.units);setCursor(answer.nextCursor);setHistory(pages);
       } else {
         const data = await graph(
-          'mutation($input:ExportNetworkReportInput!){exportNetworkReport(input:$input){filename contentBase64}}',
+          'mutation($input:ExportNetworkReportInput!){exportNetworkReport(input:$input){exportId filename contentBase64}}',
           {
             input: {
               commandId: crypto.randomUUID(),
@@ -193,12 +196,14 @@ export default function NetworkReport({
             },
           },
         );
+        if(ticket!==generation.current) return;
         if (action === 'email') {
           setFeedback('Report queued for your account email.');
           return;
         }
-        const exported = data.exportNetworkReport as { filename: string; contentBase64: string },
-          blob = new Blob([Uint8Array.from(atob(exported.contentBase64), (c) => c.charCodeAt(0))], {
+        const exported = data.exportNetworkReport as { filename: string; contentBase64: string;exportId?:string };
+        if(exported.exportId){window.location.assign('/api/central/exports/'+exported.exportId);return;}
+        const blob = new Blob([Uint8Array.from(atob(exported.contentBase64), (c) => c.charCodeAt(0))], {
             type: 'text/csv;charset=utf-8',
           });
         const url = URL.createObjectURL(blob),
@@ -209,16 +214,15 @@ export default function NetworkReport({
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (e) {
-      setResult(null);
-      setFeedback((e as Error).message);
+      if(ticket===generation.current){setResult(null);setFeedback((e as Error).message);}
     } finally {
-      setBusy(false);
+      if(ticket===generation.current)setBusy(false);
     }
   }
   function table(rows: Row[], cols: string[]) {
     return (
-      <div style={{ overflowX: 'auto' }}>
-        <table>
+      <div className="fw-table-wrap">
+        <table className="fw-table">
           <thead>
             <tr>
               {cols.map((k) => (
@@ -305,12 +309,13 @@ export default function NetworkReport({
               Email CSV to me
             </button>
           </div>
+          {(history.length>1 || nextCursor) && <nav aria-label="Report pages"><button type="button" disabled={busy||history.length<2} onClick={()=>void run('view',history.slice(0,-1))}>Previous page</button><button type="button" disabled={busy||!nextCursor} onClick={()=>void run('view',[...history,nextCursor])}>Next page</button></nav>}
           {result.map((u) => (
             <section key={u.unitId}>
               <h2>{u.name}</h2>
               {!u.eligible ? (
                 <p>Marketing Suite is required at this location.</p>
-              ) : !u.records.length ? (
+              ) : !u.records.length && !u.summary.length ? (
                 <p>No activity in the selected period.</p>
               ) : (
                 <>

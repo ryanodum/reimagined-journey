@@ -4,6 +4,7 @@ import {runCustomerPartner} from '../../../packages/domains/src/customer-partner
 import {drainInstantPayouts} from './instant-payouts.ts';
 import {runMarketingDelivery} from '../../../packages/domains/src/partner-marketing.ts';
 import {drainInvoiceNotices} from './invoice-notices.ts';
+import { pruneCentralExports } from '../../../packages/domains/src/central-reports.ts';
 import { drainReportSchedule } from '../../../packages/domains/src/report-schedules.ts';
 import {drainServiceNotices} from './service-notices.ts';
 import {drainMoneyServiceQueue} from './money-services.ts';
@@ -153,6 +154,7 @@ try {
         }
         for (const [name, processTenant] of [
           ['Report scheduling',drainReportSchedule],
+          ['Expired Central report downloads',pruneCentralExports],
           ['Site publication', drainSitePublications],
           ['Account recovery delivery', drainSecurityRecovery],
           ['Partner synchronization', runPartnerWork],
@@ -181,6 +183,10 @@ try {
         }
         try {
           await drainAccounting(pool, tenantId);
+        } catch {
+          console.error('Accounting export failed', tenantId);
+        }
+        try {
           await drainBookCallback(
             pool,
             tenantId,

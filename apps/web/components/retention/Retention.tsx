@@ -1,4 +1,5 @@
 'use client';
+import './retention.css';
 import {CampaignTools} from './CampaignTools';
 import { useState, useEffect, type FormEvent } from 'react';
 import { graph, message, Alert, Feedback, Picker, type Choice } from '../field-records/shared';
@@ -35,6 +36,7 @@ type Attr = {
   freezeAt: string;
 };
 type Dash = {
+  draftScope: string;
   campaigns: Stats[];
   credits: Credit[];
   listings: { id: string; name: string; state: string }[];
@@ -49,7 +51,7 @@ type Result = { id: string; revision?: number; count?: number };
 const money = (n: string, ccy: string) =>
   new Intl.NumberFormat(undefined, { style: 'currency', currency: ccy }).format(Number(n) / 100);
 const fields =
-  'campaigns{id name state revision recipients delivered opens clicks failures unsubscribes} listings{id name state} credits{id currency referrer referrerId rewardMinor basisPoints redemptionId invoiceId appliedMinor} attributions{jobId title campaignId revenueMinor currency bookedAt freezeAt} referredClients referredJobs earnedCredits referralRevenueMinor currency';
+  'draftScope campaigns{id name state revision recipients delivered opens clicks failures unsubscribes} listings{id name state} credits{id currency referrer referrerId rewardMinor basisPoints redemptionId invoiceId appliedMinor} attributions{jobId title campaignId revenueMinor currency bookedAt freezeAt} referredClients referredJobs earnedCredits referralRevenueMinor currency';
 async function mutate(name: string, type: string, input: object) {
   const r = await graph<Record<string, Result>>(
     'mutation($i:' + type + '!){' + name + '(input:$i){id revision count}}',
@@ -112,10 +114,13 @@ export function Retention() {
       </nav>
       <Alert>{error}</Alert>
       <Feedback>{info}</Feedback>
+      {data && (
+        <div hidden={tab !== 'Campaigns'}>
+          <Campaigns key={data.draftScope} {...{ run, busy }} rows={data.campaigns} scope={data.draftScope} />
+        </div>
+      )}
       {data ? (
-        tab === 'Campaigns' ? (
-          <Campaigns {...{ run, busy }} rows={data.campaigns} />
-        ) : tab === 'Reviews' ? (
+        tab === 'Campaigns' ? null : tab === 'Reviews' ? (
           <Reviews {...{ run, busy }} listings={data.listings} />
         ) : tab === 'Referrals' ? (
           <Rewards {...{ run, busy }} data={data} />
@@ -184,13 +189,56 @@ const names: Record<string, string> = {
   job_type: 'Job type',
   upcoming_visit: 'Upcoming visit'
 };
-function Campaigns({ run, busy, rows }: Actions & { rows: Stats[] }) {
-  const [draft, setDraft] = useState<Draft>(initial),
+function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope: string }) {
+  const prefix = 'fieldwork.campaign.' + scope + '/';
+  function localDraft(key: string): Draft | null {
+    try {
+      const raw = sessionStorage.getItem(prefix + key);
+      if (!raw) return null;
+      const value: Draft = JSON.parse(raw);
+      if (
+        (value.id ?? 'new') !== key ||
+        value.state !== 'draft' ||
+        !Array.isArray(value.filters) ||
+        !Array.isArray(value.includeIds) ||
+        !Array.isArray(value.excludeIds)
+      )
+        return null;
+      if (value.id && !rows.some((row) => row.id === value.id && row.state === 'draft')) return null;
+      return value;
+    } catch {
+      return null;
+    }
+  }
+  function remember(value: Draft) {
+    try {
+      const key = value.id ?? 'new';
+      sessionStorage.setItem(prefix + key, JSON.stringify(value));
+      sessionStorage.setItem(prefix + 'current', key);
+    } catch {
+      /* The mounted editor still preserves changes between sections. */
+    }
+  }
+  function forget(key: string) {
+    try {
+      sessionStorage.removeItem(prefix + key);
+      if (sessionStorage.getItem(prefix + 'current') === key) sessionStorage.removeItem(prefix + 'current');
+    } catch {}
+  }
+  const [draft, setDraft] = useState<Draft>(() => {
+      try {
+        return localDraft(sessionStorage.getItem(prefix + 'current') ?? 'new') ?? initial();
+      } catch {
+        return initial();
+      }
+    }),
     [audience, setAudience] = useState<{ name: string; email: string }[] | null>(null),
     [schedule, setSchedule] = useState(''),
     [exception, setException] = useState<Choice | null>(null);
   const change = (values: Partial<Draft>) => {
-    setDraft((d) => ({ ...d, ...values }));
+    const next = { ...draft, ...values };
+    remember(next);
+    setDraft(next);
     setAudience(null);
   };
   const save = async () => {
@@ -200,6 +248,7 @@ function Campaigns({ run, busy, rows }: Actions & { rows: Stats[] }) {
       expectedRevision: revision,
       ...values
     });
+    forget(id ?? 'new');
     setDraft((d) => ({ ...d, id: r.id, revision: r.revision! }));
     return r;
   };
@@ -208,52 +257,71 @@ function Campaigns({ run, busy, rows }: Actions & { rows: Stats[] }) {
       'query($id:ID!){retentionCampaign(id:$id){id name subject body revision state filters{field op value} includeIds excludeIds}}',
       { id }
     );
-    setDraft(r.retentionCampaign);
+    const cached = r.retentionCampaign.state === 'draft' ? localDraft(id) : null;
+    if (cached) remember(cached);
+    setDraft(cached ?? r.retentionCampaign);
     setAudience(null);
   }
   const locked = draft.state !== 'draft';
   return (
     <section>
       <h2>Campaigns</h2>
-      <CampaignTools id={draft.id} revision={draft.revision} state={draft.state} {...{run,busy,edit}}/>
+      <CampaignTools id={draft.id} revision={draft.revision} state={draft.state} {...{ run, busy, edit }} />
       {rows.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              {[
-                'Campaign',
-                'Status',
-                'Audience',
-                'Delivered',
-                'Opens',
-                'Clicks',
-                'Failures',
-                'Unsubscribes'
-              ].map((h) => (
-                <th key={h}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.id}>
-                <td>
-                  <button onClick={() => run(() => edit(r.id), 'Campaign loaded.')}>{r.name}</button>
-                </td>
-                <td>{r.state}</td>
-                {[r.recipients, r.delivered, r.opens, r.clicks, r.failures, r.unsubscribes].map((n, i) => (
-                  <td key={i}>{n}</td>
+        <div
+          className="retention-metrics"
+          role="region"
+          aria-label="Campaign performance metrics"
+          tabIndex={0}
+        >
+          <table>
+            <thead>
+              <tr>
+                {[
+                  'Campaign',
+                  'Status',
+                  'Audience',
+                  'Delivered',
+                  'Opens',
+                  'Clicks',
+                  'Failures',
+                  'Unsubscribes'
+                ].map((h) => (
+                  <th key={h}>{h}</th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <button onClick={() => run(() => edit(r.id), 'Campaign loaded.')}>{r.name}</button>
+                  </td>
+                  <td>{r.state}</td>
+                  {[r.recipients, r.delivered, r.opens, r.clicks, r.failures, r.unsubscribes].map((n, i) => (
+                    <td key={i}>{n}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       <div className="pagehead">
         <h2>{draft.id ? draft.name : 'New email campaign'}</h2>
         <button
           onClick={() => {
-            setDraft(initial());
+            const pending = localDraft('new');
+            if (
+              pending &&
+              !draft.id &&
+              !window.confirm('Discard this unfinished campaign and start a new draft?')
+            )
+              return;
+            if (!draft.id) forget('new');
+            const next = draft.id && pending ? pending : initial();
+            remember(next);
+            setDraft(next);
             setAudience(null);
           }}
         >

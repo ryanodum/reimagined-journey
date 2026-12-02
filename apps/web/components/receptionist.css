@@ -2,10 +2,10 @@
   max-width: 1050px;
   margin: 0 auto;
   padding: clamp(18px, 4vw, 48px);
-  color: #203c35;
+  color: var(--fw-ink);
 }
 .voice-page h1 {
-  font-family: var(--font-display, Georgia, serif);
+  font-family: var(--fw-font-display);
   font-size: clamp(32px, 4vw, 50px);
   margin: 0.15em 0 0.55em;
 }
@@ -17,7 +17,7 @@
 .voice-metrics span,
 .voice-list small {
   display: block;
-  color: #52685c;
+  color: var(--fw-secondary);
   font-size: 14px;
 }
 .voice-head,
@@ -30,8 +30,8 @@
 }
 .voice-panel,
 .voice-metrics > div {
-  background: #fff;
-  border: 1px solid #d6ded7;
+  background: var(--fw-card);
+  border: 1px solid var(--fw-line);
   border-radius: 14px;
   padding: clamp(17px, 2.6vw, 32px);
 }
@@ -49,9 +49,9 @@
 .voice-link,
 .voice-btn,
 .voice-thread {
-  border: 1px solid #c6d3c9;
+  border: 1px solid var(--fw-line);
   background: white;
-  color: #204b38;
+  color: var(--fw-ink);
   padding: 9px 15px;
   border-radius: 8px;
   text-decoration: none;
@@ -59,9 +59,9 @@
   font: inherit;
 }
 .voice-btn {
-  background: #265441;
+  background: var(--fw-ink);
   color: white;
-  border-color: #265441;
+  border-color: var(--fw-ink);
 }
 .voice-btn:disabled {
   opacity: 0.55;
@@ -75,7 +75,7 @@
 }
 .voice-list li,
 .voice-turns li {
-  border-top: 1px solid #e1e7df;
+  border-top: 1px solid var(--fw-divider);
   padding: 14px 0;
 }
 .voice-list a {
@@ -92,7 +92,7 @@
 }
 .voice-turns strong {
   text-transform: capitalize;
-  color: #52685c;
+  color: var(--fw-secondary);
 }
 .voice-turns span {
   white-space: pre-line;
@@ -100,8 +100,8 @@
 }
 .voice-callback {
   padding: 14px;
-  border-left: 3px solid #d3ac60;
-  background: #fcf6e9;
+  border-left: 3px solid var(--fw-orange);
+  background: var(--fw-attention-bg);
 }
 .voice-settings {
   display: grid;
@@ -123,7 +123,7 @@
 .voice-page textarea {
   font: inherit;
   padding: 9px;
-  border: 1px solid #c8d2ca;
+  border: 1px solid var(--fw-line);
   border-radius: 7px;
   width: 100%;
   box-sizing: border-box;

@@ -121,7 +121,7 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
             setSnap(v.financialProgress);
             const p = v.financialProgress.schedule;
             setRows(
-              p ? p.stages.filter((s) => !s.issuedAt).map((s) => editorValue(s, p.currency)) : initial()
+              p ? p.stages.filter((s) => s.status === 'scheduled').map((s) => editorValue(s, p.currency)) : initial()
             );
             setEditStages(false);
           }
@@ -191,7 +191,7 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                               )
                             }
                           >
-                            {t('Issue installment')}
+                            {s.status === 'replacement ready' ? t('Issue replacement installment') : t('Issue installment')}
                           </button>
                         ) : null}
                       </td>
@@ -300,7 +300,7 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
           <button>{t('Create schedule')}</button>
         </form>
       )}
-      {plan && job?.canSchedule && plan.stages.some((s) => !s.issuedAt) && (
+      {plan && job?.canSchedule && plan.stages.some((s) => s.status === 'scheduled') && (
         <form
           className="wf-card"
           onSubmit={(e) => {

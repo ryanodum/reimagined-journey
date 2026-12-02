@@ -32,7 +32,7 @@ Run `pnpm dev:workspace` after installing dependencies. The launcher starts the 
 
 | Application | Local entry point | Try it |
 | --- | --- | --- |
-| Staff workspace | `http://127.0.0.1:3100/clients` | Find or add a customer, edit a property and contact, review a request, approve an assessment, and convert it to work. Publish a booking form, author a quote, send it for signature, and track the opportunity in Sales pipeline. |
+| Staff workspace | `http://127.0.0.1:3100/today` | Review today’s visits and attention items, find or add a customer, edit a property and contact, review a request, approve an assessment, and convert it to work. Publish a booking form, author a quote, send it for signature, and track the opportunity in Sales pipeline. |
 | Public booking | `http://127.0.0.1:3101` | Choose Lawn care and search for **1 Main Street** in Burlington. The simulator also contains **115 State Street** in Montpelier, outside the service polygon. |
 | Client Hub | Tenant link printed on startup, port 3102 | Enter **avery@example.test**. Run the printed mailbox command in another terminal, open the single-use sign-in link, then view or book work at Avery’s saved property. |
 | Central | `http://127.0.0.1:3103` | Invite a location, accept from that location, and open its permitted head-office dashboards. |

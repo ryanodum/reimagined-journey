@@ -15,7 +15,7 @@ with sync_playwright() as pw:
     page.get_by_label('Email').fill(os.environ['FSM_TEST_EMAIL'])
     page.get_by_label('Password').fill(os.environ['FSM_TEST_PASSWORD'])
     page.get_by_role('button',name='Sign in',exact=True).click()
-    page.wait_for_url('**/clients')
+    page.wait_for_url('**/today')
     page.goto(origin+'/marketplace')
     page.get_by_label('Find an integration').fill('Angi')
     card=page.locator('a[href="/integrations/angi"]')

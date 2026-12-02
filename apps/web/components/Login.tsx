@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { staffPost, message } from '../lib/staff';
 import { Alert, Icon } from './ui';
+import { OfficeBrand } from './workspace/OfficeIcon';
 export function Login() {
   const [error, setError] = useState('');
   const [challenge, setChallenge] = useState<{ handle: string; maskedPhone: string } | null>(null);
@@ -40,7 +41,7 @@ export function Login() {
         }
       }
       const value = new URLSearchParams(window.location.search).get('returnTo');
-      let destination = '/clients';
+      let destination = '/today';
       if (value) {
         const target = new URL(value, window.location.origin);
         if (target.origin === window.location.origin && target.pathname === '/developers/consent')
@@ -54,11 +55,9 @@ export function Login() {
     }
   }
   return (
-    <main className="login">
+    <main className="login office-login">
       <section className="login-brand">
-        <div className="brand">
-          Fieldwork<span>.</span>
-        </div>
+        <OfficeBrand/>
         <div className="login-title">Staff workspace</div>
       </section>
       <div className="login-panel">
@@ -108,7 +107,7 @@ export function Login() {
             </button>
           </form>
           <p>
-            <a href="/account/recover">Forgot your password?</a>
+            <a href="/account/recover">Forgot your password?</a> <a href="/account/recover-phone">Recover your verification phone</a>
           </p>
         </div>
       </div>

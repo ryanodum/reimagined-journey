@@ -34,7 +34,7 @@ def main():
         page.get_by_label('Email',exact=True).fill(email)
         page.get_by_label('Password').fill(password)
         page.get_by_role('button',name='Sign in').click()
-        page.wait_for_url('**/clients')
+        page.wait_for_url('**/today')
         page.get_by_role('link',name='Schedule',exact=True).click()
         page.get_by_role('button',name='Add work').wait_for()
         day = page.get_by_label('Schedule date').input_value()

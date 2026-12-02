@@ -1,0 +1,4 @@
+"locationId","location","basis","count","currency","pretaxMinor","taxMinor"
+"7e5c8101-dff2-4876-bb3a-524ca72afb6a","Hudson Valley","issued_invoices","2","USD","28000","2800"
+"7e5c8101-dff2-4876-bb3a-524ca72afb6a","Hudson Valley","paid_invoices","1","USD","8000","800"
+"7e5c8101-dff2-4876-bb3a-524ca72afb6a","Hudson Valley","payments","2","USD","18000","1800"

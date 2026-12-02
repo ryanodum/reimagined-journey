@@ -1,6 +1,7 @@
 import { t } from '../locale';
 import { useCallback, useRef, useState } from 'react';
-import { Button, PermissionsAndroid, Platform, Text, View } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+import { Button, PermissionsAndroid, Platform, View } from 'react-native';
 import { getNetworkStateAsync } from 'expo-network';
 import { StripeTerminalProvider, useStripeTerminal } from '@stripe/stripe-terminal-react-native';
 import { request, describe } from '../transport';

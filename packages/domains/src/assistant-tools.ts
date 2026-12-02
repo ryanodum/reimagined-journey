@@ -211,6 +211,108 @@ export async function resolveTarget(
     memberIds: r.members,
   };
 }
+// financialInvoiceTarget applies ownership and assignments to all source jobs of a consolidated invoice.
+const invoiceSourceAccess = `LEFT JOIN LATERAL (
+  SELECT count(*) AS sources, (array_agg(j.owner_id))[1] AS first_owner,
+         bool_and(coalesce(j.owner_id=$2,false)) AS owns_every_job,
+         bool_and($2=ANY(j.member_ids)) AS assigned_every_job,
+         bool_and(EXISTS(SELECT FROM fsm.current_crew_memberships cm
+           WHERE cm.tenant_id=r.tenant_id AND cm.member_id=$2 AND cm.crew_id=ANY(j.crew_ids))) AS crew_every_job
+    FROM invoice_sources src JOIN fsm.job_access j ON (j.tenant_id,j.id)=(src.tenant_id,src.job_id)
+   WHERE (src.tenant_id,src.invoice_id)=(r.tenant_id,r.id)
+) invoice_access ON true`;
+
+function invoiceInScope(scope: string, value: string | undefined) {
+  if (!value) return 'false';
+  if (value === 'all')
+    return `(c.merged_into IS NULL OR EXISTS(SELECT FROM invoice_sources src
+      WHERE (src.tenant_id,src.invoice_id)=(r.tenant_id,r.id)))`;
+  const customerAccess = crm.clientVisibilityPredicate('$2', scope, 'coalesce(r.created_by,c.created_by)');
+  return `CASE
+    WHEN ${scope} IS NULL THEN false
+    WHEN invoice_access.sources=0 THEN c.merged_into IS NULL AND ${customerAccess}
+    WHEN ${scope}='all' OR r.id=$2 THEN true
+    WHEN invoice_access.sources=1 AND coalesce(r.created_by,invoice_access.first_owner)=$2 THEN true
+    WHEN invoice_access.sources>1 AND invoice_access.owns_every_job THEN true
+    WHEN ${scope} IN('assigned','crew') AND invoice_access.assigned_every_job THEN true
+    WHEN ${scope}='crew' AND invoice_access.crew_every_job THEN true
+    ELSE false END`;
+}
+
+// Search and export have separate record-read and price-read predicates, each evaluated against the row.
+function recordProjection(p: TrustedPolicyContext, n: keyof typeof descriptors, a: Args) {
+  const d = descriptors[n],
+    t = p.account.id;
+  const decision = requireDecision(toolSourceDecision(p, n, a, { tenantId: t, id: t, collection: true }));
+  const isInvoice = n === 'search_invoices';
+  const priceScope = isInvoice ? grantedScope(p.grants, 'pricing', 'read') : undefined;
+  const grantRow = 'grants.row_scope',
+    grantPrice = 'grants.price_scope';
+  const needsInvoiceTarget =
+    isInvoice && (decision.scope !== 'all' || (!!priceScope && priceScope !== 'all'));
+  const access = isInvoice
+    ? invoiceInScope(grantRow, decision.scope)
+    : `(${grantRow}='all' OR ${d.owner}=$2 OR (${grantRow} IN ('assigned','crew') AND EXISTS(SELECT FROM jobs j JOIN visits v ON(v.tenant_id,v.job_id)=(j.tenant_id,j.id) JOIN schedule_assignments sa ON(sa.tenant_id,sa.schedule_item_id)=(v.tenant_id,v.schedule_item_id) LEFT JOIN fsm.current_crew_memberships cm ON(cm.tenant_id,cm.crew_id,cm.member_id)=(sa.tenant_id,sa.source_crew_id,$2) WHERE j.tenant_id=r.tenant_id AND j.client_id=${d.client} AND ${n === 'search_jobs' ? 'j.id=r.id' : 'true'} AND(sa.member_id=$2 OR (${grantRow}='crew' AND cm.member_id IS NOT NULL)))))`;
+  const prices = isInvoice
+    ? `CROSS JOIN LATERAL (SELECT ${invoiceInScope(grantPrice, priceScope)} AS allowed) price`
+    : '';
+  const extra = isInvoice
+    ? ',CASE WHEN price.allowed THEN r.total_minor::text END AS "totalMinor", CASE WHEN price.allowed THEN r.currency END AS currency'
+    : '';
+  const source = `SELECT r.id,${d.label} AS label,${d.state} AS state${extra}
+    FROM ${d.table} r JOIN clients c ON(c.tenant_id,c.id)=(r.tenant_id,${d.client})
+    CROSS JOIN (SELECT $2::uuid AS member_id,($3::text[])[1] AS row_scope,($3::text[])[2] AS price_scope) grants
+    ${needsInvoiceTarget ? invoiceSourceAccess : ''} ${prices}
+    WHERE r.tenant_id=$1 AND ${d.visible} AND ${access}`;
+  return { source, decision, parameters: [t, p.principal.memberId!, [decision.scope, priceScope ?? null]] };
+}
+export async function captureDeveloperSnapshot(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  kind: keyof typeof descriptors,
+  jobId: string,
+) {
+  const projection = recordProjection(p, kind, {});
+  await db.query(
+    `INSERT INTO developer_snapshot_records(tenant_id,job_id,position,record_id,projection)
+    SELECT $1,$4,row_number() OVER(ORDER BY records.label,records.id),records.id,jsonb_strip_nulls(to_jsonb(records))
+    FROM (${projection.source}) records`,
+    [...projection.parameters, jobId],
+  );
+}
+export async function readDeveloperSnapshot(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  kind: keyof typeof descriptors,
+  jobId: string,
+  complete: boolean,
+  pricingVerified: boolean,
+  after?: string | null,
+  limit?: number | null,
+) {
+  const projection = recordProjection(p, kind, {});
+  const pageSize = limit ?? 50;
+  if (
+    !Number.isInteger(pageSize) ||
+    pageSize < 1 ||
+    pageSize > 50 ||
+    (after != null && !/^[1-9][0-9]{0,15}$/.test(after))
+  )
+    stop('invalid_params', 'Use the returned cursor and a page size between 1 and 50.');
+  if (!complete) return { records: null, nextCursor: null };
+  const page = await db.query(
+    `SELECT item.position::text, CASE WHEN $7::boolean AND to_jsonb(live)->>'currency' IS NOT NULL THEN item.projection ELSE item.projection - 'totalMinor' - 'currency' END AS record
+     FROM developer_snapshot_records item JOIN (${projection.source}) live ON live.id=item.record_id
+     WHERE item.tenant_id=$1 AND item.job_id=$4 AND item.position>$5::bigint
+     ORDER BY item.position LIMIT $6`,
+    [...projection.parameters, jobId, after ?? '0', pageSize + 1, pricingVerified],
+  );
+  const rows = page.rows.slice(0, pageSize);
+  return {
+    records: rows.map((row) => row.record),
+    nextCursor: page.rows.length > pageSize ? (rows.at(-1)!.position as string) : null,
+  };
+}
 export async function searchRecords(
   db: PoolClient,
   p: TrustedPolicyContext,
@@ -219,26 +321,20 @@ export async function searchRecords(
   visibleIds?: readonly string[],
 ) {
   const d = descriptors[n],
-    t = p.account.id,
-    sub = requireDecision(toolSourceDecision(p, n, a, { tenantId: t, id: t, collection: true })),
-    scope = sub.scope,
-    member = p.principal.memberId!;
+    projection = recordProjection(p, n, a);
   const text = a.query == null ? '' : String(a.query).trim(),
     limit = a.limit == null ? 20 : Number(a.limit),
     id = a.id ? uuid(String(a.id)) : null;
   if (text.length > 180 || !Number.isInteger(limit) || limit < 1 || limit > 50)
     stop('invalid_params', 'Use a short search term and limit 1–50.');
-  const prices = !!grantedScope(p.grants, 'pricing', 'read'),
-    extra = n === 'search_invoices' && prices ? ',r.total_minor::text AS "totalMinor",r.currency' : '';
-  const access = `($3='all' OR ${d.owner}=$2 OR ($3 IN ('assigned','crew') AND EXISTS(SELECT FROM jobs j JOIN visits v ON(v.tenant_id,v.job_id)=(j.tenant_id,j.id) JOIN schedule_assignments sa ON(sa.tenant_id,sa.schedule_item_id)=(v.tenant_id,v.schedule_item_id) LEFT JOIN fsm.current_crew_memberships cm ON(cm.tenant_id,cm.crew_id,cm.member_id)=(sa.tenant_id,sa.source_crew_id,$2) WHERE j.tenant_id=r.tenant_id AND j.client_id=${d.client} AND ${n === 'search_jobs' ? 'j.id=r.id' : 'true'} AND(sa.member_id=$2 OR ($3='crew' AND cm.member_id IS NOT NULL)))))`;
   const rows = (
     await db.query(
-      `SELECT r.id,${d.label} AS label,${d.state} AS state${extra} FROM ${d.table} r JOIN clients c ON(c.tenant_id,c.id)=(r.tenant_id,${d.client}) WHERE r.tenant_id=$1 AND ${d.visible} AND ${access} AND($4::uuid IS NULL OR r.id=$4) AND($5='' OR strpos(lower(${d.label}),lower($5))>0 OR strpos(lower(c.display_name),lower($5))>0) AND ($7::uuid[] IS NULL OR r.id=ANY($7)) ORDER BY label,r.id LIMIT $6`,
-      [t, member, scope, id, text, limit,visibleIds??null],
+      `${projection.source} AND($4::uuid IS NULL OR r.id=$4) AND($5='' OR strpos(lower(${d.label}),lower($5))>0 OR strpos(lower(c.display_name),lower($5))>0) AND ($7::uuid[] IS NULL OR r.id=ANY($7)) ORDER BY label,r.id LIMIT $6`,
+      [...projection.parameters, id, text, limit, visibleIds ?? null],
     )
   ).rows;
   if (id && !rows.length) stop('not_found', 'Record unavailable.');
-  return { rows, decision: sub };
+  return { rows, decision: projection.decision };
 }
 export async function executeStaffTool(
   db: PoolClient,

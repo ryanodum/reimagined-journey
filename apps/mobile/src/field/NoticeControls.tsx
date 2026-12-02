@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+import { View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { t } from '../locale';
 import { Button, Heading, Input, Notice, s } from '../ui';
@@ -19,8 +20,16 @@ const kinds = {
   reminder: { name: 'Visit reminder', mutation: 'sendAppointmentReminder' },
   reschedule: { name: 'Reschedule notice', mutation: 'rescheduleVisitNotice' },
 };
-export function NoticeControls({ visitId, online }: { visitId: string; online: boolean }) {
-  const [open, toggle] = useState(false),
+export function NoticeControls({
+  visitId,
+  online,
+  initiallyOpen = false,
+}: {
+  visitId: string;
+  online: boolean;
+  initiallyOpen?: boolean;
+}) {
+  const [open, toggle] = useState(initiallyOpen),
     [slot, load] = useState<Slot>(),
     [kind, topic] = useState<keyof typeof kinds>('on_my_way'),
     [medium, setMedium] = useState<'sms' | 'email'>('sms'),
@@ -38,10 +47,9 @@ export function NoticeControls({ visitId, online }: { visitId: string; online: b
     show('');
     say('');
     if (open && online)
-      graph<{ serviceNoticeAppointment: Slot }>(
-        'query($id:ID!){serviceNoticeAppointment(scheduleId:$id)}',
-        { id: visitId }
-      )
+      graph<{ serviceNoticeAppointment: Slot }>('query($id:ID!){serviceNoticeAppointment(scheduleId:$id)}', {
+        id: visitId,
+      })
         .then(({ serviceNoticeAppointment: r }) => {
           if (live) {
             load(r);
@@ -54,7 +62,7 @@ export function NoticeControls({ visitId, online }: { visitId: string; online: b
     };
   }, [open, online, visitId]);
   const eligible = (slot?.contacts ?? []).filter((c) =>
-    channel === 'sms' ? c.smsAllowed && c.phones.length : c.emailAllowed && c.emails.length
+    channel === 'sms' ? c.smsAllowed && c.phones.length : c.emailAllowed && c.emails.length,
   );
   const recipient = eligible.find((c) => c.id === contact)?.id ?? eligible[0]?.id;
   useEffect(() => {
@@ -84,7 +92,7 @@ export function NoticeControls({ visitId, online }: { visitId: string; online: b
         if (action === 'preview') {
           const r = await graph<{ appointmentNoticePreview: { body: string; recipient: string } }>(
             'query($k:String!,$i:NoticeInput!){appointmentNoticePreview(kind:$k,input:$i){body recipient}}',
-            { k: kind, i }
+            { k: kind, i },
           );
           show(r.appointmentNoticePreview.recipient + '\n' + r.appointmentNoticePreview.body);
         } else {
@@ -148,9 +156,7 @@ export function NoticeControls({ visitId, online }: { visitId: string; online: b
           )}
           <Input label={t('Custom message (optional)')} value={body} multiline onChangeText={edit} />
           <Button
-            disabled={
-              busy || !recipient || (kind === 'on_my_way' && (Number(eta) < 5 || Number(eta) > 60))
-            }
+            disabled={busy || !recipient || (kind === 'on_my_way' && (Number(eta) < 5 || Number(eta) > 60))}
             onPress={() => send('preview')}
           >
             {t('Preview message')}

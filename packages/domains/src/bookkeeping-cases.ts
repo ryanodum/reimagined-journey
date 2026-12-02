@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { bookCheck, bookCommand, type BookContext } from './bookkeeping-access.ts';
+import { periodReconciliations } from './bookkeeping-workspace.ts';
 import { id, day, note, bad, conflict, lost, deny } from './workforce-access.ts';
 
 const seeds = [
@@ -51,12 +52,19 @@ export async function setupBooks(
 async function bookTxn(db: PoolClient, c: BookContext, transactionId: string) {
   const row = (
     await db.query(
-      `SELECT b.*,f.account_id AS bank_account,f.currency,e.id engagement FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id)
+      `SELECT b.*,to_char(b.effective_on,'YYYY-MM-DD') AS bank_day,f.account_id AS bank_account,f.currency,e.id engagement,bi.cursor AS feed_cursor FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id) LEFT JOIN book_bank_items bi ON(bi.tenant_id,bi.id)=(f.tenant_id,f.bank_item_id)
  JOIN bookkeeping_engagements e ON(e.tenant_id,e.id)=(f.tenant_id,f.engagement_id) WHERE b.tenant_id=$1 AND b.id=$2 AND e.id=$3 FOR UPDATE OF b`,
       [c.tenant, id(transactionId), c.engagement]
     )
   ).rows[0];
   return row ?? lost('Bank transaction unavailable.');
+}
+async function closedBookDate(db: PoolClient, tenant: string, date: string) {
+  const period = await db.query(
+    "SELECT FROM book_periods WHERE tenant_id=$1 AND $2::date BETWEEN starts_on AND ends_on AND state='closed'",
+    [tenant, date]
+  );
+  return Boolean(period.rowCount);
 }
 async function entry(
   db: PoolClient,
@@ -80,6 +88,8 @@ async function entry(
     args.accounts.every((x) => x.amount === 0n)
   )
     return bad('Book entry must balance.');
+  if (await closedBookDate(db, t, day(args.date)))
+    return conflict('The bookkeeping month is closed. Choose an open adjustment date.');
   await db.query(
     'INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by,book_operator,reversal_of) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
     [
@@ -121,6 +131,7 @@ export async function categorizeBankTransaction(
     accountId: string;
     match?: { entryId: string; sequence: number };
     amendOn?: string;
+    removalNote?: string;
   }
 ) {
   bookCheck(c, 'BK-03', true);
@@ -137,54 +148,86 @@ export async function categorizeBankTransaction(
     if ((v.state === 'posted' || v.state === 'matched') && !v.needs_amendment)
       return conflict('This transaction is already posted.');
     let amount = BigInt(v.amount_minor),
-      effective = v.effective_on instanceof Date ? v.effective_on.toISOString().slice(0, 10) : v.effective_on;
+      effective = v.bank_day as string;
+    const adjustment = i.amendOn ? day(i.amendOn) : null;
+    const bankDate = day(v.source_snapshot.date ?? v.bank_day);
+    if (adjustment && (adjustment < effective || (!v.removed_at && adjustment < bankDate)))
+      return bad('The adjustment cannot precede the bank transaction.');
     if (v.needs_amendment) {
-      if (!i.amendOn || v.state !== 'posted')
+      if (!adjustment || (await closedBookDate(db, c.tenant, adjustment)))
+        return conflict('Choose an open adjustment date for the bank correction.');
+      if (v.removed_at && v.feed_cursor === '')
         return conflict(
-          'A posted correction needs an open adjustment date; matched transactions require source-document reconciliation.'
+          'Refresh the bank feed to verify the latest institution record before reviewing this removal.'
         );
-      if (
-        !(
-          await db.query(
-            'SELECT FROM journal_entries WHERE tenant_id=$1 AND id=$2 AND posted AND book_operator IS NOT NULL',
-            [c.tenant, v.entry_id]
-          )
-        ).rowCount
-      )
-        return conflict('Only a bank-posted journal may be corrected here.');
-      await entry(db, c, {
-        key: 'bank-undo/' + i.commandId,
-        event: 'bank.correction_reversal',
-        ref: 'bank/' + v.id,
-        date: day(i.amendOn),
-        currency: v.currency,
-        memo: 'Correct bank transaction ' + v.memo,
-        reversal: v.entry_id,
-        accounts: [
-          { id: v.bank_account, amount: -amount },
-          { id: v.approved_category_id, amount },
-        ],
-      });
-      effective = i.amendOn;
+      if (v.state === 'matched') {
+        const reason = v.removed_at
+          ? note(i.removalNote, 500)
+          : 'Replaced by a verified corrected journal line.';
+        if (!reason) return bad('Document why the removed bank transaction should be unmatched.');
+        if (!v.removed_at && !i.match)
+          return conflict('Select the corrected source journal and line number.');
+        const previous = await db.query(
+          'UPDATE book_matches SET released_at=now(),released_by=$3,release_reason=$4 WHERE tenant_id=$1 AND transaction_id=$2 AND released_at IS NULL RETURNING entry_id,sequence',
+          [c.tenant, v.id, c.operator, reason]
+        );
+        if (previous.rowCount !== 1) return conflict('The active bank match has changed.');
+        if (
+          !v.removed_at &&
+          i.match?.entryId === previous.rows[0].entry_id &&
+          i.match?.sequence === previous.rows[0].sequence
+        )
+          return conflict('Choose the replacement journal line for the corrected bank transaction.');
+      } else {
+        if (
+          v.state !== 'posted' ||
+          !(
+            await db.query(
+              'SELECT FROM journal_entries WHERE tenant_id=$1 AND id=$2 AND posted AND book_operator IS NOT NULL',
+              [c.tenant, v.entry_id]
+            )
+          ).rowCount
+        )
+          return conflict('Only a bank-posted journal may be reversed here.');
+        await entry(db, c, {
+          key: 'bank-undo/' + i.commandId,
+          event: 'bank.correction_reversal',
+          ref: 'bank/' + v.id,
+          date: adjustment,
+          currency: v.currency,
+          memo: 'Correct bank transaction ' + v.memo,
+          reversal: v.entry_id,
+          accounts: [
+            { id: v.bank_account, amount: -amount },
+            { id: v.approved_category_id, amount },
+          ],
+        });
+      }
+      effective = adjustment;
       if (v.removed_at) {
         await db.query(
-          "UPDATE bank_transactions SET needs_amendment=false,state='imported',entry_id=NULL WHERE tenant_id=$1 AND id=$2",
+          "UPDATE bank_transactions SET needs_amendment=false,state='imported',entry_id=NULL,reviewed_bank_date=NULL WHERE tenant_id=$1 AND id=$2",
           [c.tenant, v.id]
         );
         await db.query(
-          "UPDATE book_tasks SET state='resolved',resolved_at=now() WHERE tenant_id=$1 AND transaction_id=$2 AND state<>'resolved'",
+          "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='Reviewed institution removal.' WHERE tenant_id=$1 AND transaction_id=$2 AND state<>'resolved'",
           [c.tenant, v.id]
         );
         return { id: v.id, state: 'removed' };
       }
       amount = BigInt(v.source_snapshot.amountMinor);
-    } else if (v.removed_at) return conflict('The institution removed this transaction.');
+    } else if (v.removed_at) {
+      return conflict('The institution removed this transaction.');
+    } else if (adjustment && (await closedBookDate(db, c.tenant, effective))) {
+      effective = adjustment;
+    }
     let posted: string, state: string;
     if (i.match) {
       const match = (
         await db.query(
           `SELECT l.entry_id FROM journal_lines l JOIN journal_entries j ON(j.tenant_id,j.id)=(l.tenant_id,l.entry_id)
- WHERE l.tenant_id=$1 AND l.entry_id=$2 AND l.sequence=$3 AND l.account_id=$4 AND l.debit_minor-l.credit_minor=$5 AND j.posted AND j.currency=$6 AND j.effective_on=$7`,
+ WHERE l.tenant_id=$1 AND l.entry_id=$2 AND l.sequence=$3 AND l.account_id=$4 AND l.debit_minor-l.credit_minor=$5 AND j.posted AND j.currency=$6 AND j.effective_on=$7
+ AND NOT EXISTS(SELECT FROM journal_entries reversed WHERE reversed.tenant_id=j.tenant_id AND reversed.reversal_of=j.id AND reversed.posted)`,
           [
             c.tenant,
             id(i.match.entryId),
@@ -197,10 +240,12 @@ export async function categorizeBankTransaction(
         )
       ).rows[0];
       if (!match) return conflict('The proposed ledger match differs in date, account, currency or amount.');
-      await db.query(
-        'INSERT INTO book_matches(tenant_id,transaction_id,entry_id,sequence) VALUES($1,$2,$3,$4)',
+      const bound = await db.query(
+        'INSERT INTO book_matches(tenant_id,transaction_id,entry_id,sequence) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
         [c.tenant, v.id, match.entry_id, i.match.sequence]
       );
+      if (!bound.rowCount)
+        return conflict('This journal line is already matched to another bank transaction.');
       posted = match.entry_id;
       state = 'matched';
     } else {
@@ -219,8 +264,8 @@ export async function categorizeBankTransaction(
       state = 'posted';
     }
     await db.query(
-      'UPDATE bank_transactions SET state=$3,approved_category_id=$4,entry_id=$5,reviewed_operator=$6,amount_minor=$7,needs_amendment=false WHERE tenant_id=$1 AND id=$2',
-      [c.tenant, v.id, state, acc.id, posted, c.operator, amount.toString()]
+      'UPDATE bank_transactions SET state=$3,approved_category_id=$4,entry_id=$5,reviewed_operator=$6,amount_minor=$7,reviewed_bank_date=$8,needs_amendment=false WHERE tenant_id=$1 AND id=$2',
+      [c.tenant, v.id, state, acc.id, posted, c.operator, amount.toString(), bankDate]
     );
     await db.query(
       "UPDATE book_tasks SET state='resolved',resolved_at=now() WHERE tenant_id=$1 AND transaction_id=$2 AND state<>'resolved'",
@@ -280,6 +325,26 @@ export async function answerBookTask(
       )
     ).rows[0];
     return r ?? conflict('The customer task is closed or has changed.');
+  });
+}
+export async function resolveBookTask(
+  db: PoolClient,
+  c: BookContext,
+  i: { commandId: string; taskId: string; reason: string }
+) {
+  bookCheck(c, 'BK-03', true);
+  if (!c.operator) return deny();
+  const reason = note(i.reason, 500);
+  if (!reason) return bad('Describe how the task was resolved.');
+  return bookCommand(db, c, 'task.resolve', i, async () => {
+    const task = await db.query(
+      "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason=$4 WHERE tenant_id=$1 AND engagement_id=$2 AND id=$3 AND transaction_id IS NULL AND state<>'resolved' RETURNING id,state",
+      [c.tenant, c.engagement, id(i.taskId), reason]
+    );
+    return (
+      task.rows[0] ??
+      conflict('Review linked bank transactions in the bank feed before resolving their tasks.')
+    );
   });
 }
 export async function sendBookMessage(
@@ -387,12 +452,9 @@ export async function closeBookMonth(
     );
     if (unresolved.rowCount)
       return conflict('Resolve open tasks and uncategorized bank entries before closing.');
-    const stale = await db.query(
-      `SELECT FROM bank_feeds f LEFT JOIN book_reconciliations r ON(r.tenant_id,r.feed_id,r.period_id)=(f.tenant_id,f.id,$3)
- WHERE f.tenant_id=$1 AND f.engagement_id=$2 AND f.disconnected_at IS NULL AND (r.reviewed_at IS NULL OR r.statement_minor<>(SELECT coalesce(sum(l.debit_minor-l.credit_minor),0) FROM journal_lines l JOIN journal_entries j ON(j.tenant_id,j.id)=(l.tenant_id,l.entry_id) WHERE l.tenant_id=f.tenant_id AND l.account_id=f.account_id AND j.posted AND j.currency=f.currency AND j.effective_on<=$4))`,
-      [c.tenant, c.engagement, p.id, p.ends_on]
-    );
-    if (stale.rowCount) return conflict('Every connected account needs a current reconciliation.');
+    const balances = await periodReconciliations(db, c, p.id);
+    if (balances.some((balance) => balance.status !== 'reviewed'))
+      return conflict('Every connected account needs a current reconciliation.');
     await db.query(
       "UPDATE book_periods SET state='closed',closed_at=now(),closed_operator=$3 WHERE tenant_id=$1 AND id=$2",
       [c.tenant, p.id, c.operator]

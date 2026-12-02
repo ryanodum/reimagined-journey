@@ -1,3 +1,4 @@
+import { brandColor } from './brand-color';
 import type { CSSProperties } from 'react';
 import { SiteChat } from './site-chat';
 import { VisitConsent } from './visit-consent';
@@ -26,7 +27,7 @@ export function PublishedSite({ data, host, prefix }: { data: PublicPage; host: 
   return (
     <main
       className={'published-site font-' + data.theme.font}
-      style={{ '--site-accent': data.theme.accent } as CSSProperties}
+      style={brandColor(data.theme.accent) as CSSProperties}
     >
       <header className="published-head">
         <a href={pageLink('home')} className="site-wordmark">
@@ -60,7 +61,7 @@ export function PublishedSite({ data, host, prefix }: { data: PublicPage; host: 
                     ))}
                   </div>
                 ))}
-              {section.images?.length && (
+              {!!section.images?.length && (
                 <div className="site-gallery">
                   {section.images.map((im, n) => (
                     <img key={n} src={image(im.id)} alt={im.alt} loading="lazy" />

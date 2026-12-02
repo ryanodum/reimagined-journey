@@ -1,6 +1,7 @@
 import { t } from './locale';
 import { useRef, useState } from 'react';
-import { Image, Text, View } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { Image, View } from 'react-native';
 import type { QuoteSection } from '../../../packages/contracts/src/quote-proposal';
 import type { QuoteLineInput } from '../../../packages/contracts/src/quote-editor';
 import {

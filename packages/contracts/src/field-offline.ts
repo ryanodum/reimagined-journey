@@ -1,4 +1,4 @@
-import type { FieldChecklist } from './field-records.ts';
+import type { FieldChecklist, FieldNote } from './field-records.ts';
 export interface DayVisit {
   id: string;
   jobId: string;
@@ -20,6 +20,7 @@ export interface DayVisit {
   allowTimer: boolean;
   activeTimerId?: string | null;
   allowComplete: boolean;
+  notes?: FieldNote[];
   checklists: FieldChecklist[];
 }
 export interface FieldSnapshot {
@@ -49,6 +50,7 @@ export interface FieldCommand {
   body: FieldCommandBody;
 }
 export interface FieldAck {
+  appliedAt?: string;
   operationId: string;
   kind: FieldCommandBody['kind'];
   resourceId: string;

@@ -1,7 +1,8 @@
 import { t, stateLabel } from './locale';
 import {RequestAiDraft} from './RequestAiDraft';
 import { useEffect, useRef, useState } from 'react';
-import { Text, View } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { View } from 'react-native';
 import {
   getAddresses,
   getClients,

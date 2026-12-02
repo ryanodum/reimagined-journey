@@ -157,14 +157,18 @@ async function saveLines(
     const markup =
       line.markupRate !== undefined
         ? line.markupRate
-        : catalog?.markupBps != null
-          ? String(catalog.markupBps / 10000)
+        : catalog
+          ? (catalog.kind === 'assembly' || catalog.markupBps == null ? null : String(catalog.markupBps / 10000))
           : (was?.markupRate ?? null);
     if (!template && (line.unitCostMinor != null || line.markupRate !== undefined)) {
       requireFeature(a, 'FIN-019', 'read');
       requireFeature(a, 'FIN-020');
       if (!['owner', 'admin'].includes(String(a.policy.principal.role))) denied();
-      if (markup != null) {
+      // A pre-existing assembly may have stored a default markup next to a different
+      // component-derived price. A non-pricing edit must retain that commercial snapshot.
+      const samePricing = was && !catalog && price === was.unitPriceMinor && cost === was.unitCostMinor
+        && markup === was.markupRate;
+      if (markup != null && !samePricing) {
         if (!/^\d{1,4}(\.\d{1,4})?$/.test(markup))
           invalid('Markup is a decimal multiplier with up to four fractional digits.');
         price = markedUpPrice(cost, Math.round(Number(markup) * 10000));

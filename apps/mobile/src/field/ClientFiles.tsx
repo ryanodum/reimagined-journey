@@ -1,6 +1,7 @@
 import { randomUUID } from 'expo-crypto';
 import { useEffect, useState } from 'react';
-import { Text, View, Image } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+import { View, Image } from 'react-native';
 import { Button, Input, colors, s } from '../ui';
 import { t, currentLanguage } from '../locale';
 import { graph, describe, url, fieldUploadHeaders } from '../transport';

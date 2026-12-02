@@ -1,11 +1,12 @@
 'use client';
+import { FieldworkWordmark } from '@fsm/ui/brand';
 import NetworkReport,{reports} from './NetworkReport';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 type Unit = { id: string; name: string; locationId: string; state: string };
-type Head = { tenantId: string; canManage: boolean; canViewFinances: boolean; locations: Unit[] };
+type Head = { defaultFrom:string;defaultUntil:string;tenantId: string; canManage: boolean; canViewFinances: boolean; locations: Unit[] };
 type Measure = { currency: string; basis: string; pretaxMinor: string; taxMinor: string; count: number };
 type Total = { unitId: string; name: string; totals: Measure[] };
-type Line = { name: string; basis: string; sourceKey: string; basisMinor: string; royaltyMinor: string };
+type Line = { id:string;businessDate:string;name: string; basis: string; sourceKey: string; basisMinor: string; royaltyMinor: string };
 const labels: Record<string, string> = {
   overview: 'Overview',
   'locations/invitations': 'Locations',
@@ -14,9 +15,15 @@ const labels: Record<string, string> = {
   ...Object.fromEntries(Object.entries(reports).map(([route,report])=>[route,report.label])),
   'royalties/rules': 'Royalty rules',
   'royalties/statements': 'Royalty statements',
+  'royalties/source':'Royalty source',
   exports: 'Export reports',
   join: 'Accept an invitation',
 };
+const navigation = [
+  { title: 'Workspace', routes: ['overview', 'locations/invitations', 'members'] },
+  { title: 'Reports', routes: ['financials', ...Object.keys(reports), 'exports'] },
+  { title: 'Royalties', routes: ['royalties/rules', 'royalties/statements'] },
+];
 const basisLabels: Record<string, string> = {
   issued_invoices: 'Issued invoices',
   payments: 'Payments',
@@ -42,6 +49,7 @@ async function graph(query: string, variables: object = {}) {
   return (await api('graphql', { query, variables })).data;
 }
 export default function Workspace({ route }: { route: string }) {
+  const [navigationOpen, setNavigationOpen] = useState(false);
   const [verify,setVerify]=useState<{handle:string;maskedPhone:string}|null>(null);
   const [signed, setSigned] = useState<boolean | null>(null),
     [model, setModel] = useState<Head | null>(null),
@@ -50,7 +58,7 @@ export default function Workspace({ route }: { route: string }) {
     [busy, setBusy] = useState(false),
     [accounts, setAccounts] = useState<{ id: string; name: string }[]>([]);
   const [totals, setTotals] = useState<Total[]>([]),
-    [statement, setStatement] = useState<{ currency: string; royaltyMinor: string; lines: Line[] } | null>(
+    [statement, setStatement] = useState<{ id:string;location:string;from:string;until:string;currency: string; royaltyMinor: string; lines: Line[] } | null>(
       null,
     );
   const reload = useCallback(async () => {
@@ -59,7 +67,7 @@ export default function Workspace({ route }: { route: string }) {
     setSigned(true);
     if (route !== 'join') {
       const w = await graph(
-        '{headOfficeWorkspace{tenantId canManage canViewFinances locations{id locationId name state}}}',
+        '{headOfficeWorkspace{defaultFrom defaultUntil tenantId canManage canViewFinances locations{id locationId name state}}}',
       );
       setModel(w.headOfficeWorkspace);
     }
@@ -105,11 +113,12 @@ export default function Workspace({ route }: { route: string }) {
       </label>
     );
   }
-  const year = new Date().getUTCFullYear();
+  const businessDate = model ? new Date(Date.parse(model.defaultUntil + 'T00:00:00Z') - 86400000) : null;
+  const year = businessDate?.getUTCFullYear();
   const period = (
     <div className="pair">
-      {field('from', 'Period start', 'date', true, year + '-01-01')}
-      {field('until', 'Period end (exclusive)', 'date', true, year + 1 + '-01-01')}
+      {field('from', 'Period start', 'date', true, year ? year + '-01-01' : '')}
+      {field('until', 'Period end (exclusive)', 'date', true, year ? year + 1 + '-01-01' : '')}
     </div>
   );
   function onForm(fn: (d: FormData) => Promise<void>) {
@@ -124,12 +133,35 @@ export default function Workspace({ route }: { route: string }) {
       name
     ];
   }
-  if(verify)return <main className="login"><form onSubmit={onForm(async d=>{await api('confirmLogin',{handle:verify.handle,code:d.get('code'),remember:d.get('remember')==='on'});setVerify(null);await reload();})}><h1>Verify sign-in</h1><label>SMS code sent to {verify.maskedPhone}<input name="code" required pattern="[0-9]{6}" autoComplete="one-time-code"/></label><label><input type="checkbox" name="remember"/>Remember this device</label><button>Verify code</button></form></main>;
+  if (verify)
+    return (
+      <main className="login">
+        <div className="wordmark"><FieldworkWordmark /> <b>Central</b></div>
+        <form onSubmit={onForm(async (d) => {
+          await api('confirmLogin', {
+            handle: verify.handle,
+            code: d.get('code'),
+            remember: d.get('remember') === 'on',
+          });
+          setVerify(null);
+          await reload();
+        })}>
+          <h1>Verify sign-in</h1>
+          <label>
+            SMS code sent to {verify.maskedPhone}
+            <input name="code" required pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" />
+          </label>
+          <label><input type="checkbox" name="remember" />Remember this device</label>
+          <button disabled={busy}>Verify code</button>
+          {error && <p role="alert">{error}</p>}
+        </form>
+      </main>
+    );
   if (signed === false)
     return (
       <div className="login">
         <div className="wordmark">
-          Fieldwork <b>Central</b>
+          <FieldworkWordmark /> <b>Central</b>
         </div>
         <form
           onSubmit={onForm(async (d) => {
@@ -153,20 +185,31 @@ export default function Workspace({ route }: { route: string }) {
   return (
     <div className="shell">
       <aside>
-        <div className="wordmark">
-          Fieldwork <b>Central</b>
-        </div>
-        <nav>
-          {Object.entries(labels)
-            .filter(([k]) => k !== 'join')
-            .map(([k, v]) => (
-              <a href={'/' + k} key={k} aria-current={k === route ? 'page' : undefined}>
-                {v}
-              </a>
-            ))}
+        <a className="wordmark" href="/overview" aria-label="Fieldwork Central overview">
+          <FieldworkWordmark /> <b>Central</b>
+        </a>
+        <button
+          className="nav-toggle fw-button fw-button--secondary"
+          aria-expanded={navigationOpen}
+          aria-controls="central-navigation"
+          onClick={() => setNavigationOpen(!navigationOpen)}
+        >
+          Menu
+        </button>
+        <nav id="central-navigation" aria-label="Head-office navigation" data-open={navigationOpen}>
+          {navigation.map((group) => (
+            <div key={group.title} className="nav-group">
+              <p className="fw-label">{group.title}</p>
+              {group.routes.map((k) => (
+                <a href={'/' + k} key={k} aria-current={k === route ? 'page' : undefined}>
+                  {labels[k]}
+                </a>
+              ))}
+            </div>
+          ))}
         </nav>
         <button
-          className="quiet"
+          className="quiet logout"
           onClick={() =>
             void action(async () => {
               await api('logout', {});
@@ -202,7 +245,7 @@ export default function Workspace({ route }: { route: string }) {
             </label>
           )}
         </header>
-        <h1>{labels[route]}</h1>
+        <h1 className="fw-title">{labels[route]}</h1>
         {error && (
           <p className="error" role="alert">
             {error}
@@ -213,7 +256,7 @@ export default function Workspace({ route }: { route: string }) {
             {msg}
           </p>
         )}
-        {model?.canViewFinances && route in reports && <NetworkReport key={route} route={route as keyof typeof reports} locations={approved} graph={graph}/>}
+        {model?.canViewFinances && route in reports && <NetworkReport key={route} route={route as keyof typeof reports} locations={approved} defaultFrom={model.defaultFrom} defaultUntil={model.defaultUntil} graph={graph}/>}
         {route === 'join' && (
           <form
             onSubmit={onForm(async () => {
@@ -234,7 +277,7 @@ export default function Workspace({ route }: { route: string }) {
           <section>
             <h2>Operating locations</h2>
             {model.locations.length ? (
-              <table>
+              <div className="fw-table-wrap"><table className="fw-table">
                 <thead>
                   <tr>
                     <th>Location</th>
@@ -245,11 +288,11 @@ export default function Workspace({ route }: { route: string }) {
                   {model.locations.map((u) => (
                     <tr key={u.id}>
                       <td>{u.name}</td>
-                      <td>{u.state}</td>{model.canManage&&<td>{u.state!=='revoked'&&<button className="quiet" disabled={busy} onClick={()=>void action(async()=>{if(!window.confirm('Disconnect '+u.name+' from head-office reporting?'))return;await run('disconnectOperatingUnit','DisconnectUnitInput',{commandId:crypto.randomUUID(),unitId:u.id});await reload();})}>Disconnect</button>}</td>}
+                      <td><span className="fw-status" data-tone={u.state === 'accepted' ? 'done' : u.state === 'pending' ? 'attention' : 'neutral'}>{u.state}</span></td>{model.canManage&&<td>{u.state!=='revoked'&&<button className="quiet" disabled={busy} onClick={()=>void action(async()=>{if(!window.confirm('Disconnect '+u.name+' from head-office reporting?'))return;await run('disconnectOperatingUnit','DisconnectUnitInput',{commandId:crypto.randomUUID(),unitId:u.id});await reload();})}>Disconnect</button>}</td>}
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             ) : (
               <p>No operating locations have been invited.</p>
             )}
@@ -359,7 +402,7 @@ export default function Workspace({ route }: { route: string }) {
           totals.map((u) => (
             <section key={u.unitId}>
               <h2>{u.name}</h2>
-              <table>
+              <div className="fw-table-wrap"><table className="fw-table">
                 <thead>
                   <tr>
                     <th>Basis</th>
@@ -378,7 +421,7 @@ export default function Workspace({ route }: { route: string }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             </section>
           ))}
         {model?.canManage && route === 'royalties/rules' && (
@@ -419,8 +462,9 @@ export default function Workspace({ route }: { route: string }) {
             <button disabled={busy || !approved.length}>Assign rule</button>
           </form>
         )}
+        {model?.canViewFinances && route === 'royalties/source' && <RoyaltySource/>}
         {model?.canViewFinances && route === 'royalties/statements' && (
-          <form
+          <form onChange={()=>setStatement(null)}
             onSubmit={onForm(async (d) => {
               setStatement(
                 await run(
@@ -433,21 +477,29 @@ export default function Workspace({ route }: { route: string }) {
                     until: d.get('until'),
                     currency: d.get('currency'),
                   },
-                  'currency royaltyMinor lines{name basis sourceKey basisMinor royaltyMinor}',
+                  'id location from until currency royaltyMinor lines{id businessDate name basis sourceKey basisMinor royaltyMinor}',
                 ),
               );
             })}
           >
-            {selectLocation()}
+            <fieldset disabled={busy}>{selectLocation()}
             {period}
             {field('currency', 'Currency', 'text', true, 'USD')}
-            <button disabled={busy || !approved.length}>Calculate statement</button>
+            <button disabled={busy || !approved.length}>Calculate statement</button></fieldset>
           </form>
         )}
-        {statement && (
+        {statement && route==='royalties/statements' && (
           <section>
             <h2>Total royalties {cash(statement.royaltyMinor, statement.currency)}</h2>
-            <table>
+            <p>{statement.location} · {statement.from} to {statement.until} (exclusive)</p>
+            <button type="button" onClick={()=>{
+              const records=[['Location','Period start','Period end (exclusive)','Currency','Recognized on','Rule','Basis','Source','Pre-tax minor','Royalty minor'],
+                ...statement.lines.map(l=>[statement.location,statement.from,statement.until,statement.currency,l.businessDate,l.name,l.basis,l.sourceKey,l.basisMinor,l.royaltyMinor]),
+                [statement.location,statement.from,statement.until,statement.currency,'','Total','','','',statement.royaltyMinor]];
+              const body=records.map(r=>r.map(s=>'"'+String(s).replaceAll('"','""')+'"').join(',')).join('\r\n')+'\r\n';
+              const url=URL.createObjectURL(new Blob([body],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='royalties-'+statement.id+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+            }}>Download statement CSV</button>
+            <div className="fw-table-wrap"><table className="fw-table">
               <thead>
                 <tr>
                   <th>Rule</th>
@@ -459,17 +511,28 @@ export default function Workspace({ route }: { route: string }) {
               <tbody>
                 {statement.lines.map((l) => (
                   <tr key={l.name + l.sourceKey}>
-                    <td>{l.name}</td>
+                    <td><a href={'/royalties/source?statement='+statement.id+'&line='+l.id}>{l.name}</a></td>
                     <td>{basisLabels[l.basis]}</td>
                     <td>{cash(l.basisMinor, statement.currency)}</td>
                     <td>{cash(l.royaltyMinor, statement.currency)}</td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </section>
         )}
       </main>
     </div>
   );
+}
+
+function RoyaltySource(){
+  const [source,set]=useState<{location:string;name:string;day:string;basis:string;source:string;basisMinor:string;royaltyMinor:string;currency:string;document:{id:string;number:string;totalMinor:string;currency:string;state:string;issued:string}|null}|null>(null),[error,setError]=useState('');
+  useEffect(()=>{const q=new URLSearchParams(window.location.search);let active=true;
+    void graph('query($s:ID!,$l:ID!){royaltySource(statementId:$s,lineId:$l)}',{s:q.get('statement'),l:q.get('line')}).then(r=>{if(active)set(r.royaltySource)}).catch(e=>{if(active)setError(e.message)});
+    return ()=>{active=false};},[]);
+  if(error)return <p role="alert">{error}</p>;if(!source)return <p role="status">Loading source…</p>;
+  return <section><h2>{source.document?'Invoice '+source.document.number:'Royalty recognition'}</h2><p>{source.location} · {source.name} · {source.day}</p>
+    {source.document && <p>Issued {source.document.issued} · {source.document.state} · {cash(source.document.totalMinor,source.document.currency)}</p>}
+    <p>{basisLabels[source.basis]} · Basis {cash(source.basisMinor,source.currency)} · Royalty {cash(source.royaltyMinor,source.currency)}</p><p>Source {source.source}</p></section>;
 }

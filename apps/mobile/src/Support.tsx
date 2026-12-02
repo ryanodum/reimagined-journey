@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Linking, Text, View } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { Linking, View } from 'react-native';
 import { supportGuides, type SupportTopic } from '../../../packages/domains/src/support-guides';
 import { Button, Input, Notice, s } from './ui';
 import { t } from './locale';

@@ -1,3 +1,4 @@
+import { withCredentialTransaction } from './partner-credential-context.ts';
 import type { PoolClient } from 'pg';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { authorize, type PolicyDecision } from '../../policy/src/index.ts';
@@ -276,23 +277,28 @@ export async function disconnect(db: PoolClient, c: WorkContext, key: Partner) {
   return { disconnected: true };
 }
 export async function credentials(db: PoolClient, t: string, x: Installed, renew = true) {
-  const row = (
-    await db.query(
+  const { rows } = await db.query<{credential:Buffer | null; role:string}>(
+    'SELECT credential,current_user AS role FROM provider_settings WHERE tenant_id=$1 AND connection_id=$2', [t, x.id],
+  );
+  if (!rows[0]?.credential) return forbidden('The provider credential is unavailable.');
+  const current = unseal(t, x.id, rows[0].credential);
+  if (!renew || !current.expiresAt || current.expiresAt > Date.now() + 60_000) return current;
+  return withCredentialTransaction(t, rows[0].role, async (tokens) => {
+    // The installation's business transaction holds its authorization stable.
+    // Serialize rotations separately and re-read in case another request refreshed first.
+    const locked = await tokens.query<{credential:Buffer | null}>(
       'SELECT credential FROM provider_settings WHERE tenant_id=$1 AND connection_id=$2 FOR UPDATE',
       [t, x.id],
-    )
-  ).rows[0];
-  if (!row?.credential) return forbidden('The provider credential is unavailable.');
-  const current = unseal(t, x.id, row.credential);
-  if (!renew) return current;
-  const next = await refresh(x.provider_key, current);
-  if (next !== current)
-    await db.query('UPDATE provider_settings SET credential=$3 WHERE tenant_id=$1 AND connection_id=$2', [
-      t,
-      x.id,
-      seal(t, x.id, next),
-    ]);
-  return next;
+    );
+    if (!locked.rows[0]?.credential) return forbidden('The provider credential is unavailable.');
+    const last = unseal(t, x.id, locked.rows[0].credential);
+    const next = await refresh(x.provider_key, last);
+    if (next !== last) {
+      await tokens.query('UPDATE provider_settings SET credential=$3 WHERE tenant_id=$1 AND connection_id=$2',
+        [t, x.id, seal(t, x.id, next)]);
+    }
+    return next;
+  });
 }
 export async function viewProvider(db: PoolClient, c: WorkContext, key: Partner) {
   admin(db, c);

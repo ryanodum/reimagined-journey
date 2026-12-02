@@ -163,6 +163,11 @@ export async function completeJobVisit(db: PoolClient, initial: JobContext, inpu
       ['archived', 'closed'].includes(row.status)
     )
       conflict('The visit changed or is no longer open.');
+    const running = await db.query(
+      'SELECT 1 FROM time_entries WHERE tenant_id=$1 AND schedule_item_id=$2 AND ended_at IS NULL LIMIT 1',
+      [t, row.schedule_item_id],
+    );
+    if (running.rowCount) conflict('Stop all running visit timers before completing this visit.');
     const { checklistCompletionWarnings } = await import('./field-records.ts');
     const warnings = await checklistCompletionWarnings(db, ctx, visitId, input.acceptWarnings === true);
     if (warnings.length && !input.acceptWarnings)

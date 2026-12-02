@@ -573,22 +573,81 @@ test('Recorded external payments settle once without a processor, and configured
         fresh.paymentId,
       ])
     ).rows[0].id;
-    assert.equal(
-      (
-        await run(refund, {
-          i: {
-            commandId: key(),
-            paymentId: fresh.paymentId,
-            allocationId: freshAllocation,
-            principalMinor: '5000',
-            tipMinor: '0',
-          },
-        })
-      ).refundInvoiceAllocation.state,
-      'submitted'
-    );
-    assert.equal(BigInt((await workspace()).cards[0].limitMinor), beforeLimit - 5000n);
-    assert.equal(await drainSimulatedSettlement(worker, t, origin), true);
+    const beforeRefund = (
+      await fixture.query('SELECT revision FROM invoices WHERE tenant_id=$1 AND id=$2', [t, fresh.invoiceId])
+    ).rows[0].revision;
+    const partial = () => ({
+      commandId: key(),
+      paymentId: fresh.paymentId,
+      allocationId: freshAllocation,
+      principalMinor: '5000',
+      tipMinor: '0',
+    });
+    const firstRefund = partial(),
+      secondRefund = partial();
+    for (const request of [firstRefund, secondRefund]) {
+      assert.equal((await run(refund, { i: request })).refundInvoiceAllocation.state, 'submitted');
+      if (request === firstRefund)
+        assert.equal(BigInt((await workspace()).cards[0].limitMinor), beforeLimit - 5000n);
+      assert.equal(await drainSimulatedSettlement(worker, t, origin), true);
+      assert.equal((await run(refund, { i: request })).refundInvoiceAllocation.state, 'settled');
+    }
+    const afterRefund = (
+      await fixture.query(
+        'SELECT state,revision,invoice_unallocated(tenant_id,id)::text AS due FROM invoices WHERE tenant_id=$1 AND id=$2',
+        [t, fresh.invoiceId],
+      )
+    ).rows[0];
+    assert.deepEqual(afterRefund, { state: 'issued', revision: beforeRefund + 1, due: '10000' });
+    const reopened = (
+      await fixture.query(
+        `SELECT h.entry_id=r.entry_id AS linked FROM invoice_changes h JOIN refunds r ON (r.tenant_id,r.id)=(h.tenant_id,$3)
+     WHERE h.tenant_id=$1 AND h.invoice_id=$2 AND h.previous_state='paid' AND h.new_state='issued' AND h.revision=$4`,
+        [t, fresh.invoiceId, firstRefund.commandId, afterRefund.revision],
+      )
+    ).rows;
+    assert.deepEqual(reopened, [{ linked: true }]);
+    const events = (
+      await fixture.query(
+        `SELECT aggregate_version::int AS version,payload->>'refundId' AS id FROM outbox_events
+     WHERE tenant_id=$1 AND topic='payment.refunded' AND aggregate_id=$2 ORDER BY aggregate_version`,
+        [t, fresh.paymentId],
+      )
+    ).rows;
+    assert.deepEqual(events, [
+      { version: 1, id: firstRefund.commandId },
+      { version: 2, id: secondRefund.commandId },
+    ]);
+    // Confirmed principal refunds retain a written-off invoice’s collectibility and AR.
+    const writeoff = (await run('mutation($i:InvoiceStatusInput!){changeInvoiceStatus(input:$i)}',{i:{
+      commandId:key(),invoiceId:fresh.invoiceId,expectedRevision:afterRefund.revision,
+      action:'write_off',effectiveOn:'2027-04-15',reason:'Uncollectible remainder',
+    }})).changeInvoiceStatus;
+    assert.equal(writeoff.state,'written_off');
+    const ar = async () => (await fixture.query(
+      `SELECT coalesce(sum(l.debit_minor-l.credit_minor),0)::text total FROM journal_lines l
+       JOIN chart_accounts a ON (a.tenant_id,a.id)=(l.tenant_id,l.account_id)
+       WHERE l.tenant_id=$1 AND a.control_role='accounts_receivable'`,[t],
+    )).rows[0].total;
+    const beforeAccount=BigInt(await ar());
+    const additional=partial();
+    await run(refund,{i:additional});
+    assert.equal(await drainSimulatedSettlement(worker,t,origin),true);
+    const observed=(await fixture.query(
+      `SELECT i.state,i.revision,invoice_unallocated(i.tenant_id,i.id)::text component_due,
+        CASE WHEN i.state IN('void','written_off','reverted') THEN 0 ELSE invoice_unallocated(i.tenant_id,i.id) END::text shown_due
+       FROM invoices i WHERE i.tenant_id=$1 AND i.id=$2`,[t,fresh.invoiceId],
+    )).rows[0];
+    assert.equal(observed.state,'written_off');
+    assert.equal(observed.shown_due,'0');
+    assert.equal(BigInt(await ar()),beforeAccount);
+    assert.equal(BigInt(observed.component_due),15000n);
+    const reopenedWriteoff = (await run('mutation($i:InvoiceStatusInput!){changeInvoiceStatus(input:$i)}',{i:{
+      commandId:key(),invoiceId:fresh.invoiceId,expectedRevision:observed.revision,action:'reopen',
+      effectiveOn:'2027-04-16',reason:'Approved collection of the complete updated balance',
+    }})).changeInvoiceStatus;
+    assert.equal(reopenedWriteoff.outstandingMinor,observed.component_due);
+    assert.equal(BigInt(await ar())-beforeAccount,15000n);
   } finally {
     await server.close();
     await Promise.all([app.end(), fixture.end(), identity.end(), worker.end()]);

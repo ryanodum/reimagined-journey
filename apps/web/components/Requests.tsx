@@ -1,12 +1,17 @@
 'use client';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { requestHref, type RequestBucket } from '../lib/request-inbox';
 import { useEffect, useState } from 'react';
-import type { RequestRow } from '../lib/models';
+import { requestFields, type RequestRow } from '../lib/models';
 import { graph, message, titleCase } from '../lib/staff';
 import { useWorkspace } from './WorkspaceContext';
 import { Alert, Icon } from './ui';
-export const requestFields = 'id summary status clientId propertyId createdAt duplicateCandidateCount';
-export function Requests() {
+import { Review } from './Review';
+import { useWebLocale } from './WebLocale';
+export function Requests({ selectedId, bucket }: { selectedId?: string; bucket: RequestBucket }) {
+  const { t, locale } = useWebLocale();
+  const router = useRouter();
   const { role } = useWorkspace();
   const [rows, setRows] = useState<RequestRow[]>([]),
     [cursor, setCursor] = useState<string | null>(null),
@@ -19,13 +24,13 @@ export function Requests() {
     setBusy(true);
     setError('');
     graph<{ intakeRequests: RequestRow[] }>(
-      `query Queue($afterId:ID){intakeRequests(limit:26,afterId:$afterId){${requestFields}}}`,
-      { afterId: cursor }
+      `query Queue($afterId:ID,$bucket:String){intakeRequests(limit:26,afterId:$afterId,bucket:$bucket){${requestFields}}}`,
+      { afterId: cursor, bucket },
     )
       .then((r) => {
         if (active) {
           setRows((old) =>
-            cursor ? [...old, ...r.intakeRequests.slice(0, 25)] : r.intakeRequests.slice(0, 25)
+            cursor ? [...old, ...r.intakeRequests.slice(0, 25)] : r.intakeRequests.slice(0, 25),
           );
           setMore(r.intakeRequests.length > 25);
         }
@@ -39,72 +44,98 @@ export function Requests() {
     return () => {
       active = false;
     };
-  }, [cursor, attempt]);
+  }, [cursor, attempt, bucket]);
+  const openId = selectedId ?? rows[0]?.id;
   return (
-    <>
-      <header className="pagehead">
-        <h1>Request inbox</h1>
-        <Link className="secondary" href="/requests/ai">Request automation and alerts</Link>
-        <p className="subtitle">Review incoming work and turn approved requests into quotes or jobs.</p>
-        {['owner', 'admin'].includes(role) && (
-          <Link className="secondary" href="/forms">
-            Manage booking forms
+    <section className={'office-requests' + (selectedId ? ' has-selection' : '')}>
+      <header className="office-heading">
+        <div>
+          <h1>{t('Requests')}</h1>
+          <p>{t('Review incoming work and book the next step.')}</p>
+        </div>
+        <div className="actions">
+          <Link className="secondary" href="/requests/ai">
+            {t('Request automation and alerts')}
           </Link>
-        )}
+          {['owner', 'admin'].includes(role) && (
+            <Link className="primary" href="/forms">
+              {t('Manage booking forms')}
+            </Link>
+          )}
+        </div>
       </header>
-      <Alert>{error}</Alert>
+      <div className="office-filters" aria-label={t('Request status')}>
+        {([
+          ['all', 'All'],
+          ['open', 'Open'],
+          ['handled', 'Handled'],
+        ] as const).map(([key, label]) => (
+          <button
+            type="button"
+            key={key}
+            aria-pressed={bucket === key}
+            onClick={() => router.push(requestHref(key))}
+            disabled={bucket === key}
+          >
+            {t(label)}
+          </button>
+        ))}
+      </div>
+      <Alert>{t(error)}</Alert>
       {error && (
-        <button className="secondary" onClick={() => retry(attempt + 1)}>
-          Retry
+        <button className="secondary" onClick={() => retry((n) => n + 1)}>
+          {t('Retry')}
         </button>
       )}
-      <div className="list">
-        <div className="table-head request-grid">
-          <span>Request</span>
-          <span>Received</span>
-          <span>Status</span>
-          <span />
-        </div>
-        {rows.map((r) => (
-          <Link className="list-row request-grid" key={r.id} href={'/requests/' + r.id}>
-            <div className="person">
-              <span className="square">
-                <Icon name="clipboard" />
-              </span>
-              <strong>{r.summary}</strong>
+      <div className="request-split">
+        <div className="request-stack" aria-busy={busy}>
+          <nav className="request-queue" aria-label={t('Request inbox')}>
+            {rows.map((r) => (
+              <Link href={requestHref(bucket, r.id)} key={r.id} aria-current={r.id === openId ? 'true' : undefined}>
+                <strong>{r.summary}</strong>
+                <small>
+                  {t(titleCase(r.status))} ·{' '}
+                  <time dateTime={r.createdAt}>
+                    {new Date(r.createdAt).toLocaleDateString(locale, { month: 'short', day: 'numeric' })}
+                  </time>
+                </small>
+              </Link>
+            ))}
+          </nav>
+          {busy && (
+            <p className="empty" role="status">
+              {t('Loading requests…')}
+            </p>
+          )}
+          {!busy && !error && !rows.length && (
+            <div className="empty">
+              <h3>{t(bucket === 'all' ? 'No requests yet' : 'No requests in this view')}</h3>
             </div>
-            <time dateTime={r.createdAt}>
-              {new Date(r.createdAt).toLocaleDateString(undefined, {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-              })}
-            </time>
-            <span>
-              <span className={'status ' + r.status}>{titleCase(r.status)}</span>
-            </span>
-            <span className="open">
-              Review <Icon name="arrow" />
-            </span>
-          </Link>
-        ))}
-        {busy && (
-          <div className="empty" role="status">
-            Loading requests…
-          </div>
-        )}
-        {!busy && !error && !rows.length && (
-          <div className="empty">
-            <h3>No requests yet</h3>
-            <p>New submissions and requests recorded by staff appear here.</p>
-          </div>
+          )}
+          {!busy && !error && more && rows.length > 0 && (
+            <button className="secondary more" onClick={() => setCursor(rows[rows.length - 1].id)}>
+              {t('Load more requests')}
+            </button>
+          )}
+        </div>
+        {openId && (
+          <article className="request-reader fw-card">
+            <Link className="request-back" href={requestHref(bucket)}>
+              <Icon name="back" />
+              {t('Request inbox')}
+            </Link>
+            <Review
+              key={openId}
+              embedded
+              id={openId}
+              onChange={() => {
+                setCursor(null);
+                retry((n) => n + 1);
+              }}
+            />
+          </article>
         )}
       </div>
-      {!busy && more && (
-        <button className="secondary more" onClick={() => setCursor(rows[rows.length - 1].id)}>
-          Load more requests
-        </button>
-      )}
-    </>
+    </section>
   );
 }

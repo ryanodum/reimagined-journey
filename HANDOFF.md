@@ -1,8 +1,28 @@
 # Field service platform handoff
 
+The December 1 code and user-journey findings are tracked by their original IDs in the [audit remediation register](audits/REMEDIATION.md). The corresponding lifecycle changes appear in the [state-machine record](STATE-MACHINES.md#december-1-remediation-transitions).
+
 The platform maps **448 feature IDs in 29 functional areas** to the supplied workbook and Markdown inventory. Every ID now includes a runtime behavior, its implementation and test evidence. The previous checkpoint, `298edad`, had 407 such IDs. The 41 additions are listed below. All 53 documented source discrepancies have recorded design decisions.
 
 **Production parity remains open.** Coverage here counts distinct feature IDs with tested behavior. A feature can contain multiple rules, user surfaces, devices or external delivery steps. The top-level API and route names describe the blueprint. The shipped entry points and the scope of each proof appear in `verifiedRuntimeSubset` in the [feature manifest](parity-manifest.json).
+
+The December 1 repair passed all 12 benchmark scenarios, 59 desktop browser journeys and 11 phone browser journeys. Deployment of the repair requires applying the 12 migrations after the audited revision. The existing-records section describes corrections applied during upgrade and circumstances requiring an operator decision. [Verification](audits/evidence/remediation-verification.json) · [Existing records](audits/REMEDIATION.md#existing-records-after-upgrade)
+
+## Fieldwork application design
+
+The office, field app, Client Hub, public booking, franchise Central and internal Backoffice use the approved Fieldwork interface. The office opens on Today with the signed-in team member’s work, and new accounts can open their setup checklist. Dispatch, client search, request review, quote editing, billing, weekly time, reporting and settings use the same navigation and controls on desktop and phone. [Approved Figma screens](https://www.figma.com/design/soTM44uL6wWD4aXhfORo0R/?node-id=17-47)
+
+| Surface | Where to find the change |
+| --- | --- |
+| Office | `apps/web` opens at `/today`. The searchable client directory can show visits and balances when permitted. Request review sits alongside the queue. The report overview uses tenant reporting dates and keeps amounts in their original currency. |
+| Field | `apps/mobile` opens on Today with Schedule, Clients, Timesheet and More in the dock. A visit has on-site and wrap-up views, plus a queue for work saved offline. The English and Spanish interfaces use bundled fonts. |
+| Client Hub | `apps/portal` shows upcoming work, quotes, delivered invoices and payment status. A client can sign a quote or retry a declined payment. The business controls its branding and contact details. |
+| Sites and booking | `apps/sites` uses Fieldwork controls for booking and chat. Published sites retain the business’s chosen colors, typography and content. |
+| Franchise and operators | `apps/central` provides location switching and reporting. `apps/backoffice` provides bookkeeping, support and consent-scoped previews. Both adapt to narrow screens. |
+
+Colors, typography, spacing, control sizes, fonts and shared controls live in `packages/ui`. Web apps import `@fsm/ui/fieldwork.css`. The native app imports `@fsm/ui/tokens` and `@fsm/ui/native-fonts`. Font licenses are included with the assets. [Shared UI package](packages/ui)
+
+The reference supplies office, field and customer screens. Central, Backoffice and public booking apply the same system to their existing workflows. Customer communication uses the business’s configured contact options. Field wrap-up supports offline completion and authorized invoice collection. Live processor credentials and physical mobile-device certification remain separate verification work.
 
 ## Changes since the 407-ID checkpoint
 
@@ -20,19 +40,21 @@ The platform maps **448 feature IDs in 29 functional areas** to the supplied wor
 
 ## Verification
 
+The Fieldwork revision was checked with production web builds, authenticated browser workflows, a local PostgreSQL and Redis stack, and Expo release exports. Browser groups ran across integrated builds during the revision. The affected groups were rerun after the corresponding application fixes.
+
 | Gate | Result |
 | --- | --- |
 | Source and architecture | Both inventories reconciled. All 474 blueprint checks passed. The frozen pnpm lock verified across 16 workspace projects. All 121 migrations installed on PostgreSQL 16.9 with PostGIS 3.5.2 and pgvector 0.8.1. The physical diagram records 558 tables and 1,623 foreign keys. |
-| Core, policy and worker | Strict TypeScript passed. All 19 policy tests, 187 runtime and domain tests across eight disposable database batches, and the PostgreSQL/Redis worker test passed. |
+| Core, policy and worker | Strict TypeScript passed. All 19 policy tests, 189 runtime and domain tests across eight disposable database batches, and the PostgreSQL/Redis worker test passed. |
 | Benchmark scenarios | All 12 scenarios passed together. The runner reported 13 passing tests because the marketing suite includes an additional Google Business Profile transport assertion. |
-| Final code changes | A separate run of 14 tests passed against the final billing, banking, media-access, roof-report and customer-partner changes. It includes permitted and denied attachment access across plan and add-on combinations. |
-| Web applications | Optimized builds passed for staff, Client Hub, Sites, Central and Backoffice. The unchanged Sites, Central and Backoffice application sources, reachable shared code and package dependency snapshots were compared with their successful builds. |
-| Browser workflows | All 54 registered Chromium scripts passed across 17 groups. Earlier production builds from this checkpoint covered the unaffected workflows. The final staff and Hub builds covered billing, marketplace and customer servicing. |
-| Mobile | iOS and Android Hermes exports passed. Expo generated both native projects and resolved the vehicle and Stripe modules. The Android vehicle service compiled against SDK 37, and seven Stripe Terminal Kotlin sources compiled against the vendor artifacts. The CarPlay Swift sources passed syntax validation on Linux. Chromium exercised an offline Expo field day, cross-device quote editing and consent renewal, and drawn invoice consent. Full Android Gradle assembly stopped because the licensed NDK 27.1.12297006 was unavailable. A linked iOS build requires Xcode and Apple SDKs. |
+| Design regressions | Dedicated checks exercise the default Today screen, role-restricted directory data, tenant-local conversion reporting, request filter persistence and payment decline and settlement. |
+| Web applications | Optimized Next.js production builds passed for all five applications. Staff, portal, public booking, Central and operator pages were exercised through their normal routes. |
+| Browser workflows | All 58 registered Chromium workflows passed in 17 groups. Customers, dispatch, reporting, Backoffice, customer integrations and marketing tools passed on the final staff bundle. The other 11 groups passed on earlier integrated bundles with the same Portal, Sites, Central and Backoffice builds. |
+| Mobile | iOS and Android Hermes exports, Expo Web and the strict mobile TypeScript projects passed. Authenticated Chromium exercised the offline field day, break and time controls, scoped customer access and the sync queue. The previous checkpoint also compiled the Android vehicle service and Stripe bindings. Physical devices, a linked iOS build and full Android native assembly remain open. |
 
 The browser runs used the normal staff, customer, operator and franchise sign-in flows. The integrated runs include an invoice attachment travelling from staff upload to an authorized customer download, a scoped completed roof-report PDF, and the payment, scheduling and marketing flows. Signed callbacks and provider HTTP fixtures use local accounts and synthetic transactions.
 
-The locale audit covered 407 mobile keys in 48 modules, a 598-entry Spanish mobile dictionary, and 262 staff labels in ten job and billing components. Chromium exercised English and Spanish staff and Expo screens, including team history with user-authored names retained.
+The locale audit covered 471 mobile keys across 52 modules and 271 staff labels. The Spanish mobile dictionary contains 688 entries. Chromium exercised English and Spanish staff and Expo screens, including a new Spanish-language account and offline recovery.
 
 ## Benchmark acceptance tests
 

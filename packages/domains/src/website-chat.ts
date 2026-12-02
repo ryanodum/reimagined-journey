@@ -59,7 +59,7 @@ async function verified(db: PoolClient, t: string, r: Release, token: string) {
   if (!/^[a-f0-9]{64}$/.test(token)) rejectSite('FORBIDDEN', 'Chat session expired.');
   const row = (
     await db.query(
-      `SELECT c.conversation_id id,q.intake_request_id AS request FROM site_chat_sessions c JOIN receptionist_conversations q ON(q.tenant_id,q.id)=(c.tenant_id,c.conversation_id) WHERE c.tenant_id=$1 AND c.release_id=$2 AND c.secret_hash=$3 AND c.expires_at>now() FOR UPDATE OF q`,
+      `SELECT c.conversation_id id,q.state,q.intake_request_id AS request FROM site_chat_sessions c JOIN receptionist_conversations q ON(q.tenant_id,q.id)=(c.tenant_id,c.conversation_id) WHERE c.tenant_id=$1 AND c.release_id=$2 AND c.secret_hash=$3 AND c.expires_at>now() FOR UPDATE OF q`,
       [t, r.id, sha(token)]
     )
   ).rows[0];
@@ -89,6 +89,7 @@ export async function askWebsite(
       rejectSite('CONFLICT', 'This message ID belongs to different text.');
     return { text: await reveal(db, t, row.id, reply.transcript_ciphertext) };
   }
+  if (row.state !== 'engaged') rejectSite('CONFLICT', 'Start a new conversation to ask another question.');
   const n = (
     await db.query(
       'SELECT count(*)::int AS n FROM receptionist_turns WHERE tenant_id=$1 AND conversation_id=$2',
@@ -145,6 +146,8 @@ export async function chatIntake(
 ) {
   await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
   const row = await verified(db, t, r, token);
+  if (row.state !== 'engaged' && !(row.state === 'completed' && row.request))
+    rejectSite('CONFLICT', 'Start a new conversation to submit work.');
   const permittedForms = Array.from(
     new Set(r.pages.flatMap((pg) => pg.sections.flatMap((s) => (s.formId ? [s.formId] : []))))
   );

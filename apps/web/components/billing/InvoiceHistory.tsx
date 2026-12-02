@@ -3,6 +3,7 @@ import { useWebLocale } from '../WebLocale';
 import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert } from '../ui';
+import { PaymentReceipts } from './PaymentReceipts';
 import { mutate, val, type Invoice, type Run } from './model';
 type Change = {
   revision: number;
@@ -15,11 +16,13 @@ type Change = {
 export default function InvoiceHistory({
   invoice,
   today,
-  run
+  run,
+  refresh
 }: {
   invoice: Invoice;
   today: string;
   run: Run;
+  refresh: number;
 }) {
   const { t, systemValue } = useWebLocale();
   const [history, setHistory] = useState<Change[]>([]),
@@ -67,6 +70,7 @@ export default function InvoiceHistory({
           </li>
         ))}
       </ul>
+      <PaymentReceipts invoice={invoice.id} refresh={refresh} />
       {!!actions.length && (
         <form
           key={invoice.id + invoice.state}

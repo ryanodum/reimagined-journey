@@ -93,6 +93,7 @@ export async function receiveMoneyEvent(db: PoolClient, a: Agreement, e: MoneyEv
       document,
       event: 'money.' + kind,
       date,
+      externalSettlement: true,
       currency: 'USD',
       memo: kind.replaceAll('_', ' '),
       lines,
@@ -315,6 +316,9 @@ async function receiveTreasury(db: PoolClient, a: Agreement, e: MoneyEvent, date
     if (!acct) return lost('Existing beta enrollment required.');
     const balance = money(e.amountMinor ?? '');
     if (balance < 0n) return bad('Invalid available balance.');
+    // A balance is an as-of snapshot. Dated transfers and card captures can arrive first.
+    if (acct.as_of && new Date(e.at).getTime() < new Date(acct.as_of).getTime())
+      return { id: acct.id, state: 'superseded' };
     if (acct.as_of && balance !== BigInt(acct.statement_balance_minor))
       return conflict('Bank statement differs from booked transfers and card settlements.');
     if (!acct.as_of && balance > 0n)

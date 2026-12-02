@@ -12,7 +12,7 @@ import {
   type Route
 } from './model';
 
-export type Drop = { id: string; mode: 'move' | 'resize'; day: string; minutes: number | null };
+export type Drop = { id: string; mode: 'move' | 'resize'; day: string; minutes: number | null; memberId?: string };
 type GridProps = {
   dates: string[];
   items: Item[];
@@ -36,7 +36,7 @@ function dragOver(e: DragEvent) {
     e.dataTransfer.dropEffect = 'move';
   }
 }
-function readDrop(e: DragEvent) {
+export function readDrop(e: DragEvent) {
   const value = e.dataTransfer.getData(dragFormat);
   if (!value) return null;
   try {

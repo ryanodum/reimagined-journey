@@ -281,7 +281,8 @@ async function calculate(
  visit AS(SELECT coalesce(sum(revenue_minor),0)::bigint revenue,coalesce(sum(line_cost_minor),0)::bigint cost FROM job_visit_earnings WHERE tenant_id=$1 AND job_id=$2 AND completed_at>=$3::date::timestamp AT TIME ZONE $5 AND completed_at<$4::date::timestamp AT TIME ZONE $5),
  periodic AS(SELECT coalesce(sum(l.net_minor),0)::bigint revenue FROM invoice_lines l JOIN invoices i ON(i.tenant_id,i.id)=(l.tenant_id,l.invoice_id)
   WHERE l.tenant_id=$1 AND l.job_id=$2 AND i.state IN('issued','paid','written_off') AND i.issued_on>=$3 AND i.issued_on<$4
-  AND EXISTS(SELECT FROM billing_schedules b WHERE b.tenant_id=l.tenant_id AND b.job_id=l.job_id AND b.mode='periodic' AND b.anchor_date<=i.issued_on AND (b.stopped_at IS NULL OR b.stopped_at::date>=i.issued_on))),
+  AND ((i.billing_schedule_id IS NOT NULL AND i.billing_cycle_on IS NOT NULL)
+       OR EXISTS(SELECT FROM recurring_invoice_cycles c WHERE c.tenant_id=i.tenant_id AND c.invoice_id=i.id AND c.job_id=l.job_id AND c.visit_id IS NULL))),
  labor AS(SELECT coalesce(round(sum(extract(epoch from least(e.ended_at,$4::date::timestamp AT TIME ZONE $5)-greatest(e.started_at,$3::date::timestamp AT TIME ZONE $5))*e.frozen_hourly_minor/3600)),0)::bigint cost FROM time_entries e
  WHERE e.tenant_id=$1 AND e.job_id=$2 AND e.ended_at IS NOT NULL AND e.is_payable AND e.started_at<$4::date::timestamp AT TIME ZONE $5 AND e.ended_at>$3::date::timestamp AT TIME ZONE $5),
  expense AS(SELECT coalesce(sum(amount_minor),0)::bigint cost FROM expenses WHERE tenant_id=$1 AND job_id=$2 AND expense_on>=$3 AND expense_on<$4)

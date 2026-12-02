@@ -1,4 +1,6 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
+import '../operations.css';
 import { useCallback, useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
@@ -9,6 +11,7 @@ import type { Home, Action } from './model';
 import './workforce.css';
 
 export default function Workforce() {
+  const { t } = useWebLocale();
   const [home, setHome] = useState<Home>(),
     [tab, setTab] = useState('Time'),
     [error, setError] = useState(''),
@@ -40,22 +43,21 @@ export default function Workforce() {
   return (
     <section className="wf-page">
       <header>
-        <h1>Workforce</h1>
-        <p>Timesheets, payroll preparation and job costs</p>
+        <h1>{t('Team & time')}</h1>
       </header>
       <Alert>{error}</Alert>
       <Feedback>{feedback}</Feedback>
-      {!home && !error ? <p role="status">Loading workforce…</p> : null}
+      {!home && !error ? <p role="status">{t('Loading workforce…')}</p> : null}
       {home && (
         <>
-          <nav className="wf-tabs" aria-label="Workforce sections">
+          <nav className="wf-tabs" aria-label={t('Workforce sections')}>
             {[
               'Time',
               ...(home.canPrepare ? ['Payroll'] : []),
-              ...(home.canCost || home.canExpense ? ['Job costs'] : []),
+              ...(home.canCost || home.canExpense ? ['Job costs'] : [])
             ].map((n) => (
               <button key={n} onClick={() => setTab(n)} aria-current={tab === n ? 'page' : undefined}>
-                {n}
+                {t(n)}
               </button>
             ))}
           </nav>
@@ -66,7 +68,12 @@ export default function Workforce() {
           ))}
           <fieldset className="wf-body" disabled={busy}>
             {tab === 'Time' ? (
-              <TimePanel home={home} action={action} revision={revision} />
+              <TimePanel
+                home={home}
+                action={action}
+                revision={revision}
+                onPayroll={home.canPrepare ? () => setTab('Payroll') : undefined}
+              />
             ) : tab === 'Payroll' ? (
               <PayrollPanel home={home} action={action} revision={revision} />
             ) : (

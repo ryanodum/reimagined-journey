@@ -46,7 +46,7 @@
   max-width: 100%;
 }
 .stage-column {
-  background: #f2f5f3;
+  background: var(--fw-paper);
   border-radius: 10px;
   min-width: 220px;
   width: 245px;
@@ -62,17 +62,17 @@
 .stage-column h2 span,
 .stage-empty,
 .opportunity-card small {
-  color: #53645b;
+  color: var(--fw-secondary);
 }
 .opportunity-card {
   display: grid;
   gap: 0.35rem;
   width: 100%;
   text-align: left;
-  border: 1px solid #d8dfdb;
+  border: 1px solid var(--fw-line);
   border-radius: 8px;
   background: white;
-  color: #223329;
+  color: var(--fw-ink);
   padding: 0.8rem;
   margin-bottom: 0.65rem;
   cursor: pointer;

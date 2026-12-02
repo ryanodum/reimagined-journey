@@ -1,7 +1,13 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { publicCommand, today } from './model';
 import type { Slot } from './model';
+
+function addDays(day: string, count: number): string {
+  const date = new Date(day + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() + count);
+  return date.toISOString().slice(0,10);
+}
 
 export function AppointmentFields({
   token,
@@ -30,8 +36,36 @@ export function AppointmentFields({
     [loadedDay, setLoadedDay] = useState(''),
     [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [searchedThrough,setSearchedThrough] = useState('');
+  const [searching,setSearching] = useState(false);
+  const [scanError,setScanError] = useState('');
+  const scan = useRef<AbortController | null>(null);
+  async function findNextDay() {
+    scan.current?.abort();
+    const controller = new AbortController();
+    scan.current = controller;
+    setSearching(true);
+    setScanError('');
+    const fromDay = addDays(searchedThrough || day,1);
+    try {
+      const {slots: next} = await publicCommand<{slots:Slot[]}>(token,'slots',{
+        fromDay,days:30,firstAvailableDay:true,latitude,longitude,services
+      },controller.signal);
+      if (controller.signal.aborted) return;
+      if (next.length) onDayChange(today(zone,new Date(next[0].startsAt)));
+      else setSearchedThrough(addDays(fromDay,29));
+    } catch (e) {
+      if (!controller.signal.aborted) setScanError(e instanceof Error ? e.message : 'Could not check later dates.');
+    } finally {
+      if (!controller.signal.aborted) setSearching(false);
+    }
+  }
   useEffect(() => {
     const controller = new AbortController();
+    scan.current?.abort();
+    setSearching(false);
+    setScanError('');
+    setSearchedThrough('');
     setLoadedDay('');
     setError('');
     setSlots([]);
@@ -51,7 +85,7 @@ export function AppointmentFields({
       .finally(() => {
         if (!controller.signal.aborted) setLoadedDay(day);
       });
-    return () => controller.abort();
+    return () => {controller.abort();scan.current?.abort();};
   }, [token, day, latitude, longitude, services, refresh, retry]);
   const fmt = new Intl.DateTimeFormat('en-US', {
     timeZone: zone,
@@ -93,9 +127,15 @@ export function AppointmentFields({
             </button>
           </p>
         ) : choices.length === 0 ? (
-          <p role="status" className="muted">
-            There are no openings on this date. Choose another day.
-          </p>
+          <div>
+            <p role="status" className="muted">{searching ? 'Checking the next 30 days…'
+              : searchedThrough ? 'There are no openings through ' + searchedThrough + '.'
+              : 'There are no openings on this date.'}</p>
+            {scanError && <p role="alert">{scanError}</p>}
+            <button type="button" className="link" disabled={searching} onClick={findNextDay}>
+              {searchedThrough ? 'Search the following 30 days' : 'Find next available day'}
+            </button>
+          </div>
         ) : (
           <div className="slots">
             {choices.map((s) => (

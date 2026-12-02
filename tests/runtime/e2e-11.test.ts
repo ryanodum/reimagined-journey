@@ -110,6 +110,26 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
     assert.equal(r.value.errors, undefined, JSON.stringify({ role, query, errors: r.value.errors }));
     return Object.values(r.value.data)[0] as any;
   }
+  const directory = await graph('owner','{staffClientDirectory(search:"Same-name",view:"all")}');
+  assert.deepEqual(directory.rows.map((r:{id:string})=>r.id), [client]);
+  assert.equal(directory.total,1);
+  assert.equal(directory.canBill,true);
+  assert.equal((await graph('owner','{staffClientDirectory(view:"owed")}')).total,0);
+  await graph('field_crew','{staffClientDirectory}',{},true);
+  await sql("INSERT INTO member_permissions(tenant_id,member_id,capability,action,scope,effect,changed_by) VALUES($1,$2,'reports','read','all','deny',$3)",[tenant,members.admin.id,members.owner.id]);
+  const restricted = await graph('admin','{staffClientDirectory}');
+  assert.equal(restricted.canBill,false);
+  assert.equal(restricted.canVisit,false);
+  assert.deepEqual(restricted.rows.map((r:{id:string;balances:unknown[]})=>[r.id,r.balances]),[[client,[]]]);
+  await graph('admin','{staffClientDirectory(view:"owed")}',{},true);
+  await sql("DELETE FROM member_permissions WHERE tenant_id=$1 AND member_id=$2 AND capability='reports' AND action='read'",[tenant,members.admin.id]);
+  await graph('field_crew','{staffReportOverview(period:"week")}',{},true);
+  for (const period of ['week','month','year']) {
+    const overview = await graph('owner','query($p:String!){staffReportOverview(period:$p)}',{p:period});
+    assert.ok(overview.first <= overview.last);
+    assert.deepEqual(overview.revenue,[]);
+    assert.equal(overview.jobs,0);
+  }
   const g = (op: string, input: unknown, type: string, role = 'admin', error = false) =>
     graph(role, 'mutation($i:' + type + '!){' + op + '(input:$i)}', { i: input }, error);
   const assigned = (role: string) =>
@@ -357,7 +377,21 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   ).rows;
   assert.equal(receipts.length, 1);
   assert.equal(receipts[0].body.id, first.event_id);
+  const newRequest = () => call('create_request', { requestId:uuid(),clientId:added.id,propertyId:property.id,summary:'Follow-up service' });
+  const beforeDisable = await newRequest();
   await graph('admin', 'mutation($id:ID!){disableWebhook(id:$id)}', { id: hook.id });
+  const whileDisabled = await newRequest();
+  const replacement = await g('subscribeWebhook', {grantId:authorized.grantId,topic:'request.submitted',mode:'simulator'},'DeveloperHookInput');
+  assert.notEqual(replacement.id, hook.id);
+  assert.notEqual(replacement.secret, hook.secret);
+  const afterEnable = await newRequest();
+  while (await drainDeveloperHook(worker, tenant, base)) {}
+  assert.deepEqual((await sql("SELECT subscription_id,status,payload->>'recordId' record FROM webhook_deliveries WHERE tenant_id=$1 AND payload->>'recordId'=ANY($2::text[]) ORDER BY status",
+    [tenant,[beforeDisable.id,whileDisabled.id,afterEnable.id]])).rows,[
+    {subscription_id:hook.id,status:'dead',record:beforeDisable.id},
+    {subscription_id:replacement.id,status:'delivered',record:afterEnable.id}
+  ]);
+  await graph('admin', 'mutation($id:ID!){disableWebhook(id:$id)}', { id: replacement.id });
 
   const quoteArgs = {
     depositMode: 'percent',
@@ -401,6 +435,30 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   await graph('field_crew', '{deletedRecords}', {}, true);
   const dev = (query: string, variables = {}, bearer = access) =>
     http('/api/developer/graphql/2026-11-01', { query, variables }, bearer);
+  const costQuery='query($n:Int){search(kind:"clients",limit:$n){id label}}';
+  for (const [n, expected] of [[1,3],[50,150],[undefined,60]] as const) {
+    const page = await dev(costQuery,n ? {n} : {});
+    assert.equal(page.code,200);
+    assert.equal(Number(page.headers.get('X-Query-Cost')),expected);
+  }
+  // A normal read shares the workspace lock with another live reader. Use a local
+  // statement timeout to distinguish a mistaken exclusive lock without hanging.
+  const held = await fixture.connect();
+  try {
+    await held.query('BEGIN');
+    await held.query('SELECT FROM tenants WHERE id=$1 FOR SHARE',[tenant]);
+    const pending = dev('query { search(kind:"clients",limit:1){id} }');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let result;
+    try {
+      result=await Promise.race([pending,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('Developer read blocked by compatible workspace read')),3000)})]);
+    } finally {
+      clearTimeout(timer);
+      await held.query('ROLLBACK');
+      await pending;
+    }
+    assert.ok(result.value.data.search);
+  } finally { held.release(); }
   const viaGraph = await dev('mutation($input:PartnerQuoteInput!){createQuote(input:$input){id}}', {
     input: quoteArgs,
   });
@@ -439,6 +497,10 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   assert.ok(isolated.value.data.upsertClient.id);
   assert.equal((await call('search_clients', { query: 'Sandbox specimen' })).length, 0);
   await graph('owner', 'mutation($id:ID!){openDeveloperSandbox(id:$id)}', { id: box.id }, true);
+  await sql(
+    "INSERT INTO clients(tenant_id,kind,display_name,lifecycle,converted_at,created_by) SELECT $1,'company','Snapshot client '||n,'client',now(),$2 FROM generate_series(1,61)n",
+    [tenant, members.admin.id],
+  );
   const done = await dev('mutation{queueExport(kind:"clients"){id status}}');
   assert.equal(done.value.errors, undefined, JSON.stringify(done.value));
   assert.equal(await drainDeveloperExport(worker, tenant), true);
@@ -446,7 +508,46 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
     id: done.value.data.queueExport.id,
   });
   assert.equal(pull.value.data.exportResult.status, 'done');
-  assert.equal(pull.value.data.exportResult.records.length, 2);
+  assert.equal(Number(pull.headers.get('X-Query-Cost')), 152); // export + status + 50 × (records,id,label)
+  const single = await dev('query($id:ID!){exportResult(id:$id,limit:1){status records{id label}}}',{id:done.value.data.queueExport.id});
+  assert.equal(Number(single.headers.get('X-Query-Cost')), 5);
+  assert.equal(pull.value.data.exportResult.records.length, 50);
+  const getPage = (after: string | null) =>
+    dev(
+      'query($id:ID!,$after:String){exportResult(id:$id,after:$after,limit:17){status nextCursor records{id label}}}',
+      { id: done.value.data.queueExport.id, after },
+    );
+  let after: string | null = null;
+  const exported: { id: string; label: string }[] = [];
+  do {
+    const page = await getPage(after);
+    assert.equal(page.value.errors, undefined, JSON.stringify(page.value));
+    assert.ok(page.value.data.exportResult.records.length <= 17);
+    exported.push(...page.value.data.exportResult.records);
+    after = page.value.data.exportResult.nextCursor;
+  } while (after);
+  assert.equal(new Set(exported.map((x) => x.id)).size, 63);
+  assert.equal(exported.length, 63);
+  const saved = exported.find((x) => x.label === 'Snapshot client 20')!;
+  await sql("UPDATE clients SET display_name='Changed after the export' WHERE tenant_id=$1 AND id=$2", [
+    tenant,
+    saved.id,
+  ]);
+  assert.ok(
+    (
+      await dev('query($id:ID!){exportResult(id:$id){records{id label}}}', {
+        id: done.value.data.queueExport.id,
+      })
+    ).value.data.exportResult.records.some(
+      (x: { id: string; label: string }) => x.id === saved.id && x.label === 'Snapshot client 20',
+    ),
+  );
+  await sql('UPDATE clients SET archived_at=now() WHERE tenant_id=$1 AND id=$2', [tenant, saved.id]);
+  assert.ok(
+    !(
+      await dev('query($id:ID!){exportResult(id:$id){records{id}}}', { id: done.value.data.queueExport.id })
+    ).value.data.exportResult.records.some((x: { id: string }) => x.id === saved.id),
+  );
   assert.equal(pull.headers.get('X-RateLimit-Limit'), '2500');
   assert.ok(Number(pull.headers.get('X-Query-Cost')) > 0);
   const narrowAuth = await g(
@@ -489,6 +590,138 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   assert.ok(noSnapshot.value.errors);
   assert.equal(noSnapshot.value.data, undefined);
   await graph('owner', permission, { i: { ...accessKey, requestId: uuid(), effect: 'inherit' } });
+  // A bookkeeper may browse every invoice while viewing money only on their own or assigned work.
+  const invoices: Record<string, string> = {};
+  for (const name of ['mine', 'other', 'assigned', 'crew', 'consolidated']) {
+    const id = uuid();
+    invoices[name] = id;
+    await sql(
+      "INSERT INTO invoices(tenant_id,id,number,client_id,state,currency,subtotal_minor,issued_on,created_by) VALUES($1,$2,$3,$4,'issued','USD',4200,current_date,$5)",
+      [tenant, id, 'Projection ' + name, added.id, name === 'mine' ? members.admin.id : members.owner.id],
+    );
+  }
+  const sourceJobs: string[] = [];
+  for (const name of ['direct', 'crew', 'unassigned']) {
+    const id = uuid();
+    await sql(
+      "INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,status,currency,created_by) VALUES($1,$2,$3,$4,$7,'one_off',$5,'active','USD',$6)",
+      [tenant, id, added.id, property.id, 'Projection ' + name, members.owner.id, 9000 + sourceJobs.length],
+    );
+    sourceJobs.push(id);
+  }
+  await sql('INSERT INTO job_team_members(tenant_id,job_id,member_id) VALUES($1,$2,$3)', [
+    tenant,
+    sourceJobs[0],
+    members.admin.id,
+  ]);
+  const crew = uuid(),
+    item = uuid();
+  await sql("INSERT INTO crews(tenant_id,id,name) VALUES($1,$2,'Projection crew')", [tenant, crew]);
+  await sql('INSERT INTO crew_memberships(tenant_id,crew_id,member_id,joined_at) VALUES($1,$2,$3,now())', [
+    tenant,
+    crew,
+    members.admin.id,
+  ]);
+  await sql(
+    "INSERT INTO schedule_items(tenant_id,id,kind,title,local_day,duration_minutes,tzid,state) VALUES($1,$2,'visit','Crew source',current_date,30,'UTC','open')",
+    [tenant, item],
+  );
+  await sql('INSERT INTO visits(tenant_id,job_id,schedule_item_id,one_off_slot) VALUES($1,$2,$3,1)', [
+    tenant,
+    sourceJobs[1],
+    item,
+  ]);
+  await sql('INSERT INTO schedule_crews(tenant_id,schedule_item_id,crew_id) VALUES($1,$2,$3)', [
+    tenant,
+    item,
+    crew,
+  ]);
+  for (const [name, job] of [
+    ['assigned', sourceJobs[0]],
+    ['crew', sourceJobs[1]],
+    ['consolidated', sourceJobs[0]],
+    ['consolidated', sourceJobs[2]],
+  ]) {
+    await sql(
+      "INSERT INTO invoice_sources(tenant_id,invoice_id,job_id,tax_fingerprint) VALUES($1,$2,$3,'local')",
+      [tenant, invoices[name], job],
+    );
+  }
+  const priceGrant = { capability: 'pricing', action: 'read', memberId: members.admin.id };
+  const setPrices = (scope: string | null) =>
+    graph('owner', permission, {
+      i: {
+        ...priceGrant,
+        requestId: uuid(),
+        effect: scope ? 'allow' : 'inherit',
+        ...(scope ? { scope } : {}),
+      },
+    });
+  type InvoiceRow = { id: string; totalMinor: string | null; currency: string | null };
+  const priceFields = (rows: InvoiceRow[]) =>
+    rows
+      .filter((x) => x.totalMinor === '4200' && x.currency === 'USD')
+      .map((x) => x.id)
+      .sort();
+  const readInvoices = async () =>
+    (await dev('{search(kind:"invoices"){id totalMinor currency}}')).value.data.search as InvoiceRow[];
+  const captureInvoices = async () => {
+    const result = await dev('mutation{queueExport(kind:"invoices"){id}}');
+    assert.ok(await drainDeveloperExport(worker, tenant));
+    return result.value.data.queueExport.id as string;
+  };
+  const readSnapshot = async (id: string) =>
+    (await dev('query($id:ID!){exportResult(id:$id){records{id totalMinor currency}}}', { id })).value.data
+      .exportResult.records as InvoiceRow[];
+  const earlier = await captureInvoices();
+  assert.equal(priceFields(await readSnapshot(earlier)).length, 5);
+  await setPrices('own');
+  for (const rows of [await readInvoices(), await readSnapshot(earlier)]) {
+    assert.equal(rows.length, 5);
+    assert.deepEqual(priceFields(rows), [invoices.mine]);
+    assert.ok(
+      rows.filter((x) => x.id !== invoices.mine).every((x) => x.totalMinor === null && x.currency === null),
+    );
+  }
+  const narrowSnapshot = await captureInvoices();
+  await setPrices('assigned');
+  assert.deepEqual(priceFields(await readInvoices()), [invoices.mine, invoices.assigned].sort());
+  await setPrices('crew');
+  // With no linked job, the customer's scheduled crew is the canonical invoice assignment.
+  const crewExpected = [invoices.mine, invoices.other, invoices.assigned, invoices.crew].sort();
+  assert.deepEqual(priceFields(await readSnapshot(earlier)), crewExpected);
+  const crewMcp = await call('search_invoices', {});
+  assert.deepEqual(priceFields(crewMcp), crewExpected);
+  await setPrices(null);
+  assert.deepEqual(priceFields(await readSnapshot(narrowSnapshot)), [invoices.mine]);
+  assert.deepEqual(priceFields(await readSnapshot(earlier)), Object.values(invoices).sort());
+  const invoiceRead = { capability: 'invoices', action: 'read', memberId: members.admin.id };
+  await graph('owner', permission, {
+    i: { ...invoiceRead, requestId: uuid(), effect: 'allow', scope: 'own' },
+  });
+  assert.deepEqual(
+    (await readInvoices()).map((x) => x.id),
+    [invoices.mine],
+  );
+  assert.deepEqual(
+    (await readSnapshot(earlier)).map((x) => x.id),
+    [invoices.mine],
+  );
+  await graph('owner', permission, { i: { ...invoiceRead, requestId: uuid(), effect: 'inherit' } });
+  // Pre-upgrade snapshots preserved monetary values without recording their projection provenance.
+  await sql(
+    'UPDATE developer_snapshots SET pricing_projection_verified=false WHERE tenant_id=$1 AND job_id=$2',
+    [tenant, earlier],
+  );
+  const legacy = (
+    await dev(
+      'query($id:ID!){exportResult(id:$id){requiresNewPricingExport records{id totalMinor currency}}}',
+      { id: earlier },
+    )
+  ).value.data.exportResult;
+  assert.equal(legacy.requiresNewPricingExport, true);
+  assert.equal(legacy.records.length, 5);
+  assert.deepEqual(priceFields(legacy.records), []);
   await sql('DELETE FROM api_usage_events WHERE tenant_id=$1 AND app_id=$2', [tenant, appInfo.appId]);
   await sql(
     'INSERT INTO api_usage_events(tenant_id,app_id,cost) SELECT $1,$2,1 FROM generate_series(1,2499)',

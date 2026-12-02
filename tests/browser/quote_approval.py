@@ -83,6 +83,16 @@ def main():
                 expect(page.get_by_role('heading',name='Quote '+quote['number'])).to_be_visible()
                 expect(page.get_by_text('Please unlock the side gate.')).to_be_visible()
                 assert '#verify=' not in page.url
+                if mobile:
+                    page.get_by_role('button',name='Account menu').click()
+                nav = page.get_by_role('navigation',name='Client Hub')
+                expect(nav.get_by_role('button',name='Sign out')).to_be_visible()
+                for name in ['Overview','Appointments','Requests','Wallet','Documents']:
+                    expect(nav.get_by_role('button',name=name,exact=True)).to_have_count(0)
+                expect(page.get_by_role('button',name='All documents',exact=False)).to_have_count(0)
+                page.goto(page.url.split('?')[0]+'?tab=Wallet')
+                expect(page.get_by_role('heading',name='Quote '+quote['number'])).to_be_visible()
+                assert 'document='+quote['id'] in page.url and 'tab=Wallet' not in page.url
                 proposal = page.get_by_role('article',name='Quote '+quote['number'])
                 option = proposal.get_by_role('checkbox',name='Compost delivery')
                 expect(option).to_be_checked()

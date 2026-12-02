@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-type Case = { id: string; summary: string; queue: string; status: string; business: string };
+type Case = { id: string; summary: string; queue: string; status: string; business: string; sort_time: string };
 type Detail = Case & {
   messages: { body: string; author: string; at: string }[];
   access: { id: string; expiresAt: string; revokedAt: string | null; actions: string[] }[];
@@ -24,6 +24,7 @@ export default function Desk() {
     [email, setEmail] = useState(''),
     [password, setPass] = useState(''),
     [rows, setRows] = useState<Case[]>([]),
+    [hasMore, setHasMore] = useState(false),
     [record, show] = useState<Detail | null>(null),
     [error, notice] = useState(''),
     [busy, lock] = useState(false),
@@ -32,6 +33,16 @@ export default function Desk() {
     [data, setData] = useState<Record<string, unknown>[] | null>(null),
     [header, setHeader] = useState(''),
     [field, setField] = useState('displayName');
+  async function loadCases(after?: Case) {
+    const params = new URLSearchParams({ limit: '51' });
+    if (after) {
+      params.set('before', after.sort_time);
+      params.set('beforeId', after.id);
+    }
+    const page: Case[] = await api('cases?' + params.toString());
+    setRows(previous => after ? [...previous, ...page.slice(0, 50)] : page.slice(0, 50));
+    setHasMore(page.length > 50);
+  }
   async function load(id: string) {
     show(await api('cases/' + id));
   }
@@ -41,7 +52,7 @@ export default function Desk() {
     try {
       await fn();
       if (refresh) {
-        setRows(await api('cases'));
+        await loadCases();
         if (record) await load(record.id);
       }
     } catch (e) {
@@ -51,39 +62,58 @@ export default function Desk() {
     }
   }
   return (
-    <main>
-      <h1>Support desk</h1>
-      <p role="status">{error}</p>
+    <main className="operator support">
+      <header className="op-top">
+        <span>Support operations</span>
+      </header>
+      <h1 className="fw-title">Support desk</h1>
+      {error && <p role="status">{error}</p>}
       {!signed ? (
         <form
+          className="op-login fw-card"
           onSubmit={(e) => {
             e.preventDefault();
             void work(async () => {
               await api('login', { email, password });
               sign(true);
               setPass('');
-              setRows(await api('cases'));
+              await loadCases();
             }, false);
           }}
         >
           <label>
             Operator email
-            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input
+              type="email"
+              autoComplete="username"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
           </label>
           <label>
             Password
-            <input type="password" required value={password} onChange={(e) => setPass(e.target.value)} />
+            <input
+              type="password"
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(e) => setPass(e.target.value)}
+            />
           </label>
           <button disabled={busy}>Sign in to support</button>
         </form>
       ) : (
         <>
           <button
+            disabled={busy}
             onClick={() =>
               void work(async () => {
                 await api('logout', {});
                 sign(false);
                 show(null);
+                setRows([]);
+                setHasMore(false);
                 setData(null);
                 setPreview(null);
               }, false)
@@ -91,40 +121,66 @@ export default function Desk() {
           >
             Sign out
           </button>
-          <h2>Assigned cases</h2>
-          <button
-            disabled={busy}
-            onClick={() =>
-              void work(async () => {
-                const r = await api('claim', {});
-                if (r.id) {
-                  await load(r.id);
-                  setRows(await api('cases'));
-                } else notice('No waiting case matches your assignment.');
-              }, false)
-            }
-          >
-            Claim next case
-          </button>
-          <button onClick={() => void work(async () => {})}>Refresh cases</button>
-          {rows.map((r) => (
-            <p key={r.id}>
+          <section className="support-panel fw-card">
+            <h2>Assigned cases</h2>
+            <div className="support-actions">
               <button
+                disabled={busy}
                 onClick={() =>
                   void work(async () => {
-                    setPreview(null);
-                    setData(null);
-                    await load(r.id);
+                    const r = await api('claim', {});
+                    if (r.id) {
+                      await load(r.id);
+                      await loadCases();
+                    } else notice('No waiting case matches your assignment.');
                   }, false)
                 }
               >
-                {r.business} · {r.summary}
-              </button>{' '}
-              {r.queue} · {r.status}
-            </p>
-          ))}
+                Claim next case
+              </button>
+              <button disabled={busy} onClick={() => void work(async () => {})}>Refresh cases</button>
+            </div>
+            {hasMore && <button disabled={busy} onClick={() => void work(() => loadCases(rows.at(-1)), false)}>
+              Load older cases
+            </button>}
+            {rows.length > 0 && (
+              <div className="fw-table-wrap">
+                <table className="fw-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Case</th>
+                      <th scope="col">Queue</th>
+                      <th scope="col">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r) => (
+                      <tr key={r.id}>
+                        <td>
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              void work(async () => {
+                                setPreview(null);
+                                setData(null);
+                                await load(r.id);
+                              }, false)
+                            }
+                          >
+                            {r.business} · {r.summary}
+                          </button>
+                        </td>
+                        <td>{r.queue}</td>
+                        <td>{r.status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
           {record && (
-            <section>
+            <section className="support-panel fw-card">
               <h2>{record.summary}</h2>
               <p>
                 {record.queue} · {record.status}
@@ -251,11 +307,29 @@ export default function Desk() {
                   </button>
                 </fieldset>
               ))}
-              {record.audit.map((a, i) => (
-                <p key={i}>
-                  {a.outcome} · {a.action} · {new Date(a.at).toLocaleString()}
-                </p>
-              ))}
+              {record.audit.length > 0 && (
+                <div className="fw-table-wrap">
+                  <table className="fw-table">
+                    <caption>Audit history</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Action</th>
+                        <th scope="col">Outcome</th>
+                        <th scope="col">Time</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {record.audit.map((a, i) => (
+                        <tr key={i}>
+                          <td>{a.action}</td>
+                          <td>{a.outcome}</td>
+                          <td>{new Date(a.at).toLocaleString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
               <button
                 disabled={busy || record.status === 'closed'}
                 onClick={() =>
@@ -266,7 +340,9 @@ export default function Desk() {
                   })
                 }
               >
-                Close case
+                {record.training.some(session => session.status === 'scheduled')
+                  ? 'Close case and cancel scheduled sessions'
+                  : 'Close case'}
               </button>
             </section>
           )}

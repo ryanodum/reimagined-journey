@@ -54,7 +54,7 @@ def run():
         page.get_by_label('Email', exact=True).fill(email)
         page.get_by_label('Password').fill(password)
         page.get_by_role('button', name='Sign in').click()
-        page.get_by_role('link', name='Sales pipeline', exact=True).first.click()
+        page.locator('[data-office-tools]:visible').click();page.get_by_role('link', name='Sales pipeline', exact=True).first.click()
         page.get_by_role('link', name='Stages', exact=True).click()
         page.get_by_role('button', name='Add stage', exact=True).click()
         page.locator('.stage-edit input').last.fill(stage)

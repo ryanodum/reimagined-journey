@@ -1,4 +1,4 @@
-export async function staffPost<T>(action: 'login' | 'confirmLogin' | 'recover' | 'resetPassword' | 'enrollSms' | 'logout' | 'graphql' | 'invite' | 'invitationList' | 'invitationPreview' | 'invitationAccept', body: unknown): Promise<T> {
+export async function staffPost<T>(action: 'login' | 'confirmLogin' | 'recover' | 'resetPassword' | 'enrollSms' | 'changePhone' | 'recoverPhone' | 'confirmRecoveredPhone' | 'logout' | 'graphql' | 'invite' | 'invitationList' | 'invitationPreview' | 'invitationAccept', body: unknown): Promise<T> {
   let response: Response;
   try {
     response = await fetch('/api/staff/' + action, {
@@ -26,6 +26,11 @@ export async function staffPost<T>(action: 'login' | 'confirmLogin' | 'recover' 
   return response.json() as Promise<T>;
 }
 
+export class StaffGraphError extends Error {
+  readonly code?: string;
+  constructor(message: string, code?: string) { super(message); this.code = code; }
+}
+
 export async function graph<T>(query: string, variables: Record<string, unknown> = {}) {
   const value = await staffPost<{ data?: T; errors?: { message: string; extensions?: { code?: string } }[] }>(
     'graphql',
@@ -34,8 +39,8 @@ export async function graph<T>(query: string, variables: Record<string, unknown>
   if (value.errors?.length) {
     const issue = value.errors[0];
     if (issue.extensions?.code === 'FORBIDDEN')
-      throw new Error('Your role does not have access to this action.');
-    throw new Error(issue.message);
+      throw new StaffGraphError('Your role does not have access to this action.', issue.extensions.code);
+    throw new StaffGraphError(issue.message, issue.extensions?.code);
   }
   if (!value.data) throw new Error('No result returned. Please try again.');
   return value.data;

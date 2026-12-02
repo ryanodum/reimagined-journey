@@ -178,9 +178,12 @@ async function classify(db: PoolClient, t: string, p: Period, persist: boolean, 
   const data = (
     await db.query(
       `SELECT e.id,e.member_id,r.id rule_id,coalesce(r.week_start,1) week_start,r.daily_ot_minutes,r.daily_double_minutes,r.weekly_ot_minutes,r.seventh_day_ot,r.seventh_day_double_after,
- to_char((e.started_at AT TIME ZONE $4)::date,'YYYY-MM-DD') local,floor(extract(epoch from e.ended_at-e.started_at))::int seconds,e.is_payable
- FROM time_entries e LEFT JOIN LATERAL(SELECT * FROM overtime_rules WHERE tenant_id=e.tenant_id AND effective_on<=(e.started_at AT TIME ZONE $4)::date AND ($5::boolean OR effective_on='0001-01-01')
- ORDER BY effective_on DESC LIMIT 1)r ON true WHERE e.tenant_id=$1 AND e.ended_at IS NOT NULL AND (e.started_at AT TIME ZONE $4)::date BETWEEN $2::date-6 AND $3
+ to_char(d.local_day,'YYYY-MM-DD') local,floor(extract(epoch from e.ended_at-e.started_at))::int seconds,e.is_payable,
+ e.pay_period_id,b.regular_seconds AS frozen_regular
+ FROM time_entries e LEFT JOIN overtime_buckets b ON e.pay_period_id IS NOT NULL AND (b.tenant_id,b.time_entry_id)=(e.tenant_id,e.id)
+ CROSS JOIN LATERAL(SELECT coalesce(b.local_day,(e.started_at AT TIME ZONE $4)::date) AS local_day)d
+ LEFT JOIN LATERAL(SELECT * FROM overtime_rules WHERE tenant_id=e.tenant_id AND effective_on<=d.local_day AND ($5::boolean OR effective_on='0001-01-01')
+ ORDER BY effective_on DESC LIMIT 1)r ON true WHERE e.tenant_id=$1 AND e.ended_at IS NOT NULL AND d.local_day BETWEEN $2::date-6 AND $3
  ORDER BY e.member_id,e.started_at,e.id`,
       [t, p.start, p.end, tz, advanced]
     )
@@ -231,9 +234,9 @@ async function classify(db: PoolClient, t: string, p: Period, persist: boolean, 
     );
     const ot = seconds - dt - reg;
     dayPaid += seconds;
-    weekRegular += reg;
+    weekRegular += x.frozen_regular ?? reg;
     if (seconds > 0) worked.add(local);
-    if (local >= p.start)
+    if (local >= p.start && !x.pay_period_id)
       buckets.push({ member: x.member_id, entry: x.id, rule: x.rule_id, day: local, regular: reg, ot, dt });
   }
   if (persist)
@@ -354,8 +357,11 @@ async function summary(db: PoolClient, t: string, p: Period, advanced = true, pr
  coalesce(sum(extract(epoch from e.ended_at-e.started_at)) FILTER(WHERE NOT e.is_payable),0)::int AS "breakSeconds",
  count(*) FILTER(WHERE e.approved_at IS NULL)::int AS "unapproved",count(*) FILTER(WHERE e.ended_at IS NULL)::int AS "running"
  FROM time_entries e JOIN members m ON(m.tenant_id,m.id)=(e.tenant_id,e.member_id) LEFT JOIN overtime_buckets b ON(b.tenant_id,b.time_entry_id)=(e.tenant_id,e.id)
- WHERE e.tenant_id=$1 AND (e.started_at AT TIME ZONE $4)::date BETWEEN $2 AND $3 GROUP BY e.member_id,m.display_name ORDER BY name,e.member_id`,
-      [t, p.start, p.end, tz]
+ WHERE e.tenant_id=$1 AND (e.pay_period_id=$6 OR (
+   $5::boolean AND e.pay_period_id IS NULL AND e.started_at < (($3::date+1)::timestamp AT TIME ZONE $4)
+   AND (e.ended_at IS NULL OR e.started_at >= ($2::date::timestamp AT TIME ZONE $4))))
+ GROUP BY e.member_id,m.display_name ORDER BY name,e.member_id`,
+      [t, p.start, p.end, tz, p.status === 'open', p.id]
     )
   ).rows;
   if (preview) {
@@ -413,7 +419,7 @@ export async function preparePeriod(
       return conflict('Approve the reimbursements in this period.');
     const tz = (await config(db, t)).timezone;
     await db.query(
-      'UPDATE time_entries SET pay_period_id=$4 WHERE tenant_id=$1 AND (started_at AT TIME ZONE $5)::date BETWEEN $2 AND $3',
+      'UPDATE time_entries SET pay_period_id=$4 WHERE tenant_id=$1 AND pay_period_id IS NULL AND (started_at AT TIME ZONE $5)::date BETWEEN $2 AND $3',
       [t, p.start, p.end, p.id, tz]
     );
     await db.query(

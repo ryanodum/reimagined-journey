@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
-import { Platform, Text, View } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { Platform, View } from 'react-native';
 import { File as NativeFile } from 'expo-file-system';
 import { fetch as nativeFetch } from 'expo/fetch';
 import {

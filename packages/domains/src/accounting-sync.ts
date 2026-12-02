@@ -364,10 +364,15 @@ async function buildDocs(
   } else if (j.kind === 'invoice') {
     const r = await row(
       db,
-      "SELECT *,to_char(issued_on,'YYYY-MM-DD') AS day,to_char(due_on,'YYYY-MM-DD') due FROM invoices WHERE tenant_id=$1 AND id=$2 AND state IN('issued','paid')",
+      "SELECT *,to_char(issued_on,'YYYY-MM-DD') AS day,to_char(due_on,'YYYY-MM-DD') due FROM invoices WHERE tenant_id=$1 AND id=$2 AND issue_entry_id IS NOT NULL AND state IN('issued','paid','written_off','void')",
       t,
       id,
     );
+    if (j.version.startsWith('void/')) {
+      if (r.state !== 'void') throw new BookError('manual','The queued void differs from the current invoice.');
+      docs.push({...base('invoice',id,r.number,r.currency,r.day), lifecycle:'void',totalMinor:'0'});
+      return {docs,warnings};
+    }
     const lines = (
       await db.query(
         'SELECT description,quantity::text,unit_price_minor::text AS "unitMinor",net_minor::text AS "amountMinor",taxable FROM invoice_lines WHERE tenant_id=$1 AND invoice_id=$2 ORDER BY sequence',
@@ -387,9 +392,9 @@ async function buildDocs(
   } else if (j.kind === 'payment') {
     const r = await row(
       db,
-      `SELECT p.*,to_char(received_at AT TIME ZONE t.timezone,'YYYY-MM-DD') AS day,
+      `SELECT p.*,to_char(j.effective_on,'YYYY-MM-DD') AS day,
     EXISTS(SELECT FROM client_credits cc WHERE cc.tenant_id=p.tenant_id AND cc.payment_id=p.id AND kind='deposit') deposit
-    FROM payments p JOIN tenants t ON t.id=p.tenant_id WHERE p.tenant_id=$1 AND p.id=$2`,
+    FROM payments p JOIN journal_entries j ON(j.tenant_id,j.id)=(p.tenant_id,p.posted_entry_id) WHERE p.tenant_id=$1 AND p.id=$2`,
       t,
       id,
     );
@@ -446,13 +451,13 @@ async function buildDocs(
   } else if (j.kind === 'refund') {
     const r = await row(
       db,
-      `SELECT r.*,p.client_id,p.currency,to_char(r.requested_at,'YYYY-MM-DD') AS day FROM refunds r JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id) WHERE r.tenant_id=$1 AND r.id=$2 AND r.state='settled'`,
+      `SELECT r.*,p.client_id,p.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM refunds r JOIN journal_entries j ON(j.tenant_id,j.id)=(r.tenant_id,r.entry_id) JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id) WHERE r.tenant_id=$1 AND r.id=$2 AND r.state='settled'`,
       t,
       id,
     );
     const postings: RemotePosting[] = [];
     if (BigInt(r.principal_minor) > 0n)
-      postings.push({ account: 'receivable', amountMinor: r.principal_minor });
+      postings.push({ account: r.credit_id ? 'deposit' : 'receivable', amountMinor: r.principal_minor });
     if (BigInt(r.tip_minor) > 0n) postings.push({ account: 'tips', amountMinor: r.tip_minor });
     postings.push({
       account: 'clearing',
@@ -473,8 +478,8 @@ async function buildDocs(
       r = await row(
         db,
         fee
-          ? "SELECT amount_minor::text amount,currency,to_char(charged_on,'YYYY-MM-DD') AS day FROM processor_fees WHERE tenant_id=$1 AND id=$2"
-          : "SELECT net_minor::text amount,currency,to_char(arrival_on,'YYYY-MM-DD') AS day FROM payouts WHERE tenant_id=$1 AND id=$2 AND state='paid'",
+          ? "SELECT f.amount_minor::text amount,f.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM processor_fees f JOIN journal_entries j ON(j.tenant_id,j.id)=(f.tenant_id,f.entry_id) WHERE f.tenant_id=$1 AND f.id=$2"
+          : "SELECT p.net_minor::text amount,p.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM payouts p JOIN journal_entries j ON(j.tenant_id,j.id)=(p.tenant_id,p.entry_id) WHERE p.tenant_id=$1 AND p.id=$2 AND p.state='paid'",
         t,
         id,
       );
@@ -491,7 +496,7 @@ async function buildDocs(
   } else if (j.kind === 'repayment') {
     const r = await row(
       db,
-      `SELECT f.principal_minor,f.fee_minor,o.currency,to_char(f.paid_on,'YYYY-MM-DD') AS day FROM funding_repayments f JOIN funding_offers o ON(o.tenant_id,o.id)=(f.tenant_id,f.offer_id) JOIN journal_entries j ON(j.tenant_id,j.id)=(f.tenant_id,f.entry_id) WHERE f.tenant_id=$1 AND f.id=$2 AND j.posted`,
+      `SELECT f.principal_minor,f.fee_minor,o.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM funding_repayments f JOIN funding_offers o ON(o.tenant_id,o.id)=(f.tenant_id,f.offer_id) JOIN journal_entries j ON(j.tenant_id,j.id)=(f.tenant_id,f.entry_id) WHERE f.tenant_id=$1 AND f.id=$2 AND j.posted`,
       t,
       id,
     );
@@ -508,17 +513,19 @@ async function buildDocs(
         ].filter((x) => BigInt(x.amountMinor) !== 0n) as RemotePosting[],
       });
   } else if (j.kind === 'deposit_application') {
-    const r = await row(
-      db,
-      `SELECT ca.*,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM credit_applications ca JOIN journal_entries j ON(j.tenant_id,j.id)=(ca.tenant_id,ca.entry_id) WHERE ca.tenant_id=$1 AND ca.id=$2`,
-      t,
-      id,
-    );
-    const n = r.release_entry_id ? -BigInt(r.amount_minor) : BigInt(r.amount_minor);
+    const r = (await db.query(
+      `SELECT ca.*,j.id AS journal,to_char(j.effective_on,'YYYY-MM-DD') AS day
+       FROM credit_applications ca JOIN journal_entries j ON j.tenant_id=ca.tenant_id
+       AND j.id IN(ca.entry_id,ca.release_entry_id) AND j.posted
+       WHERE ca.tenant_id=$1 AND ca.id=$2 AND j.id::text=$3`,[t,id,j.version]
+    )).rows[0];
+    if (!r) throw new BookError('manual','The queued deposit change does not identify a posted journal.');
+    const release = r.journal === r.release_entry_id;
+    const n = release ? -BigInt(r.amount_minor) : BigInt(r.amount_minor);
     if (c.provider === 'xero') warnings.push('Reconcile the applied prepayment in Xero.');
     else
       docs.push({
-        ...base(j.kind, id, 'Applied deposit', r.currency, r.day),
+        ...base(j.kind, r.journal, release ? 'Released deposit' : 'Applied deposit', r.currency, r.day),
         customer: await ensure('customer', r.client_id),
         principalMinor: n.toString(),
         postings: [
@@ -593,6 +600,13 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
               .update(item.id + '/' + doc.kind + '/' + doc.id)
               .digest('hex')
               .slice(0, 48);
+          if (doc.lifecycle==='void' && !prev) {
+            const pending = (await db.query(
+              `SELECT FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='invoice' AND local_id=$3
+               AND direction='outbound' AND local_version NOT LIKE 'void/%' AND state IN('queued','retry')`,[tenant,c.id,doc.id]
+            )).rowCount;
+            throw new BookError(pending ? 'temporary' : 'manual',pending ? 'Waiting for the original invoice export.' : 'Reconcile the unmapped provider invoice before voiding.');
+          }
           const ack = await rail.send(db, auth, doc, c.config, key, prev);
           await mapped(db, c, doc.kind, doc.id, ack, item.sequence);
           remote ??= ack.id;
@@ -618,7 +632,7 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
         [
           tenant,
           job.id,
-          temporary ? 'retry' : e.code === 'manual' ? 'manual' : 'dead_letter',
+          temporary ? 'retry' : e.code === 'manual' || job.version.startsWith('void/') ? 'manual' : 'dead_letter',
           e.code,
           e.message.slice(0, 240),
         ],
@@ -650,11 +664,17 @@ export async function syncCallback(db: PoolClient, c: Conn, ref: string, itemId:
     item.sequence === sequence &&
     BigInt(sequence) >= BigInt(item.latest) &&
     ['sent', 'warning'].includes(item.state);
-  await db.query(
-    "INSERT INTO accounting_callbacks(tenant_id,connection_id,event_ref,event_kind,applied) VALUES($1,$2,$3,'outbound_acknowledgment',$4) ON CONFLICT DO NOTHING",
+  const receipt = await db.query<{applied:boolean}>(
+    "INSERT INTO accounting_callbacks(tenant_id,connection_id,event_ref,event_kind,applied) VALUES($1,$2,$3,'outbound_acknowledgment',$4) ON CONFLICT DO NOTHING RETURNING applied",
     [c.tenant, c.id, ref, current],
   );
-  return current;
+  if (receipt.rows[0]) return receipt.rows[0].applied;
+  // A duplicate can arrive after a later export advanced the mapping. Return
+  // the immutable decision previously made for this provider event.
+  return (await db.query<{applied:boolean}>(
+    'SELECT applied FROM accounting_callbacks WHERE tenant_id=$1 AND connection_id=$2 AND event_ref=$3',
+    [c.tenant,c.id,ref],
+  )).rows[0]!.applied;
 }
 
 /** Deliver simulator acknowledgments across the same signed HTTP boundary used by the external books. */

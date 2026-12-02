@@ -18,7 +18,7 @@ def main():
     prop,contact=detail['properties'][0]['id'],detail['contacts'][0]['id']
     gql('mutation($i:AssignPropertyContactInput!){assignPropertyContact(input:$i)}',{'i':{'requestId':str(uuid4()),'clientId':client,'propertyId':prop,'contactId':contact,'billingContact':True}})
     new_invoice={'commandId':str(uuid4()),'clientId':client,'propertyId':prop,
-                 'issuedOn':date.today().isoformat(),'dueOn':(date.today()+timedelta(days=10)).isoformat(),
+                 'issuedOn':date.today().isoformat(),'dueOn':date.today().isoformat(),
                  'currency':'USD','allowPartial':True,'lines':[{'description':'Pump service','quantity':'1','unitPriceMinor':'8000','taxable':False}]}
     issued=gql('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',{'i':new_invoice})
     invoice=issued['issueFinancialInvoice']['id']
@@ -30,8 +30,20 @@ def main():
         browser=pw.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'))
         page=browser.new_page(viewport={'width':420,'height':850})
         expect.set_options(timeout=15000)
-        page.goto(PORTAL+'/?kind=invoice&document='+invoice+'#verify='+secret)
+        page.goto(PORTAL+'/#verify='+secret)
+        pay_from_home=page.get_by_role('button',name='Pay $80.00',exact=True)
+        expect(pay_from_home).to_be_visible()
+        pay_from_home.click()
+        expect(page).to_have_url(re.compile(r'kind=invoice&document='+invoice))
         expect(page.get_by_text('Pay this invoice',exact=True)).to_be_visible()
+        expect(page.get_by_role('region',name='Invoice details')).to_contain_text('Pump service')
+        expect(page.get_by_role('radio',name='Card or digital wallet',exact=True)).to_be_checked()
+        page.get_by_role('button',name='Continue to card payment').click()
+        page.get_by_role('button',name='Decline payment').click()
+        expect(page.locator('.invoice-pay').get_by_role('alert')).to_contain_text('Your payment didn’t go through')
+        expect(page.locator('.payment-balance')).to_contain_text('USD 80.00')
+        page.get_by_role('button',name='Use a different card').click()
+        expect(page.get_by_role('radio',name='Card or digital wallet',exact=True)).to_be_checked()
         page.get_by_label('Payment amount (USD)').fill('20.00')
         page.get_by_label('Tip (USD, optional)').fill('2.50')
         page.get_by_role('button',name='Continue to card payment').click()
@@ -44,7 +56,7 @@ def main():
         expect(page.get_by_label('Payment amount (USD)')).to_have_value('60.00')
         page.get_by_role('button',name='Continue to card payment').click()
         page.get_by_role('button',name='Approve payment').click()
-        expect(page.locator('.invoice-pay')).to_contain_text('USD 0.00')
+        expect(page.get_by_role('status',name='Payment confirmed')).to_contain_text('Outstanding balance $0.00')
         expect(page.get_by_role('button',name='Continue to card payment')).to_have_count(0)
         page.get_by_role('button',name='All documents',exact=False).click()
         receipts=page.locator('section').filter(has=page.get_by_role('heading',name='Payment receipts',exact=True))

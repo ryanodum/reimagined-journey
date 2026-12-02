@@ -150,6 +150,8 @@ async function changeState(db: PoolClient, actor: TeamActor, input: MemberComman
     const member = await target(db,actor.tenantId,id);
     if (activate !== (member.state==='deactivated')) return {value:projection(member)};
     const state = activate ? (member.activated ? 'active' : 'invited') : 'deactivated';
+    const readOrigin = async () => (await db.query('SELECT fsm.shared_seat_origin($1,$2) id',[actor.tenantId,id])).rows[0].id;
+    const originBefore = await readOrigin();
     let next: TeamMember;
     try {
       next = (await db.query<TeamMember>(
@@ -160,7 +162,8 @@ async function changeState(db: PoolClient, actor: TeamActor, input: MemberComman
       if (error instanceof Error && 'code' in error && error.code==='23514') throw new TeamError('CONFLICT',error.message);
       throw error;
     }
-    return {value:next,diff:{from:member.state,to:next.state},deactivatedIdentity:activate ? undefined : member.identityId};
+    const originAfter = await readOrigin();
+    return {value:next,diff:{from:member.state,to:next.state,...(originAfter!==originBefore?{managementFrom:originBefore,managementTo:originAfter}:{})},deactivatedIdentity:activate ? undefined : member.identityId};
   });
 }
 export function deactivateTeamMember(db: PoolClient, actor: TeamActor, input: MemberCommand) {

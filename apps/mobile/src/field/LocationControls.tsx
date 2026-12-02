@@ -1,6 +1,7 @@
 import {t} from '../locale';
 import { useCallback, useEffect, useState } from 'react';
-import { AppState, Platform, Text, View } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+import { AppState, Platform, View } from 'react-native';
 import { Button, Heading, Notice, s } from '../ui';
 import { describe, type Viewer } from '../transport';
 import { changeLocationConsent, reconcileLocation } from './location-driver';

@@ -1,7 +1,14 @@
 export type Send = (name: string, input: Record<string, unknown>) => Promise<unknown>;
 export interface Workspace {
   simulationAvailable: boolean;
-  engagement: { id: string; company: string; currency: string; today: string; state: string; quoteRef: string };
+  engagement: {
+    id: string;
+    company: string;
+    currency: string;
+    today: string;
+    state: string;
+    quoteRef: string;
+  };
   accounts: { id: string; code: string; name: string; kind: string }[];
   feeds: {
     id: string;
@@ -22,10 +29,32 @@ export interface Workspace {
     state: string;
     suggestedAccount: string | null;
     needsAmendment: boolean;
+    removed: boolean;
+    approvedAccount: string | null;
+    sourceAmountMinor: string | null;
+    sourceDate: string | null;
   }[];
-  tasks: { id: string; description: string; answer: string | null; state: string; audience: string }[];
+  tasks: {
+    id: string;
+    transactionId: string | null;
+    periodId: string | null;
+    resolutionReason: string | null;
+    description: string;
+    answer: string | null;
+    state: string;
+    audience: string;
+  }[];
   messages: { id: string; speaker: string; body: string; sentAt: string }[];
   periods: { id: string; from: string; to: string; state: string; dueAt: string }[];
+  reconciliations: {
+    periodId: string;
+    feedId: string;
+    name: string;
+    statementMinor: string | null;
+    ledgerMinor: string;
+    reviewedAt: string | null;
+    status: 'pending' | 'reviewed' | 'stale';
+  }[];
   catchups: { id: string; firstMonth: string; months: number; quoteRef: string; state: string }[];
   trend: { month: string; incomeMinor: string; expenseMinor: string; profitMinor: string }[];
   summary: Report;

@@ -18,7 +18,7 @@ with sync_playwright() as p:
  page.get_by_label('Workspace ID').fill(tenant)
  page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
  page.get_by_label('Password').fill(os.environ['FSM_TEST_PASSWORD'])
- page.get_by_role('button',name='Sign in').click();page.wait_for_url('**/clients')
+ page.get_by_role('button',name='Sign in').click();page.wait_for_url('**/today')
  page.goto(origin+'/forms')
  expect(page.get_by_role('button',name='New form')).to_be_enabled()
  page.get_by_role('button',name='New form').click()

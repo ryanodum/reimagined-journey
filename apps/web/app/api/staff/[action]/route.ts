@@ -5,6 +5,7 @@ import { apiOrigin, graphPath, staffCookie } from '../../../../lib/origin';
 const paths: Record<string, string> = {
   login: '/v1/session/login',
   confirmLogin:'/v1/security/confirm-login',recover:'/v1/credential/recover',resetPassword:'/v1/credential/reset',enrollSms:'/v1/security/enroll',
+  changePhone:'/v1/security/change-phone',recoverPhone:'/v1/security/recover-phone',confirmRecoveredPhone:'/v1/security/confirm-recovered-phone',
   logout: '/v1/session/logout',
   switchLocation:'/v1/session/switch-location',linkedGrant:'/v1/franchise/member-permission',
   graphql: graphPath,
@@ -39,7 +40,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
     return error('Send a JSON request.', 415);
 
   const token = request.cookies.get(staffCookie)?.value;
-  const publicAction=['login','confirmLogin','recover','resetPassword','invitationPreview','invitationAccept'].includes(action);
+  const publicAction=['login','confirmLogin','recover','recoverPhone','confirmRecoveredPhone','resetPassword','invitationPreview','invitationAccept'].includes(action);
   if (!publicAction && !token) return error('Sign in to continue.', 401);
   const headers = new Headers({ ...signedIngressHeaders(request.headers, 'POST', paths[action]), 'content-type': 'application/json' });
   const trustedDevice=request.cookies.get('fw_owner_device')?.value;

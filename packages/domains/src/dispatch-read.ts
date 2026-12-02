@@ -189,8 +189,8 @@ export function dispatchProjection(policy: TrustedPolicyContext, row: Raw): Disp
     directMemberIds: row.directMemberIds,
     crewIds: row.crewIds,
     ownerId: row.ownerId,
-    canEdit: decide(policy, 'OPS038', true, target(policy, row)).allowed,
-    canAssign: decide(policy, 'OPS043', true, target(policy, row)).allowed
+    canEdit: row.state === 'open' && decide(policy, 'OPS038', true, target(policy, row)).allowed,
+    canAssign: row.state === 'open' && decide(policy, 'OPS043', true, target(policy, row)).allowed
   };
 }
 export interface ScheduleRange {

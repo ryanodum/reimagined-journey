@@ -1,5 +1,6 @@
 'use client';
 import { useMemo, useRef, useState } from 'react';
+import { brandColor } from './brand-color';
 import type { CSSProperties, FormEvent } from 'react';
 import { AddressFields } from './address-fields';
 import { AppointmentFields } from './appointment-fields';
@@ -235,12 +236,7 @@ export function BookingForm({
           : stage.kind === 'appointment'
             ? 'Choose an appointment'
             : 'Review your request';
-  const color = form.accentColor && /^#[\da-f]{6}$/i.test(form.accentColor) ? form.accentColor : '#143e31';
-  // Choose the higher-contrast text color against the tenant's sRGB brand color.
-  const [r, g, b] = [1, 3, 5]
-    .map((i) => parseInt(color.slice(i, i + 2), 16) / 255)
-    .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-  const darkText = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179;
+  const Content = submitRequest ? 'section' : 'main';
   const business = form.businessName || form.name;
   const start = receipt?.booking?.startsAt ?? slot?.startsAt;
   const appointment =
@@ -250,10 +246,25 @@ export function BookingForm({
       timeStyle: 'short',
       timeZone: form.timezone
     }).format(new Date(start));
+  const receiptLines = receipt?.services ?? [];
+  const estimate = new Map<string,bigint>();
+  for (const line of receiptLines) {
+    estimate.set(line.currency,(estimate.get(line.currency) ?? 0n)+BigInt(line.unitPriceMinor)*BigInt(line.quantity));
+  }
+  const duration = receipt?.booking?.startsAt && receipt.booking.endsAt
+    ? Math.round((Date.parse(receipt.booking.endsAt)-Date.parse(receipt.booking.startsAt))/60000)
+    : receiptLines.reduce((minutes,line)=>minutes+line.unitDurationMinutes*line.quantity,0);
+
+  if (serviceRequired && !form.services.length && !receipt) return (
+    <Content className="unavailable">
+      <h1>Online booking is currently unavailable</h1>
+      <p>{business} has no services available on this form. Contact the business to arrange service.</p>
+    </Content>
+  );
   return (
     <div
       className="site"
-      style={{ '--accent': color, '--on-accent': darkText ? '#000' : '#fff' } as CSSProperties}
+      style={brandColor(form.accentColor) as CSSProperties}
     >
       <header className="mast">
         <div className="brand">
@@ -271,6 +282,9 @@ export function BookingForm({
       <div className="workspace">
         <aside className="side">
           <h2>{form.name}</h2>
+          <p className="compact-progress">
+            {receipt ? 'Complete' : `Step ${page + 1} of ${steps.length} · ${stage.label}`}
+          </p>
           <ol aria-label="Booking progress">
             {steps.map((s, i) => (
               <li
@@ -279,15 +293,15 @@ export function BookingForm({
                 aria-current={!receipt && i === page ? 'step' : undefined}
               >
                 <span className="dot" aria-hidden="true">
-                  {receipt || i < page ? '✓' : ''}
+                  {receipt || i < page ? '✓' : i + 1}
                 </span>
                 {s.label}
               </li>
             ))}
           </ol>
         </aside>
-        <main className="content">
-          <h1 ref={heading} tabIndex={-1}>
+        <Content className="content">
+          <h1 className="fw-title" ref={heading} tabIndex={-1}>
             {title}
           </h1>
           {receipt ? (
@@ -312,6 +326,15 @@ export function BookingForm({
                     </dd>
                   </>
                 )}
+                {receiptLines.length > 0 && <>
+                  <dt>Selected services</dt>
+                  <dd><ul aria-label="Selected services">{receiptLines.map((line,i) => <li key={i}>
+                    {line.name} × {line.quantity} · {formatMoney((BigInt(line.unitPriceMinor)*BigInt(line.quantity)).toString(),line.currency)}
+                  </li>)}</ul></dd>
+                  <dt>Estimated service total</dt>
+                  <dd>{[...estimate].map(([currency,total])=>formatMoney(total.toString(),currency)).join(' + ')}</dd>
+                </>}
+                {duration > 0 && <><dt>{appointment ? 'Appointment duration' : 'Estimated service duration'}</dt><dd>{duration} minutes</dd></>}
                 <dt>Request reference</dt>
                 <dd>{receipt.requestId}</dd>
               </dl>
@@ -502,11 +525,11 @@ export function BookingForm({
               )}
               <div className="actions">
                 {page > 0 && (
-                  <button className="back" disabled={busy} type="button" onClick={() => move(page - 1)}>
+                  <button className="back fw-button fw-button--secondary" disabled={busy} type="button" onClick={() => move(page - 1)}>
                     ← Back
                   </button>
                 )}
-                <button className="primary" disabled={busy} type="submit">
+                <button className="primary fw-button fw-button--brand" disabled={busy} type="submit">
                   {busy
                     ? 'Please wait…'
                     : final
@@ -519,7 +542,7 @@ export function BookingForm({
               </div>
             </form>
           )}
-        </main>
+        </Content>
       </div>
     </div>
   );

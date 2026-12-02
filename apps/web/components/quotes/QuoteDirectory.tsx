@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import ListInsights from '../ListInsights';
+import { useOffice } from '../workspace/OfficeContext';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { graph, message, titleCase } from '../../lib/staff';
@@ -128,9 +129,11 @@ export function QuoteDirectory() {
 }
 type Client = { id: string; displayName: string };
 type Property = { id: string; label?: string; addressLine: string; city: string };
-export function NewQuote() {
+export function NewQuote({initialClientId,initialSearch=''}:{initialClientId?:string;initialSearch?:string}) {
+  const {card}=useOffice();
+  const [createdCustomer,setCreatedCustomer]=useState(initialClientId),[searching,setSearching]=useState(true);
   const router = useRouter(),
-    [search, setSearch] = useState(''),
+    [search, setSearch] = useState(initialSearch),
     [clients, setClients] = useState<Client[]>([]),
     [client, setClient] = useState<Client | null>(null),
     [property, setProperty] = useState(''),
@@ -140,23 +143,23 @@ export function NewQuote() {
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   useEffect(() => {
     let live = true;
-    const timer = setTimeout(() => {
-      graph<{ clientDirectory: Client[] }>(
-        'query($search:String){clientDirectory(search:$search,archived:false,limit:20){id displayName}}',
-        { search }
-      )
-        .then((d) => {
-          if (live) setClients(d.clientDirectory);
-        })
-        .catch((e) => {
-          if (live) setError(message(e));
-        });
-    }, 180);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [search]);
+    setSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        if(createdCustomer) {
+          const result=await graph<{clientDetail:Client}>('query($id:ID!){clientDetail(clientId:$id){id displayName}}',{id:createdCustomer});
+          if(live){setClients([result.clientDetail]);setClient(result.clientDetail);setSearch(result.clientDetail.displayName);}
+        } else {
+          const result=await graph<{clientDirectory:Client[]}>(
+            'query($search:String){clientDirectory(search:$search,archived:false,limit:20){id displayName}}',{search});
+          if(live)setClients(result.clientDirectory);
+        }
+        if(live)setError('');
+      } catch(e){if(live){setClients([]);setClient(null);setError(message(e));}}
+      finally{if(live)setSearching(false);}
+    },createdCustomer?0:180);
+    return () => {live=false;clearTimeout(timer);};
+  }, [createdCustomer, createdCustomer ? '' : search]);
   useEffect(() => {
     setProperty('');
     setProperties([]);
@@ -187,7 +190,7 @@ export function NewQuote() {
         className="quote-panel compact"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (!client || busy) return;
+          if (!client || busy || searching || !clients.some(c=>c.id===client.id)) return;
           setBusy(true);
           setError('');
           try {
@@ -207,7 +210,10 @@ export function NewQuote() {
           <input
             type="search"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setCreatedCustomer(undefined);setSearch(e.target.value);setSearching(true);
+              setClients([]);setClient(null);setProperty('');setProperties([]);setError('');
+            }}
             placeholder="Search by name or email"
           />
         </label>
@@ -215,6 +221,7 @@ export function NewQuote() {
           Customer
           <select
             aria-label="Customer"
+            disabled={searching || !clients.length}
             value={client?.id ?? ''}
             required
             onChange={(e) => setClient(clients.find((c) => c.id === e.target.value) ?? null)}
@@ -227,10 +234,15 @@ export function NewQuote() {
             ))}
           </select>
         </label>
+        {!searching && !error && !clients.length && <div>
+          <p role="status">No customers found.</p>
+          {card?.actions.includes('clients') && <Link href={'/clients/new?from=quote&q='+encodeURIComponent(search)}>Create customer</Link>}
+        </div>}
         <label>
           Service property
           <select
             aria-label="Service property"
+            disabled={!client || searching}
             value={property}
             onChange={(e) => setProperty(e.target.value)}
           >
@@ -246,7 +258,7 @@ export function NewQuote() {
           <Link href="/quotes" className="secondary">
             Cancel
           </Link>
-          <button className="primary" disabled={!client || busy}>
+          <button className="primary" disabled={!client || busy || searching}>
             Create draft
           </button>
         </div>

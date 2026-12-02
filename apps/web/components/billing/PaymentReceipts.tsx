@@ -57,7 +57,7 @@ export function PaymentReceipts({ invoice, refresh }: { invoice: string; refresh
   }
   if (!rows.length && !error) return null;
   return (
-    <section className="panel">
+    <section className="panel" id="invoice-receipts">
       <h2>Payment receipts</h2>
       {rows.map((r) => (
         <form key={r.id} className="form" onSubmit={(e) => send(e, r)}>

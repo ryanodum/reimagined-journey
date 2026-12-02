@@ -13,6 +13,69 @@ from playwright.async_api import async_playwright, expect
 
 
 class BookingBrowser(unittest.IsolatedAsyncioTestCase):
+    async def test_find_next_day_and_multiservice_receipt(self):
+        api = os.environ["FSM_API_ORIGIN"].rstrip("/")
+        sites = os.environ["FSM_SITES_ORIGIN"].rstrip("/")
+        for origin in (api, sites):
+            self.assertIn(urlparse(origin).hostname, ("localhost", "127.0.0.1", "::1"))
+        async with async_playwright() as playwright:
+            api_client = await playwright.request.new_context(base_url=api)
+            login = await api_client.post("/v1/session/login", data={
+                "tenantId": os.environ["FSM_TEST_TENANT"], "email": os.environ["FSM_TEST_EMAIL"],
+                "password": os.environ["FSM_TEST_PASSWORD"]
+            })
+            self.assertEqual(login.status, 200)
+            session = (await login.json())["accessToken"]
+            async def graph(query, variables=None):
+                result = await api_client.post("/api/graphql/2026-11-01", headers={"Authorization": "Bearer "+session},
+                                               data={"query":query,"variables":variables or {}})
+                self.assertEqual(result.status, 200)
+                doc = await result.json()
+                self.assertFalse(doc.get("errors"), doc.get("errors"))
+                return doc["data"]
+
+            opening_day = datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=10)
+            try:
+                choices = await graph("{bookableServices{id name} teamMembers(limit:10){id state}}")
+                named = {s["name"]:s["id"] for s in choices["bookableServices"]}
+                member = next(m["id"] for m in choices["teamMembers"] if m["state"]=="active")
+                form = await graph("mutation($i:PublishBookingFormInput!){publishBookingForm(input:$i){token}}",
+                                   {"i":{"commandId":str(uuid4()),"name":"Weekly garden care","slug":"weekly-garden-"+uuid4().hex[:8],
+                                         "timezone":"America/New_York","bookingType":"service","slotIntervalMinutes":30,
+                                         "serviceIds":[named["Lawn care"],named["Garden maintenance"]],
+                                         "workWindows":[{"memberId":member,"isoWeekday":opening_day.isoweekday(),
+                                                         "localStart":"08:00","localEnd":"18:00"}],
+                                         "pages":[{"heading":"Services","questions":[]}]}})
+            finally:
+                await api_client.post("/v1/session/logout", headers={"Authorization":"Bearer "+session}, data={})
+                await api_client.dispose()
+            browser = await playwright.chromium.launch(executable_path=shutil.which("chromium"))
+            try:
+                page = await browser.new_page(viewport={"width":390,"height":844})
+                await page.goto(sites+"/book/"+form["publishBookingForm"]["token"])
+                for name in ("Lawn care","Garden maintenance"):
+                    await page.get_by_role("checkbox",name=name,exact=False).check()
+                await page.get_by_role("button",name="Continue").click()
+                await page.get_by_label("Full name").fill("Next opening customer")
+                await page.get_by_label("Email",exact=True).fill(f"garden-{uuid4().hex}@example.test")
+                await page.get_by_label("Search for your address").fill("1 Main")
+                await page.get_by_role("button",name="1 Main Street",exact=False).click()
+                await page.get_by_role("button",name="Continue").click()
+                date_field = page.get_by_label("Appointment date")
+                await date_field.fill((opening_day-timedelta(days=1)).isoformat())
+                await page.get_by_role("button",name="Find next available day").click()
+                await expect(date_field).to_have_value(opening_day.isoformat())
+                await page.get_by_role("radio").first.check()
+                await page.get_by_role("button",name="Book appointment").click()
+                await expect(page.get_by_role("heading",name="Appointment booked")).to_be_visible()
+                receipt = page.locator("main dl.review")
+                for text in ("Lawn care × 1 · $90.00","Garden maintenance × 1 · $145.00",
+                             "150 minutes","$235.00","1 Main Street","Request reference"):
+                    await expect(receipt).to_contain_text(text)
+                self.assertTrue(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            finally:
+                await browser.close()
+
     async def test_outside_area_date_switch_competition_and_receipt(self):
         origin = os.environ.get("FSM_SITES_ORIGIN", "http://127.0.0.1:3101")
         self.assertIn(urlparse(origin).hostname, ("localhost", "127.0.0.1", "::1"))

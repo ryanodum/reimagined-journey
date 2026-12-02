@@ -27,7 +27,7 @@ def main():
         staff.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
         staff.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
         staff.get_by_role('button',name='Sign in',exact=True).click()
-        staff.wait_for_url('**/clients')
+        staff.wait_for_url('**/today')
         def gql(query,variables=None):
             return staff_graph(staff,query,variables)
         client=gql('{clientDirectory(search:"Avery Morgan",limit:1){id}}')['clientDirectory'][0]['id']

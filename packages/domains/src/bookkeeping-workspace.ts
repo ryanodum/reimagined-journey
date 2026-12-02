@@ -2,6 +2,26 @@ import type { PoolClient } from 'pg';
 import { id, deny, lost } from './workforce-access.ts';
 import { bookCheck, type BookContext } from './bookkeeping-access.ts';
 import { bookReport } from './bookkeeping-reports.ts';
+export async function periodReconciliations(db: PoolClient, c: BookContext, periodId?: string) {
+  return (
+    await db.query(
+      `SELECT p.id AS "periodId",f.id AS "feedId",f.institution AS name,r.statement_minor::text AS "statementMinor",
+      r.reviewed_at AS "reviewedAt",balance.ledger::text AS "ledgerMinor",
+      CASE WHEN r.reviewed_at IS NULL THEN 'pending' WHEN r.statement_minor=balance.ledger THEN 'reviewed' ELSE 'stale' END AS status
+     FROM book_periods p JOIN bank_feeds f ON f.tenant_id=p.tenant_id AND f.engagement_id=$2
+     LEFT JOIN book_reconciliations r ON(r.tenant_id,r.period_id,r.feed_id)=(p.tenant_id,p.id,f.id)
+     CROSS JOIN LATERAL (
+       SELECT coalesce(sum(l.debit_minor-l.credit_minor),0) ledger FROM journal_lines l
+       JOIN journal_entries j ON(j.tenant_id,j.id)=(l.tenant_id,l.entry_id)
+       WHERE l.tenant_id=f.tenant_id AND l.account_id=f.account_id AND j.posted AND j.currency=f.currency AND j.effective_on<=p.ends_on
+     ) balance
+     WHERE p.tenant_id=$1 AND ($3::uuid IS NULL OR p.id=$3)
+       AND ((p.state<>'closed' AND f.disconnected_at IS NULL) OR (p.state='closed' AND r.reviewed_at IS NOT NULL))
+     ORDER BY p.starts_on DESC,f.institution,f.id`,
+      [c.tenant, c.engagement, periodId ?? null]
+    )
+  ).rows;
+}
 export async function bookWorkspace(db: PoolClient, c: BookContext) {
   bookCheck(c, 'BK-05');
   const t = c.tenant,
@@ -26,14 +46,14 @@ export async function bookWorkspace(db: PoolClient, c: BookContext) {
   ).rows;
   const transactions = (
     await db.query(
-      `SELECT x.id,x.feed_id AS "feedId",to_char(x.effective_on,'YYYY-MM-DD') date,x.memo,x.amount_minor::text AS "amountMinor",x.state,x.suggested_category_id AS "suggestedAccount",x.approved_category_id AS "approvedAccount",x.confidence,x.entry_id AS "entryId",x.needs_amendment AS "needsAmendment"
+      `SELECT x.id,x.feed_id AS "feedId",to_char(x.effective_on,'YYYY-MM-DD') date,x.memo,x.amount_minor::text AS "amountMinor",x.state,x.suggested_category_id AS "suggestedAccount",x.approved_category_id AS "approvedAccount",x.confidence,x.entry_id AS "entryId",x.needs_amendment AS "needsAmendment",x.removed_at IS NOT NULL AS removed,x.source_snapshot->>'amountMinor' AS "sourceAmountMinor",x.source_snapshot->>'date' AS "sourceDate"
  FROM bank_transactions x JOIN bank_feeds f ON(f.tenant_id,f.id)=(x.tenant_id,x.feed_id) WHERE x.tenant_id=$1 AND f.engagement_id=$2 AND (x.removed_at IS NULL OR x.needs_amendment) ORDER BY x.effective_on DESC,x.id`,
       [t, e]
     )
   ).rows;
   const tasks = (
     await db.query(
-      "SELECT id,transaction_id AS \"transactionId\",audience,description,state,answer,to_char(due_on,'YYYY-MM-DD') AS \"dueOn\" FROM book_tasks WHERE tenant_id=$1 AND engagement_id=$2 AND ($3::boolean OR audience='client') ORDER BY (state='resolved'),due_on,id",
+      'SELECT id,transaction_id AS "transactionId",period_id AS "periodId",audience,description,state,answer,resolution_reason AS "resolutionReason",to_char(due_on,\'YYYY-MM-DD\') AS "dueOn" FROM book_tasks WHERE tenant_id=$1 AND engagement_id=$2 AND ($3::boolean OR audience=\'client\') ORDER BY (state=\'resolved\'),due_on,id',
       [t, e, Boolean(c.operator)]
     )
   ).rows;
@@ -89,6 +109,7 @@ export async function bookWorkspace(db: PoolClient, c: BookContext) {
     messages,
     periods,
     catchups,
+    reconciliations: await periodReconciliations(db, c),
     activeQuickBooksConnections: qbo,
     trend,
     summary,

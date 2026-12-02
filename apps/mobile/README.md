@@ -18,7 +18,7 @@ The cross-surface check opens the same quote by ID on both screens, verifies the
 
 ## Assigned field day
 
-Open **Field day** while connected to load today's assigned visits, instructions and checklists. Opening a visit offline allows notes with photos, checklist answers and signatures, timer events and visit completion. The sync queue retains those operations after restart. A rescheduled or reassigned visit surfaces a conflict for review. Resubmitting against the current visit keeps its original position relative to later queued work.
+**Today** opens after sign-in. Open it while connected to load today’s assigned visits, instructions and checklists. The bottom tabs lead to Schedule, Clients, Timesheet and More. More contains Sync and offline, Quotes, language, account switching, and the tools available to the signed-in worker. Opening a visit offline allows notes with photos, checklist answers and signatures, timer events and visit completion. The sync queue retains those operations after restart. A rescheduled or reassigned visit surfaces a conflict for review. Resubmitting against the current visit keeps its original position relative to later queued work.
 
 On iOS and Android, SQLite uses SQLCipher with a device-held key. The file spool encrypts media in chunks and verifies the content hash during upload. The Expo browser simulator runs the same SQLite replay code through WebAssembly and stores files in IndexedDB. The browser's service worker caches the application shell for offline reload. Photos share a 500,000,000-byte budget per signed-in workspace and device. Files referenced by pending work stay on the device until every referencing command is acknowledged.
 

@@ -9,6 +9,7 @@ def login(page,url,mobile):
     page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
     page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     page.get_by_role('button',name='Sign in',exact=True).click()
+    if mobile:page.get_by_role('tab',name='More',exact=True).click()
 def run():
     expect.set_options(timeout=45000)
     with sync_playwright() as pw:
@@ -32,6 +33,8 @@ def run():
         expect(page.get_by_text('Field irrigation materials',exact=True)).to_be_visible()
         web=browser.new_page()
         login(web,os.environ['FSM_WEB_ORIGIN']+'/login',False)
+        web.wait_for_url('**/today')
+        web.locator('[data-office-tools]:visible').click()
         web.get_by_role('link',name='Expenses',exact=True).click()
         expect(web.get_by_text('Field irrigation materials',exact=True)).to_be_visible()
         web.get_by_role('button',name='Edit expense',exact=True).first.click()

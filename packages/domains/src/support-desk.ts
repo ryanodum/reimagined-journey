@@ -429,7 +429,7 @@ export async function loginOperator(identity: Pool, i: { email: string; password
 }
 export const operatorDigest = (raw: string) =>
   /^[\w-]{43}$/.test(raw) ? digest(raw) : stop('invalid_token', 'Support sign-in required.');
-export async function operatorCases(identity: Pool, bearer: string) {
+export async function requireOperatorSession(identity: Pool, bearer: string) {
   const h = operatorDigest(bearer);
   if (
     !(
@@ -440,7 +440,19 @@ export async function operatorCases(identity: Pool, bearer: string) {
     ).rowCount
   )
     stop('invalid_token', 'Support sign-in required.');
-  return (await identity.query<Case>('SELECT * FROM fsm.assigned_support_cases($1)', [h])).rows;
+  return h;
+}
+export async function operatorCases(identity: Pool, bearer: string, page: { limit?: string; before?: string; beforeId?: string } = {}) {
+  const h = await requireOperatorSession(identity, bearer);
+  const limit = page.limit === undefined ? 500 : Number(page.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500 ||
+      (page.before === undefined) !== (page.beforeId === undefined) ||
+      (page.before !== undefined && (page.before.length > 64 || !Number.isFinite(Date.parse(page.before)))))
+    stop('invalid_request', 'Invalid case list page.');
+  return (await identity.query<Case & {sort_time:string}>(
+    'SELECT * FROM fsm.support_case_page($1,NULL,$2,$3,$4)',
+    [h, page.before ?? null, page.beforeId === undefined ? null : uuid(page.beforeId), limit],
+  )).rows;
 }
 async function operatorPolicy(db: PoolClient, c: Case, feature: string, operation: 'read' | 'write') {
   const live = (
@@ -516,7 +528,7 @@ export async function withOperator<R>(
   try {
     await db.query('BEGIN');
     const first = (
-      await db.query<Case>('SELECT * FROM fsm.assigned_support_cases($1) WHERE id=$2', [h, uuid(caseId)])
+      await db.query<Case>('SELECT * FROM fsm.support_case_page($1,$2,NULL,NULL,1)', [h, uuid(caseId)])
     ).rows[0];
     if (!first) stop('not_found', 'Assigned case unavailable.');
     await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [first.tenant_id]);
@@ -526,7 +538,7 @@ export async function withOperator<R>(
       first.id,
     ]);
     const c = (
-      await db.query<Case>('SELECT * FROM fsm.assigned_support_cases($1) WHERE id=$2', [h, first.id])
+      await db.query<Case>('SELECT * FROM fsm.support_case_page($1,$2,NULL,NULL,1)', [h, first.id])
     ).rows[0];
     if (!c) stop('not_found', 'Assigned case unavailable.');
     await operatorPolicy(db, c, 'AP-151', 'read');
@@ -624,6 +636,7 @@ export async function operatorAction(
   if (operation === 'preview/read') return previewSection(db, c, i.previewToken ?? '', i.section ?? '');
   if (operation === 'message')
     return comment(db, c.tenant_id, c.id, words(i.body, 6000), { operator: c.operator_id });
+  if (operation === 'close' && c.status === 'closed') return { status: 'closed' };
   if (c.status === 'closed') stop('conflict', 'This case is closed.');
   if (operation === 'map-import' && c.queue === 'migration') {
     await operatorPolicy(db, c, 'AP-143', 'write');
@@ -647,6 +660,10 @@ export async function operatorAction(
       c.tenant_id,
       c.id,
     ]);
+    await db.query(
+      "UPDATE onboarding_sessions SET status='canceled' WHERE tenant_id=$1 AND case_id=$2 AND status='scheduled'",
+      [c.tenant_id, c.id],
+    );
     await db.query(
       'UPDATE support_grants SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND case_id=$2 AND revoked_at IS NULL',
       [c.tenant_id, c.id],

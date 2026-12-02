@@ -3,6 +3,7 @@ const name = 'fw_bookkeeper',
   identifier = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
 const allow = new Set([
   'setup',
+  'tasks/resolve',
   'transactions/categorize',
   'transactions/escalate',
   'months/open',

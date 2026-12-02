@@ -13,7 +13,7 @@ with sync_playwright() as p:
     owner.get_by_label("Email", exact=True).fill(os.environ["FSM_TEST_EMAIL"])
     owner.get_by_label("Password").fill(password)
     owner.get_by_role("button", name="Sign in", exact=True).click()
-    owner.wait_for_url("**/clients")
+    owner.wait_for_url("**/today")
     owner.goto(origin + "/financial-services", wait_until="domcontentloaded")
     owner.get_by_role("button", name="Capital", exact=True).click()
     owner.get_by_role("button", name="Check lender offers").click()

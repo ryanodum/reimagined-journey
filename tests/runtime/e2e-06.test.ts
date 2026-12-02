@@ -230,6 +230,28 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
     JSON.stringify(partial.map((o) => [o.kind, o.status, o.error]))
   );
   assert.equal(partial.find((o) => o.id === interrupted)?.status, 'conflict');
+  const liveComplete = () =>
+    http<FieldAck>('/v1/field/sync', {
+      operationId: randomUUID(),
+      deviceId: snapshot.deviceId,
+      visitId: visit.id,
+      baseVersion: visit.version,
+      body: { kind: 'complete_visit', acceptWarnings: true },
+    });
+  await assert.rejects(
+    liveComplete,
+    (e: unknown) => e instanceof SyncIssue && e.code === 'CONFLICT' && /timer/i.test(e.message),
+    'An open visit timer should prevent a second device from closing the job.'
+  );
+  assert.equal(
+    (
+      await fixture.query('SELECT completed_at FROM visits WHERE tenant_id=$1 AND id=$2', [
+        tenant,
+        visit.id,
+      ])
+    ).rows[0].completed_at,
+    null
+  );
   await store.sync(remote, () => online, true);
   const result = await store.queue();
   assert(
@@ -238,7 +260,34 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
   );
   assert.equal(await store.cacheUsage(), 0);
   assert.equal((await spool.keys()).length, 0);
-  await store.saveSnapshot(await fresh());
+  const refreshed = await fresh();
+  const finished = refreshed.visits.find((row) => row.id === visit.id)!;
+  assert.equal(finished.completed, true);
+  assert.equal(finished.allowComplete, false);
+  assert.equal(finished.notes?.[0].body,'Flushed the valve.');
+  const attachment=finished.checklists[0].questions.find(q=>q.id===f.photoQuestion)!.assets[0];
+  assert.equal(attachment.name,'valve.jpg');
+  await store.saveSnapshot(refreshed);
+  const thumb=await http<{uri:string}>('/v1/field-records/visit/'+finished.id+'/assets/'+attachment.id+'/preview?size=offline');
+  assert.equal((Buffer.from(thumb.uri.split(',')[1],'base64')).subarray(0,2).toString('hex'),'ffd8');
+  assert.equal(await store.cachePreview(finished.id,attachment.id,thumb.uri),true);
+  const offlineStore=await openStore();
+  assert.equal((await offlineStore.previewUris(finished.id))[attachment.id],thumb.uri);
+  assert.equal((await offlineStore.snapshot())?.visits.find(v=>v.id===finished.id)?.notes?.[0].body,'Flushed the valve.');
+
+  await assert.rejects(
+    () =>
+      http('/v1/field/sync', {
+        operationId: randomUUID(),
+        deviceId: snapshot.deviceId,
+        visitId: finished.id,
+        baseVersion: finished.version,
+        body: { kind: 'add_note', body: 'Post-completion offline capture', assetIds: [] },
+      }),
+    (error: unknown) => error instanceof SyncIssue && error.code === 'CONFLICT',
+    'A closed field capture session cannot accept new offline work.'
+  );
+  await store.saveSnapshot(refreshed);
   await store.rebase(interrupted);
   await store.sync(remote, () => online, true);
   assert.equal(
@@ -344,5 +393,72 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
       ])
     ).rows[0].n,
     1
+  );
+  await t.test(
+    'an assigned pre-upgrade running visit clock can stop after completion and cannot start new work',
+    async () => {
+      const timerId = randomUUID(),
+        initial = (await fresh()).visits.find((row) => row.id === f.changed.id)!;
+      const startInstant = new Date(Date.now() - 1000).toISOString();
+      await http<FieldAck>('/v1/field/sync', {
+        operationId: randomUUID(),
+        deviceId: snapshot.deviceId,
+        visitId: initial.id,
+        baseVersion: initial.version,
+        body: { kind: 'timer_event', action: 'start', timerId, instant: startInstant },
+      });
+      await store.saveSnapshot(await fresh());
+      const op = await store.enqueue(initial.id, {
+        kind: 'timer_event',
+        action: 'stop',
+        timerId,
+        instant: new Date().toISOString(),
+      });
+      // Restore a pre-upgrade inconsistency; the current completion command correctly refuses this state.
+      await fixture.query(
+        "UPDATE schedule_items SET state='completed',version=version+1 WHERE tenant_id=$1 AND id=$2",
+        [tenant, f.changed.item]
+      );
+      await fixture.query(
+        'UPDATE visits SET completed_at=now(),completed_by=$3 WHERE tenant_id=$1 AND id=$2',
+        [tenant, initial.id, f.member]
+      );
+      await store.sync(remote, () => online, true);
+      assert.equal((await store.queue()).find((x) => x.id === op)?.status, 'conflict');
+      const updated = await fresh();
+      const row = updated.visits.find((x) => x.id === initial.id)!;
+      assert.equal(row.activeTimerId, timerId);
+      assert.equal(row.allowTimer, true);
+      assert.equal(row.allowComplete, false);
+      const newWork = (action: 'start' | 'stop') =>
+        http('/v1/field/sync', {
+          deviceId: snapshot.deviceId,
+          operationId: randomUUID(),
+          visitId: row.id,
+          baseVersion: row.version,
+          body: {
+            kind: 'timer_event',
+            action,
+            timerId: randomUUID(),
+            instant: new Date().toISOString(),
+          },
+        });
+      await assert.rejects(
+        () => newWork('start'),
+        (e) => e instanceof SyncIssue && e.code === 'CONFLICT'
+      );
+      await assert.rejects(
+        () => newWork('stop'),
+        (e) => e instanceof SyncIssue && ['CONFLICT', 'NOT_FOUND'].includes(e.code)
+      );
+      await store.saveSnapshot(updated);
+      await store.rebase(op);
+      await store.sync(remote, () => online, true);
+      assert.equal((await store.queue()).at(-1)?.status, 'done');
+      const ended = (await fresh()).visits.find((x) => x.id === initial.id)!;
+      assert.equal(ended.activeTimerId, null);
+      assert.equal(ended.allowTimer, false);
+      assert.equal(ended.completed, true);
+    }
   );
 });

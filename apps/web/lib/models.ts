@@ -71,3 +71,5 @@ export const detailFields =
   ' } properties { ' +
   propertyFields +
   ' } tags attributions { source medium campaign term content }';
+
+export const requestFields = 'id summary status clientId propertyId createdAt duplicateCandidateCount';

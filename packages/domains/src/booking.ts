@@ -111,6 +111,7 @@ export interface SlotInput extends BookingPoint {
   formId: string;
   fromDay: string;
   days: number;
+  firstAvailableDay?: boolean;
   services: ServiceChoice[];
   memberId?: string;
 }
@@ -129,6 +130,24 @@ interface Candidate {
   beforeGap: number | null;
   afterGap: number | null;
 }
+const liveFormServiceSource = `booking_form_services link
+ JOIN services s ON (s.tenant_id,s.id)=(link.tenant_id,link.service_id) AND s.published
+ JOIN catalog_items item ON (item.tenant_id,item.id)=(s.tenant_id,s.catalog_item_id) AND item.archived_at IS NULL`;
+
+// Publish-time prices, quantities and ordering remain authoritative while a service is offered.
+export const visibleFormServiceSnapshot = `coalesce((SELECT jsonb_agg(snap.line ORDER BY snap.position)
+ FROM ${liveFormServiceSource}
+ JOIN jsonb_array_elements(v.definition->'services') WITH ORDINALITY snap(line,position) ON snap.line->>'id'=s.id::text
+ WHERE link.tenant_id=f.tenant_id AND link.form_id=f.id),'[]'::jsonb)`;
+
+export async function lockSelectedFormServices(db: PoolClient, tenant: string, formId: string, selected: string[]) {
+  if (!selected.length) return;
+  const rows = await db.query(`SELECT s.id FROM ${liveFormServiceSource}
+    WHERE link.tenant_id=$1 AND link.form_id=$2 AND s.id=ANY($3::uuid[])
+    ORDER BY s.id FOR SHARE OF s,item`, [tenant, formId, selected]);
+  if (rows.rowCount !== selected.length) invalid('A selected service is no longer available. Choose another service.');
+}
+
 async function serviceDuration(
   db: PoolClient,
   tenant: string,
@@ -145,11 +164,11 @@ async function serviceDuration(
   const rows = await db.query<{ id: string; duration_minutes: number; quantity_allowed: boolean }>(
     `SELECT s.id,coalesce((snap.line->>'durationMinutes')::int,s.duration_minutes) AS duration_minutes,
       coalesce((snap.line->>'quantityAllowed')::boolean,s.quantity_allowed) AS quantity_allowed
-    FROM services s JOIN booking_form_services f ON (f.tenant_id,f.service_id)=(s.tenant_id,s.id)
-    JOIN booking_forms b ON (b.tenant_id,b.id)=(f.tenant_id,f.form_id)
+    FROM ${liveFormServiceSource}
+    JOIN booking_forms b ON (b.tenant_id,b.id)=(link.tenant_id,link.form_id)
     JOIN booking_form_versions v ON (v.tenant_id,v.form_id,v.version)=(b.tenant_id,b.id,b.version)
     LEFT JOIN LATERAL(SELECT x AS line FROM jsonb_array_elements(v.definition->'services') x WHERE x->>'id'=s.id::text LIMIT 1) snap ON true
-    WHERE s.tenant_id=$1 AND f.form_id=$2 AND s.published AND s.id=ANY($3::uuid[])`,
+    WHERE link.tenant_id=$1 AND link.form_id=$2 AND s.id=ANY($3::uuid[])`,
     [tenant, form.id, ids]
   );
   if (rows.rows.length !== ids.length) invalid('A selected service is unavailable');
@@ -299,6 +318,21 @@ export async function bookingSlots(
 ): Promise<BookingSlot[]> {
   const form = await formAt(db, tenant, input.formId, input);
   const duration = await serviceDuration(db, tenant, form, input.services);
+  if (input.firstAvailableDay) {
+    if (!Number.isInteger(input.days) || input.days < 1 || input.days > 31) invalid('Search one to 31 local days per page');
+    const cursor = new Date(day(input.fromDay) + 'T00:00:00Z');
+    const localDate = new Intl.DateTimeFormat('en-CA', {timeZone:form.timezone,year:'numeric',month:'2-digit',day:'2-digit'});
+    for (let offset = 0; offset < input.days; offset += 7) {
+      const options = await candidates(db,tenant,form,input,cursor.toISOString().slice(0,10),Math.min(7,input.days-offset),duration,input.memberId,null,routes);
+      if (options.length) {
+        const earliest = options.reduce((first, option) => first.startsAt < option.startsAt ? first : option);
+        const firstDay = localDate.format(new Date(earliest.startsAt));
+        return options.filter(option => localDate.format(new Date(option.startsAt)) === firstDay);
+      }
+      cursor.setUTCDate(cursor.getUTCDate()+7);
+    }
+    return [];
+  }
   return candidates(
     db,
     tenant,
@@ -394,7 +428,10 @@ export async function setBookableService(
         ).rows[0];
         if (!original) throw new BookingError('NOT_FOUND', 'Service not found');
         await db.query(
-          'UPDATE catalog_items SET name=$3,description=$4,unit_price_minor=$5 WHERE tenant_id=$1 AND id=$2',
+          `UPDATE catalog_items SET name=$3,description=$4,unit_price_minor=$5,revision=revision+1,
+            markup_rate=CASE WHEN unit_price_minor<>$5 THEN NULL ELSE markup_rate END
+           WHERE tenant_id=$1 AND id=$2 AND (name,description,unit_price_minor)
+             IS DISTINCT FROM ($3::text,$4::text,$5::bigint)`,
           [
             tenant,
             original.catalog_item_id,
@@ -595,13 +632,14 @@ async function schedule(
       }
       const assessment = mode === 'assessment' || (mode === 'submit' && form.booking_type === 'assessment');
       const duration = (
-        await db.query<{ minutes: string | null; currenciesOk: boolean }>(
+        await db.query<{ minutes: string | null; currenciesOk: boolean; serviceIds: string[] }>(
           `SELECT sum(r.quantity::bigint*r.unit_duration_minutes)::text AS minutes,
-      coalesce(bool_and(r.currency=t.currency),true) AS "currenciesOk" FROM requested_services r JOIN tenants t ON t.id=r.tenant_id
+      coalesce(bool_and(r.currency=t.currency),true) AS "currenciesOk",coalesce(array_agg(r.service_id),ARRAY[]::uuid[]) AS "serviceIds" FROM requested_services r JOIN tenants t ON t.id=r.tenant_id
       WHERE r.tenant_id=$1 AND r.request_id=$2`,
           [tenant, req.id]
         )
       ).rows[0]!;
+      if (mode === 'submit') await lockSelectedFormServices(db,tenant,form.id,duration.serviceIds);
       if (!duration.currenciesOk) invalid('Request prices must use the account currency');
       if (!assessment && !duration.minutes && form.booking_type === 'service')
         invalid('Choose a bookable service');
@@ -714,9 +752,10 @@ async function changeAssessment(
     if (req.status !== required)
       throw new BookingError('CONFLICT', 'The assessment is no longer in the required state');
     const assessment = (
-      await db.query<{ id: string; schedule_item_id: string }>(
-        `SELECT id,schedule_item_id FROM assessments
-      WHERE tenant_id=$1 AND request_id=$2 AND status=$3 AND schedule_item_id IS NOT NULL FOR UPDATE`,
+      await db.query<{ id: string; schedule_item_id: string; revision: number }>(
+        `SELECT a.id,a.schedule_item_id,s.version::int AS revision FROM assessments a
+         JOIN schedule_items s ON (s.tenant_id,s.id)=(a.tenant_id,a.schedule_item_id)
+         WHERE a.tenant_id=$1 AND a.request_id=$2 AND a.status=$3 FOR UPDATE OF a,s`,
         [tenant, req.id, action === 'complete' ? 'scheduled' : 'pending']
       )
     ).rows[0];
@@ -748,7 +787,8 @@ async function changeAssessment(
         'schedule_item',
         assessment.schedule_item_id,
         input.commandId,
-        { bookingId: req.id, itemId: assessment.schedule_item_id, revision: 1 }
+        { bookingId: req.id, itemId: assessment.schedule_item_id, revision: assessment.revision },
+        assessment.revision
       );
     else
       await db.query('UPDATE schedule_items SET state=$3 WHERE tenant_id=$1 AND id=$2', [

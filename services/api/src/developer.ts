@@ -24,9 +24,10 @@ import {
   discoverTools,
   isLookup,
   searchRecords,
+  readDeveloperSnapshot,
 } from '../../../packages/domains/src/assistant-tools.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
-import { documentCost, type GraphBody } from './budget.ts';
+import { analyzeDocument, DocumentLimit, type GraphBody } from './budget.ts';
 import {
   subscribe,
   hooks,
@@ -166,14 +167,14 @@ export const developerResolvers = {
 };
 const apiSchema = buildSchema(`
  type Record {id:ID!,label:String!,state:String!,totalMinor:String,currency:String}
- type Export {id:ID!,status:String!,records:[Record!]}
+ type Export {id:ID!,status:String!,records:[Record!],nextCursor:String,requiresNewPricingExport:Boolean!}
  type WrittenRecord {id:ID!,totalMinor:String,depositMinor:String}
  input PartnerClientInput {requestId:ID!,clientId:ID,expectedRevision:Int,displayName:String!,kind:String!}
  input PartnerPropertyInput {requestId:ID!,clientId:ID!,propertyId:ID,expectedRevision:Int,addressLine:String!,city:String!,region:String,postalCode:String,countryCode:String!,latitude:Float,longitude:Float}
  input PartnerRequestInput {requestId:ID!,clientId:ID!,propertyId:ID,summary:String!}
  input PartnerQuoteLine {name:String!,description:String,quantity:String!,unitPriceMinor:String!}
  input PartnerQuoteInput {requestId:ID!,clientId:ID!,propertyId:ID,lines:[PartnerQuoteLine!]!,terms:String,depositMode:String,depositAmountMinor:String,depositBps:Int,globalDiscountBps:Int}
- type Query {search(kind:String!,query:String,id:ID,limit:Int):[Record!]!,exportResult(id:ID!):Export!}
+ type Query {search(kind:String!,query:String,id:ID,limit:Int):[Record!]!,exportResult(id:ID!,after:String,limit:Int):Export!}
  type Mutation {upsertClient(input:PartnerClientInput!):WrittenRecord!,upsertProperty(input:PartnerPropertyInput!):WrittenRecord!,createRequest(input:PartnerRequestInput!):WrittenRecord!,createQuote(input:PartnerQuoteInput!):WrittenRecord!,queueExport(kind:String!):Export!}
 `);
 // Throw across the transaction boundary to roll back earlier writes in a multi-field mutation.
@@ -232,10 +233,18 @@ async function budget(db: PoolClient, d: Delegation, cost: number, reply: Fastif
     cost,
   ]);
 }
+function decodeOAuthClient(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return stop('invalid_client', 'Invalid client authorization.');
+  }
+}
 function denied(reply: FastifyReply, e: unknown) {
   const known = e instanceof DeveloperError,
-    code = known ? e.code : 'invalid_request',
+    code = known ? e.code : e instanceof DocumentLimit ? 'invalid_request' : 'server_error',
     status =
+      code === 'server_error' ? 500 : code === 'unavailable' ? 503 :
       code === 'invalid_token' || code === 'invalid_client'
         ? 401
         : code === 'forbidden'
@@ -256,7 +265,8 @@ function denied(reply: FastifyReply, e: unknown) {
     .code(status)
     .send({
       error: code,
-      error_description: known ? e.message : 'The requested operation could not be completed.',
+      error_description: status >= 500 ? 'The service could not complete the request.'
+        : known || e instanceof DocumentLimit ? e.message : 'Invalid request.',
     });
 }
 export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identityPool?: Pool) {
@@ -352,8 +362,8 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
           if (at < 1 || i.client_secret) stop('invalid_client', 'Invalid client authorization.');
           i = {
             ...i,
-            client_id: decodeURIComponent(s.slice(0, at)),
-            client_secret: decodeURIComponent(s.slice(at + 1)),
+            client_id: decodeOAuthClient(s.slice(0, at)),
+            client_secret: decodeOAuthClient(s.slice(at + 1)),
           };
         }
         return reply
@@ -380,10 +390,9 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
   app.post<{ Body: GraphBody }>('/api/developer/graphql/2026-11-01', async (req, reply) => {
     try {
       const credential = token(req);
-      await withDelegation(appPool, credential, false, (db, d) =>
-        budget(db, d, documentCost(req.body), reply),
-      );
-      return await withDelegation(appPool, credential, true, async (db, d) => {
+      const analysis = analyzeDocument(req.body, 'developer');
+      await withDelegation(appPool, credential, false, (db, d) => budget(db, d, analysis.cost, reply));
+      return await withDelegation(appPool, credential, analysis.operation === 'mutation', async (db, d) => {
         if (!d.scope.includes('api:read')) stop('forbidden', 'API access is outside this grant.');
           checkMember(d.policy,'AP-137');
         const write =
@@ -421,12 +430,12 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
               id,
               tool,
             ]);
-            return { id, status: 'ready', records: null };
+            return { id, status: 'ready', records: null, requiresNewPricingExport: false };
           },
-          exportResult: async ({ id }: { id: string }) => {
+          exportResult: async ({ id, after, limit }: { id: string; after?: string; limit?: number }) => {
             const row = (
               await db.query(
-                'SELECT j.id,j.status,s.selection,s.result AS records FROM connector_jobs j JOIN developer_snapshots s ON(s.tenant_id,s.job_id)=(j.tenant_id,j.id) JOIN connector_connections c ON(c.tenant_id,c.id)=(j.tenant_id,j.connection_id) WHERE j.tenant_id=$1 AND j.id=$2 AND c.grant_id=$3',
+                'SELECT j.id,j.status,s.selection,s.completed_at,s.pricing_projection_verified FROM connector_jobs j JOIN developer_snapshots s ON(s.tenant_id,s.job_id)=(j.tenant_id,j.id) JOIN connector_connections c ON(c.tenant_id,c.id)=(j.tenant_id,j.connection_id) WHERE j.tenant_id=$1 AND j.id=$2 AND c.grant_id=$3',
                 [d.actor.tenantId, uuid(id), d.grant],
               )
             ).rows[0];
@@ -438,22 +447,23 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
               !d.scope.includes(row.selection)
             )
               stop('not_found', 'Export unavailable.');
-            const records = [];
-            await searchRecords(db, d.policy, row.selection, { limit: 1 });
-            for (const saved of (row.records ?? []) as Record<string, unknown>[]) {
-              let live: Record<string, unknown> | undefined;
-              try {
-                live = (await searchRecords(db, d.policy, row.selection, { id: saved.id })).rows[0];
-              } catch (e) {
-                if (e instanceof DeveloperError && e.code === 'not_found') continue;
-                throw e;
-              }
-              if (live)
-                records.push(
-                  Object.fromEntries(Object.entries(saved).filter(([field]) => Object.hasOwn(live, field))),
-                );
-            }
-            return { id: row.id, status: row.status, records: row.records === null ? null : records };
+            const page = await readDeveloperSnapshot(
+              db,
+              d.policy,
+              row.selection,
+              row.id,
+              !!row.completed_at,
+              row.pricing_projection_verified,
+              after,
+              limit,
+            );
+            return {
+              id: row.id,
+              status: row.status,
+              ...page,
+              requiresNewPricingExport:
+                row.selection === 'search_invoices' && !!row.completed_at && !row.pricing_projection_verified,
+            };
           },
         };
         const result = await graphql({
@@ -463,7 +473,19 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
           operationName: req.body.operationName,
           rootValue: root,
         });
-        if (result.errors)
+        if (result.errors) {
+          // Validation/coercion and expected business rejections retain GraphQL's
+          // error envelope. An unexpected resolver failure rolls back and returns 5xx.
+          for (const { originalError } of result.errors) {
+            if (!originalError || originalError instanceof GraphQLError) continue;
+            if (originalError instanceof DeveloperError) {
+              if (['unavailable', 'server_error'].includes(originalError.code)) throw originalError;
+              continue;
+            }
+            if ('code' in originalError &&
+                ['FORBIDDEN','NOT_FOUND','INVALID_INPUT','CONFLICT','OUTSIDE_AREA'].includes(String(originalError.code))) continue;
+            throw originalError;
+          }
           throw new GraphOperationFailure(
             result.errors.map((e) =>
               e.originalError instanceof DeveloperError
@@ -471,6 +493,7 @@ export function registerDeveloper(app: FastifyInstance, appPool: Pool, _identity
                 : 'Invalid GraphQL operation.',
             ),
           );
+        }
         return result;
       });
     } catch (e) {

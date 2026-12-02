@@ -198,7 +198,7 @@ export async function currentCycle(db: PoolClient, t: string, plan: string) {
   if (cycle) return cycle;
   cycle = (
     await db.query<{ id: string; used_count: number }>(
-      `WITH a AS (SELECT lower(s.valid_during) anchor FROM subscriptions s WHERE s.tenant_id=$1 AND s.valid_during @> now()), i AS (SELECT anchor,(extract(year from age(now(),anchor))::int*12+extract(month from age(now(),anchor))::int) n FROM a) INSERT INTO receptionist_cycles(tenant_id,starts_at,ends_at,included_count,overage_minor,currency) SELECT $1,anchor+n*interval '1 month',anchor+(n+1)*interval '1 month',CASE WHEN $2='Plus' THEN NULL ELSE 100 END,79,'USD' FROM i ON CONFLICT(tenant_id,starts_at) DO UPDATE SET starts_at=excluded.starts_at RETURNING id,used_count`,
+      `WITH a AS (SELECT lower(s.valid_during) anchor FROM subscriptions s WHERE s.tenant_id=$1 AND s.valid_during @> now()), i AS (SELECT b.* FROM a CROSS JOIN LATERAL fsm.receptionist_cycle_bounds(a.anchor,now()) b) INSERT INTO receptionist_cycles(tenant_id,starts_at,ends_at,included_count,overage_minor,currency) SELECT $1,starts_at,ends_at,CASE WHEN $2='Plus' THEN NULL ELSE 100 END,79,'USD' FROM i ON CONFLICT(tenant_id,starts_at) DO UPDATE SET starts_at=excluded.starts_at RETURNING id,used_count`,
       [t, plan]
     )
   ).rows[0];

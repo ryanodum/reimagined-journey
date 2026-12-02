@@ -1,0 +1,468 @@
+'use client';
+import Link from 'next/link';
+import { useEffect, useState } from 'react';
+import { graph, message } from '../../lib/staff';
+import { useWebLocale } from '../WebLocale';
+import { OfficeIcon, initials, type OfficeGlyph } from './OfficeIcon';
+import { useOffice } from './OfficeContext';
+
+type Crew = {
+  id: string;
+  name: string;
+  current: string | null;
+  status: 'done' | 'inProgress' | 'late' | 'upcoming';
+  done: number;
+  total: number;
+};
+type Work = {
+  done: number;
+  inProgress: number;
+  late: number;
+  upcoming: number;
+  people: number;
+  crew: Crew[];
+  tomorrow: number;
+  unassigned: number;
+  showTimers: boolean;
+};
+type Setup = Record<
+  'account' | 'business' | 'pricebook' | 'clients' | 'crew' | 'payments' | 'quote',
+  boolean
+>;
+type Data = {
+  day: string;
+  tomorrowDay: string;
+  hour: number;
+  work: Work | null;
+  money: { currency: string; invoiced: string; collected: string; owed: string }[] | null;
+  requests: number | null;
+  quotes: number | null;
+  overdue: number | null;
+  timesheets: number | null;
+  setup: Setup | null;
+};
+const query =
+  'query OfficeToday{staffWorkspaceHome{day tomorrowDay hour requests quotes overdue timesheets setup{account business pricebook clients crew payments quote} work{done inProgress late upcoming people tomorrow unassigned showTimers crew{id name current status done total}} money{currency invoiced collected owed}}}';
+const stages = ['done', 'inProgress', 'late', 'upcoming'] as const;
+const label = { done: 'Done', inProgress: 'In progress', late: 'Past due', upcoming: 'Coming up' };
+const setupSteps: { key: keyof Setup; name: string; href: string; description: string; action: string }[] = [
+  {
+    key: 'account',
+    name: 'Make your account',
+    href: '/settings/security',
+    description: 'Your staff sign-in is ready.',
+    action: 'Account security',
+  },
+  {
+    key: 'business',
+    name: 'Add your business details',
+    href: '/settings/documents',
+    description: 'Choose how your business appears on documents.',
+    action: 'Document settings',
+  },
+  {
+    key: 'pricebook',
+    name: 'Add your services and prices',
+    href: '/pricebook',
+    description: 'Create a service once and use it on your next quote or invoice.',
+    action: 'Open pricebook',
+  },
+  {
+    key: 'clients',
+    name: 'Bring in your clients',
+    href: '/clients/tools',
+    description: 'Import a customer list or add your first client.',
+    action: 'Import clients',
+  },
+  {
+    key: 'crew',
+    name: 'Invite your crew',
+    href: '/settings/team',
+    description: 'Invite staff and choose their role.',
+    action: 'Team invitations',
+  },
+  {
+    key: 'payments',
+    name: 'Turn on card payments',
+    href: '/settings/field-terminals',
+    description: 'Review your payment connection and field terminals.',
+    action: 'Field terminals',
+  },
+  {
+    key: 'quote',
+    name: 'Send your first quote',
+    href: '/quotes/new',
+    description: 'Create a quote and preview what your customer will see.',
+    action: 'New quote',
+  },
+];
+function dateLabel(day: string, locale: string, opts: Intl.DateTimeFormatOptions) {
+  return new Intl.DateTimeFormat(locale, { ...opts, timeZone: 'UTC' }).format(new Date(day + 'T12:00:00Z'));
+}
+function amount(minor: string, currency: string, locale: string) {
+  const n = BigInt(minor),
+    showCents = n % 100n !== 0n,
+    abs = n < 0n ? -n : n;
+  const fmt = new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: showCents ? 2 : 0,
+    maximumFractionDigits: showCents ? 2 : 0,
+  });
+  return fmt
+    .formatToParts(n < 0n && abs < 100n ? -0 : n / 100n)
+    .map((p) => (p.type === 'fraction' ? String(abs % 100n).padStart(2, '0') : p.value))
+    .join('');
+}
+function SetupView({ data }: { data: Setup }) {
+  const { card } = useOffice(),
+    { t } = useWebLocale();
+  const [expanded, expand] = useState<keyof Setup | null>(
+    () => setupSteps.find((x) => !data[x.key])?.key ?? null
+  );
+  const done = setupSteps.filter((x) => data[x.key]).length;
+  return (
+    <>
+      <header className="office-today-heading">
+        <div>
+          <h1>
+            {t('Welcome')}
+            {card ? ', ' + card.memberName.split(' ')[0] : ''}
+          </h1>
+          <p>{t('Set up your workspace at your own pace.')}</p>
+        </div>
+        <Link href="/today?view=work">
+          {t('View today')} <OfficeIcon name="right" size={16} />
+        </Link>
+      </header>
+      <div className="office-setup-progress">
+        <progress value={done} max={setupSteps.length} aria-label={t('Setup progress')} />
+        <strong>
+          {done} {t('of')} {setupSteps.length} {t('done')}
+        </strong>
+      </div>
+      <div className="office-setup-grid">
+        <section className="office-card office-steps" aria-label={t('Setup checklist')}>
+          {setupSteps.map((step, i) => (
+            <div key={step.key} data-open={expanded === step.key}>
+              <button
+                onClick={() => expand(expanded === step.key ? null : step.key)}
+                aria-expanded={expanded === step.key}
+              >
+                <i data-done={data[step.key]}>{data[step.key] ? '✓' : i + 1}</i>
+                <span>
+                  <strong>{t(step.name)}</strong>
+                  <small>{t(step.description)}</small>
+                </span>
+              </button>
+              {expanded === step.key && (
+                <div className="office-step-actions">
+                  <Link href={step.href} className="office-button dark">
+                    {t(step.action)}
+                  </Link>
+                  {step.key === 'clients' && (
+                    <Link className="office-button" href="/clients/new">
+                      {t('New client')}
+                    </Link>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+        </section>
+        <aside>
+          <section className="office-card office-dark">
+            <h2>{t('Need a hand?')}</h2>
+            <p>{t('Open support and onboarding for help with your account.')}</p>
+            <Link className="office-button" href="/support">
+              {t('Open support')}
+            </Link>
+          </section>
+          <section className="office-card">
+            <h2>{t('Look around first')}</h2>
+            <p>{t('Open your real schedule and start planning the day.')}</p>
+            <Link className="office-button" href="/schedule">
+              {t('Open schedule')}
+            </Link>
+          </section>
+        </aside>
+      </div>
+    </>
+  );
+}
+export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boolean; showWork?: boolean }) {
+  const { t, locale } = useWebLocale(),
+    { card, openNew } = useOffice();
+  const [data, setData] = useState<Data | null>(null),
+    [error, setError] = useState(''),
+    [attempt, retry] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setError('');
+    const load = () =>
+      graph<{ staffWorkspaceHome: Data }>(query)
+        .then((v) => {
+          if (live) {
+            setData(v.staffWorkspaceHome);
+            setError('');
+          }
+        })
+        .catch((e) => {
+          if (live) setError(message(e));
+        });
+    void load();
+    const refresh = () => {
+      if (!document.hidden) void load();
+    };
+    const timer = setInterval(refresh, 60000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [attempt]);
+  if (!data || error)
+    return (
+      <div className="office-today">
+        <h1>{t('Today')}</h1>
+        {error ? (
+          <div className="office-card" role="alert">
+            <p>{t(error)}</p>
+            <button className="office-button" onClick={() => retry((x) => x + 1)}>
+              {t('Try again')}
+            </button>
+          </div>
+        ) : (
+          <p role="status">{t('Loading your workspace…')}</p>
+        )}
+      </div>
+    );
+  const w = data.work,
+    first = card?.memberName.split(' ')[0],
+    greeting = t(data.hour < 12 ? 'Good morning' : data.hour < 18 ? 'Good afternoon' : 'Good evening');
+  const onFirstDay = data.setup && !data.setup.clients && !data.setup.quote && !data.setup.pricebook;
+  if (data.setup && (setupOnly || (onFirstDay && !showWork)))
+    return (
+      <div className="office-today">
+        <SetupView data={data.setup} />
+      </div>
+    );
+  const total = w ? stages.reduce((sum, k) => sum + w[k], 0) : 0;
+  const notices: {
+    icon: OfficeGlyph;
+    tone: string;
+    title: string;
+    detail: string;
+    href: string;
+    action: string;
+  }[] = [];
+  if (w && w.late > 0)
+    notices.push({
+      icon: 'time',
+      tone: 'red',
+      title:
+        w.late + ' ' + t(w.late === 1 ? 'visit past its scheduled end' : 'visits past their scheduled end'),
+      detail: t('These visits are still open on the schedule.'),
+      href: '/schedule',
+      action: t('Review schedule'),
+    });
+  if (data.requests)
+    notices.push({
+      icon: 'requests',
+      tone: 'blue',
+      title: data.requests + ' ' + t(data.requests === 1 ? 'new request' : 'new requests'),
+      detail: t('Review incoming service requests.'),
+      href: '/requests',
+      action: t('Review'),
+    });
+  if (data.quotes)
+    notices.push({
+      icon: 'quotes',
+      tone: 'neutral',
+      title:
+        data.quotes + ' ' + t(data.quotes === 1 ? 'quote awaiting a response' : 'quotes awaiting a response'),
+      detail: t('Check the quotes you have sent.'),
+      href: '/quotes',
+      action: t('Follow up'),
+    });
+  if (data.overdue)
+    notices.push({
+      icon: 'invoices',
+      tone: 'red',
+      title: data.overdue + ' ' + t(data.overdue === 1 ? 'overdue invoice' : 'overdue invoices'),
+      detail: t('Review outstanding balances and payment history.'),
+      href: '/billing',
+      action: t('View invoices'),
+    });
+  if (data.timesheets)
+    notices.push({
+      icon: 'team',
+      tone: 'neutral',
+      title:
+        data.timesheets +
+        ' ' +
+        t(data.timesheets === 1 ? 'time entry to approve' : 'time entries to approve'),
+      detail: t('Review stopped time entries before payroll.'),
+      href: '/workforce',
+      action: t('Review'),
+    });
+  return (
+    <div className="office-today">
+      <header className="office-today-heading">
+        <div>
+          <small>{dateLabel(data.day, locale, { weekday: 'long', month: 'long', day: 'numeric' })}</small>
+          <h1>
+            <span className="office-desktop-label">
+              {greeting}
+              {first ? ', ' + first : ''}
+            </span>
+            <span className="office-mobile-label">{t('Today')}</span>
+          </h1>
+        </div>
+        {Boolean(card?.actions.length) && (
+          <button className="office-phone-new" aria-label={t('Create new')} onClick={openNew}>
+            <OfficeIcon name="plus" size={23} />
+          </button>
+        )}
+      </header>
+      {w && (
+        <section className="office-card office-progress" aria-label={t("Today's work")}>
+          <div className="office-panel-heading">
+            <div>
+              <h2>{t("Today's work")}</h2>
+              <span>
+                {total} {t(total === 1 ? 'visit' : 'visits')} · {w.people} {t('assigned')}
+              </span>
+            </div>
+            <Link href="/schedule">
+              {t('Open schedule')} <OfficeIcon name="right" size={15} />
+            </Link>
+          </div>
+          <div className="office-progress-bar" aria-hidden="true">
+            {total ? (
+              stages.filter((k) => w[k] > 0).map((k) => <i key={k} data-state={k} style={{ flex: w[k] }} />)
+            ) : (
+              <i />
+            )}
+          </div>
+          <dl className="office-stats">
+            {stages
+              .filter((k) => k !== 'inProgress' || w.showTimers)
+              .map((k) => (
+                <div key={k} data-state={k}>
+                  <dt>
+                    <i />
+                    {t(label[k])}
+                  </dt>
+                  <dd>{w[k]}</dd>
+                </div>
+              ))}
+          </dl>
+        </section>
+      )}
+      <div className="office-day-grid">
+        <section className="office-card office-attention">
+          <div className="office-panel-heading">
+            <h2>
+              <span className="office-desktop-label">{t('Needs your attention')}</span>
+              <span className="office-mobile-label">{t('Needs you')}</span>
+            </h2>
+            {notices.length > 0 && <b>{notices.length}</b>}
+          </div>
+          {notices.map((n) => (
+            <div className="office-attention-row" key={n.href}>
+              <i className={'office-bubble ' + n.tone}>
+                <OfficeIcon name={n.icon} size={18} />
+              </i>
+              <div>
+                <strong>{n.title}</strong>
+                <small>{n.detail}</small>
+              </div>
+              <Link href={n.href} className="office-button">
+                {n.action}
+              </Link>
+            </div>
+          ))}
+          {!notices.length && <p className="office-empty">{t('No items need your attention right now.')}</p>}
+        </section>
+        {w && (
+          <section className="office-card office-crew">
+            <div className="office-panel-heading">
+              <h2>{t('Crew right now')}</h2>
+              <Link href="/schedule?view=map">
+                <OfficeIcon name="map" size={15} /> {t('Map')}
+              </Link>
+            </div>
+            {w.crew.length ? (
+              w.crew.map((c) => (
+                <div className="office-crew-row" key={c.id}>
+                  <i>{initials(c.name)}</i>
+                  <div>
+                    <strong>{c.name}</strong> <b data-state={c.status}>{t(label[c.status])}</b>
+                    <small>{c.current ?? t('All visits complete')}</small>
+                  </div>
+                  <small>
+                    {c.done} {t('of')} {c.total}
+                  </small>
+                </div>
+              ))
+            ) : (
+              <p className="office-empty">{t('No crew assigned to visits today.')}</p>
+            )}
+          </section>
+        )}
+        {data.money && (
+          <section className="office-card office-money">
+            <div className="office-panel-heading">
+              <h2>{t('Money this week')}</h2>
+              <Link href="/billing">{t('Invoices')}</Link>
+            </div>
+            {data.money.map((m) => (
+              <dl key={m.currency} aria-label={m.currency}>
+                {(['invoiced', 'collected', 'owed'] as const).map((key, i) => (
+                  <div key={key}>
+                    <dt>{t(['Invoiced', 'Collected', 'Still owed'][i])}</dt>
+                    <dd data-money={key}>{amount(m[key], m.currency, locale)}</dd>
+                  </div>
+                ))}
+              </dl>
+            ))}
+          </section>
+        )}
+        {w && (
+          <section className="office-card office-tomorrow office-dark">
+            <div className="office-panel-heading">
+              <h2>{t('Tomorrow')}</h2>
+              <small>
+                {dateLabel(data.tomorrowDay, locale, { weekday: 'short', month: 'short', day: 'numeric' })} ·{' '}
+                {w.tomorrow} {t(w.tomorrow === 1 ? 'visit' : 'visits')}
+              </small>
+            </div>
+            <div>
+              <p>
+                {w.unassigned
+                  ? w.unassigned +
+                    ' ' +
+                    t(
+                      w.unassigned === 1
+                        ? 'visit still needs an assignment'
+                        : 'visits still need an assignment'
+                    )
+                  : t(w.tomorrow ? 'Every visit has an assignment.' : 'No visits scheduled yet.')}
+              </p>
+              <Link className="office-button" href={'/schedule?date=' + data.tomorrowDay}>
+                {t(w.unassigned ? 'Assign now' : 'Open schedule')}
+              </Link>
+            </div>
+          </section>
+        )}
+      </div>
+      {data.setup && (
+        <Link className="office-setup-link" href="/today/setup">
+          {t('Setup checklist')} <OfficeIcon name="right" size={15} />
+        </Link>
+      )}
+    </div>
+  );
+}

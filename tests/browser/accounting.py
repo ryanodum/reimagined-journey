@@ -13,7 +13,8 @@ with sync_playwright() as playwright:
     for label,key in [('Workspace ID','FSM_TEST_TENANT'),('Email','FSM_TEST_EMAIL'),('Password','FSM_TEST_PASSWORD')]:
         page.get_by_label(label,exact=True).fill(os.environ[key])
     page.get_by_role('button',name='Sign in').click()
-    page.get_by_role('link',name='Accounting connections').click()
+    page.locator('[data-office-tools]:visible').click()
+    page.get_by_role('dialog').get_by_role('link',name='Accounting connections').click()
     page.get_by_label('Connection mode').select_option('simulator')
     page.get_by_role('button',name='Connect organization').click()
     expect(page.get_by_role('heading',name='Authorize sandbox books')).to_be_visible()

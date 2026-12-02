@@ -52,6 +52,7 @@ export interface IssueInput {
   billingScheduleId?: string | null;
   cycleOn?: string | null;
   progressStageId?: string | null;
+  replacesInvoiceId?: string;
 }
 export interface InvoiceSummary {
   revision: number;
@@ -343,8 +344,11 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
     const stage = (
       await db.query(
         `SELECT s.amount_minor,s.tax_snapshot,c.tax_profile_id,c.job_id FROM progress_stages s JOIN progress_contracts c ON(c.tenant_id,c.id)=(s.tenant_id,s.contract_id)
-   WHERE s.tenant_id=$1 AND s.id=$2 AND s.issued_at IS NULL FOR UPDATE OF s`,
-        [t, id(i.progressStageId)]
+   WHERE s.tenant_id=$1 AND s.id=$2 AND (
+     s.issued_at IS NULL AND $3::uuid IS NULL OR EXISTS(SELECT FROM invoices old
+       WHERE old.tenant_id=s.tenant_id AND old.progress_stage_id=s.id AND old.id=$3 AND old.state='void')
+   ) FOR UPDATE OF s`,
+        [t, id(i.progressStageId), i.replacesInvoiceId ?? null]
       )
     ).rows[0];
     if (!stage || stage.job_id !== i.jobId || priced.lines.length !== 1 || priced.discount !== 0n)
@@ -374,8 +378,8 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
     );
   const number = i.importId && i.importNumber ? note(i.importNumber, 100) : 'INV-' + num.padStart(6, '0');
   await db.query(
-    `INSERT INTO invoices(tenant_id,id,number,client_id,property_id,progress_stage_id,state,currency,issued_on,due_on,tax_profile_id,discount_order,subtotal_minor,discount_minor,tax_minor,allow_card,allow_ach,allow_customer_partial,financial_source_key,issue_hash,created_by,billing_schedule_id,billing_cycle_on,import_id,billing_terms_id,applied_term_label)
- VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
+    `INSERT INTO invoices(tenant_id,id,number,client_id,property_id,progress_stage_id,state,currency,issued_on,due_on,tax_profile_id,discount_order,subtotal_minor,discount_minor,tax_minor,allow_card,allow_ach,allow_customer_partial,financial_source_key,issue_hash,created_by,billing_schedule_id,billing_cycle_on,import_id,billing_terms_id,applied_term_label,replaces_invoice_id)
+ VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
     [
       t,
       invoice,
@@ -400,7 +404,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       i.billingScheduleId ?? null,
       i.cycleOn ?? null,
       i.importId ?? null,
-      i.appliedTerm?.id ?? null, i.appliedTerm?.label ?? null,
+      i.appliedTerm?.id ?? null, i.appliedTerm?.label ?? null, i.replacesInvoiceId ?? null,
     ]
   );
   for (const source of i.consolidatedJobIds ?? (i.jobId ? [i.jobId] : []))

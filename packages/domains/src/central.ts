@@ -144,7 +144,9 @@ export async function head(db: PoolClient, c: CentralContext, bootstrap = false)
 export async function headOffice(db: PoolClient, c: CentralContext) {
   const h = await head(db, c, true);
   h.permit('JC-01', h.t);
-  return { tenantId: h.t, canManage: h.m.manage, canViewFinances: h.m.financial, locations: h.locations };
+  const {centralDates}=await import('./central-reports.ts');
+  const dates=await centralDates(db,h.t);
+  return { defaultFrom:dates.from,defaultUntil:dates.until,tenantId: h.t, canManage: h.m.manage, canViewFinances: h.m.financial, locations: h.locations };
 }
 export async function inviteUnit(
   db: PoolClient,
@@ -163,7 +165,10 @@ export async function inviteUnit(
     const u = (
       await db.query(
         `INSERT INTO central_units(tenant_id,location_id,inviter_id,invitation_digest,invite_expires_at,name)
-    VALUES($1,$2,$3,$4,now()+interval '7 days',$5) ON CONFLICT(tenant_id,location_id) DO UPDATE SET invitation_digest=excluded.invitation_digest,invite_expires_at=excluded.invite_expires_at,revoked_at=NULL,accepted_at=NULL,consented_by=NULL WHERE central_units.accepted_at IS NULL OR central_units.revoked_at IS NOT NULL RETURNING id`,
+    VALUES($1,$2,$3,$4,now()+interval '7 days',$5) ON CONFLICT(tenant_id,location_id) DO UPDATE SET
+      name=excluded.name,inviter_id=excluded.inviter_id,invitation_digest=excluded.invitation_digest,
+      invite_expires_at=excluded.invite_expires_at,revoked_at=NULL,accepted_at=NULL,consented_by=NULL
+    WHERE central_units.accepted_at IS NULL OR central_units.revoked_at IS NOT NULL RETURNING id`,
         [h.t, loc, c.actor.memberId, hash(token), name],
       )
     ).rows[0];
@@ -352,7 +357,11 @@ export async function assignRoyalty(
         [h.t, name],
       )
     ).rows[0];
-    if(prior && from<=prior.effective_from) bad('New revisions must start after the previous revision.');
+    const overlap = await db.query(
+      'SELECT FROM royalty_rules r JOIN royalty_assignments a ON(a.tenant_id,a.rule_id)=(r.tenant_id,r.id) WHERE r.tenant_id=$1 AND r.name=$2 AND a.unit_id=ANY($3::uuid[]) AND r.effective_from >= $4 LIMIT 1',
+      [h.t,name,units,from],
+    );
+    if (overlap.rowCount) bad('New revisions must start after the previous revision for each assigned location.');
     const row = (
       await db.query(
         'INSERT INTO royalty_rules(tenant_id,name,revision,basis,rate,effective_from,effective_until,changed_by) VALUES($1,$2,$3,$4,$5::numeric/10000,$6,$7,$8) RETURNING id',
@@ -420,18 +429,18 @@ export async function royaltyStatement(
       )
     ).rows[0];
     await db.query(
-      `INSERT INTO royalty_lines(tenant_id,statement_id,assignment_id,fact_id,basis_event_id,basis_minor,royalty_minor) SELECT $1,$2,a.id,e.fact_id,e.id,e.pretax_minor,0 FROM royalty_basis_events e JOIN royalty_assignments a ON(a.tenant_id,a.unit_id)=(e.tenant_id,e.unit_id) JOIN royalty_rules r ON(r.tenant_id,r.id)=(a.tenant_id,a.rule_id) AND r.basis=e.basis WHERE e.tenant_id=$1 AND e.unit_id=$3 AND e.recognized_on>=$4 AND e.recognized_on<$5 AND e.currency=$6 AND e.recognized_on>=r.effective_from AND (r.effective_until IS NULL OR e.recognized_on<r.effective_until) AND NOT EXISTS(SELECT FROM royalty_rules later WHERE later.tenant_id=r.tenant_id AND later.name=r.name AND later.revision>r.revision AND later.effective_from<=e.recognized_on)`,
+      `INSERT INTO royalty_lines(tenant_id,statement_id,assignment_id,fact_id,basis_event_id,basis_minor,royalty_minor) SELECT $1,$2,a.id,e.fact_id,e.id,e.pretax_minor,0 FROM royalty_basis_events e JOIN royalty_assignments a ON(a.tenant_id,a.unit_id)=(e.tenant_id,e.unit_id) JOIN royalty_rules r ON(r.tenant_id,r.id)=(a.tenant_id,a.rule_id) AND r.basis=e.basis WHERE e.tenant_id=$1 AND e.unit_id=$3 AND e.recognized_on>=$4 AND e.recognized_on<$5 AND e.currency=$6 AND e.recognized_on>=r.effective_from AND (r.effective_until IS NULL OR e.recognized_on<r.effective_until) AND NOT EXISTS(SELECT FROM royalty_rules later JOIN royalty_assignments successor ON (successor.tenant_id,successor.rule_id,successor.unit_id)=(later.tenant_id,later.id,e.unit_id) WHERE later.tenant_id=r.tenant_id AND later.name=r.name AND later.revision>r.revision AND later.effective_from<=e.recognized_on)`,
       [h.t, s.id, loc.id, dates.from, dates.until, currency],
     );
     const lines = (
       await db.query(
-        `SELECT r.name,e.basis,e.recognition_key AS "sourceKey",l.basis_minor::text AS "basisMinor",l.royalty_minor::text AS "royaltyMinor" FROM royalty_lines l JOIN royalty_assignments a ON(a.tenant_id,a.id)=(l.tenant_id,l.assignment_id) JOIN royalty_rules r ON(r.tenant_id,r.id)=(a.tenant_id,a.rule_id) JOIN royalty_basis_events e ON(e.tenant_id,e.id)=(l.tenant_id,l.basis_event_id) WHERE l.tenant_id=$1 AND l.statement_id=$2 ORDER BY r.name,e.recognized_on,e.recognition_key`,
+        `SELECT l.id,r.name,e.basis,e.recognition_key AS "sourceKey",e.recognized_on::text AS "businessDate",l.basis_minor::text AS "basisMinor",l.royalty_minor::text AS "royaltyMinor" FROM royalty_lines l JOIN royalty_assignments a ON(a.tenant_id,a.id)=(l.tenant_id,l.assignment_id) JOIN royalty_rules r ON(r.tenant_id,r.id)=(a.tenant_id,a.rule_id) JOIN royalty_basis_events e ON(e.tenant_id,e.id)=(l.tenant_id,l.basis_event_id) WHERE l.tenant_id=$1 AND l.statement_id=$2 ORDER BY r.name,e.recognized_on,e.recognition_key`,
         [h.t, s.id],
       )
     ).rows;
     return {
       id: s.id,
-      unitId: loc.id,
+      unitId: loc.id, location:loc.name, from:dates.from,until:dates.until,
       currency,
       lines,
       royaltyMinor: lines.reduce((n, l) => n + BigInt(l.royaltyMinor), 0n).toString(),
@@ -447,4 +456,22 @@ export async function disconnectUnit(db:PoolClient,c:CentralContext,i:{commandId
    const row=(await db.query('UPDATE central_units SET revoked_at=coalesce(revoked_at,now()),invitation_digest=NULL WHERE tenant_id=$1 AND id=$2 RETURNING id',[h.t,i.unitId])).rows[0];
    return {id:row.id,state:'revoked'};
  });
+}
+
+export async function royaltySource(db:PoolClient,c:CentralContext,statementId:string,lineId:string) {
+  const h=await head(db,c);
+  const row=(await db.query(`SELECT s.unit_id,r.name,e.basis,e.logical_key,e.recognition_key source,e.recognized_on::text AS day,
+    s.currency,l.basis_minor::text AS "basisMinor",l.royalty_minor::text AS "royaltyMinor",s.calculation_version AS version
+    FROM royalty_statements s JOIN royalty_lines l ON(l.tenant_id,l.statement_id)=(s.tenant_id,s.id)
+    JOIN royalty_assignments a ON(a.tenant_id,a.id)=(l.tenant_id,l.assignment_id)
+    JOIN royalty_rules r ON(r.tenant_id,r.id)=(a.tenant_id,a.rule_id)
+    JOIN royalty_basis_events e ON(e.tenant_id,e.id)=(l.tenant_id,l.basis_event_id)
+    WHERE s.tenant_id=$1 AND s.id=$2 AND l.id=$3`,[h.t,id(statementId),id(lineId)])).rows[0];
+  if(!row) deny();
+  const loc=h.accepted(row.unit_id);
+  // Historical source inspection uses the financial and invoice read grants for this accepted unit.
+  h.permit('JC-04',loc.locationId);
+  h.permit('JC-10',loc.locationId);
+  const document=(await db.query('SELECT id,number,issued_on::text AS issued,currency,total_minor::text AS "totalMinor",state FROM fsm.central_royalty_invoice($1,$2,$3)',[c.actor.sessionId,loc.id,row.logical_key??row.source])).rows[0]??null;
+  return {...row,location:loc.name,document};
 }

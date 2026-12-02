@@ -1,9 +1,11 @@
 'use client';
-import {InvoiceFiles} from './InvoiceFiles';
-import {InvoicePayment} from './InvoicePayment';
+import { InvoiceFiles } from './InvoiceFiles';
+import { HubHome } from './HubHome';
+import InvoiceSummary from './InvoiceSummary';
+import { InvoicePayment } from './InvoicePayment';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Appointment, DocumentSummary, HubRequest, Overview } from './model';
-import { displayState, errorText, hubApi, stamp } from './model';
+import { badgeText, cash, displayState, errorText, hubApi, initials, stamp } from './model';
 import RequestForm from './RequestForm';
 import Wallet from './Wallet';
 import BankMethods from './BankMethods';
@@ -11,17 +13,34 @@ import ConsumerFunding from './ConsumerFunding';
 import HubQuote from './HubQuote';
 
 type Tab = 'Overview' | 'Appointments' | 'Requests' | 'Documents' | 'Wallet';
-function Header({ business, logo, action }: { business?: string; logo?: boolean; action?: React.ReactNode }) {
+function Header({
+  business,
+  logo,
+  back,
+  action,
+}: {
+  business?: string;
+  logo?: boolean;
+  back?: () => void;
+  action?: React.ReactNode;
+}) {
   return (
     <header className="header">
       <div className="wordmark">
+        {back && (
+          <button className="header-back" aria-label="Back to your account" onClick={back}>
+            <img src="/hub/back.svg" alt="" />
+          </button>
+        )}
         {logo ? (
-          <img src="/api/hub/logo" alt="" style={{ maxWidth: 96, maxHeight: 44, objectFit: 'contain' }} />
+          <img className="tenant-logo" src="/api/hub/logo" alt="" />
         ) : (
-          <span className="symbol" aria-hidden="true" />
+          <span className="symbol" aria-hidden="true">
+            {initials(business || 'Fieldwork')}
+          </span>
         )}
         <strong>{business ?? 'Fieldwork'}</strong>
-        <span className="product">Client Hub</span>
+        {!business && <span className="product">Client Hub</span>}
       </div>
       {action}
     </header>
@@ -31,7 +50,7 @@ function Appointments({
   items,
   confirm,
   preview,
-  busy
+  busy,
 }: {
   items: Appointment[];
   confirm?: (a: Appointment) => void;
@@ -50,7 +69,7 @@ function Appointments({
               <strong>{stamp(instant, zone, { month: 'short', day: 'numeric' })}</strong>
             </div>
             <div className="visit-details">
-              <strong>{displayState(a.kind)}</strong>
+              <strong>{a.service || displayState(a.kind)}</strong>
               {a.startsAt ? (
                 <div>
                   {stamp(a.startsAt, zone, { hour: 'numeric', minute: '2-digit' })}
@@ -128,7 +147,7 @@ function Docs({
   label,
   rows,
   kind,
-  open
+  open,
 }: {
   label: string;
   rows: DocumentSummary[];
@@ -145,13 +164,7 @@ function Docs({
             <button onClick={() => open(kind, d.id)}>
               <strong>{d.number ?? d.id}</strong>
               <span>{displayState(d.status)}</span>
-              {d.totalMinor != null && (
-                <b>
-                  {new Intl.NumberFormat('en-US', { style: 'currency', currency: d.currency }).format(
-                    Number(d.totalMinor) / 100
-                  )}
-                </b>
-              )}
+              {d.totalMinor != null && <b>{cash(d.totalMinor, d.currency)}</b>}
               <i aria-hidden="true">›</i>
             </button>
           </li>
@@ -165,6 +178,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
   const [hub, setHub] = useState<Overview | null>(null),
     [tab, setTab] = useState<Tab>('Overview'),
     [loading, setLoading] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [tenant, setTenant] = useState(''),
@@ -181,17 +195,26 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
     setHub(data);
     setPastOffset(offset);
     setExpired(false);
+    return data;
   }, []);
   useEffect(() => {
     function openLink() {
       const url = new URL(window.location.href),
         fragment = new URLSearchParams(url.hash.slice(1));
       setTenant(url.searchParams.get('tenant') ?? '');
-      const wanted=url.searchParams.get('document'), validInvoice=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+      const wanted = url.searchParams.get('document'),
+        validInvoice = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
       // The email verification may open a new tab. Keep only an expiring invoice ID.
-      if(wanted&&url.searchParams.get('kind')==='invoice'&&validInvoice.test(wanted)){
-        const file=url.searchParams.get('attachment');
-        localStorage.setItem('fsm_requested_invoice',JSON.stringify({id:wanted,file:file&&validInvoice.test(file)?file:undefined,until:Date.now()+30*60000}));
+      if (wanted && url.searchParams.get('kind') === 'invoice' && validInvoice.test(wanted)) {
+        const file = url.searchParams.get('attachment');
+        localStorage.setItem(
+          'fsm_requested_invoice',
+          JSON.stringify({
+            id: wanted,
+            file: file && validInvoice.test(file) ? file : undefined,
+            until: Date.now() + 30 * 60000,
+          })
+        );
       }
       const verify = fragment.get('verify'),
         preview = fragment.get('preview');
@@ -209,30 +232,60 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
         try {
           if (verify) await hubApi('exchange', { token: verify });
           else if (preview) await hubApi('preview', { token: preview });
-          await fetchHub();
-          const returnTo=sessionStorage.getItem('fsm_requested_mandate');
-          if(returnTo && !preview && /^\/recurring\?[A-Za-z0-9=&_-]+$/.test(returnTo)){sessionStorage.removeItem('fsm_requested_mandate');window.location.replace(returnTo);return;}
-          if((url.searchParams.get('tab')==='Wallet'||url.searchParams.has('oauth_state_id')) && !preview)setTab('Wallet');
+          const current = await fetchHub();
+          if (current.sharedQuoteId) {
+            setTab('Documents');
+            const id = current.sharedQuoteId;
+            const query = new URLSearchParams({ kind: 'quote', document: id });
+            const tenantId = url.searchParams.get('tenant');
+            if (tenantId) query.set('tenant', tenantId);
+            history.replaceState(null, '', url.pathname + '?' + query);
+            const item = await hubApi<DocumentSummary>('document?kind=quote&id=' + encodeURIComponent(id));
+            setDoc({ kind: 'quote', item });
+            return;
+          }
+          const returnTo = sessionStorage.getItem('fsm_requested_mandate');
+          if (returnTo && !preview && /^\/recurring\?[A-Za-z0-9=&_-]+$/.test(returnTo)) {
+            sessionStorage.removeItem('fsm_requested_mandate');
+            window.location.replace(returnTo);
+            return;
+          }
+          if (
+            (url.searchParams.get('tab') === 'Wallet' || url.searchParams.has('oauth_state_id')) &&
+            !preview
+          )
+            setTab('Wallet');
           if (url.searchParams.get('wallet') === 'cancelled') {
             setNotice('Card setup was cancelled.');
             url.searchParams.delete('wallet');
             history.replaceState(null, '', url.pathname + url.search);
           }
-          let supplied = url.searchParams.get('document'),kind = url.searchParams.get('kind');
-          if(verify&&!supplied&&!preview){
-            try{const stored=JSON.parse(localStorage.getItem('fsm_requested_invoice')??'null');if(stored?.until>Date.now()&&validInvoice.test(stored.id)){supplied=stored.id;kind='invoice';}}catch{}
+          let supplied = url.searchParams.get('document'),
+            kind = url.searchParams.get('kind');
+          if (verify && !supplied && !preview) {
+            try {
+              const stored = JSON.parse(localStorage.getItem('fsm_requested_invoice') ?? 'null');
+              if (stored?.until > Date.now() && validInvoice.test(stored.id)) {
+                supplied = stored.id;
+                kind = 'invoice';
+              }
+            } catch {}
           }
-          if(supplied&&kind==='invoice'&&!preview){
-            try{
-              const requested=JSON.parse(localStorage.getItem('fsm_requested_invoice')??'null');
-              if(requested?.id===supplied&&requested.until>Date.now()&&validInvoice.test(requested.file)){
+          if (supplied && kind === 'invoice' && !preview) {
+            try {
+              const requested = JSON.parse(localStorage.getItem('fsm_requested_invoice') ?? 'null');
+              if (
+                requested?.id === supplied &&
+                requested.until > Date.now() &&
+                validInvoice.test(requested.file)
+              ) {
                 localStorage.removeItem('fsm_requested_invoice');
-                window.location.replace('/invoice/'+supplied+'/file/'+requested.file);
+                window.location.replace('/invoice/' + supplied + '/file/' + requested.file);
                 return;
               }
-            }catch{}
+            } catch {}
           }
-          if(supplied&&!preview)localStorage.removeItem('fsm_requested_invoice');
+          if (supplied && !preview) localStorage.removeItem('fsm_requested_invoice');
           if (supplied && kind && ['quote', 'invoice', 'receipt'].includes(kind)) {
             const item = await hubApi<DocumentSummary>(
               'document?kind=' + encodeURIComponent(kind) + '&id=' + encodeURIComponent(supplied)
@@ -279,6 +332,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
     }
   }
   function navigate(next: Tab) {
+    setMenuOpen(false);
     setTab(next);
     setDoc(null);
     const url = new URL(window.location.href);
@@ -298,6 +352,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
       setNotice('You are signed out.');
     });
   const beginDraft = () => {
+    setMenuOpen(false);
     setTab('Requests');
     setDraft(true);
     setSelected(null);
@@ -322,14 +377,18 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
       )}
     </>
   );
-  if (!hub)
+  if (!hub || (hub.sharedQuoteId && loading))
     return (
       <>
         <Header />
         <main className="access">
           <div className="access-inner">
             <h1>
-              {loading ? 'Opening your hub…' : expired ? 'Verify your access' : 'Welcome to your client hub.'}
+              {loading
+                ? 'Opening your hub…'
+                : expired
+                  ? 'Verify your access'
+                  : 'Welcome to your client hub.'}
             </h1>
             {loading ? (
               <p role="status">Checking your secure session.</p>
@@ -411,19 +470,38 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
         'document?kind=' + encodeURIComponent(kind) + '&id=' + encodeURIComponent(id)
       );
       setDoc({ kind, item });
+      setTab('Documents');
+      setMenuOpen(false);
       const url = new URL(window.location.href);
       url.searchParams.set('kind', kind);
       url.searchParams.set('document', id);
       history.replaceState(null, '', url.pathname + url.search);
     });
   return (
-    <div style={{'--ink':hub.business.brandPrimary??'#17392e','--brass':hub.business.brandAccent??'#785817'} as React.CSSProperties}>
+    <div
+      className={'hub' + (doc ? ' document-open' : '')}
+      style={
+        {
+          '--tenant-primary': hub.business.brandPrimary || undefined,
+          '--tenant-on-primary': badgeText(hub.business.brandPrimary),
+          '--tenant-accent': hub.business.brandAccent || undefined,
+        } as React.CSSProperties
+      }
+    >
       <Header
         business={hub.business.name}
         logo={!!hub.business.logoId}
+        back={doc && !hub.sharedQuoteId ? () => navigate('Overview') : undefined}
         action={
-          <button className="text-button" onClick={logout} disabled={busy}>
-            {hub.preview ? 'Exit preview' : 'Sign out'}
+          <button
+            type="button"
+            className="account-toggle"
+            aria-expanded={menuOpen}
+            aria-controls="account-navigation"
+            aria-label="Account menu"
+            onClick={() => setMenuOpen(!menuOpen)}
+          >
+            {initials(hub.contact.name || hub.client.name)}
           </button>
         }
       />
@@ -434,14 +512,24 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
         </aside>
       )}
       <main className="main">
-        <nav className="tabs" aria-label="Client Hub">
-          {(
+        <nav
+          id="account-navigation"
+          className={'tabs' + (menuOpen ? ' menu-open' : '')}
+          aria-label="Client Hub"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setMenuOpen(false);
+              document.querySelector<HTMLButtonElement>('.account-toggle')?.focus();
+            }
+          }}
+        >
+          {!hub.sharedQuoteId && (
             [
               'Overview',
               'Appointments',
               'Requests',
               ...(docs || doc ? ['Documents'] : []),
-              ...(hub.walletAvailable && !hub.preview ? ['Wallet'] : [])
+              ...(hub.walletAvailable && !hub.preview ? ['Wallet'] : []),
             ] as Tab[]
           ).map((item) => (
             <button
@@ -452,75 +540,45 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
               {item}
             </button>
           ))}
+          <button className="signout" onClick={logout} disabled={busy}>
+            {hub.preview ? 'Exit preview' : 'Sign out'}
+          </button>
         </nav>
-        <div className="page-title">
-          <h1>
-            {tab === 'Overview'
-              ? 'Welcome, ' + (hub.contact.name || hub.client.name) + '.'
-              : draft
-                ? 'Request service'
-                : tab}
-          </h1>
-          {tab === 'Overview' && <p>View your service history and upcoming work with {hub.business.name}.</p>}
-        </div>
-        {feedback}
-        {tab === 'Overview' && (
-          <div className="dashboard">
-            <section className="module next">
-              <h2>Your next appointment</h2>
-              {hub.upcoming.length ? (
-                <Appointments
-                  items={hub.upcoming.slice(0, 1)}
-                  confirm={confirm}
-                  busy={busy}
-                  preview={hub.preview}
-                />
-              ) : (
-                <p className="empty">You have no upcoming appointments.</p>
-              )}
-            </section>
-            <aside className="module service">
-              <h2>Request service</h2>
-              {hub.forms.length ? (
-                <>
-                  <p>Send your team the details of the work you need.</p>
-                  <button className="secondary" onClick={beginDraft} disabled={hub.preview}>
-                    Request service
-                  </button>
-                </>
-              ) : (
-                <p>
-                  Contact your team to schedule additional work.
-                  {hub.business.contact ? ' ' + hub.business.contact : ''}
-                </p>
-              )}
-            </aside>
-            <section className="recent">
-              <h2>Recent requests</h2>
-              <Requests rows={hub.requests.slice(0, 4)} select={showRequest} />
-            </section>
-            {referral && (
-              <aside className="module share">
-                <h2>Refer a friend</h2>
-                <p>{hub.referral?.message || 'Share your referral link with a friend or neighbor.'}</p>
-                <div className="copy">
-                  <input aria-label="Referral link" value={referral.href} readOnly />
-                  <button
-                    onClick={() =>
-                      run(async () => {
-                        await navigator.clipboard.writeText(referral.href);
-                        setNotice('Referral link copied.');
-                      })
-                    }
-                  >
-                    Copy
-                  </button>
-                </div>
-              </aside>
-            )}
+        {tab !== 'Overview' && !doc && (
+          <div className="page-title">
+            <h1>{draft ? 'Request service' : tab}</h1>
           </div>
         )}
-        {tab === 'Wallet' && hub.walletAvailable && !hub.preview && <><Wallet /><BankMethods/><p><a href="/recurring">Automatic payments</a></p></>}
+        {feedback}
+        {tab === 'Overview' && (
+          <HubHome
+            hub={hub}
+            busy={busy}
+            navigateVisits={() => navigate('Appointments')}
+            selectRequest={showRequest}
+            beginDraft={beginDraft}
+            referral={referral}
+            openDoc={openDoc}
+            confirm={confirm}
+            copy={() =>
+              run(async () => {
+                if (referral) {
+                  await navigator.clipboard.writeText(referral.href);
+                  setNotice('Referral link copied.');
+                }
+              })
+            }
+          />
+        )}
+        {tab === 'Wallet' && hub.walletAvailable && !hub.preview && (
+          <>
+            <Wallet />
+            <BankMethods />
+            <p>
+              <a href="/recurring">Automatic payments</a>
+            </p>
+          </>
+        )}
         {tab === 'Appointments' && (
           <div className="timeline">
             <section>
@@ -542,13 +600,13 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
                 <div className="pager">
                   <button
                     disabled={busy || pastOffset === 0}
-                    onClick={() => run(() => fetchHub(Math.max(0, pastOffset - 5)))}
+                    onClick={() => run(async () => { await fetchHub(Math.max(0, pastOffset - 5)); })}
                   >
                     Previous five
                   </button>
                   <button
                     disabled={busy || !hub.hasMorePast}
-                    onClick={() => run(() => fetchHub(pastOffset + 5))}
+                    onClick={() => run(async () => { await fetchHub(pastOffset + 5); })}
                   >
                     Next five
                   </button>
@@ -593,28 +651,31 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
           ))}
         {tab === 'Documents' &&
           (doc ? (
-            <section className="module detail">
-              <button className="back" onClick={() => navigate('Documents')}>
+            <section className="document-detail">
+              {!hub.sharedQuoteId && <button className="back" onClick={() => navigate('Documents')}>
                 ← All documents
-              </button>
+              </button>}
               {doc.kind === 'quote' ? (
                 <HubQuote key={doc.item.id} document={doc.item} preview={hub.preview} />
               ) : (
                 <>
-                  <h2 className="capitalize">
-                    {doc.kind} {doc.item.number}
-                  </h2>
-                  <p>{displayState(doc.item.status)}</p>
-                  {doc.item.totalMinor !== null && (
-                    <strong>
-                      {new Intl.NumberFormat('en-US', {
-                        style: 'currency',
-                        currency: doc.item.currency
-                      }).format(Number(doc.item.totalMinor) / 100)}
-                    </strong>
+                  <InvoiceSummary item={doc.item} receipt={doc.kind === 'receipt'} />
+                  {doc.kind === 'invoice' && <InvoiceFiles id={doc.item.id} />}
+                  {doc.kind === 'invoice' && doc.item.status === 'issued' && !hub.preview && doc.item.currentRevision !== false && (
+                    <InvoicePayment
+                      key={doc.item.id}
+                      invoice={doc.item.id}
+                      business={hub.business.name}
+                      contact={hub.business.contact}
+                      paid={async () => {
+                        await fetchHub();
+                        setDoc({
+                          kind: 'invoice',
+                          item: await hubApi<DocumentSummary>('document?kind=invoice&id=' + doc.item.id),
+                        });
+                      }}
+                    />
                   )}
-                  {doc.kind==='invoice'&&<InvoiceFiles id={doc.item.id}/>}
-                  {doc.kind==='invoice'&&!hub.preview&&<InvoicePayment key={doc.item.id} invoice={doc.item.id} paid={async()=>{await fetchHub();setDoc({kind:'invoice',item:await hubApi<DocumentSummary>('document?kind=invoice&id='+doc.item.id)});}}/>}
                   <p>
                     <a
                       target="_blank"
@@ -645,7 +706,7 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
                 </dl>
               )}
             </section>
-          ) : (
+          ) : hub.sharedQuoteId ? null : (
             <div className="timeline">
               <Docs
                 label={hub.business.quoteLabel === 'Estimate' ? 'Estimates' : 'Quotes'}
@@ -654,7 +715,9 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
                 rows={hub.quotes}
               />
               <Docs label="Invoices" kind="invoice" open={openDoc} rows={hub.invoices} />
-              {!!hub.consumerFinancing?.length && !hub.preview && <ConsumerFunding loans={hub.consumerFinancing}/>}
+              {!!hub.consumerFinancing?.length && !hub.preview && (
+                <ConsumerFunding loans={hub.consumerFinancing} />
+              )}
               <Docs label="Payment receipts" kind="receipt" open={openDoc} rows={hub.receipts} />
             </div>
           ))}

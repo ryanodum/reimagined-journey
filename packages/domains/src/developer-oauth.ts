@@ -363,7 +363,7 @@ export async function drainDeveloperExport(pool: Pool, t: string): Promise<boole
       )
     ).rows[0];
     if (!j) return false;
-    const { isLookup, searchRecords } = await import('./assistant-tools.ts');
+    const { isLookup, captureDeveloperSnapshot } = await import('./assistant-tools.ts');
     if (
       !j.app_permits ||
       j.state !== 'active' ||
@@ -393,11 +393,11 @@ export async function drainDeveloperExport(pool: Pool, t: string): Promise<boole
       return true;
     }
     try {
-      const p = policyFromMemberRow(live, t, j.member, 'authenticated_service', false),
-        rows = (await searchRecords(db, p, j.selection, { limit: 50 })).rows;
+      const p = policyFromMemberRow(live, t, j.member, 'authenticated_service', false);
+      await captureDeveloperSnapshot(db,p,j.selection,j.id);
       await db.query(
-        'UPDATE developer_snapshots SET result=$3,completed_at=now() WHERE tenant_id=$1 AND job_id=$2',
-        [t, j.id, JSON.stringify(rows)],
+        'UPDATE developer_snapshots SET completed_at=now(),pricing_projection_verified=true WHERE tenant_id=$1 AND job_id=$2',
+        [t, j.id],
       );
       await db.query(
         "UPDATE connector_jobs SET status='done',attempts=attempts+1 WHERE tenant_id=$1 AND id=$2",

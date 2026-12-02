@@ -88,25 +88,48 @@ export async function postJournal(
     actor?: string | null;
     lines: Posting[];
     reversalOf?: string | null;
+    externalSettlement?: boolean;
+    writeoffParentId?: string;
   }
 ) {
   const lines = i.lines.filter((l) => l.amount !== 0n);
   if (lines.length < 2 || lines.reduce((a, l) => a + l.amount, 0n) !== 0n)
     return bad('Posting does not balance.');
   const entry = randomUUID();
+  const sourceDay = day(i.date);
+  // The caller holds the tenant row lock also taken by a bookkeeping close.
+  // An externally completed movement can cross several adjacent closed periods.
+  const postingDay = i.externalSettlement
+    ? (await db.query<{ day: string }>(
+        `WITH candidates AS (
+           SELECT $2::date AS candidate
+           UNION ALL
+           SELECT ends_on + 1 FROM book_periods
+           WHERE tenant_id=$1 AND state='closed' AND ends_on >= $2::date
+         )
+         SELECT to_char(min(candidate), 'YYYY-MM-DD') AS day FROM candidates
+         WHERE NOT EXISTS (
+           SELECT FROM book_periods
+           WHERE tenant_id=$1 AND state='closed' AND candidate BETWEEN starts_on AND ends_on
+         )`,
+        [i.tenantId, sourceDay],
+      )).rows[0]!.day
+    : sourceDay;
   await db.query(
-    'INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by,reversal_of) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+    'INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by,reversal_of,source_effective_on,writeoff_parent_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
     [
       i.tenantId,
       entry,
       i.document,
       i.event,
       i.key,
-      day(i.date),
+      postingDay,
       i.currency,
       i.memo,
       i.actor ?? null,
       i.reversalOf ?? null,
+      i.externalSettlement ? sourceDay : null,
+      i.writeoffParentId ?? null,
     ]
   );
   for (const [n, l] of lines.entries()) {

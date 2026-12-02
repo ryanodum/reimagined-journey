@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { View, Text, TextInput, Switch } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { View, TextInput, Switch } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { Button, Heading, s } from './ui';
 import { graph, describe } from './transport';

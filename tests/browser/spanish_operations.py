@@ -15,7 +15,7 @@ with sync_playwright() as engine:
     page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
     page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     page.get_by_role('button',name='Sign in',exact=True).click()
-    page.wait_for_url('**/clients')
+    page.wait_for_url('**/today')
     page.goto(origin+'/settings/language')
     page.get_by_label('Language for your account').select_option('es')
     page.get_by_role('button',name='Save language').click()

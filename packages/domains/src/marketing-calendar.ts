@@ -260,12 +260,15 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
         [t, uuid(i.id)]
       )
     ).rows[0];
+    const linked = initial?.post_id
+      ? (
+          await db.query<{ id: string; revision: number; account_id: string; status: string }>(
+            'SELECT id,revision,account_id,status FROM social_posts WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+            [t, initial.post_id]
+          )
+        ).rows[0]
+      : null;
     if (initial?.status === 'scheduled') {
-      if (initial.post_id)
-        await db.query('SELECT id FROM social_posts WHERE tenant_id=$1 AND id=$2 FOR UPDATE', [
-          t,
-          initial.post_id
-        ]);
       if (initial.campaign_id) {
         await db.query(
           `SELECT m.id FROM retention_deliveries m JOIN campaign_recipients r ON(r.tenant_id,r.id)=(m.tenant_id,m.campaign_recipient_id) JOIN campaign_runs run ON(run.tenant_id,run.id)=(r.tenant_id,r.run_id) WHERE run.tenant_id=$1 AND run.campaign_id=$2 ORDER BY m.id FOR UPDATE OF m`,
@@ -286,7 +289,7 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
     if (
       !a ||
       a.version !== i.expectedRevision ||
-      !['suggested', 'draft', 'declined', 'scheduled'].includes(a.status)
+      !['suggested', 'draft', 'declined', 'scheduled', 'missed'].includes(a.status)
     )
       fail('CONFLICT', 'Refresh the editable activity.');
     const body = i.body ? label(i.body, 9000) : a.idea,
@@ -333,19 +336,47 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
         );
       }
       await db.query(
-        'UPDATE marketing_activities SET status=$3,due_at=$4,version=version+1 WHERE tenant_id=$1 AND id=$2',
+        'UPDATE marketing_activities SET status=$3,due_at=$4,version=$5 WHERE tenant_id=$1 AND id=$2',
         [
           t,
           i.id,
           i.action === 'remove' ? 'cancelled' : i.action === 'decline' ? 'declined' : 'scheduled',
-          due
+          due, a.version + 1
         ]
       );
       return { id: i.id, revision: a.version + 1 };
     }
     let status = i.action === 'decline' ? 'declined' : i.action === 'remove' ? 'cancelled' : 'draft',
-      post = null,
+      post: string | null = a.post_id,
       campaign = null;
+    async function savePost(accountId: string) {
+      const priorPhotos =
+        linked && !i.photos
+          ? (
+              await db.query<PostPhoto>(
+                'SELECT asset_id AS "assetId",origin_key AS "originKey" FROM social_post_media WHERE tenant_id=$1 AND post_id=$2 ORDER BY position',
+                [t, linked.id]
+              )
+            ).rows
+          : [];
+      return saveSocialPost(db, c, {
+        commandId: randomUUID(),
+        id: linked?.id,
+        expectedRevision: linked?.revision ?? 0,
+        accountId,
+        body,
+        photos: i.photos ?? priorPhotos,
+        approvePhotoUsage: i.approvePhotoUsage ?? priorPhotos.length > 0
+      });
+    }
+    if (linked && i.action === 'update' && (i.body || i.photos)) await savePost(linked.account_id);
+    if (linked && linked.status !== 'cancelled' && (i.action === 'remove' || i.action === 'decline'))
+      await scheduleSocial(db, c, {
+        id: linked.id,
+        commandId: randomUUID(),
+        expectedRevision: linked.revision,
+        cancel: true
+      });
     if (i.action === 'approve') {
       if (due < (await retentionNow(db)))
         fail('INVALID_INPUT', 'Move the activity to a future date before approval.');
@@ -371,17 +402,10 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
         });
       } else {
         const dest = (await socialAccounts(db, c)).find(
-          (x) => x.id === i.accountId && x.channel === a.channel
+          (x) => x.id === (i.accountId ?? linked?.account_id) && x.channel === a.channel
         );
         if (!dest) fail('INVALID_INPUT', 'Choose a connected account for this channel.');
-        const d = await saveSocialPost(db, c, {
-          commandId: randomUUID(),
-          expectedRevision: 0,
-          accountId: dest.id,
-          body,
-          photos: i.photos ?? [],
-          approvePhotoUsage: i.approvePhotoUsage ?? false
-        });
+        const d = await savePost(dest.id);
         post = d.id;
         await scheduleSocial(db, c, {
           commandId: randomUUID(),
@@ -393,7 +417,7 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
       }
     }
     await db.query(
-      'UPDATE marketing_activities SET status=$3,idea=$4,due_at=$5,approved_by=$6,approved_at=CASE WHEN $6::uuid IS NOT NULL THEN statement_timestamp() END,campaign_id=$7,post_id=$8,version=version+1,generation_prompt=CASE WHEN $9 THEN NULL ELSE generation_prompt END WHERE tenant_id=$1 AND id=$2',
+      'UPDATE marketing_activities SET status=$3,idea=$4,due_at=$5,approved_by=$6,approved_at=CASE WHEN $6::uuid IS NOT NULL THEN statement_timestamp() END,campaign_id=$7,post_id=$8,version=$10,generation_prompt=CASE WHEN $9 THEN NULL ELSE generation_prompt END WHERE tenant_id=$1 AND id=$2',
       [
         t,
         i.id,
@@ -403,7 +427,7 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
         i.action === 'approve' ? c.actor.memberId : null,
         campaign,
         post,
-        Boolean(i.body)
+        Boolean(i.body), a.version + 1
       ]
     );
     return { id: i.id, revision: a.version + 1 };

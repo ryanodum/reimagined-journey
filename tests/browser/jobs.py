@@ -9,12 +9,19 @@ def main():
         page = browser.new_page(viewport={'width': 1360, 'height': 900})
         errors = []
         page.on('pageerror', lambda err: errors.append(str(err)))
-        def check_graph(response):
-            if response.url.endswith('/api/staff/graphql'):
-                body = response.json()
-                if body.get('errors'):
-                    raise AssertionError([(item['message'], item.get('extensions', {}).get('code')) for item in body['errors']])
-        page.on('response', check_graph)
+        def check_graph(route):
+            # Read the real BFF response before navigation can discard Chrome's response body.
+            response = route.fetch()
+            try:
+                if not response.ok:
+                    errors.append(f'GraphQL HTTP {response.status}')
+                else:
+                    for error in response.json().get('errors', []):
+                        errors.append((error['message'], error.get('extensions', {}).get('code')))
+                route.fulfill(response=response)
+            finally:
+                response.dispose()
+        page.route('**/api/staff/graphql', check_graph)
         origin = os.environ['FSM_WEB_ORIGIN']
         page.set_default_navigation_timeout(120000)
         page.set_default_timeout(60000)

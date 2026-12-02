@@ -212,6 +212,12 @@ export async function changeInvoiceStatus(
         date,
         reason
       );
+      const supplements = await db.query(
+        'SELECT id FROM journal_entries WHERE tenant_id=$1 AND writeoff_parent_id=$2 AND posted ORDER BY id',
+        [t, last.entry_id]
+      );
+      for (const supplement of supplements.rows)
+        await reverseJournal(db, c, supplement.id, key, 'reopen-supplement/' + supplement.id, 'invoice.reopened', date, reason);
       next = 'issued';
     }
     const version = original.revision + 1;

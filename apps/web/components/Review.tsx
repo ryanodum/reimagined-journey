@@ -4,14 +4,14 @@ import {RequestDraftAction} from './RequestAi';
 import { useEffect, useRef, useState } from 'react';
 import type { RequestRow } from '../lib/models';
 import { graph, message, titleCase } from '../lib/staff';
-import { requestFields } from './Requests';
+import { requestFields } from '../lib/models';
 import { Alert, Feedback, Icon } from './ui';
 type Detail = RequestRow & {
   answers: Record<string, unknown>;
   duplicateCandidateIds: string[];
   uploads: { assetId: string; name: string; mimeType: string; byteCount: number }[];
 };
-export function Review({ id }: { id: string }) {
+export function Review({ id, embedded=false, onChange }: { id: string; embedded?: boolean; onChange?: () => void }) {
   const [row, setRow] = useState<Detail | null>(null),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
@@ -86,6 +86,7 @@ export function Review({ id }: { id: string }) {
       }
       setMode('');
       refresh((n) => n + 1);
+      onChange?.();
     } catch (e) {
       setError(message(e));
     } finally {
@@ -95,12 +96,12 @@ export function Review({ id }: { id: string }) {
   const fields = Object.entries(row?.answers ?? {});
   return (
     <>
-      <Link className="back" href="/requests">
+      {!embedded && <Link className="back" href="/requests">
         <Icon name="back" />
         Request inbox
-      </Link>
+      </Link>}
       <header className="pagehead">
-        <h1>{row?.summary || 'Review request'}</h1>
+        {embedded ? <h2>{row?.summary || 'Review request'}</h2> : <h1>{row?.summary || 'Review request'}</h1>}
         {row && (
           <div className="meta">
             <span className={'status ' + row.status}>{titleCase(row.status)}</span>
@@ -216,7 +217,7 @@ export function Review({ id }: { id: string }) {
                       Approve request
                     </button>
                   )}
-                  {row.status !== 'pending_assessment' && (
+                  {['new', 'assessed'].includes(row.status) && (
                     <>
                       <button className="secondary" disabled={busy} onClick={() => act('quote')}>
                         Convert to quote

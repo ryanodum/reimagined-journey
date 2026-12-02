@@ -7,7 +7,7 @@ import type {TeamActor} from './team.ts';
 import {digest,integer,invalid,uuid,validatePublication,validateSubmission,IntakeError} from './intake-validation.ts';
 import type {IntakePage,PublishFormInput,SubmissionInput,StoredPhoto} from './intake-validation.ts';
 import {clientDetail,findIntakeDuplicateIds,normalizeContactMethod} from './crm.ts';
-import {submitBooking,convertBookingRequest} from './booking.ts';
+import {submitBooking,convertBookingRequest,visibleFormServiceSnapshot,lockSelectedFormServices} from './booking.ts';
 export {IntakeError};
 export type {PublishFormInput,SubmissionInput};
 
@@ -17,7 +17,8 @@ export interface PublishedIntake {
   services:{id:string;name:string;description:string|null;durationMinutes:number;quantityAllowed:boolean;unitPriceMinor:string;currency:string}[];
 }
 type PublishedKey={formId:string;version:number;token:string};
-type Receipt={requestId:string;receiptToken:string;status:string;booking?:Awaited<ReturnType<typeof submitBooking>>};
+type ReceiptService={name:string;quantity:number;unitPriceMinor:string;unitDurationMinutes:number;currency:string};
+type Receipt={requestId:string;receiptToken:string;status:string;services?:ReceiptService[];booking?:Awaited<ReturnType<typeof submitBooking>>};
 type Scope='all'|'assigned'|'own'|'crew';
 
 async function staffScope(db:PoolClient,actor:TeamActor,resource:string,action:string,admin=false):Promise<Scope> {
@@ -107,7 +108,7 @@ export async function withPublishedIntake<T>(pool:Pool,token:string,callback:(db
     if(!link)throw new IntakeError('NOT_FOUND','Form unavailable.');
     await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[link.tenant_id]);
     if(!readOnly)await tenantLock(db,link.tenant_id);
-    const live=(await db.query(`SELECT f.version,v.definition,t.display_name AS business FROM booking_forms f
+    const live=(await db.query(`SELECT f.version,jsonb_set(v.definition,'{services}',${visibleFormServiceSnapshot}) definition,t.display_name AS business FROM booking_forms f
       JOIN booking_form_versions v ON(v.tenant_id,v.form_id,v.version)=(f.tenant_id,f.id,f.version)
       JOIN intake_links l ON(l.tenant_id,l.form_id)=(f.tenant_id,f.id) JOIN tenants t ON t.id=f.tenant_id
       WHERE f.tenant_id=$1 AND f.id=$2 AND l.public_token=$3 AND f.status='published' AND t.access_state='open'
@@ -120,6 +121,15 @@ export async function withPublishedIntake<T>(pool:Pool,token:string,callback:(db
 }
 export function getPublishedForm(pool:Pool,token:string) {
   return withPublishedIntake(pool,token,async(_db,{tenantId:_,...publicForm})=>publicForm,true);
+}
+export async function receiptServices(db:PoolClient,tenant:string,requestId:string):Promise<ReceiptService[]> {
+  return (await db.query<ReceiptService>(`SELECT coalesce(rs.service_name,snap.line->>'name','Service') AS name,rs.quantity,
+    rs.unit_price_minor::text AS "unitPriceMinor",rs.unit_duration_minutes AS "unitDurationMinutes",rs.currency
+    FROM requested_services rs JOIN requests r ON (r.tenant_id,r.id)=(rs.tenant_id,rs.request_id)
+    LEFT JOIN booking_form_versions v ON (v.tenant_id,v.form_id,v.version)=(r.tenant_id,r.form_id,r.form_version)
+    LEFT JOIN LATERAL (SELECT line,position FROM jsonb_array_elements(v.definition->'services') WITH ORDINALITY x(line,position)
+      WHERE x.line->>'id'=rs.service_id::text LIMIT 1) snap ON true
+    WHERE rs.tenant_id=$1 AND rs.request_id=$2 ORDER BY snap.position NULLS LAST,rs.service_id`,[tenant,requestId])).rows;
 }
 export async function requireIntakeReceipt(db:PoolClient,form:PublishedIntake,requestId:string,receiptToken:string) {
   const row=(await db.query<{clientId:string;propertyId:string;status:string}>(`SELECT r.client_id AS "clientId",r.property_id AS "propertyId",r.status
@@ -146,7 +156,11 @@ export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,i
       encodedDigest:createHash('sha256').update(p.base64).digest('hex')
     }))});
     const prior=(await db.query<{input_digest:Buffer;result:Receipt}>('SELECT input_digest,result FROM intake_submissions WHERE tenant_id=$1 AND form_id=$2 AND submission_key=$3',[t,form.id,key])).rows[0];
-    if(prior){if(!prior.input_digest.equals(hash))throw new IntakeError('CONFLICT','Submission key already used.');return prior.result;}
+    if(prior){
+      if(!prior.input_digest.equals(hash))throw new IntakeError('CONFLICT','Submission key already used.');
+      if(!prior.result.services && input.services?.length)return {...prior.result,services:await receiptServices(db,t,prior.result.requestId)};
+      return prior.result;
+    }
     if(form.version!==input.version)throw new IntakeError('CONFLICT','This form has changed. Reload its current version.');
     const photos=validateSubmission(input,form.pages);
     for (const photo of photos) await decodeIntakePhoto(photo);
@@ -167,9 +181,10 @@ export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,i
     if(!Array.isArray(choices)||choices.length>100||new Set(choices.map(c=>c.serviceId)).size!==choices.length)invalid('Invalid services.');
     if(form.bookingType==='service'&&!choices.length)invalid('Choose a service.');
     const selections=choices.map(c=>{
-      const service=form.services.find(s=>s.id===uuid(c.serviceId));if(!service)invalid('Unknown service.');
+      const service=form.services.find(s=>s.id===uuid(c.serviceId));if(!service)invalid('A selected service is no longer available. Choose another service.');
       return {service,quantity:integer(c.quantity,1,service.quantityAllowed?10000:1,'service quantity')};
     });
+    if(!input.booking)await lockSelectedFormServices(db,t,form.id,selections.map(({service})=>service.id));
     const email=normalizeContactMethod('email',input.email),phone=input.phone?normalizeContactMethod('phone',input.phone):undefined;
     const candidates=await findIntakeDuplicateIds(db,t,{email,phone});
     const clientId=randomUUID(),propertyId=randomUUID(),contactId=randomUUID(),requestId=randomUUID();
@@ -197,7 +212,8 @@ export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,i
     await db.query(`INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,payload,correlation_id)
       VALUES($1,'request.submitted','request',$2,1,$3,$4)`,[t,requestId,{requestId,propertyId,formRevision:form.version},key]);
     const booking=input.booking?await submitBooking(db,t,{requestId,startsAt:input.booking.startsAt,memberId:input.booking.memberId,commandId:key}):undefined;
-    const result:Receipt={requestId,receiptToken:receipt_token,status:booking?.status??'new',...(booking?{booking}:{})};
+    const services=selections.length?await receiptServices(db,t,requestId):[];
+    const result:Receipt={requestId,receiptToken:receipt_token,status:booking?.status??'new',...(services.length?{services}:{}),...(booking?{booking}:{})};
     await db.query('UPDATE intake_submissions SET result=$3 WHERE tenant_id=$1 AND request_id=$2',[t,requestId,result]);
     return result;
 }
@@ -220,11 +236,18 @@ async function scopedRequest(db:PoolClient,actor:TeamActor,id:string,action:stri
   if(!record)throw new IntakeError('NOT_FOUND','Request unavailable.');
   return record;
 }
-export async function listIntakeRequests(db:PoolClient,actor:TeamActor,options:{limit?:number;afterId?:string|null}={}) {
+export async function listIntakeRequests(db:PoolClient,actor:TeamActor,options:{limit?:number;afterId?:string|null;bucket?:string|null}={}) {
   const scope=await staffScope(db,actor,'requests','read');
+  const limit=integer(options.limit??50,1,100,'page size'), after=options.afterId?uuid(options.afterId):null;
+  if (options.bucket) {
+    if (!['all','open','handled'].includes(options.bucket)) invalid('Unknown inbox filter.');
+    return (await db.query<RequestSummary>(`WITH visible AS (SELECT ${summaryFields},r.created_at FROM requests r WHERE ${requestFilter})
+      SELECT * FROM visible WHERE ($6='all' OR (status IN ('new','pending_assessment','approved','scheduled'))=($6='open'))
+      AND ($4::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM visible WHERE id=$4))
+      ORDER BY created_at DESC,id DESC LIMIT $5`,[actor.tenantId,scope,actor.memberId,after,limit,options.bucket])).rows;
+  }
   return (await db.query<RequestSummary>(`SELECT ${summaryFields} FROM requests r WHERE ${requestFilter}
-    AND ($4::uuid IS NULL OR r.id>$4) ORDER BY r.id LIMIT $5`,
-    [actor.tenantId,scope,actor.memberId,options.afterId?uuid(options.afterId):null,integer(options.limit??50,1,100,'page size')])).rows;
+    AND ($4::uuid IS NULL OR r.id>$4) ORDER BY r.id LIMIT $5`,[actor.tenantId,scope,actor.memberId,after,limit])).rows;
 }
 export async function getIntakeRequest(db:PoolClient,actor:TeamActor,id:string) {
   const row=await scopedRequest(db,actor,id,'read');
@@ -274,7 +297,7 @@ export async function reviewIntakeRequest(db:PoolClient,actor:TeamActor,input:{r
       SELECT tenant_id,$3,lead_source_id,utm_source,utm_medium,utm_campaign,utm_term,utm_content,captured_at FROM client_attributions
       WHERE tenant_id=$1 AND client_id=$2`,[t,row.clientId,dest]);
     await db.query('UPDATE intake_submissions SET confirmed_client_id=$3 WHERE tenant_id=$1 AND request_id=$2',[t,id,dest]);
-    if(row.propertyId)await db.query(`UPDATE schedule_items si SET property_id=$3 FROM assessments a
+    if(row.propertyId)await db.query(`UPDATE schedule_items si SET property_id=$3,version=si.version+1 FROM assessments a
       WHERE si.tenant_id=$1 AND a.tenant_id=si.tenant_id AND a.schedule_item_id=si.id AND a.request_id=$2`,[t,id,property]);
     // Keep the original submission identity and contact evidence. Do not merge an unverified email into the customer's wallet or delegates.
   }
@@ -289,15 +312,21 @@ export async function convertIntakeRequest(db:PoolClient,actor:TeamActor,input:{
   await tenantLock(db,t);
   const req=await scopedRequest(db,actor,input.requestId,'convert',true);
   await staffScope(db,actor,input.target==='job'?'jobs':'quotes','create');
-  if(['archived','declined','pending_assessment'].includes(req.status))throw new IntakeError('CONFLICT','Review this request before converting it.');
+  if (!['new', 'assessed', 'converted'].includes(req.status))
+    throw new IntakeError('CONFLICT', 'Finish the assessment or review the request before converting it.');
   if(input.target==='job'){
     if(!input.startsAt)invalid('Select a scheduled start for the converted job.');
     const result=await convertBookingRequest(db,t,{requestId:req.id,startsAt:input.startsAt,memberId:input.memberId,formId:input.formId,commandId:input.commandId??req.id});
     if(!result.jobId)throw new IntakeError('CONFLICT','The booking did not produce a job.');
     return {requestId:req.id,target:input.target,targetId:result.jobId};
   }
+  if (req.status === 'converted' && (await db.query(
+    'SELECT FROM jobs WHERE tenant_id=$1 AND request_id=$2 AND quote_id IS NULL', [t, req.id]
+  )).rowCount) throw new IntakeError('CONFLICT', 'This request was already booked directly as a job.');
   const existing=(await db.query<{id:string}>('SELECT id FROM quotes WHERE tenant_id=$1 AND request_id=$2 AND reverted_at IS NULL',[t,req.id])).rows[0];
   if(existing)return {requestId:req.id,target:'quote',targetId:existing.id};
+  if (req.status === 'converted')
+    throw new IntakeError('CONFLICT', 'The request has already been converted to another document.');
   const quote=randomUUID();
   await db.query(`INSERT INTO quotes(tenant_id,id,client_id,property_id,request_id,quote_number,currency,status)
     SELECT id,$2,$3,$4,$5,$6,currency,'draft' FROM tenants WHERE id=$1`,[t,quote,req.clientId,req.propertyId,req.id,'Q-'+quote]);

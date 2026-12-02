@@ -29,9 +29,9 @@ try:
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
         owner=browser.new_context(viewport={'width':1280,'height':860});page=owner.new_page();page.set_default_navigation_timeout(120000);page.set_default_timeout(120000);page.goto(web+'/login');signin(page,email)
-        page.get_by_role('link',name='Assistant',exact=True).click();page.get_by_label('Workspace',exact=True).select_option('Business assistant');page.get_by_label('Records',exact=True).select_option('clients');page.get_by_label('Question',exact=True).fill('List customers matching this filter.');page.get_by_role('button',name='Send question').click()
+        page.locator('[data-office-tools]:visible').click();page.get_by_role('link',name='Assistant',exact=True).click();page.get_by_label('Workspace',exact=True).select_option('Business assistant');page.get_by_label('Records',exact=True).select_option('clients');page.get_by_label('Question',exact=True).fill('List customers matching this filter.');page.get_by_role('button',name='Send question').click()
         expect(page.get_by_text('List customers matching this filter.',exact=True)).to_be_visible()
-        page.get_by_role('link',name='Developer applications').click();app_name='Browser assistant '+str(uuid4())[:8];page.get_by_label('Application name').fill(app_name);page.get_by_label('Slug',exact=True).fill('browser-'+str(uuid4()));page.get_by_label('Redirect URI').fill(callback);page.get_by_role('button',name='Register app').click()
+        page.locator('[data-office-tools]:visible').click();page.get_by_role('link',name='Developer applications').click();app_name='Browser assistant '+str(uuid4())[:8];page.get_by_label('Application name').fill(app_name);page.get_by_label('Slug',exact=True).fill('browser-'+str(uuid4()));page.get_by_label('Redirect URI').fill(callback);page.get_by_role('button',name='Register app').click()
         item=page.locator('details').filter(has_text=app_name);item.locator('summary').click();app_id=item.locator('code').inner_text()
         page.get_by_role('link',name='Open GraphiQL sandbox').click();page.get_by_role('button',name='Open sandbox session').click()
         expect(page.get_by_role('button',name='Renew sandbox session')).to_be_visible(timeout=45000)
@@ -47,7 +47,7 @@ try:
         consent.get_by_role('button',name='Authorize application').click();consent.wait_for_url(callback+'?**');params=parse_qs(urlparse(consent.url).query);assert params['state']==[state]
         pair=post('/oauth/token',dict(grant_type='authorization_code',client_id=app_id,redirect_uri=callback,code=params['code'][0],code_verifier=verifier))
         assert [r['name'] for r in post('/mcp',dict(jsonrpc='2.0',id=1,method='tools/list'),pair['access_token'])['result']['tools']]==['search_clients']
-        crew=browser.new_context(viewport={'width':390,'height':844}).new_page();crew.goto(web+'/login');signin(crew,field_email);crew.get_by_role('link',name='Assistant',exact=True).click()
+        crew=browser.new_context(viewport={'width':390,'height':844}).new_page();crew.goto(web+'/login');signin(crew,field_email);crew.locator('[data-office-tools]:visible').click();crew.get_by_role('link',name='Assistant',exact=True).click()
         expect(crew.get_by_role('heading',name='Product support')).to_be_visible();expect(crew.get_by_role('option',name='Business assistant')).to_have_count(0)
         crew.get_by_label('Question',exact=True).fill('Where is the schedule?');crew.get_by_role('button',name='Send question').click()
         expect(crew.get_by_text('Schedule help',exact=False).last).to_be_visible();assert crew.evaluate('document.documentElement.scrollWidth <= window.innerWidth')

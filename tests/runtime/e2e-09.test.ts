@@ -235,7 +235,13 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     testContext.diagnostic(
       'Three isolated accounts configured with live booking forms and scoped provider numbers.'
     );
-    const first = await offer(a);
+    // Carriers retry the same signed inbound webhook while the original is still executing.
+    const firstSid = callSid();
+    const [first, ...retries] = await Promise.all(
+      Array.from({ length: 6 }, () => offer(a, a.from, firstSid))
+    );
+    assert(first.id && first.ticket);
+    assert(retries.every((replay) => replay.id === first.id && replay.ticket === first.ticket));
     assert.match(first.xml, /Welcome back after hours/);
     assert(first.ticket && first.id);
     assert.equal((await offer(a, a.from, first.sid)).id, first.id);

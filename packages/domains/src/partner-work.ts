@@ -1,3 +1,4 @@
+import { partnerCredentialContext } from './partner-credential-context.ts';
 import { fetchMeasurement, publishBookingInventory } from './partner-properties.ts';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
@@ -430,7 +431,7 @@ export async function tenantTransaction<T>(
   try {
     await db.query('BEGIN');
     await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [id(t)]);
-    const out = await fn(db);
+    const out = await partnerCredentialContext.run(pool, () => fn(db));
     await db.query('COMMIT');
     return out;
   } catch (e) {

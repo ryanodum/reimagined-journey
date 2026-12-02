@@ -262,6 +262,56 @@ test('E2E-05 • Disruption, route pins, historical crew assignments and printed
           'id name'
         )
       ).id;
+    const closedWork = await gql<{ schedule: { id: string; canEdit: boolean; canAssign: boolean }[] }>(
+      'query($day:String!){schedule(fromDay:$day,toDay:$day){id canEdit canAssign}}',
+      { day: start }
+    );
+    const closedItem = closedWork.schedule.find((item) => item.id === routeCompleted.id);
+    assert.deepEqual(
+      closedItem,
+      { id: routeCompleted.id, canEdit: false, canAssign: false },
+      'Completed visits should not offer edit or assignment commands.'
+    );
+    const append = {
+      commandId: randomUUID(),
+      kind: 'event',
+      title: 'Dispatch handoff',
+      day: following,
+      timezone: 'Etc/UTC',
+      durationMinutes: 15,
+    };
+    const [firstEvent, sameEvent] = await Promise.all(
+      [0, 1].map(() => call<Item>('createCalendarItem', 'DispatchCreateInput', append, fields))
+    );
+    assert.deepEqual(firstEvent, sameEvent, 'Simultaneous retries must return the same event.');
+    const attempted = await Promise.all(
+      [10, 20].map(async (durationMinutes) => {
+        const input = {
+          commandId: randomUUID(),
+          itemId: firstEvent.id,
+          expectedVersion: firstEvent.version,
+          durationMinutes,
+        };
+        const response = await post(
+          '/api/graphql/2026-11-01',
+          {
+            query: 'mutation($input: DispatchMoveInput!){ moveScheduleItem(input:$input){version} }',
+            variables: { input },
+          },
+          bearer
+        );
+        assert.equal(response.status, 200);
+        return (await response.json()) as {
+          data?: { moveScheduleItem?: { version: number } };
+          errors?: { extensions: { code: string } }[];
+        };
+      })
+    );
+    assert.equal(
+      attempted.filter((r) => r.data?.moveScheduleItem?.version === firstEvent.version + 1).length,
+      1
+    );
+    assert.equal(attempted.filter((r) => r.errors?.[0].extensions.code === 'CONFLICT').length, 1);
     const south = await crew('South crew'),
       north = await crew('North crew');
     const roster = (memberId: string, crewId: string) =>

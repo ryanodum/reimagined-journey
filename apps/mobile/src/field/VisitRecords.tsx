@@ -1,6 +1,7 @@
 import {t,currentLanguage} from '../locale';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, Platform, Text, View, type GestureResponderEvent } from 'react-native';
+import { FieldText as Text } from '../FieldText';
+import { Image, Platform, View, type GestureResponderEvent } from 'react-native';
 import Svg, { Ellipse, Rect, Polyline, Text as SvgText } from 'react-native-svg';
 import { randomUUID } from 'expo-crypto';
 import {ClientFiles} from './ClientFiles';

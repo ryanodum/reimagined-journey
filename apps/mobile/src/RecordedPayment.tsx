@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { View, Text, TextInput } from 'react-native';
+import { FieldText as Text } from './FieldText';
+import { View, TextInput } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import {
   recordedPaymentMethods,

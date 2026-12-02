@@ -4,6 +4,7 @@ import { connectedStripe } from './stripe-connect.ts';
 import type { Merchant } from './wallet.ts';
 export interface ProcessorEvent {
   id: string;
+  created?: number;
   type: string;
   account: string;
   data: { object: { id: string } };
@@ -13,6 +14,24 @@ export interface ChargeProof {
   currency: string;
   gross: string;
 }
+export type DisputeState =
+  | 'inquiry_needs_response'
+  | 'inquiry_submitted'
+  | 'inquiry_closed'
+  | 'needs_response'
+  | 'submitted'
+  | 'won'
+  | 'lost'
+  | 'withdrawn'
+  | 'prevented';
+export interface DisputeMovement {
+  ref: string;
+  amount: string;
+  fee: string;
+  day: string;
+}
+type EvidenceStage = 'inquiry' | 'dispute';
+
 export type Settlement =
   | {
       kind: 'deposit';
@@ -53,7 +72,8 @@ export type Settlement =
       currency: string;
       amount: string;
       fee: string;
-      state: 'needs_response' | 'submitted' | 'won' | 'lost' | 'withdrawn';
+      state: DisputeState;
+      movements?: DisputeMovement[];
       due: string;
       day: string;
     };
@@ -77,7 +97,12 @@ export interface SettlementRail {
   facts(db: PoolClient, m: Merchant, e: ProcessorEvent): Promise<Settlement[]>;
   refund(db: PoolClient, m: Merchant, o: RefundOrder): Promise<string>;
   available(db: PoolClient, m: Merchant, currency: string): Promise<bigint>;
-  evidence(m: Merchant, dispute: string, fields: Record<string, string>): Promise<void>;
+  evidence(
+    m: Merchant,
+    dispute: string,
+    fields: Record<string, string>,
+    stage?: EvidenceStage,
+  ): Promise<void>;
 }
 type Wire = Record<string, any>;
 const iso = (sec: number) => new Date(sec * 1000).toISOString(),
@@ -92,6 +117,100 @@ const identifier = (v: unknown, re: RegExp) => {
   if (typeof v !== 'string' || !re.test(v)) throw new SettlementError('Invalid processor reference.');
   return v;
 };
+const disputeStatuses = new Map<string, DisputeState>([
+  ['warning_needs_response', 'inquiry_needs_response'],
+  ['warning_under_review', 'inquiry_submitted'],
+  ['warning_closed', 'inquiry_closed'],
+  ['needs_response', 'needs_response'],
+  ['under_review', 'submitted'],
+  ['won', 'won'],
+  ['lost', 'lost'],
+  ['prevented', 'prevented'],
+]);
+const disputeEvents = new Set([
+  'charge.dispute.created',
+  'charge.dispute.updated',
+  'charge.dispute.closed',
+  'charge.dispute.funds_withdrawn',
+  'charge.dispute.funds_reinstated',
+]);
+
+function stripeTime(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 253402300799)
+    throw new SettlementError('Invalid processor UTC timestamp.');
+  return value;
+}
+
+function stripeReference(value: unknown, object: string, pattern: RegExp): string {
+  if (value && typeof value === 'object' && 'object' in value && value.object === object &&
+      'id' in value) {
+    return identifier(value.id, pattern);
+  }
+  return identifier(value, pattern);
+}
+
+function disputeMovements(id: string, currency: string, rows: unknown): DisputeMovement[] {
+  if (!Array.isArray(rows)) throw new SettlementError('Missing processor dispute balance transactions.');
+  const movements = new Map<string, DisputeMovement>();
+  for (const row of rows) {
+    if (
+      row?.object !== 'balance_transaction' ||
+      stripeReference(row.source, 'dispute', /^dp_[A-Za-z0-9]+$/) !== id ||
+      identifier(row.currency, /^[a-z]{3}$/i).toUpperCase() !== currency
+    ) throw new SettlementError('Incorrect dispute balance transaction.');
+    const ref = identifier(row.id, /^txn_[A-Za-z0-9]+$/);
+    const amount = num(row.amount);
+    const fee = num(row.fee);
+    if (BigInt(amount) - BigInt(fee) !== BigInt(num(row.net)))
+      throw new SettlementError('Dispute balance transaction net does not match gross less fees.');
+    const movement = { ref, amount, fee, day: day(stripeTime(row.created)) };
+    const previous = movements.get(ref);
+    if (previous && (
+      previous.amount !== amount || previous.fee !== fee || previous.day !== movement.day
+    )) throw new SettlementError('Conflicting dispute balance transaction.');
+    movements.set(ref, movement);
+  }
+  return [...movements.values()];
+}
+
+function verifiedDispute(
+  id: string,
+  wire: Wire,
+  eventCreated?: number,
+): Extract<Settlement, { kind: 'dispute' }> {
+  if (wire.object !== 'dispute' || wire.id !== id) throw new SettlementError('Incorrect processor dispute.');
+  const state = disputeStatuses.get(wire.status);
+  if (!state) throw new SettlementError('Unsupported processor dispute status.');
+  stripeReference(wire.charge, 'charge', /^ch_[A-Za-z0-9]+$/);
+  const chargeIntent = typeof wire.charge === 'object' ? wire.charge.payment_intent : null;
+  const intentPattern = /^pi_[A-Za-z0-9_]+$/;
+  const intent = stripeReference(chargeIntent ?? wire.payment_intent, 'payment_intent', intentPattern);
+  if (wire.payment_intent != null &&
+      stripeReference(wire.payment_intent, 'payment_intent', intentPattern) !== intent) {
+    throw new SettlementError('Dispute and charge payment intents differ.');
+  }
+  const currency = identifier(wire.currency, /^[a-z]{3}$/i).toUpperCase();
+  const amount = num(wire.amount);
+  if (BigInt(amount) <= 0n) throw new SettlementError('Invalid disputed amount.');
+  const movements = disputeMovements(id, currency, wire.balance_transactions);
+  const assessedFees = movements.reduce((total, movement) => {
+    const fee = BigInt(movement.fee);
+    return fee > 0n ? total + fee : total;
+  }, 0n);
+  return {
+    kind: 'dispute',
+    id,
+    intent,
+    state,
+    currency,
+    amount,
+    movements,
+    fee: String(assessedFees),
+    due: iso(stripeTime(wire.evidence_details?.due_by ?? wire.created)),
+    day: day(stripeTime(eventCreated === undefined ? wire.created : eventCreated)),
+  };
+}
+
 class StripeSettlements implements SettlementRail {
   readonly api = connectedStripe();
   async get(m: Merchant, path: string): Promise<Wire> {
@@ -124,7 +243,12 @@ class StripeSettlements implements SettlementRail {
     if (!r.ok) throw new SettlementError('The connected processor rejected the refund.');
     return identifier(((await r.json()) as Wire).id, /^re_[A-Za-z0-9]+$/);
   }
-  async evidence(m: Merchant, id: string, fields: Record<string, string>) {
+  async evidence(
+    m: Merchant,
+    id: string,
+    fields: Record<string, string>,
+    stage: EvidenceStage = 'dispute',
+  ) {
     const body = new URLSearchParams({ submit: 'true' });
     for (const [k, v] of Object.entries(fields)) body.set('evidence[' + k + ']', v);
     const r = await this.api(
@@ -132,7 +256,7 @@ class StripeSettlements implements SettlementRail {
       'POST',
       'disputes/' + identifier(id, /^dp_[A-Za-z0-9]+$/),
       body,
-      'evidence/' + id,
+      (stage === 'inquiry' ? 'inquiry-evidence/' : 'evidence/') + id,
     );
     if (!r.ok) throw new SettlementError('Processor evidence submission failed.');
   }
@@ -239,33 +363,12 @@ class StripeSettlements implements SettlementRail {
         },
       ];
     }
-    if (e.type.startsWith('charge.dispute.')) {
-      const r = await this.get(m, 'disputes/' + identifier(id, /^dp_[A-Za-z0-9]+$/) + '?expand%5B%5D=charge'),
-        status =
-          r.status === 'won'
-            ? 'won'
-            : r.status === 'lost'
-              ? 'lost'
-              : r.status === 'under_review'
-                ? 'submitted'
-                : 'needs_response';
-      const fee = ((r.balance_transactions as Wire[]) ?? []).reduce(
-        (n, b) => n + Math.max(0, Number(b.fee ?? 0)),
-        0,
+    if (disputeEvents.has(e.type)) {
+      const dispute = await this.get(
+        m,
+        'disputes/' + identifier(id, /^dp_[A-Za-z0-9]+$/) + '?expand%5B%5D=charge',
       );
-      return [
-        {
-          kind: 'dispute',
-          id,
-          intent: r.charge.payment_intent ?? r.payment_intent,
-          currency: curr(r.currency),
-          amount: num(r.amount),
-          fee: num(fee),
-          state: status,
-          due: iso(r.evidence_details?.due_by ?? r.created),
-          day: day(r.created),
-        },
-      ];
+      return [verifiedDispute(id, dispute, e.created)];
     }
     throw new SettlementError('Unsupported settlement event.');
   }
@@ -311,7 +414,7 @@ class LocalSettlements implements SettlementRail {
     await simulateSettlement(db, m, r);
     return r.id;
   }
-  async evidence(_m: Merchant, id: string, fields: Record<string, string>) {
+  async evidence(_m: Merchant, id: string, fields: Record<string, string>, _stage?: EvidenceStage) {
     if (!id || !Object.keys(fields).length) throw new SettlementError('Evidence is required.');
   }
 }
@@ -322,15 +425,15 @@ export function settlementRail(m: Merchant): SettlementRail {
   }
   return new StripeSettlements();
 }
-export async function simulateSettlement(db: PoolClient, m: Merchant, f: Settlement) {
+export async function simulateSettlement(db: PoolClient, m: Merchant, f: Settlement, deliveryKey = '') {
   if (!m.credentialRef.startsWith('simulator:') || process.env.NODE_ENV === 'production')
     throw new SettlementError('Simulator only.');
   return (
     (
       await db.query<{ id: string }>(
-        `INSERT INTO processor_sim_settlements(tenant_id,gateway_id,kind,provider_ref,payload) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(tenant_id,gateway_id,kind,provider_ref) DO UPDATE SET provider_ref=excluded.provider_ref WHERE processor_sim_settlements.payload=excluded.payload RETURNING id`,
-        [m.tenantId, m.id, f.kind, f.id, f],
+        `INSERT INTO processor_sim_settlements(tenant_id,gateway_id,kind,provider_ref,payload,delivery_key) VALUES($1,$2,$3,$4,$5,$6)
+ ON CONFLICT(tenant_id,gateway_id,kind,provider_ref,delivery_key) DO UPDATE SET provider_ref=excluded.provider_ref WHERE processor_sim_settlements.payload=excluded.payload RETURNING id`,
+        [m.tenantId, m.id, f.kind, f.id, f, deliveryKey],
       )
     ).rows[0]?.id ??
     (() => {

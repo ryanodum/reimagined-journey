@@ -38,7 +38,6 @@ export default function Backoffice() {
   return (
     <main className="operator">
       <header className="op-top">
-        <strong>Fieldwork</strong>
         <span>Managed bookkeeping</span>
         {cases && (
           <button
@@ -54,7 +53,7 @@ export default function Backoffice() {
       </header>
       {!cases ? (
         <form
-          className="op-login"
+          className="op-login fw-card"
           onSubmit={async (e) => {
             e.preventDefault();
             const f = new FormData(e.currentTarget);
@@ -85,7 +84,7 @@ export default function Backoffice() {
       ) : (
         <>
           {cases.length > 1 && (
-            <label className="case-select">
+            <label className="case-select fw-card">
               Assigned business
               <select value={chosen} onChange={(e) => setChosen(e.target.value)}>
                 <option value="">Select a case</option>

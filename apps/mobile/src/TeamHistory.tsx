@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
-import {Text,View} from 'react-native';
+import { FieldText as Text } from './FieldText';
+import {View} from 'react-native';
 import {graph,describe} from './transport';
 import {t,currentLanguage,stateLabel} from './locale';
 import {Button,Heading,Notice,s} from './ui';

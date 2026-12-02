@@ -756,6 +756,7 @@ type Extras = {
   fileIds?: string[];
   replyMemberId?: string;
   automatic?: boolean;
+  closeVersion?: string;
 };
 export async function createServiceDelivery(
   db: PoolClient,

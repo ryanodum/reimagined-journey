@@ -1,3 +1,5 @@
+import { pruneCentralExports } from '../../packages/domains/src/central-reports.ts';
+import {recordInvoicePayment} from '../../packages/domains/src/financial-payments.ts';
 import assert from 'node:assert/strict';
 import { randomUUID as id, createHash, createHmac } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -37,7 +39,9 @@ test('E2E-12 | Consented franchise units, independent seats and accounts, concur
     ]);
   const dates = (
     await admin.query(
-      'SELECT (current_date-1)::text early,current_date::text today,(current_date+1)::text tomorrow,(current_date+2)::text until',
+      `SELECT (date_trunc('month', current_date)::date - 1)::text early,
+              current_date::text today, (current_date + 1)::text tomorrow,
+              (current_date + 2)::text until`,
     )
   ).rows[0];
   const queries = join(await mkdtemp(join(tmpdir(), 'fsm-portability-')), 'records.zip');
@@ -181,6 +185,13 @@ test('E2E-12 | Consented franchise units, independent seats and accounts, concur
     const granted=await grant(switched.accessToken,grantInput.requestId);assert.equal(granted.statusCode,200,granted.body);assert.equal(granted.json().effect,'deny');
     assert.equal((await admin.query("SELECT tenant_id FROM member_permissions WHERE member_id=ANY($1::uuid[]) AND capability='jobs' AND effect='deny'",[[workerIds.get(a),workerIds.get(b)]])).rows[0].tenant_id,b);
     for(const tid of [a,b])assert.equal((await admin.query("SELECT count(*)::int n FROM members WHERE tenant_id=$1 AND state='active'",[tid])).rows[0].n,3);
+    const seatContracts=(await admin.query('SELECT tenant_id,included_seats,extra_seats FROM subscriptions WHERE tenant_id=ANY($1::uuid[]) ORDER BY tenant_id',[[a,b]])).rows;
+    await mutation(owners.get(a)!,'deactivateTeamMember','TeamStateInput',{requestId:id(),memberId:workerIds.get(a)},'id state');
+    assert.equal((await graph(switched.accessToken,'mutation($input:MemberPermissionInput!){setMemberPermission(input:$input){effect}}',{input:{...grantInput,requestId:id(),effect:'inherit'}})).setMemberPermission.effect,'inherit');
+    assert.deepEqual((await admin.query("SELECT safe_diff->>'managementFrom' AS old,safe_diff->>'managementTo' AS next FROM audit_events WHERE tenant_id=$1 AND object_id=$2 AND event_type='member.deactivated'",[a,workerIds.get(a)])).rows,[{old:a,next:b}]);
+    assert.deepEqual((await admin.query('SELECT tenant_id,included_seats,extra_seats FROM subscriptions WHERE tenant_id=ANY($1::uuid[]) ORDER BY tenant_id',[[a,b]])).rows,seatContracts);
+    await mutation(owners.get(a)!,'reactivateTeamMember','TeamStateInput',{requestId:id(),memberId:workerIds.get(a)},'id state');
+    assert.equal((await graph(switched.accessToken,'{originalWorkspaceSeats{destinationId}}')).originalWorkspaceSeats[0].destinationId,a);
     for (const [token, start] of [
       [tok, 'connectQuickBooks'],
       [switched.accessToken, 'connectXero'],
@@ -485,13 +496,16 @@ test('E2E-12 | Consented franchise units, independent seats and accounts, concur
         ],
       });
     }
-    const trends = await report('centralSourceTrends', 'source revenueMinor');
-    assert.deepEqual(trends.units[0].records.map((r: { source: string }) => r.source).sort(), [
-      'Source 3',
-      'Source 4',
-      'Source 5',
-      'Source 6',
-      'Unspecified',
+    const trends = await report('centralSourceTrends', 'source month revenueMinor');
+    const earlierMonth = dates.early.slice(0, 7) + '-01';
+    const currentMonth = dates.today.slice(0, 7) + '-01';
+    assert.deepEqual(trends.units[0].records, [
+      { source: 'Unspecified', month: earlierMonth, revenueMinor: '10000' },
+      { source: 'Source 3', month: currentMonth, revenueMinor: '300' },
+      { source: 'Source 4', month: currentMonth, revenueMinor: '400' },
+      { source: 'Source 5', month: currentMonth, revenueMinor: '500' },
+      { source: 'Source 6', month: currentMonth, revenueMinor: '600' },
+      { source: 'Unspecified', month: currentMonth, revenueMinor: '0' },
     ]);
     assert.equal(trends.units[0].summary[0].revenueMinor, '12100');
     const mailCommand = id();
@@ -779,6 +793,74 @@ assert not any(outsider.encode() in z.read(n) for n in z.namelist())`,
       ),
     );
     assert.equal((await statement()).royaltyMinor, reopened.royaltyMinor);
+    // Capture beyond the remaining balance when an independently received payment wins the race.
+    const split=await issue('12000',dates.today), splitPath='/hub/invoices/'+split.id;
+    const reserve=await post(splitPath+'/checkout',{commandId:id(),amountMinor:'13200',tipMinor:'0'},hub);
+    const db=await admin.connect();
+    try {
+      await db.query('BEGIN');await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[a]);
+      await recordInvoicePayment(db,{tenantId:a,invoiceId:split.id,amountMinor:'2200',receivedOn:dates.today,method:'cash',memberId: (await db.query("SELECT id FROM members WHERE tenant_id=$1 AND role_key='owner'",[a])).rows[0].id,commandId:id()},true);
+      await db.query('COMMIT');
+    }catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
+    await post(splitPath+'/simulate',{attemptId:reserve.attemptId,choice:'approve'},hub);
+    await drainInvoiceCallback(worker,a,origin);
+    const billed=(await admin.query('SELECT c.id credit,p.id payment,a.id allocation FROM payments p JOIN client_credits c ON(c.tenant_id,c.payment_id)=(p.tenant_id,p.id) JOIN payment_allocations a ON(a.tenant_id,a.payment_id)=(p.tenant_id,p.id) WHERE p.tenant_id=$1 AND p.attempt_id=$2',[a,reserve.attemptId])).rows[0];
+    assert.ok(billed);const beforeCredit=await statement(),beforeTotals=await fin();
+    await mutation(location,'requestRefund','RefundRequestInput',{commandId:id(),paymentId:billed.payment,creditId:billed.credit,principalMinor:'2200',tipMinor:'0'});
+    await drainSimulatedSettlement(worker,a,origin);
+    assert.equal((await statement()).royaltyMinor,beforeCredit.royaltyMinor);
+    assert.deepEqual(await fin(),beforeTotals);
+    assert.equal((await admin.query('SELECT state FROM invoices WHERE tenant_id=$1 AND id=$2',[a,split.id])).rows[0].state,'paid');
+    await mutation(location,'requestRefund','RefundRequestInput',{commandId:id(),paymentId:billed.payment,allocationId:billed.allocation,principalMinor:'2200',tipMinor:'0'});
+    await drainSimulatedSettlement(worker,a,origin);
+    assert(BigInt((await statement()).royaltyMinor)<BigInt(beforeCredit.royaltyMinor));
+    assert.equal((await admin.query('SELECT sum(royalty_minor)::text n FROM royalty_lines WHERE tenant_id=$1 AND statement_id=$2',[hq,beforeCredit.id])).rows[0].n,beforeCredit.royaltyMinor);
+
+    const otherLocation=owners.get(b)!,unitB=units.get(b)!.id;
+    const neighbor=await mutation(otherLocation,'createClient','CreateClientInput',{requestId:id(),displayName:'Buffalo source',kind:'company'},'id');
+    await mutation(otherLocation,'issueFinancialInvoice','FinancialIssue',{commandId:id(),clientId:neighbor.id,currency:'USD',issuedOn:dates.today,lines:[{description:'Review',quantity:'1',unitPriceMinor:'10000',taxable:false}]});
+    const common='Location-specific amendment';
+    const named=async(ids:string[],bps:number,from:string)=>mutation(group,'assignRoyaltyRule','RoyaltyRuleInput',{commandId:id(),unitIds:ids,name:common,basis:'issued_invoices',rateBps:bps,effectiveFrom:from},'id');
+    await named([unitId,unitB],100,dates.early);
+    async function royalty(uid:string){return mutation(group,'calculateRoyaltyStatement','RoyaltyStatementInput',{commandId:id(),unitId:uid,from:dates.early,until:dates.until,currency:'USD'},'id from until location lines{id name sourceKey basisMinor royaltyMinor}');}
+    const bBefore=await royalty(unitB);
+    await named([unitId],200,dates.today);
+    const bAfter=await royalty(unitB);
+    assert.deepEqual(bAfter.lines.map((l:{royaltyMinor:string})=>l.royaltyMinor),bBefore.lines.map((l:{royaltyMinor:string})=>l.royaltyMinor));
+    assert.equal(bAfter.lines.find((l:{name:string})=>l.name===common).royaltyMinor,'100');
+    const amended=await royalty(unitId);
+    assert.equal(amended.lines.find((l:{name:string;sourceKey:string})=>l.name===common&&l.sourceKey==='issued/'+split.id).royaltyMinor,'240');
+    const line=bAfter.lines[0];
+    const linked=await graph(group,'query($s:ID!,$l:ID!){royaltySource(statementId:$s,lineId:$l)}',{s:bAfter.id,l:line.id});
+    assert.equal(linked.royaltySource.document.totalMinor,'10000');assert.equal(linked.royaltySource.location,'Buffalo');
+    for(const zone of ['Pacific/Kiritimati','America/Los_Angeles']){
+      await admin.query('UPDATE tenants SET timezone=$2 WHERE id=$1',[hq,zone]);
+      const ui=(await graph(group,'{headOfficeWorkspace{defaultFrom defaultUntil}}')).headOfficeWorkspace;
+      const expected=(await admin.query("SELECT ((now() AT TIME ZONE $1)::date+1)::text until,((now() AT TIME ZONE $1)::date-89)::text start",[zone])).rows[0];
+      assert.deepEqual(ui,{defaultFrom:expected.start,defaultUntil:expected.until});
+      const network=(await graph(group,'query{networkInvoices(input:{}){from until}}')).networkInvoices;assert.equal(network.from,ui.defaultFrom);assert.equal(network.until,ui.defaultUntil);
+    }
+    // Add detail through the ordinary invoice API. SQL fetches full-filter totals independently of the detail cursor.
+    for(let n=0;n<54;n++)await mutation(otherLocation,'issueFinancialInvoice','FinancialIssue',{commandId:id(),clientId:neighbor.id,currency:'USD',issuedOn:dates.today,lines:[{description:'Report entry '+n,quantity:'1',unitPriceMinor:'123',taxable:false}]});
+    const largeScope={from:dates.early,until:dates.until,unitIds:[unitId,unitB]};
+    const seen=new Set<string>();let cursor:string|null=null,pages=0,expectedTotal=0;
+    do{
+      const val:{nextCursor:string|null;units:{records:{id:string}[];summary:{count:number}[]}[]}=(await graph(group,'query($i:NetworkScope!){networkInvoices(input:$i){nextCursor units{unitId records{id} summary{count totalMinor}}}}',{i:{...largeScope,after:cursor,limit:7}})).networkInvoices;
+      const ids=val.units.flatMap((u:{records:{id:string}[]})=>u.records.map(r=>r.id));assert(ids.length<=7);
+      for(const key of ids){assert(!seen.has(key));seen.add(key);}
+      const totals:number=val.units.reduce((n:number,u:{summary:{count:number}[]})=>n+u.summary.reduce((v,r)=>v+r.count,0),0);
+      if(pages)assert.equal(totals,expectedTotal);else expectedTotal=totals;
+      cursor=val.nextCursor;pages++;
+    }while(cursor);
+    assert(pages>7);assert.equal(seen.size,expectedTotal);
+    const file=await mutation(group,'exportNetworkReport','ExportNetworkReportInput',{commandId:id(),kind:'invoices',scope:largeScope},'filename exportId');
+    const csvDownload=await api.inject({method:'GET',url:'/v1/central/exports/'+file.exportId,headers:{authorization:'Bearer '+group}});
+    assert.equal(csvDownload.statusCode,200,csvDownload.body);for(const invoiceId of seen)assert(csvDownload.body.includes(invoiceId));
+    assert.equal(await pruneCentralExports(worker,hq),0);
+    await admin.query("UPDATE central_csv_exports SET expires_at=now()-interval '1 day' WHERE tenant_id=$1 AND id=$2",[hq,file.exportId]);
+    assert.equal(await pruneCentralExports(worker,b),0);
+    assert.equal(await pruneCentralExports(worker,hq),1);
+    assert.equal((await admin.query('SELECT FROM central_csv_parts WHERE tenant_id=$1 AND id=$2',[hq,file.exportId])).rowCount,0);
     const analystEmail = 'analyst-' + hq + '@example.test';
     await post(
       '/v1/team/invitations',
@@ -860,6 +942,18 @@ assert not any(outsider.encode() in z.read(n) for n in z.namelist())`,
         )
       ).errors,
     );
+    const replacement = {
+      commandId: id(), locationId: a, name: 'Renamed operating unit', email: a + '@example.test',
+    };
+    const reinvite = () => mutation(group, 'inviteOperatingUnit', 'InviteUnitInput', replacement, 'id state');
+    const [left, right] = await Promise.all([reinvite(), reinvite()]);
+    assert.deepEqual(left, right);
+    assert.equal(left.id, unitId);
+    const directory = (await graph(group, '{headOfficeWorkspace{locations{id name state}}}'))
+      .headOfficeWorkspace.locations;
+    assert.deepEqual(directory.find((location: { id: string }) => location.id === unitId), {
+      id: unitId, name: replacement.name, state: 'pending',
+    });
   } finally {
     await rm(join(queries, '..'), { recursive: true, force: true });
     await api.close();

@@ -32,6 +32,7 @@ import {
   reconcileBookFeed,
   closeBookMonth,
   answerBookTask,
+  resolveBookTask,
   sendBookMessage,
 } from '../../../packages/domains/src/bookkeeping-cases.ts';
 import { exportBookReport, bookReport, catchup } from '../../../packages/domains/src/bookkeeping-reports.ts';
@@ -216,6 +217,7 @@ export function registerBookkeeperRoutes(app: FastifyInstance, pool: Pool, ident
         accountId: uid,
         match: shape({ entryId: uid, sequence: int }, ['entryId', 'sequence']),
         amendOn: str,
+        removalNote: str,
       },
       ['transactionId', 'accountId']
     )
@@ -225,6 +227,7 @@ export function registerBookkeeperRoutes(app: FastifyInstance, pool: Pool, ident
     escalateBankTransaction,
     cmd({ transactionId: uid, question: str, dueOn: str }, ['transactionId', 'question'])
   );
+  action('tasks/resolve', resolveBookTask, cmd({ taskId: uid, reason: str }, ['taskId', 'reason']));
   action('months/open', beginBookMonth, cmd({ month: str }, ['month']));
   action(
     'months/reconcile',

@@ -34,7 +34,7 @@
 }
 .seller-summary div,
 .seller-panel {
-  border: 1px solid #dce4de;
+  border: 1px solid var(--fw-line);
   background: white;
   border-radius: 12px;
   padding: 1.1rem;
@@ -42,11 +42,11 @@
 .seller-summary dt,
 .seller-footnote {
   font-size: 0.9rem;
-  color: #53655a;
+  color: var(--fw-secondary);
 }
 .seller-summary dd {
   margin: 0.35rem 0 0;
-  color: #193d2d;
+  color: var(--fw-ink);
   font-size: clamp(1.5rem, 3vw, 2.25rem);
   font-weight: 650;
   font-variant-numeric: tabular-nums;
@@ -75,14 +75,14 @@
 }
 .seller-track {
   height: 0.75rem;
-  background: #e5ede7;
+  background: var(--fw-paper);
   border-radius: 0.4rem;
   overflow: hidden;
 }
 .seller-track span {
   display: block;
   height: 100%;
-  background: #2b6b4b;
+  background: var(--fw-link);
 }
 .seller-panel li strong,
 .seller-panel td {
@@ -100,7 +100,7 @@
 .seller-table th,
 .seller-table td {
   padding: 0.7rem 0.4rem;
-  border-bottom: 1px solid #e4eae5;
+  border-bottom: 1px solid var(--fw-divider);
 }
 .seller-table th {
   text-align: left;

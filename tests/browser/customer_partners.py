@@ -9,7 +9,7 @@ assert urlparse(base).hostname in ('127.0.0.1','localhost')
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'))
     page=browser.new_page(viewport={'width':1260,'height':900});page.set_default_timeout(60000)
-    page.goto(base+'/login');page.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT']);page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL']);page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD']);page.get_by_role('button',name='Sign in',exact=True).click();page.wait_for_url('**/clients')
+    page.goto(base+'/login');page.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT']);page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL']);page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD']);page.get_by_role('button',name='Sign in',exact=True).click();page.wait_for_url('**/today')
     def open_partner(name):
         page.goto(base+'/marketplace');page.get_by_role('link',name='Configure '+name,exact=True).click();page.wait_for_url('**/integrations/**')
         page.get_by_role('heading',name=name,level=1,exact=True).wait_for()

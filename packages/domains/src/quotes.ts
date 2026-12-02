@@ -91,8 +91,8 @@ async function version(db: PoolClient, t: string, input: QuoteKey, status?: Quot
         [t, uuid(input.quoteId)],
       )
     ).rows[0] ?? missing();
-  if (row.revision !== input.expectedRevision || (status && !status.includes(row.status)))
-    conflict('The quote has changed or this transition is unavailable.');
+  if (status && !status.includes(row.status)) conflict('This quote no longer supports this action.');
+  if (row.revision !== input.expectedRevision) conflict('A newer revision of this quote is available.');
 }
 export async function saveQuoteDraft(db: PoolClient, ctx: QuoteContext, input: SaveQuoteDraftInput) {
   const a = await staffQuoteContext(db, ctx, input.quoteId, true),
@@ -166,6 +166,11 @@ export async function convertQuoteToJob(
   if (!jobCreate.allowed) denied();
   return crmMutation(db, ctx.actor, 'quote.converted', input, 'quote', q, async () => {
     await version(db, t, input, ['approved']);
+    if ((await db.query(
+      `SELECT FROM quotes q JOIN jobs j ON (j.tenant_id,j.request_id)=(q.tenant_id,q.request_id)
+       WHERE q.tenant_id=$1 AND q.id=$2`,
+      [t, q],
+    )).rowCount) conflict('The source request already produced a job.');
     const { quote, sections, lines } = await quoteRows(db, t, q);
     const prop = input.propertyId ?? quote.propertyId;
     if (

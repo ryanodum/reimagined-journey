@@ -6,6 +6,13 @@ import {
 } from '../../../packages/domains/src/member-policy.ts';
 import { readSiteRelease, siteDecision, SiteError } from '../../../packages/domains/src/websites.ts';
 import { vehicleTransaction } from '../../api/src/vehicle.ts';
+class ModerationFailure extends Error {
+  readonly permanent: boolean;
+  constructor(message: string, permanent: boolean) {
+    super(message);
+    this.permanent = permanent;
+  }
+}
 async function review(r: Awaited<ReturnType<typeof readSiteRelease>>) {
   const issues: string[] = [];
   for (const page of r.pages) {
@@ -21,7 +28,11 @@ async function review(r: Awaited<ReturnType<typeof readSiteRelease>>) {
   )
     return issues;
   const key = process.env.FSM_OPENAI_API_KEY;
-  if (!key) throw Error('Configure publication moderation.');
+  if (!key)
+    throw new ModerationFailure(
+      'Website moderation is not configured. Contact support, then resubmit this revision.',
+      true
+    );
   const batches = r.pages.map((pg) =>
     [
       pg.title,
@@ -42,14 +53,21 @@ async function review(r: Awaited<ReturnType<typeof readSiteRelease>>) {
       redirect: 'error',
       signal: AbortSignal.timeout(12000)
     });
-    if (!res.ok) throw Error('Publication review unavailable.');
+    if (!res.ok) {
+      if (res.status >= 400 && res.status < 500 && ![408, 409, 429].includes(res.status))
+        throw new ModerationFailure(
+          'Website moderation could not accept the request. Contact support, then resubmit this revision.',
+          true
+        );
+      throw new ModerationFailure('Website moderation is temporarily unavailable.', false);
+    }
     const data = await res.json();
     if (
       !Array.isArray(data.results) ||
       data.results.length !== batch.length ||
       data.results.some((v: { flagged?: boolean }) => typeof v.flagged !== 'boolean')
     )
-      throw Error('Publication review incomplete.');
+      throw new ModerationFailure('Website moderation returned an incomplete review.', false);
     if (data.results.some((v: { flagged: boolean }) => v.flagged))
       issues.push('Revise the flagged content before resubmitting the website.');
   }
@@ -61,7 +79,7 @@ export async function drainSitePublications(pool: Pool, t: string, limit = 5) {
     const claimed = await vehicleTransaction(pool, t, async (db) => {
       const r = (
         await db.query(
-          "SELECT id,submitted_by FROM site_releases WHERE tenant_id=$1 AND state='review' AND next_review_at<=now() ORDER BY submitted_at LIMIT 1 FOR UPDATE SKIP LOCKED",
+          "SELECT id,submitted_by,review_attempts FROM site_releases WHERE tenant_id=$1 AND state='review' AND next_review_at<=now() ORDER BY submitted_at LIMIT 1 FOR UPDATE SKIP LOCKED",
           [t]
         )
       ).rows[0];
@@ -70,19 +88,39 @@ export async function drainSitePublications(pool: Pool, t: string, limit = 5) {
         "UPDATE site_releases SET next_review_at=now()+interval '10 minutes',review_attempts=review_attempts+1 WHERE tenant_id=$1 AND id=$2",
         [t, r.id]
       );
-      return { release: await readSiteRelease(db, t, r.id), member: r.submitted_by as string };
+      return {
+        release: await readSiteRelease(db, t, r.id),
+        member: r.submitted_by as string,
+        attempt: Number(r.review_attempts) + 1
+      };
     });
     if (!claimed) break;
     let issues: string[];
     try {
       issues = await review(claimed.release);
-    } catch {
-      continue;
+    } catch (err) {
+      const message =
+        err instanceof ModerationFailure ? err.message : 'Website moderation is temporarily unavailable.';
+      if (!(err instanceof ModerationFailure && err.permanent) && claimed.attempt < 4) {
+        await vehicleTransaction(pool, t, (db) =>
+          db.query(
+            "UPDATE site_releases SET review_reason=$4 WHERE tenant_id=$1 AND id=$2 AND review_attempts=$3 AND state='review'",
+            [t, claimed.release.id, claimed.attempt, message + ' A retry is scheduled.']
+          )
+        );
+        continue;
+      }
+      issues = [
+        message +
+          (err instanceof ModerationFailure && err.permanent
+            ? ''
+            : ' Retry publication after service is restored.')
+      ];
     }
     await vehicleTransaction(pool, t, async (db) => {
       const locked = await db.query(
-        "SELECT FROM site_releases WHERE tenant_id=$1 AND id=$2 AND state='review' FOR UPDATE",
-        [t, claimed.release.id]
+        "SELECT FROM site_releases WHERE tenant_id=$1 AND id=$2 AND state='review' AND review_attempts=$3 FOR UPDATE",
+        [t, claimed.release.id, claimed.attempt]
       );
       if (!locked.rowCount) return;
       const live = (
@@ -112,7 +150,7 @@ export async function drainSitePublications(pool: Pool, t: string, limit = 5) {
         [t, claimed.release.siteId]
       );
       await db.query(
-        "UPDATE site_releases SET state='live',reviewed_at=now(),published_at=now(),review_result='{}' WHERE tenant_id=$1 AND id=$2",
+        "UPDATE site_releases SET state='live',review_reason=NULL,reviewed_at=now(),published_at=now(),review_result='{}' WHERE tenant_id=$1 AND id=$2",
         [t, claimed.release.id]
       );
     });

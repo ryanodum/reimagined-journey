@@ -127,3 +127,159 @@
   font-size: 1.45rem;
   font-weight: 650;
 }
+
+.wf-page {
+  max-width: none;
+  padding: 0;
+  color: var(--fw-ink);
+}
+.wf-page h1 {
+  font: var(--fw-type-title);
+  letter-spacing: -0.02em;
+}
+.wf-page p,
+.wf-page header p,
+.wf-page small {
+  color: var(--fw-secondary);
+}
+.wf-tabs {
+  gap: 3px;
+  border-color: var(--fw-line);
+}
+.wf-tabs button {
+  padding: 9px 12px;
+  color: var(--fw-secondary);
+  font-size: 13px;
+}
+.wf-tabs button[aria-current='page'] {
+  color: var(--fw-ink);
+  box-shadow: inset 0 -2px var(--fw-ink);
+}
+.wf-card {
+  background: var(--fw-card);
+  border-color: var(--fw-line);
+  border-radius: var(--fw-radius-card);
+}
+.wf-card h2,
+.time-week h2 {
+  font: var(--fw-type-section);
+  margin: 0 0 12px;
+}
+.wf-card label,
+.wf-card :is(select, input:not([type='checkbox'])) {
+  color: var(--fw-ink);
+}
+.wf-card :is(select, input:not([type='checkbox'])) {
+  border-color: var(--fw-control-border);
+}
+.wf-card button {
+  background: var(--fw-card);
+  color: var(--fw-ink);
+  border-color: var(--fw-control-border);
+}
+.wf-card button:hover {
+  background: var(--fw-paper);
+}
+.wf-card td,
+.wf-card th {
+  border-color: var(--fw-divider);
+}
+.time-week {
+  margin: 12px 0 22px;
+}
+.time-week > header,
+.period-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.time-week > header {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.time-week h2 {
+  margin: 0;
+}
+.period-step {
+  padding: 3px;
+  border: 1px solid var(--fw-line);
+  border-radius: 6px;
+  background: var(--fw-card);
+  font-size: 13px;
+}
+.period-step button {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--fw-ink);
+  font-size: 18px;
+}
+.week-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2.8fr) minmax(185px, 1fr);
+  gap: 14px;
+  align-items: start;
+  margin-top: 14px;
+}
+.week-table {
+  background: var(--fw-card);
+  border: 1px solid var(--fw-line);
+  border-radius: var(--fw-radius-card);
+}
+.week-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.week-table :is(th, td) {
+  padding: 12px 6px;
+  text-align: center;
+  border-bottom: 1px solid var(--fw-divider);
+}
+.week-table thead th {
+  font: var(--fw-type-label);
+  text-transform: uppercase;
+  color: var(--fw-muted);
+}
+.week-table th:first-child {
+  text-align: left;
+  padding-left: 12px;
+}
+.week-table th button {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  text-align: left;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.week-summary dl,
+.invoice-focus dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+  margin: 12px 0 0;
+}
+.week-summary :is(dt, dd),
+.invoice-focus :is(dt, dd) {
+  margin: 0;
+  font-size: 13px;
+}
+.week-summary dd,
+.invoice-focus dd {
+  font-weight: 600;
+  text-align: right;
+}
+@media (max-width: 860px) {
+  .week-layout {
+    grid-template-columns: 1fr;
+  }
+  .week-summary {
+    margin-bottom: 0;
+  }
+}

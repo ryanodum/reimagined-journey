@@ -1,0 +1,217 @@
+import type { PoolClient } from 'pg';
+import { dispatchAccess, dispatchResources, schedule } from '../../../packages/domains/src/dispatch.ts';
+import { buildScopedReportSource, type ReportInput } from '../../../packages/domains/src/reporting.ts';
+import { TeamError } from '../../../packages/domains/src/team.ts';
+import { grantedScope } from '../../../packages/policy/src/facts.ts';
+import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
+import { withStaffContext, type ApiContext } from './staff-context.ts';
+
+export const workspaceHomeSchema = `
+ type StaffIdentityCard { memberName:String!,businessName:String!,region:String!,timezone:String!,actions:[String!]!,areas:[String!]! }
+ type WorkspaceCrewRow {id:ID!,name:String!,current:String,status:String!,done:Int!,total:Int!}
+ type WorkspaceDay {done:Int!,inProgress:Int!,late:Int!,upcoming:Int!,people:Int!,crew:[WorkspaceCrewRow!]!,tomorrow:Int!,unassigned:Int!,showTimers:Boolean!}
+ type WorkspaceMoney {currency:String!,invoiced:String!,collected:String!,owed:String!}
+ type WorkspaceSetup {account:Boolean!,business:Boolean!,pricebook:Boolean!,clients:Boolean!,crew:Boolean!,payments:Boolean!,quote:Boolean!}
+ type WorkspaceToday {day:String!,tomorrowDay:String!,hour:Int!,work:WorkspaceDay,requests:Int,quotes:Int,overdue:Int,timesheets:Int,money:[WorkspaceMoney!],setup:WorkspaceSetup}
+ extend type Query {staffWorkspaceIdentity:StaffIdentityCard!,staffWorkspaceHome:WorkspaceToday!}
+`;
+async function identity(db: PoolClient, p: TrustedPolicyContext) {
+  const row = (
+    await db.query(
+      `SELECT m.display_name AS "memberName",t.display_name AS "businessName",
+    concat_ws(', ',nullif(t.subdivision,''),t.country) region,t.timezone FROM tenants t
+    JOIN members m ON m.tenant_id=t.id WHERE t.id=$1 AND m.id=$2`,
+      [p.account.id, p.principal.memberId]
+    )
+  ).rows[0];
+  const grants = (resource: string, action: string) => Boolean(grantedScope(p.grants, resource, action));
+  const areas = ['clients', 'requests', 'quotes', 'jobs', 'invoices', 'timesheets', 'reports'].filter(
+    (area) => grants(area, 'read')
+  );
+  if (dispatchAccess(p).schedule) areas.push('schedule');
+  return { ...row, areas, actions: ['clients', 'jobs', 'quotes'].filter((r) => grants(r, 'create')) };
+}
+async function scopedReport(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  input: ReportInput,
+  aggregate: string,
+  groupByCurrency = false
+) {
+  try {
+    const source = await buildScopedReportSource(db, p, input);
+    return (
+      await db.query(
+        `SELECT ${aggregate} FROM (${source.sql}) permitted ${groupByCurrency ? 'GROUP BY currency' : ''}`,
+        source.values
+      )
+    ).rows;
+  } catch (e) {
+    if (e instanceof TeamError && e.code === 'FORBIDDEN') return null;
+    throw e;
+  }
+}
+async function daySummary(db: PoolClient, p: TrustedPolicyContext, day: string, tomorrow: string) {
+  if (!dispatchAccess(p).schedule) return null;
+  const visits = (
+    await schedule(db, p, { fromDay: day, toDay: tomorrow }, { kinds: ['visit'], google: false })
+  ).filter((x) => x.state !== 'cancelled');
+  const today = visits.filter((x) => x.day === day),
+    next = visits.filter((x) => x.day === tomorrow);
+  const resources = await dispatchResources(db, p);
+  const timerScope = grantedScope(p.grants, 'timesheets', 'read');
+  const live = timerScope
+    ? (
+        await db.query<{ id: string }>(
+          `SELECT DISTINCT schedule_item_id id FROM time_entries
+    WHERE tenant_id=$1 AND schedule_item_id=ANY($2::uuid[]) AND ended_at IS NULL AND
+    ($3='all' OR member_id=$4)`,
+          [p.account.id, today.map((x) => x.id), timerScope, p.principal.memberId]
+        )
+      ).rows
+    : [];
+  const started = new Set(live.map((x) => x.id)),
+    now = Date.parse(p.asOf);
+  const state = (v: (typeof today)[number]) =>
+    v.state === 'completed'
+      ? 'done'
+      : started.has(v.id)
+        ? 'inProgress'
+        : v.endsAt && Date.parse(v.endsAt) < now
+          ? 'late'
+          : 'upcoming';
+  const counts = { done: 0, inProgress: 0, late: 0, upcoming: 0 };
+  for (const visit of today) counts[state(visit)]++;
+  const crew = resources.members.flatMap((m) => {
+    const assigned = today.filter((x) => x.memberIds.includes(m.id));
+    if (!assigned.length) return [];
+    const current =
+      assigned.find((x) => state(x) === 'inProgress') ??
+      assigned.find((x) => state(x) === 'late') ??
+      assigned.find((x) => state(x) === 'upcoming');
+    return [
+      {
+        id: m.id,
+        name: m.name,
+        total: assigned.length,
+        done: assigned.filter((x) => state(x) === 'done').length,
+        current: current?.title ?? null,
+        status: current ? state(current) : 'done',
+      },
+    ];
+  });
+  return {
+    ...counts,
+    people: crew.length,
+    crew,
+    tomorrow: next.length,
+    unassigned: next.filter((x) => !x.memberIds.length).length,
+    showTimers: Boolean(timerScope),
+  };
+}
+async function home(db: PoolClient, p: TrustedPolicyContext) {
+  const { day, tomorrow, week, hour, currency } = (
+    await db.query(
+      `SELECT d::text AS "day",(d+1)::text tomorrow,
+    (d-(extract(isodow FROM d)::int-week_start+7)%7)::text week,extract(hour FROM local_time)::int AS "hour",currency
+    FROM (SELECT ($2::timestamptz AT TIME ZONE timezone) local_time,($2::timestamptz AT TIME ZONE timezone)::date d,
+    week_start,currency FROM tenants WHERE id=$1) bounds`,
+      [p.account.id, p.asOf]
+    )
+  ).rows[0];
+  const admin = ['owner', 'admin'].includes(p.principal.role ?? '');
+  const can = (r: string, a: string) => grantedScope(p.grants, r, a) === 'all';
+  let setup = null;
+  if (
+    p.account.access === 'open' &&
+    p.account.subscription &&
+    p.account.subscription.status !== 'ended' &&
+    admin &&
+    ['clients', 'quotes', 'pricing', 'payments'].every((r) => can(r, 'read')) &&
+    can('settings', 'configure')
+  ) {
+    setup = (
+      await db.query(
+        `SELECT TRUE account,length(btrim(display_name))>0 business,
+      EXISTS(SELECT FROM catalog_items WHERE tenant_id=t.id) pricebook,
+      EXISTS(SELECT FROM clients WHERE tenant_id=t.id AND archived_at IS NULL) clients,
+      EXISTS(SELECT FROM members WHERE tenant_id=t.id AND id<>$2 AND state IN('active','invited')) crew,
+      EXISTS(SELECT FROM payment_gateways WHERE tenant_id=t.id AND enabled) payments,
+      EXISTS(SELECT FROM quotes WHERE tenant_id=t.id AND issued_at IS NOT NULL) quote
+      FROM tenants t WHERE t.id=$1`,
+        [p.account.id, p.principal.memberId]
+      )
+    ).rows[0];
+  }
+  const count = async (dataset: string, status: string) => {
+    const rows = await scopedReport(db, p, { dataset, status, columns: ['id'] }, 'count(*)::int n');
+    return rows?.[0].n ?? null;
+  };
+  const requests = await count('requests', 'new'),
+    quotes = await count('quote-conversion', 'awaiting_response');
+  const timesheets = can('timesheets', 'approve') ? await count('timesheets', 'stopped') : null;
+  let money = null,
+    overdue = null;
+  if (can('pricing', 'read')) {
+    const invoices = await scopedReport(
+      db,
+      p,
+      {
+        dataset: 'invoices',
+        from: week,
+        to: day,
+        columns: ['currency', 'status', 'amountMinor', 'outstandingMinor'],
+      },
+      `currency,coalesce(sum("amountMinor"::numeric) FILTER(WHERE status IN ('issued','paid','written_off')),0)::text invoiced,
+      coalesce(sum("outstandingMinor"::numeric) FILTER(WHERE status='issued'),0)::text owed`,
+      true
+    );
+    const received = await scopedReport(
+      db,
+      p,
+      { dataset: 'payment-transactions', from: week, to: day, columns: ['currency', 'amountMinor'] },
+      `currency,coalesce(sum("amountMinor"::numeric),0)::text collected`,
+      true
+    );
+    if (invoices && received) {
+      const currencies = new Set([
+        currency,
+        ...invoices.map((r) => r.currency),
+        ...received.map((r) => r.currency),
+      ]);
+      money = [...currencies].map((c) => ({
+        currency: c,
+        invoiced: '0',
+        owed: '0',
+        collected: '0',
+        ...invoices.find((r) => r.currency === c),
+        ...received.find((r) => r.currency === c),
+      }));
+    }
+    const late = await scopedReport(
+      db,
+      p,
+      { dataset: 'aged-receivables', to: day, columns: ['daysOverdue'] },
+      'count(*) FILTER (WHERE "daysOverdue">0)::int n'
+    );
+    overdue = late?.[0].n ?? null;
+  }
+  return {
+    day,
+    tomorrowDay: tomorrow,
+    hour,
+    work: await daySummary(db, p, day, tomorrow),
+    requests,
+    quotes,
+    overdue,
+    timesheets,
+    money,
+    setup,
+  };
+}
+export const workspaceHomeResolvers = {
+  Query: {
+    staffWorkspaceIdentity: (_: unknown, _a: unknown, c: ApiContext) => withStaffContext(c, false, identity),
+    staffWorkspaceHome: (_: unknown, _a: unknown, c: ApiContext) => withStaffContext(c, false, home),
+  },
+};

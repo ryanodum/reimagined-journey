@@ -184,6 +184,35 @@ describe('Passwordless Client Hub', () => {
     assert(!(await hubOverview(db, session)).preview);
     assert((await hubOverview(db, preview)).preview);
   });
+  it('delivers public sign-in only when one eligible contact uses the address for Hub delivery', async () => {
+    const a = randomUUID(), b = randomUUID(), shared = a + '@example.test', primaryB = b + '@example.test';
+    await fixture.query(`INSERT INTO contacts(tenant_id,id,client_id,display_name,hub_access)
+      VALUES($1,$2,$3,'Primary recipient',true),($1,$4,$5,'Secondary address owner',true)`, [tenant,a,client,b,otherClient]);
+    await fixture.query(`INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,is_primary)
+      VALUES($1,$2,'email',$4,true),($1,$3,'email',$4,false),($1,$3,'email',$5,true)`, [tenant,a,b,shared,primaryB]);
+    const identity = new Pool({connectionString:process.env.FSM_IDENTITY_DATABASE_URL});
+    const api = await buildServer({appPool: db, identityPool: identity});
+    async function signIn(email: string) {
+      const r = await api.inject({method:'POST',url:'/hub/access/request',payload:{tenantId:tenant,email}});
+      assert.equal(r.statusCode,202);
+      assert.deepEqual(r.json(), {accepted:true});
+    }
+    const challengeCount = async () => (await fixture.query(
+      'SELECT count(*)::int AS n FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND recipient=$2', [tenant,shared]
+    )).rows[0].n;
+    try {
+      await signIn(shared.toUpperCase());
+      assert.equal(await challengeCount(), 1);
+      await fixture.query("UPDATE contact_methods SET is_primary=false WHERE tenant_id=$1 AND contact_id=$2 AND is_primary",[tenant,b]);
+      await fixture.query("UPDATE contact_methods SET is_primary=true WHERE tenant_id=$1 AND contact_id=$2 AND normalized_value=$3",[tenant,b,shared]);
+      await fixture.query("UPDATE portal_grants SET revoked_at=now() WHERE tenant_id=$1 AND contact_id=$2",[tenant,a]);
+      await signIn(shared);
+      assert.equal(await challengeCount(), 1, 'two eligible primary recipients receive no new challenge');
+    } finally {
+      await api.close();
+      await identity.end();
+    }
+  });
   it('returns branded, contact-scoped records, five future appointments and paginated history; confirms a revision once', async () => {
     await fixture.query(
       'INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES($1,$2,$3)',
@@ -433,6 +462,14 @@ describe('Passwordless Client Hub', () => {
           doc = await authorized(route);
         assert.equal(doc.statusCode, 200, doc.body);
         assert.equal(doc.json().totalMinor, kind === 'quote' ? '3250' : '8400');
+        if (kind === 'invoice') {
+          assert.equal(doc.json().currentRevision, false);
+          assert.equal(doc.json().outstandingMinor, null);
+          assert.equal(doc.json().lines.length, 1);
+          assert.deepEqual(Object.keys(doc.json().lines[0]).sort(), ['description','quantity','totalMinor']);
+          assert.equal(doc.json().lines[0].description, 'Kitchen repair');
+          assert.equal(doc.json().lines[0].totalMinor, '8000');
+        }
         const pdf = await authorized(route + '/pdf');
         assert.equal(pdf.statusCode, 200, pdf.body.slice(0, 80));
         assert.equal(pdf.headers['content-type'], 'application/pdf');

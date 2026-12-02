@@ -78,6 +78,48 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
     "INSERT INTO properties(tenant_id,id,client_id,address_line,city,postal_code,country_code,location) VALUES($1,$2,$3,'2 Maple Rd','Montreal','H2X 1A3','CA',ST_SetSRID(ST_Point(-73.57,45.51),4326)),($1,$4,$5,'12 Maple Rd','Montreal','H2X 2B4','CA',ST_SetSRID(ST_Point(-73.56,45.52),4326))",
     [tenant, map1, a, map2, b]
   );
+  await t.test('overview counts conversion in the tenant month while the built-in default counts creation', async () => {
+    const person = randomUUID(), source = randomUUID();
+    const previousZone = (await fixture.query('SELECT timezone FROM tenants WHERE id=$1', [tenant])).rows[0].timezone;
+    const overview = async () => {
+      const r = await gql('{staffReportOverview(period:"month")}');
+      assert.ok(r.data?.staffReportOverview, JSON.stringify(r.errors));
+      return r.data.staffReportOverview;
+    };
+    try {
+      await fixture.query("UPDATE tenants SET timezone='America/Los_Angeles' WHERE id=$1", [tenant]);
+      const before = await overview();
+      await fixture.query("INSERT INTO lead_sources(tenant_id,id,name,slot,origin) VALUES($1,$2,'Cross-month referral',93,'custom')", [tenant, source]);
+      // The conversion is in the next UTC month. In this account it is still last month's final evening.
+      await fixture.query(`INSERT INTO clients(tenant_id,id,kind,display_name,lifecycle,lead_source_id,created_at,converted_at)
+        VALUES($1,$2,'person','Late conversion','client',$3,
+          ($4::date - interval '5 days') AT TIME ZONE 'America/Los_Angeles',
+          ($5::date + time '23:30') AT TIME ZONE 'America/Los_Angeles')`, [tenant, person, source, before.first, before.last]);
+      const after = await overview();
+      // Creation and conversion both use the workspace's calendar, across the UTC midnight boundary.
+      const boundary = randomUUID();
+      await fixture.query(`INSERT INTO clients(tenant_id,id,display_name,kind,lifecycle,created_at)
+        VALUES($1,$2,'Evening lead','person','lead',($3::date + time '23:30') AT TIME ZONE 'America/Los_Angeles')`,
+        [tenant, boundary, before.last]);
+      for (const dataset of ['clients', 'lead-sources']) {
+        const selected = await view({dataset, clientId:boundary, status:'Lead', from:before.last, to:before.last, columns:['label','date']});
+        assert.equal(selected.totalRows, 1);
+        assert.equal(selected.rows[0].date, before.last);
+      }
+      await fixture.query('DELETE FROM clients WHERE tenant_id=$1 AND id=$2', [tenant, boundary]);
+      assert.equal(after.clients, before.clients + 1);
+      assert.deepEqual(after.sources.find((r: {label:string}) => r.label === 'Cross-month referral'), {label:'Cross-month referral',n:1});
+      for (const dataset of ['clients', 'lead-sources']) {
+        const filter = {dataset,clientId:person,from:before.first,to:before.last,columns:['label']};
+        assert.equal((await view(filter)).totalRows, 0);
+        assert.equal((await view({...filter,dateBasis:'converted'})).totalRows, 1);
+      }
+    } finally {
+      await fixture.query('DELETE FROM clients WHERE tenant_id=$1 AND id=$2', [tenant, person]);
+      await fixture.query('DELETE FROM lead_sources WHERE tenant_id=$1 AND id=$2', [tenant, source]);
+      await fixture.query('UPDATE tenants SET timezone=$2 WHERE id=$1', [tenant, previousZone]);
+    }
+  });
   const create = async (clientId: string, price: string, issuedOn: string) => {
     const r = await gql('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}', {
       i: {
@@ -234,6 +276,31 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
   const exported = req.data.exportReportOrDocument;
   assert.equal(exported.rows, 2);
   assert.equal(exported.destination, email);
+  {
+    const previousMode = process.env.FSM_QUOTE_MESSAGES_MODE;
+    const previousAccounts = process.env.FSM_QUOTE_MESSAGING_ACCOUNTS;
+    try {
+      process.env.FSM_QUOTE_MESSAGES_MODE = 'production';
+      process.env.FSM_QUOTE_MESSAGING_ACCOUNTS = '{}';
+      assert.ok(await drainReportExport(worker, tenant));
+      const pending = await fixture.query(
+        'SELECT e.status,e.error_message,f.attempts,f.retry_at>now() deferred FROM report_exports e JOIN report_export_files f USING(tenant_id,id) WHERE e.tenant_id=$1 AND e.id=$2',
+        [tenant, exported.id]
+      );
+      assert.deepEqual(pending.rows[0], {
+        status: 'queued', error_message: 'sender_unavailable', attempts: 1, deferred: true,
+      });
+      assert.equal(await drainReportExport(worker, tenant), false);
+    } finally {
+      if (previousMode === undefined) delete process.env.FSM_QUOTE_MESSAGES_MODE;
+      else process.env.FSM_QUOTE_MESSAGES_MODE = previousMode;
+      if (previousAccounts === undefined) delete process.env.FSM_QUOTE_MESSAGING_ACCOUNTS;
+      else process.env.FSM_QUOTE_MESSAGING_ACCOUNTS = previousAccounts;
+    }
+    await fixture.query('UPDATE report_export_files SET retry_at=now() WHERE tenant_id=$1 AND id=$2', [
+      tenant, exported.id,
+    ]);
+  }
   assert.ok(await drainReportExport(worker, tenant));
   assert.equal(
     (

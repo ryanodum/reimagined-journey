@@ -1,3 +1,5 @@
+import {applyDispute, simulatedDisputeMovements, knownDisputeMovements} from './processor-disputes.ts';
+import type {DisputeMovement, DisputeState} from '../../connectors/src/settlements.ts';
 import {pendingProcessorDebits} from './processor-funds.ts';
 import { randomUUID, createHash, createHmac } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
@@ -230,23 +232,40 @@ export async function requestRefund(
 export async function processFacts(db: PoolClient, g: Gateway, event: ProcessorEvent) {
   const t = g.tenantId;
   await financeTenant(db, t, true);
+  const seen = (
+    await db.query(
+      'SELECT object_ref FROM processor_events WHERE tenant_id=$1 AND gateway_id=$2 AND provider_event=$3',
+      [t, g.id, event.id],
+    )
+  ).rows[0];
+  if (seen && seen.object_ref !== event.data.object.id)
+    fail('CONFLICT', 'Processor event changed its object.');
   if (
-    (
+    seen &&
+    !(
       await db.query(
-        'SELECT FROM processor_events WHERE tenant_id=$1 AND gateway_id=$2 AND provider_event=$3',
-        [t, g.id, event.id],
+        "SELECT FROM payment_disputes WHERE tenant_id=$1 AND provider_ref=$2 AND ledger_basis='legacy'",
+        [t, seen.object_ref],
       )
     ).rowCount
   )
     return false;
-  for (const fact of await settlementRail(g).facts(db, g, event)) await apply(db, g, fact);
-  await db.query(
-    'INSERT INTO processor_events(tenant_id,gateway_id,provider_event,kind,object_ref) VALUES($1,$2,$3,$4,$5)',
-    [t, g.id, event.id, event.type, event.data.object.id],
-  );
+  const eventKey = seen ? 'upgrade/' + event.id : event.id;
+  const facts = await settlementRail(g).facts(db, g, event);
+  await recordFacts(db, g, { ...event, id: eventKey }, facts);
   return true;
 }
-async function apply(db: PoolClient, g: Gateway, f: Settlement) {
+
+async function recordFacts(db: PoolClient, g: Gateway, event: ProcessorEvent, facts: Settlement[]) {
+  const t = g.tenantId;
+  for (const fact of facts) await apply(db, g, fact, event.id);
+  const disputeState = facts.find((fact) => fact.kind === 'dispute')?.state;
+  await db.query(
+    'INSERT INTO processor_events(tenant_id,gateway_id,provider_event,kind,object_ref,observed_dispute_state) VALUES($1,$2,$3,$4,$5,$6)',
+    [t, g.id, event.id, event.type, event.data.object.id, disputeState ?? null],
+  );
+}
+async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string) {
   const t = g.tenantId,
     post = (event: string, doc: string, lines: Posting[]) =>
       postJournal(db, {
@@ -255,6 +274,7 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement) {
         document: doc,
         event,
         date: f.day,
+        externalSettlement: true,
         currency: f.currency,
         memo: event.replaceAll('.', ' '),
         lines,
@@ -348,7 +368,7 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement) {
             amount: fee.toString(),
             currency: f.currency,
             day: f.day,
-          });
+          },eventId);
           parts.push({
             kind: 'processor_fee',
             payment: pay.id,
@@ -379,11 +399,13 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement) {
       } else if (pt.kind === 'dispute') {
         const dp = (
           await db.query(
-            'SELECT payment_id,amount_minor,fee_minor FROM payment_disputes WHERE tenant_id=$1 AND provider_ref=$2',
-            [t, pt.source],
+            `SELECT d.payment_id FROM payment_disputes d JOIN processor_dispute_movements m
+             ON(m.tenant_id,m.dispute_id)=(d.tenant_id,d.id) WHERE d.tenant_id=$1 AND d.provider_ref=$2
+             AND m.gateway_id=$3 AND m.provider_ref=$4 AND m.gross_minor=$5 AND m.fee_minor=$6`,
+            [t, pt.source,g.id,pt.balanceRef,pt.gross,pt.fee],
           )
         ).rows[0];
-        if (!dp || BigInt(dp.amount_minor) !== (n < 0n ? -n : n))
+        if (!dp)
           fail('CONFLICT', 'Dispute payout lacks a matching dispute.');
         parts.push({
           kind: 'dispute',
@@ -488,6 +510,13 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement) {
     )
       fail('CONFLICT', 'Refund differs from the reserved allocation.');
     if (r.state === 'settled') return;
+    const invoice = r.allocation_id ? (await db.query(
+      `SELECT i.id,i.state,i.revision,h.entry_id AS writeoff FROM payment_allocations a
+       JOIN invoices i ON(i.tenant_id,i.id)=(a.tenant_id,a.invoice_id)
+       LEFT JOIN invoice_changes h ON(h.tenant_id,h.invoice_id,h.revision)=(i.tenant_id,i.id,i.revision)
+       AND h.new_state='written_off' WHERE a.tenant_id=$1 AND a.id=$2 FOR UPDATE OF i`,
+      [t,r.allocation_id]
+    )).rows[0] : null;
     const entry = await post('payment.refunded', 'payment/' + pay.id, [
       {
         account: r.credit_id ? 'client_credit_liability' : 'accounts_receivable',
@@ -502,51 +531,52 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement) {
       r.id,
       entry,
     ]);
-    if (r.allocation_id)
-      await db.query(
-        "UPDATE invoices i SET state='issued' FROM payment_allocations a WHERE a.tenant_id=$1 AND a.id=$2 AND (i.tenant_id,i.id)=(a.tenant_id,a.invoice_id) AND i.state='paid' AND invoice_unallocated(i.tenant_id,i.id)>0",
-        [t, r.allocation_id],
-      );
+    if (invoice?.state === 'written_off' && BigInt(f.principal) > 0n) {
+      if (!invoice.writeoff) fail('CONFLICT','The written-off invoice lacks its original journal.');
+      await postJournal(db, {
+        tenantId:t, key:'writeoff-refund/'+r.id, document:'invoice/'+invoice.id,
+        event:'invoice.writeoff_adjusted', date:f.day, externalSettlement:true, currency:f.currency,
+        memo:'Maintain write-off after principal refund', writeoffParentId:invoice.writeoff,
+        lines:[
+          {account:'bad_debt_expense',amount:BigInt(f.principal),clientId:pay.client_id},
+          {account:'accounts_receivable',amount:-BigInt(f.principal),clientId:pay.client_id}
+        ]
+      });
+    }
+    if (r.allocation_id) {
+      const reopened = (
+        await db.query(
+          `UPDATE invoices i SET state='issued',revision=i.revision+1 FROM payment_allocations a
+       WHERE a.tenant_id=$1 AND a.id=$2 AND (i.tenant_id,i.id)=(a.tenant_id,a.invoice_id)
+         AND i.state='paid' AND invoice_unallocated(i.tenant_id,i.id)>0 RETURNING i.id,i.revision`,
+          [t, r.allocation_id],
+        )
+      ).rows[0];
+      if (reopened) {
+        await db.query(
+          `INSERT INTO invoice_changes(tenant_id,invoice_id,revision,reason,entry_id,previous_state,new_state)
+         VALUES($1,$2,$3,'Payment refunded',$4,'paid','issued')`,
+          [t, reopened.id, reopened.revision, entry],
+        );
+      }
+    }
     await storePaymentReceipt(db, t, pay.id, r.id);
-    await emitMoneyEvent(db, t, 'payment.refunded', 'payment', pay.id, 1, {
+    // Both callbacks and refund reservations lock the source payment. Each settled partial refund
+    // advances its payment's refund stream even when the invoice was already reopened.
+    const { version } = (
+      await db.query<{ version: number }>(
+        "SELECT count(*)::int AS version FROM refunds WHERE tenant_id=$1 AND payment_id=$2 AND state='settled'",
+        [t, pay.id],
+      )
+    ).rows[0]!;
+    await emitMoneyEvent(db, t, 'payment.refunded', 'payment', pay.id, version, {
       paymentId: pay.id,
       refundId: r.id,
       journalId: entry,
     });
     return;
   }
-  const old = (
-    await db.query('SELECT * FROM payment_disputes WHERE tenant_id=$1 AND provider_ref=$2 FOR UPDATE', [
-      t,
-      f.id,
-    ])
-  ).rows[0];
-  if (old && ['won', 'lost'].includes(old.state)) return;
-  const n = amount(f.amount),
-    fee = amount(f.fee, true);
-  if (n > BigInt(pay.principal_minor) + BigInt(pay.tip_minor))
-    fail('CONFLICT', 'Disputed amount exceeds its source payment.');
-  if (!old) {
-    const entry = await post('dispute.opened', 'payment/' + pay.id, [
-      { account: 'disputed_funds', amount: n },
-      { account: 'processor_fees', amount: fee },
-      { account: 'processor_clearing', amount: -(n + fee) },
-    ]);
-    await db.query(
-      "INSERT INTO payment_disputes(tenant_id,payment_id,provider_ref,state,amount_minor,fee_minor,evidence_due_at,entry_id) VALUES($1,$2,$3,'needs_response',$4,$5,$6,$7)",
-      [t, pay.id, f.id, f.amount, f.fee, f.due, entry],
-    );
-  }
-  if (f.state === 'won' || f.state === 'lost')
-    await post('dispute.' + f.state, 'payment/' + pay.id, [
-      { account: f.state === 'won' ? 'processor_clearing' : 'bad_debt_expense', amount: n },
-      { account: 'disputed_funds', amount: -n },
-    ]);
-  await db.query('UPDATE payment_disputes SET state=$3 WHERE tenant_id=$1 AND provider_ref=$2', [
-    t,
-    f.id,
-    f.state,
-  ]);
+  await applyDispute(db,g,f,pay,eventId);
 }
 export async function reconciliation(db: PoolClient, p: TrustedPolicyContext) {
   await financialPermission(db, p, 'FIN-072');
@@ -571,7 +601,10 @@ export async function reconciliation(db: PoolClient, p: TrustedPolicyContext) {
   ).rows;
   const disputes = (
     await db.query(
-      'SELECT id,provider_ref AS reference,payment_id AS "paymentId",state,amount_minor::text amount,fee_minor::text fee,evidence_due_at AS due FROM payment_disputes WHERE tenant_id=$1',
+      `SELECT id,provider_ref AS reference,payment_id AS "paymentId",state,amount_minor::text amount,fee_minor::text fee,(SELECT currency FROM payments p WHERE (p.tenant_id,p.id)=(payment_disputes.tenant_id,payment_disputes.payment_id)) AS currency,
+       (SELECT COALESCE(sum(fee_minor),0)::text FROM processor_dispute_movements m WHERE (m.tenant_id,m.dispute_id)=(payment_disputes.tenant_id,payment_disputes.id)) AS "netFeeMinor",
+       evidence_due_at AS due,ledger_basis AS "ledgerBasis", review_message AS "reviewMessage", loss_minor::text AS "lossMinor",
+       (SELECT COALESCE(-sum(gross_minor),0)::text FROM processor_dispute_movements m WHERE (m.tenant_id,m.dispute_id)=(payment_disputes.tenant_id,payment_disputes.id)) AS "withheldMinor" FROM payment_disputes WHERE tenant_id=$1`,
       [t],
     )
   ).rows;
@@ -589,7 +622,9 @@ export async function simulatorEvent(
     day: string;
     paymentIds?: string[];
     refundIds?: string[];
-    disputeState?: 'needs_response' | 'won' | 'lost';
+    disputeId?: string;
+    disputeState?: DisputeState;
+    disputeMovements?: DisputeMovement[];
   },
 ) {
   await financialPermission(db, p, 'FIN-072');
@@ -626,6 +661,29 @@ export async function simulatorEvent(
   } else if (i.kind === 'fee' || i.kind === 'dispute') {
     const pay = await find(i.paymentId ?? ''),
       n = amount(i.amountMinor ?? '').toString();
+    let disputeRef = 'dp_sim' + key;
+    let previousMovements: DisputeMovement[] = [];
+    if (i.kind === 'dispute') {
+      if (i.disputeState && !['inquiry_needs_response','inquiry_submitted','inquiry_closed','needs_response','submitted','won','lost','prevented','withdrawn'].includes(i.disputeState))
+        fail('INVALID_INPUT', 'Unknown dispute state.');
+      if (i.disputeId) {
+        const prior = (
+          await db.query(
+            'SELECT provider_ref FROM payment_disputes WHERE tenant_id=$1 AND id=$2 AND payment_id=$3',
+            [t, uuid(i.disputeId), pay.id],
+          )
+        ).rows[0];
+        if (!prior) fail('NOT_FOUND', 'Dispute does not belong to this payment.');
+        disputeRef = prior.provider_ref;
+        if (!i.disputeMovements) {
+          const priorDelivery = (await db.query<{movements:DisputeMovement[]|null}>(
+            "SELECT payload->'movements' AS movements FROM processor_sim_settlements WHERE tenant_id=$1 AND gateway_id=$2 AND provider_ref=$3 AND delivery_key=$4",
+            [t,g.id,disputeRef,key],
+          )).rows[0];
+          previousMovements = priorDelivery?.movements ?? await knownDisputeMovements(db,t,i.disputeId);
+        }
+      }
+    }
     fact =
       i.kind === 'fee'
         ? {
@@ -638,12 +696,13 @@ export async function simulatorEvent(
           }
         : {
             kind: 'dispute',
-            id: 'dp_sim' + key,
+            id: disputeRef,
             intent: pay.external_ref,
             currency: pay.currency,
             amount: n,
             fee: '0',
             state: i.disputeState ?? 'needs_response',
+            movements: i.disputeMovements ?? simulatedDisputeMovements(disputeRef,i.disputeState ?? 'needs_response',n,'0',i.day,previousMovements),
             due: i.day + 'T23:59:59Z',
             day: i.day,
           };
@@ -703,7 +762,7 @@ export async function simulatorEvent(
       parts,
     };
   } else fail('INVALID_INPUT', 'Unsupported simulator event.');
-  const eventId = await simulateSettlement(db, g, fact!);
+  const eventId = await simulateSettlement(db, g, fact!, i.kind === 'dispute' && i.disputeId ? key : '');
   return { eventId, gatewayId: g.id, reference: fact!.id };
 }
 export async function drainSimulatedSettlement(
@@ -773,20 +832,9 @@ export async function payoutHistory(db: PoolClient, p: TrustedPolicyContext) {
   return payouts;
 }
 
-export async function submitDisputeEvidence(
-  db: PoolClient,
-  p: TrustedPolicyContext,
-  i: {
-    commandId: string;
-    disputeId: string;
-    customerName?: string;
-    serviceDate?: string;
-    description: string;
-  },
-) {
-  const t = p.account.id,
-    key = uuid(i.commandId),
-    disputeId = uuid(i.disputeId);
+async function authorizedDispute(db: PoolClient, p: TrustedPolicyContext, disputeId: string) {
+  const t = p.account.id;
+  await financeTenant(db, t);
   const row = (
     await db.query(
       `SELECT d.*,p.client_id,COALESCE(a.gateway_id,o.gateway_id) AS gateway FROM payment_disputes d
@@ -803,6 +851,71 @@ export async function submitDisputeEvidence(
     balance: 0n,
     requested: 0n,
   });
+  return row;
+}
+export async function refreshProcessorDispute(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: { commandId: string; disputeId: string },
+) {
+  const t = p.account.id,
+    key = 'manual-dispute/' + uuid(i.commandId);
+  const row = await authorizedDispute(db, p, uuid(i.disputeId));
+  const gateway = await getGateway(db, t, row.gateway);
+  const old = (
+    await db.query(
+      'SELECT object_ref FROM processor_events WHERE tenant_id=$1 AND gateway_id=$2 AND provider_event=$3',
+      [t, gateway.id, key],
+    )
+  ).rows[0];
+  if (old) {
+    if (old.object_ref !== row.provider_ref)
+      fail('CONFLICT', 'Refresh command identifies another dispute.');
+    return true;
+  }
+  const request: ProcessorEvent = {
+    id: key,
+    created: Math.floor(Date.now() / 1000),
+    type: 'charge.dispute.updated',
+    account: gateway.merchantRef,
+    data: { object: { id: row.provider_ref } },
+  };
+  let sourceEvent = request;
+  if (gateway.credentialRef.startsWith('simulator:')) {
+    const local = (
+      await db.query(
+        `SELECT s.id FROM processor_sim_settlements s JOIN processor_events e ON(e.tenant_id,e.gateway_id,e.provider_event)=(s.tenant_id,s.gateway_id,s.id::text)
+       WHERE s.tenant_id=$1 AND s.gateway_id=$2 AND s.provider_ref=$3 AND s.kind='dispute'
+       ORDER BY e.received_at DESC,s.id DESC LIMIT 1`,
+        [t, gateway.id, row.provider_ref],
+      )
+    ).rows[0];
+    if (!local)
+      fail(
+        'CONFLICT',
+        'The provider has no retrievable balance history. Reconcile the processor statement.',
+      );
+    sourceEvent = { ...request, id: local.id };
+  }
+  const facts = await settlementRail(gateway).facts(db, gateway, sourceEvent);
+  await recordFacts(db, gateway, { ...request, type: 'staff.dispute.refresh' }, facts);
+  return true;
+}
+export async function submitDisputeEvidence(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: {
+    commandId: string;
+    disputeId: string;
+    customerName?: string;
+    serviceDate?: string;
+    description: string;
+  },
+) {
+  const t = p.account.id,
+    key = uuid(i.commandId),
+    disputeId = uuid(i.disputeId);
+  const row = await authorizedDispute(db, p, disputeId);
   const fields: Record<string, string> = { product_description: i.description.trim() };
   if (!fields.product_description || fields.product_description.length > 2000)
     fail('INVALID_INPUT', 'Describe the service in up to 2,000 characters.');
@@ -825,17 +938,22 @@ export async function submitDisputeEvidence(
       fail('CONFLICT', 'The evidence command identifies another submission.');
     return true;
   }
-  if (row.state !== 'needs_response' || new Date(row.evidence_due_at).valueOf() <= Date.parse(p.asOf))
+  if (
+    !['needs_response', 'inquiry_needs_response'].includes(row.state) ||
+    new Date(row.evidence_due_at).valueOf() <= Date.parse(p.asOf)
+  )
     fail('CONFLICT', 'The dispute is closed or the evidence deadline has passed.');
   const gateway = await getGateway(db, t, row.gateway);
-  await settlementRail(gateway).evidence(gateway, row.provider_ref, fields);
+  const stage = row.state === 'inquiry_needs_response' ? 'inquiry' : 'dispute';
+  await settlementRail(gateway).evidence(gateway, row.provider_ref, fields, stage);
   await db.query(
-    'INSERT INTO processor_dispute_submissions(tenant_id,id,dispute_id,submitted_by,evidence) VALUES($1,$2,$3,$4,$5)',
-    [t, key, disputeId, p.principal.memberId, fields],
+    'INSERT INTO processor_dispute_submissions(tenant_id,id,dispute_id,submitted_by,evidence,stage) VALUES($1,$2,$3,$4,$5,$6)',
+    [t, key, disputeId, p.principal.memberId, fields, stage],
   );
-  await db.query("UPDATE payment_disputes SET state='submitted' WHERE tenant_id=$1 AND id=$2", [
+  await db.query('UPDATE payment_disputes SET state=$3 WHERE tenant_id=$1 AND id=$2', [
     t,
     disputeId,
+    stage === 'inquiry' ? 'inquiry_submitted' : 'submitted',
   ]);
   return true;
 }
