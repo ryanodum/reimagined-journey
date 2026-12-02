@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { PostalAddress } from './postal-address.ts';
 import type { PoolClient } from 'pg';
 import type { IdentityPrincipal } from './identity.ts';
 
@@ -17,6 +18,13 @@ export interface ClientSummary {
   archived: boolean;
   revision: number;
   leadSourceId: string | null;
+}
+function billingAddress(input: PostalAddress | null | undefined) {
+  if (!input) return null;
+  const countryCode = text(input.countryCode, 2).toUpperCase();
+  if (!/^[A-Z]{2}$/.test(countryCode)) invalid('Use a two-letter billing country code.');
+  return { addressLine: text(input.addressLine, 500), line2: opt(input.line2, 500), city: text(input.city),
+    region: opt(input.region), postalCode: opt(input.postalCode, 32), countryCode };
 }
 export interface AttributionInput {
   source?: string | null;
@@ -97,6 +105,7 @@ export type CreateClientInput = Base & {
   displayName: string;
   kind: ClientKind;
   lifecycle?: Lifecycle | null;
+  billingAddress?: PostalAddress | null;
   contact?: ContactInput | null;
   leadSourceId?: string | null;
   attribution?: AttributionInput | null;
@@ -150,7 +159,7 @@ export function normalizeContactMethod(kind: 'phone' | 'email', value: string): 
 }
 
 const summary = `c.id,c.display_name AS "displayName",c.kind,c.lifecycle,(c.archived_at IS NOT NULL) AS archived,
-  c.revision::integer AS revision,c.lead_source_id AS "leadSourceId"`;
+  c.revision::integer AS revision,c.lead_source_id AS "leadSourceId",c.billing_address AS "billingAddress"`;
 const assignmentJoins = `FROM jobs j JOIN crm_client_families family ON (family.tenant_id,family.client_id)=(j.tenant_id,j.client_id) JOIN visits v ON (v.tenant_id,v.job_id)=(j.tenant_id,j.id)`;
 export const clientVisibilityPredicate = (member: string, scope: string, owner = 'c.created_by') => `(${scope}='all' OR ${owner}=${member} OR
   (${scope} IN ('assigned','crew') AND EXISTS (SELECT 1 ${assignmentJoins}
@@ -470,9 +479,9 @@ export async function createClient(db: Db, actor: Actor, input: CreateClientInpu
     const leadSource = await validSource(db, actor.tenantId, input.leadSourceId);
     const client = (
       await db.query<ClientSummary>(
-        `INSERT INTO clients AS c(tenant_id,created_by,display_name,kind,lifecycle,converted_at,lead_source_id)
-      VALUES($1,$2,$3,$4,$5,CASE WHEN $5='client' THEN now() END,$6) RETURNING ${summary}`,
-        [actor.tenantId, actor.memberId, text(input.displayName), kind(input.kind), lifecycle, leadSource],
+        `INSERT INTO clients AS c(tenant_id,created_by,display_name,kind,lifecycle,converted_at,lead_source_id,billing_address)
+      VALUES($1,$2,$3,$4,$5,CASE WHEN $5='client' THEN now() END,$6,$7) RETURNING ${summary}`,
+        [actor.tenantId, actor.memberId, text(input.displayName), kind(input.kind), lifecycle, leadSource, billingAddress(input.billingAddress)],
       )
     ).rows[0]!;
     if (input.contact) await insertContact(db, actor.tenantId, client.id, input.contact);
@@ -500,6 +509,7 @@ export async function editClient(
     displayName: string;
     kind: ClientKind;
     leadSourceId?: string | null;
+    billingAddress?: PostalAddress | null;
   },
 ) {
   const scope = await permission(db, actor, 'clients', 'edit', true);
@@ -522,9 +532,9 @@ export async function editClient(
     )
       throw new CrmError('CONFLICT', 'Source is controlled by an integration.');
     const result = await db.query<ClientSummary>(
-      `UPDATE clients c SET display_name=$3,kind=$4,lead_source_id=$5,revision=revision+1
+      `UPDATE clients c SET display_name=$3,kind=$4,lead_source_id=$5,billing_address=CASE WHEN $7 THEN $8::jsonb ELSE billing_address END,revision=revision+1
       WHERE tenant_id=$1 AND id=$2 AND revision=$6 RETURNING ${summary}`,
-      [actor.tenantId, client.id, text(input.displayName), kind(input.kind), source, client.revision],
+      [actor.tenantId, client.id, text(input.displayName), kind(input.kind), source, client.revision,input.billingAddress !== undefined,billingAddress(input.billingAddress)],
     );
     if (!result.rowCount) throw new CrmError('CONFLICT', 'Customer was changed. Reload and try again.');
     return result.rows[0]!;

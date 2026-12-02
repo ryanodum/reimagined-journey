@@ -283,6 +283,9 @@ export default function QuoteProposal({
           {reviews()}
         </section>
       )}
+      {quote.showTotal && !!quote.installmentTerms?.length && <section><h3>Payment schedule</h3>
+        <ol>{quote.installmentTerms.map((stage,index)=><li key={index}>{stage.label} · {stage.kind==='fixed' ? money(stage.amountMinor ?? '0',quote.currency) : stage.kind==='percentage' ? String((stage.basisPoints ?? 0)/100)+'%' : 'Remaining balance'}{stage.dueOn ? ' · '+stage.dueOn : ''}</li>)}</ol>
+      </section>}
       {(quote.totalMinor !== null || (quote.depositMode !== 'none' && quote.depositMinor !== null)) && (
         <dl className="qp-totals" aria-live="polite" aria-busy={pendingSelection !== null}>
           {quote.totalMinor !== null && (

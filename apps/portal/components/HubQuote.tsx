@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import type { PublicQuote, QuoteActionResult } from '../../../packages/contracts/src/quote-proposal';
+import QuoteDeposit from './QuoteDeposit';
 import QuoteProposal from '../../../packages/ui/src/QuoteProposal';
 import type { DocumentSummary } from './model';
 import { errorText, hubApi } from './model';
@@ -45,6 +46,7 @@ export default function HubQuote({ document, preview }: { document: DocumentSumm
       <p role="status">Loading your quote…</p>
     );
   return (
+    <>
     <QuoteProposal
       key={quote.id + '-' + quote.revision}
       quote={quote}
@@ -56,8 +58,14 @@ export default function HubQuote({ document, preview }: { document: DocumentSumm
       loadSelection={(selectedIds) =>
         hubApi<PublicQuote>('quoteSelection' + suffix, { expectedRevision: quote.revision, selectedIds })
       }
-      approve={(input) => hubApi<QuoteActionResult>('quoteApprove' + suffix, input)}
+      approve={async (input) => {
+        const approved=await hubApi<QuoteActionResult>('quoteApprove' + suffix, input);
+        setQuote(previous=>previous && {...previous,status:approved.status,depositMinor:approved.depositMinor,totalMinor:approved.totalMinor});
+        return approved;
+      }}
       requestChanges={(input) => hubApi<QuoteActionResult>('quoteChanges' + suffix, input)}
     />
+    {!preview && ['approved','converted'].includes(quote.status) && quote.depositMode!=='none' && <QuoteDeposit quote={id} />}
+    </>
   );
 }

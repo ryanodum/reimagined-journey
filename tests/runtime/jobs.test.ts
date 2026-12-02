@@ -615,4 +615,21 @@ describe('Jobs in the versioned staff API', () => {
     assert(directory.workCounts.jobs >= 1000);
     assert.equal(directory.jobs.length, 5);
   });
+  it('links completed work to equipment exactly once, requiring the job property and the actor’s scope',async()=>{
+    const j=await command('createJob','CreateJobInput',{...base('Boiler inspection','one_off'),visits:[{durationMinutes:30}]});
+    const visit=j.visits[0];
+    const op='recordEquipmentService',type='EquipmentServiceInput',select='id equipmentId performedOn';
+    const input={jobId:j.id,visitId:visit.id,requestId:key(),serialNumber:'BOILER-4',model:'Boiler',eventKind:'inspection',description:'Checked controller.'};
+    const premature=await result(query(op,type,select),{input});
+    assert.equal(premature.errors[0].extensions.code,'CONFLICT');
+    await command('completeJobVisit','CompleteJobVisitInput',{requestId:key(),visitId:visit.id,expectedVersion:visit.version},'visitId');
+    const recorded=await command(op,type,input,select);
+    assert.deepEqual(await command(op,type,input,select),recorded);
+    const forged=await result(query(op,type,select),{input:{...input,requestId:key(),serialNumber:null,model:null,equipmentId:key()}});
+    assert.equal(forged.errors[0].extensions.code,'NOT_FOUND');
+    const fromField=await result(query(op,type,select),{input},field);
+    assert.equal(fromField.errors[0].extensions.code,'FORBIDDEN');
+    assert.equal((await admin.query("SELECT FROM outbox_events WHERE tenant_id=$1 AND topic='equipment.serviced' AND aggregate_id=$2",[t,recorded.id])).rowCount,1);
+  });
+
 });

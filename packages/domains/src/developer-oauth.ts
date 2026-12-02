@@ -1,3 +1,4 @@
+import {marketplaceDescriptions} from '../../contracts/src/marketplace-descriptions.ts';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { authorize, type TrustedPolicyContext } from '../../policy/src/index.ts';
@@ -123,6 +124,20 @@ export async function marketplace(db: PoolClient, p: TrustedPolicyContext) {
       [p.account.id],
     )
   ).rows;
+}
+export async function publishedMarketplace(db:PoolClient,p:TrustedPolicyContext,search:string,after:string|null,limit:number) {
+  checkMember(p,'AP-110');
+  if(search.length>150 || !Number.isInteger(limit) || limit<1 || limit>100) stop('invalid_request','Invalid marketplace search.');
+  const cursor=after?uuid(after):null;
+  const rows=(await db.query(`WITH listings AS (
+    SELECT id,display_name name,NULL::text AS "providerKey",NULL::text AS "connectRoute",ARRAY[]::text[] regions,allowed_scopes scopes
+      FROM oauth_apps WHERE visibility='published' AND cardinality(redirect_uris)>0
+    UNION ALL SELECT id,display_name,provider_key,connect_route,allowed_regions,ARRAY[]::text[] FROM marketplace_provider_listings
+      WHERE published_at<=statement_timestamp())
+    SELECT * FROM listings WHERE (strpos(lower(name),lower($1))>0 OR "providerKey"=ANY($4::text[])) AND ($2::uuid IS NULL OR (lower(name),id)>
+      (SELECT lower(name),id FROM listings WHERE id=$2)) ORDER BY lower(name),id LIMIT $3`,
+    [search.trim(),cursor,limit+1,Object.keys(marketplaceDescriptions).filter(k=>marketplaceDescriptions[k].toLowerCase().includes(search.trim().toLowerCase()))])).rows;
+  return {items:rows.slice(0,limit),next:rows.length>limit?rows[limit-1].id:null};
 }
 export interface ConsentInput {
   clientId: string;

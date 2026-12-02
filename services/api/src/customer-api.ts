@@ -1,3 +1,4 @@
+import { postalAddress } from '../../../packages/domains/src/postal-address.ts';
 import { staffClientDirectory } from '../../../packages/domains/src/staff-directory.ts';
 import { GraphQLError } from 'graphql';
 import type { FastifyInstance,FastifyRequest } from 'fastify';
@@ -19,7 +20,7 @@ type StaffCommand<I,O>=(db:PoolClient,actor:IdentityPrincipal,input:I)=>Promise<
 interface Procedure {
   feature:string; named?:string; target:Subject; write:boolean; fields:string[]; inputs:string[];
 }
-const summary=['id','displayName','kind','lifecycle','archived','revision','leadSourceId'];
+const summary=['id','displayName','kind','lifecycle','archived','revision','leadSourceId','billingAddress'];
 const contact=['id','revision','displayName','roleLabel','billingContact','hubAccess','emailAllowed','smsAllowed','methods'];
 const property=['id','revision','clientId','label','addressLine','city','region','postalCode','countryCode','latitude','longitude','contactIds'];
 const service=['id','name','unitPriceMinor','currency','durationMinutes','quantityAllowed','published'];
@@ -62,15 +63,7 @@ async function targets(db:PoolClient,actor:IdentityPrincipal,subject:Subject,inp
     return rows.map(row=>({id:row.id,tenantId,ownerId:row.ownerId??undefined,memberIds:row.direct?[actor.memberId]:[],
       crewIds:row.crewIds}));
   }
-  const id=validId(ids.requestId);
-  const {rows}=await db.query<{ownerId?:string;memberIds:string[];crewIds:string[]}>(`
-    SELECT r.recorded_by AS "ownerId",ARRAY(SELECT a.assigned_to FROM assessments a WHERE a.tenant_id=r.tenant_id AND a.request_id=r.id AND a.assigned_to IS NOT NULL
-      UNION SELECT s.member_id FROM assessments a JOIN schedule_assignments s ON (s.tenant_id,s.schedule_item_id)=(a.tenant_id,a.schedule_item_id)
-      WHERE a.tenant_id=r.tenant_id AND a.request_id=r.id) AS "memberIds",
-      ARRAY(SELECT sc.crew_id FROM assessments a JOIN schedule_crews sc ON (sc.tenant_id,sc.schedule_item_id)=(a.tenant_id,a.schedule_item_id)
-      WHERE a.tenant_id=r.tenant_id AND a.request_id=r.id) AS "crewIds" FROM requests r WHERE r.tenant_id=$1 AND r.id=$2`,[tenantId,id]);
-  if(!rows.length) throw new IntakeError('NOT_FOUND','This request is unavailable.');
-  return [{id,tenantId,...rows[0]}];
+  return [await intake.requestScopeTarget(db,tenantId,validId(ids.requestId))];
 }
 function requested(info:GraphQLResolveInfo):string[] {
   const names=new Set<string>(),seen=new Set<string>();
@@ -115,7 +108,9 @@ function staff<I extends object,O>(op:Procedure,action:StaffCommand<I,O>) {
 function op(feature:string,target:Subject,inputs:string[],fields:string[],write=false,named?:string):Procedure {
   return {feature,target,inputs,fields,write,named};
 }
+const resolveAddress = (parent:{billingAddress?: Record<string,string|null>|null}) => postalAddress(parent.billingAddress ?? null);
 export const customerResolvers={
+  ClientSummary:{billingAddress:resolveAddress}, ClientDetail:{billingAddress:resolveAddress},
   Query:{
     clientActions:async(_:unknown,{clientId}:{clientId:string},ctx:ApiContext)=>withStaffContext(ctx,false,async(db,policy)=>{
       const [target]=await targets(db,ctx.actor,'client',{clientId});
@@ -154,8 +149,8 @@ export const customerResolvers={
   Mutation:{
     issueHubInvitation:staff(op('OPS003','client',['clientId','contactId'],['accepted'],true),issueHubInvitation),
     startHubPreview:staff(op('CC-007','client',['clientId','contactId'],['sessionToken','expiresAt','preview'],true),startHubPreview),
-    createClient:staff(op('OPS001','new',['requestId','displayName','kind','lifecycle','contact','leadSourceId','attribution'],summary,true,'createClient'),crm.createClient),
-    editClient:staff(op('OPS001','client',['requestId','clientId','expectedRevision','displayName','kind','leadSourceId'],summary,true,'editClient'),crm.editClient),
+    createClient:staff(op('OPS001','new',['requestId','displayName','kind','lifecycle','contact','leadSourceId','attribution','billingAddress'],summary,true,'createClient'),crm.createClient),
+    editClient:staff(op('OPS001','client',['requestId','clientId','expectedRevision','displayName','kind','leadSourceId','billingAddress'],summary,true,'editClient'),crm.editClient),
     createClientContact:staff(op('OPS003','client',['requestId','clientId',...contact.filter(k=>!['id','revision'].includes(k))],contact,true),crm.createClientContact),
     createProperty:staff(op('OPS006','client',['requestId',...property.filter(k=>!['id','revision','contactIds'].includes(k))],property,true),crm.createProperty),
     updateProperty:staff(op('OPS008','client',['requestId','propertyId','expectedRevision',...property.filter(k=>!['id','revision','contactIds'].includes(k))],property,true),crm.updateProperty),

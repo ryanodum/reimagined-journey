@@ -401,6 +401,10 @@ export function ClientRecord({ id }: { id: string }) {
       )}
       <RecordCustomFields entityKind="client" entityId={id} />
       {client.contacts.some(contact=>contact.methods.some(m=>m.kind==='phone'))&&<Link href={'/clients/'+id+'/call'}>Call from Quo</Link>}
+        {client.billingAddress && <section className="panel"><h2>Billing address</h2><address>
+          {client.billingAddress.addressLine}<br/>{client.billingAddress.line2 && <>{client.billingAddress.line2}<br/></>}
+          {[client.billingAddress.city, client.billingAddress.region, client.billingAddress.postalCode].filter(Boolean).join(' ')}<br/>{client.billingAddress.countryCode}
+        </address></section>}
         <CustomerHistory clientId={id} />
       <div className="actions record-tools">
         {client.lifecycle === 'lead' && actions.includes('convertLead') && (

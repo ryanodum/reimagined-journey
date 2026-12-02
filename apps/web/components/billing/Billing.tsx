@@ -63,7 +63,7 @@ export default function Billing({ initial }: { initial: BillingLink }) {
       setLink({
         invoice: params.get('invoice') ?? params.get('invoiceId') ?? '',
         search: params.get('search') ?? '',
-        status: ['all', 'issued', 'partially paid', 'past due', 'paid', 'written_off', 'void'].includes(status)
+        status: ['all', 'draft', 'issued', 'partially paid', 'past due', 'paid', 'written_off', 'void'].includes(status)
           ? status
           : 'all',
       });
@@ -162,7 +162,7 @@ function Invoices({
   const { t, systemValue } = useWebLocale();
   const cashDrafts = useRef(new Map<string, CashDraft>());
   const [source, setSource] = useState('manual');
-  const [lines, setLines] = useState([{ description: '', quantity: '1', price: '', taxable: false }]);
+  const [lines, setLines] = useState([{ description: '', quantity: '1', price: '', taxable: false, fixedDiscount:'', percentDiscount:'' }]);
   const [readyJob, setReadyJob] = useState<BillingJob>();
   const search = useSearchValue(link.search);
   const filters = { search, status: link.status };
@@ -289,7 +289,7 @@ function Invoices({
             <label>
               {t('Status')}
               <select value={link.status} onChange={(e) => changed({ status: e.target.value })}>
-                {['all', 'issued', 'partially paid', 'past due', 'paid', 'written_off', 'void'].map((x) => (
+                {['all', 'draft', 'issued', 'partially paid', 'past due', 'paid', 'written_off', 'void'].map((x) => (
                   <option value={x} key={x}>
                     {x === 'partially paid' ? t('Partially paid') : systemValue(x.replace('_', ' '))}
                   </option>
@@ -470,6 +470,7 @@ function Invoices({
                 allowPartial: f.has('partial'),
                 allowCard: f.has('card'),
                 allowAch: f.has('ach'),
+                discountBps: val(f,'documentPercent') ? Math.round(Number(val(f,'documentPercent'))*100) : undefined,
                 discountMinor: val(f, 'discount') ? minor(val(f, 'discount'), h.currency) : '0',
                 lines:
                   source === 'manual'
@@ -477,11 +478,13 @@ function Invoices({
                         description: l.description,
                         quantity: l.quantity,
                         unitPriceMinor: minor(l.price, h.currency),
+                        discountMinor:l.fixedDiscount ? minor(l.fixedDiscount,h.currency) : undefined,
+                        discountBps:l.percentDiscount ? Math.round(Number(l.percentDiscount)*100) : undefined,
                         taxable: l.taxable,
                       }))
                     : undefined,
               });
-              setLines([{ description: '', quantity: '1', price: '', taxable: false }]);
+              setLines([{ description: '', quantity: '1', price: '', taxable: false, fixedDiscount:'', percentDiscount:'' }]);
             }, t('Invoice issued.'));
           }}
         >
@@ -540,13 +543,16 @@ function Invoices({
                       required
                       type="number"
                       step="any"
-                      min="0"
                       value={l.price}
                       onChange={(e) =>
                         setLines(lines.map((x, k) => (k === n ? { ...x, price: e.target.value } : x)))
                       }
                     />
                   </label>
+                  <label>{t('Line discount (')}{h.currency})<input type="number" min="0" step="any" value={l.fixedDiscount}
+                    onChange={e=>setLines(lines.map((x,k)=>k===n?{...x,fixedDiscount:e.target.value,percentDiscount:''}:x))}/></label>
+                  <label>{t('Line discount (%)')}<input type="number" min="0" max="100" step=".01" value={l.percentDiscount}
+                    onChange={e=>setLines(lines.map((x,k)=>k===n?{...x,percentDiscount:e.target.value,fixedDiscount:''}:x))}/></label>
                   <label>
                     <input
                       type="checkbox"
@@ -566,7 +572,7 @@ function Invoices({
               ))}
               <button
                 type="button"
-                onClick={() => setLines([...lines, { description: '', quantity: '1', price: '', taxable: false }])}
+                onClick={() => setLines([...lines, { description: '', quantity: '1', price: '', taxable: false, fixedDiscount:'', percentDiscount:'' }])}
               >
                 {t('Add line')}
               </button>
@@ -596,9 +602,10 @@ function Invoices({
               <input name="due" type="date" aria-describedby="invoice-term-hint" />
               <small id="invoice-term-hint">{t('Leave blank to apply the customer’s payment terms.')}</small>
             </label>
+            <label>{t('Invoice discount (%)')}<input name="documentPercent" type="number" min="0" max="100" step=".01" onChange={e=>{if(e.target.value) (e.currentTarget.form!.elements.namedItem('discount') as HTMLInputElement).value='';}}/></label>
             <label>
               {t('Invoice discount (')}
-              {h.currency})<input name="discount" type="number" step="any" min="0" />
+              {h.currency})<input name="discount" type="number" step="any" min="0" onChange={e=>{if(e.target.value) (e.currentTarget.form!.elements.namedItem('documentPercent') as HTMLInputElement).value='';}} />
             </label>
           </div>
           <div className="wf-fields">

@@ -26,6 +26,7 @@ function cents(value: string) {
   if (!m) throw Error(t('Enter a monetary amount.'));
   return ((m[1] ? -1n : 1n) * (BigInt(m[2]) * 100n + BigInt((m[3] ?? '').padEnd(2, '0')))).toString();
 }
+import {RecordPhotoControl} from './field/PhotoMarkup';
 export function JobReceipt({ jobId }: { jobId: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -76,7 +77,7 @@ export function Expenses({ jobId }: { jobId?: string }) {
   }
   async function add(camera: boolean) {
     if (images.length >= 5) throw Error(t('A receipt can contain up to five photos.'));
-    const selected = await photo(camera);
+    const selected = await photo(camera,'receipt');
     if (selected) {
       if (!['image/jpeg', 'image/png', 'image/heic', 'image/heif'].includes(selected.mimeType))
         throw Error(t('Choose a JPEG, PNG or HEIC receipt photo.'));
@@ -216,6 +217,8 @@ export function Expenses({ jobId }: { jobId?: string }) {
               <Heading small>{t(draft ? 'Review receipt' : 'Expense details')}</Heading>
               {draft?.matchReason && <Text style={s.small}>{t(draft.matchReason)}</Text>}
               {draft?.reviewNote && <Text style={s.small}>{t(draft.reviewNote)}</Text>}
+              {draft?.files.filter(file=>file.mime.startsWith('image/')).map(file=><RecordPhotoControl key={file.id} record="receipt" parentId={draft.id} assetId={file.id} name={file.name}/>)}
+              {editing!=='manual'&&'workerId' in editing&&editing.receiptAssetId&&<RecordPhotoControl record="expense" parentId={editing.id} assetId={editing.receiptAssetId} name={t('Receipt photo')}/>}
               <Input label={t('Expense title')} value={title} onChangeText={setTitle} />
               <Input label={t('Supplier')} value={supplier} onChangeText={setSupplier} />
               <Input label={t('Receipt reference')} value={ref} onChangeText={setRef} />

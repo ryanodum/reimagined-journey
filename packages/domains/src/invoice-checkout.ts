@@ -10,12 +10,12 @@ import {
 } from '../../connectors/src/invoice-payments.ts';
 import { HubError, withHubInvoice } from './client-hub.ts';
 import { readInvoiceMoney } from './financial-invoices.ts';
-import { reserveInvoiceCharge, settleInvoiceCharge, declineInvoiceCharge } from './financial-payments.ts';
+import { reserveInvoiceCharge, settleInvoiceCharge, settleQuoteDeposit, declineInvoiceCharge } from './financial-payments.ts';
 
 const unavailable = () => new HubError('NOT_FOUND', 'This invoice payment is unavailable.');
 const merchantCols =
   'id,tenant_id AS "tenantId",provider,country,credential_ref AS "credentialRef",merchant_ref AS "merchantRef"';
-async function merchant(db: PoolClient, t: string, id?: string): Promise<Merchant | undefined> {
+export async function checkoutMerchant(db: PoolClient, t: string, id?: string): Promise<Merchant | undefined> {
   return (
     await db.query<Merchant>(
       'SELECT ' +
@@ -30,7 +30,8 @@ export async function loadInvoiceOrder(db: PoolClient, t: string, attempt: strin
   const a = (
     await db.query<{
       attemptId: string;
-      invoiceId: string;
+      invoiceId: string | null;
+      quoteId: string | null;
       clientId: string;
       principalMinor: string;
       tipMinor: string;
@@ -41,14 +42,14 @@ export async function loadInvoiceOrder(db: PoolClient, t: string, attempt: strin
       providerRef: string | null;
       channel: string;
     }>(
-      `SELECT id AS "attemptId",invoice_id AS "invoiceId",client_id AS "clientId",principal_minor::text AS "principalMinor",tip_minor::text AS "tipMinor",currency,
+      `SELECT id AS "attemptId",invoice_id AS "invoiceId",quote_id AS "quoteId",client_id AS "clientId",principal_minor::text AS "principalMinor",tip_minor::text AS "tipMinor",currency,
  gateway_id AS "gatewayId",state,gateway_intent_ref AS "providerRef",channel,created_at<now()-interval '22 hours' old FROM payment_attempts
  WHERE tenant_id=$1 AND id=$2 AND reservation_kind IN ('customer','autopay')`,
       [t, attempt]
     )
   ).rows[0];
-  if (!a) throw unavailable();
-  const m = await merchant(db, t, a.gatewayId);
+  if (!a || !!a.invoiceId === !!a.quoteId) throw unavailable();
+  const m = await checkoutMerchant(db, t, a.gatewayId);
   if (!m) throw unavailable();
   return { ...a, merchant: m };
 }
@@ -60,6 +61,11 @@ export async function receiveInvoiceCharge(db: PoolClient, o: InvoiceOrder, char
     providerRef: charge.intentRef
   };
   if (charge.status === 'succeeded') {
+    if (o.quoteId) {
+      await settleQuoteDeposit(db,{...ids,quoteId:o.quoteId,principalMinor:charge.principalMinor,tipMinor:charge.tipMinor,
+        currency:charge.currency,walletBrand:charge.walletBrand});
+      return charge.status;
+    }
     await settleInvoiceCharge(db, {
       ...ids,
       actualAmountMinor: charge.principalMinor,
@@ -92,7 +98,7 @@ export async function receiveInvoiceCharge(db: PoolClient, o: InvoiceOrder, char
 export function hubPaymentOptions(pool: Pool, token: string, invoice: string) {
   return withHubInvoice(pool, token, invoice, false, async (db, c) => {
     const inv = await readInvoiceMoney(db, c.tenantId, invoice),
-      g = await merchant(db, c.tenantId);
+      g = await checkoutMerchant(db, c.tenantId);
     const pending = (
       await db.query<{ attemptId: string; checkoutUrl: string | null }>(
         `SELECT a.id AS "attemptId",s.checkout_url AS "checkoutUrl" FROM payment_attempts a JOIN invoice_checkout_sessions s ON(s.tenant_id,s.attempt_id)=(a.tenant_id,a.id)
@@ -120,7 +126,7 @@ export async function startHubCheckout(
   input: { commandId: string; amountMinor: string; tipMinor?: string; channel?: 'card'|'ach' }
 ) {
   const attempt = await withHubInvoice(pool, token, invoice, true, async (db, c, check) => {
-    const g = await merchant(db, c.tenantId),
+    const g = await checkoutMerchant(db, c.tenantId),
       inv = await readInvoiceMoney(db, c.tenantId, invoice);
     if (!g) throw unavailable();
     // Reads and retries must reauthorize. The transaction seals the amount before checkout can contact a processor.
@@ -146,39 +152,55 @@ export async function startHubCheckout(
   return withHubInvoice(pool, token, invoice, false, async (db, c) => {
     const o = await loadInvoiceOrder(db, c.tenantId, attempt);
     if (o.invoiceId !== invoice || o.clientId !== c.clientId) throw unavailable();
-    if (o.state === 'succeeded' || o.state === 'failed')
-      return {
-        attemptId: attempt,
-        status: o.state === 'succeeded' ? 'succeeded' : 'declined',
-        checkoutUrl: null,
-        simulator: false
-      };
-    let stored = (
-      await db.query<{ checkout_url: string | null }>(
-        'SELECT checkout_url FROM invoice_checkout_sessions WHERE tenant_id=$1 AND attempt_id=$2',
-        [c.tenantId, attempt]
-      )
-    ).rows[0];
-    if (!stored) {
-      if (o.old) throw new HubError('CONFLICT', 'This payment requires processor reconciliation.');
-      const checkout = await invoicePaymentRail(o.merchant).startCheckout(
-        db,
-        o,
-        process.env.FSM_PORTAL_ORIGIN ?? 'http://127.0.0.1:3102'
-      );
-      await db.query(
-        'INSERT INTO invoice_checkout_sessions(tenant_id,attempt_id,session_ref,expires_at,checkout_url) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,attempt_id) DO NOTHING',
-        [c.tenantId, attempt, checkout.sessionRef, checkout.expiresAt, checkout.checkoutUrl]
-      );
-      stored = { checkout_url: checkout.checkoutUrl };
-    }
+    return openHostedCheckout(db,o);
+
+  });
+}
+type HostedOrder = Awaited<ReturnType<typeof loadInvoiceOrder>>;
+export async function openHostedCheckout(db: PoolClient, o: HostedOrder) {
+  const attempt = o.attemptId;
+  if (o.state === 'succeeded' || o.state === 'failed')
     return {
       attemptId: attempt,
-      status: 'open',
-      checkoutUrl: stored.checkout_url,
-      simulator: !stored.checkout_url
+      status: o.state === 'succeeded' ? 'succeeded' : 'declined',
+      checkoutUrl: null,
+      simulator: false,
     };
-  });
+  let stored = (
+    await db.query<{ checkout_url: string | null }>(
+      'SELECT checkout_url FROM invoice_checkout_sessions WHERE tenant_id=$1 AND attempt_id=$2',
+      [o.merchant.tenantId, attempt]
+    )
+  ).rows[0];
+  if (!stored) {
+    if (
+      o.quoteId &&
+      !(
+        await db.query('SELECT FROM payment_gateways WHERE tenant_id=$1 AND id=$2 AND enabled', [
+          o.merchant.tenantId,
+          o.merchant.id,
+        ])
+      ).rowCount
+    )
+      throw new HubError('CONFLICT', 'The payment gateway is no longer available.');
+    if (o.old) throw new HubError('CONFLICT', 'This payment requires processor reconciliation.');
+    const checkout = await invoicePaymentRail(o.merchant).startCheckout(
+      db,
+      o,
+      process.env.FSM_PORTAL_ORIGIN ?? 'http://127.0.0.1:3102'
+    );
+    await db.query(
+      'INSERT INTO invoice_checkout_sessions(tenant_id,attempt_id,session_ref,expires_at,checkout_url) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,attempt_id) DO NOTHING',
+      [o.merchant.tenantId, attempt, checkout.sessionRef, checkout.expiresAt, checkout.checkoutUrl]
+    );
+    stored = { checkout_url: checkout.checkoutUrl };
+  }
+  return {
+    attemptId: attempt,
+    status: 'open',
+    checkoutUrl: stored.checkout_url,
+    simulator: !stored.checkout_url,
+  };
 }
 export async function refreshHubCheckout(
   pool: Pool,
@@ -190,32 +212,40 @@ export async function refreshHubCheckout(
   return withHubInvoice(pool, token, invoice, true, async (db, c) => {
     const o = await loadInvoiceOrder(db, c.tenantId, attempt);
     if (o.clientId !== c.clientId || o.invoiceId !== invoice || !['card','ach'].includes(o.channel)) throw unavailable();
-    if (o.state === 'succeeded' || o.state === 'failed')
-      return { status: o.state === 'succeeded' ? 'succeeded' : 'declined' };
-    const s = (
-      await db.query<{ session_ref: string }>(
-        'SELECT session_ref FROM invoice_checkout_sessions WHERE tenant_id=$1 AND attempt_id=$2',
-        [c.tenantId, attempt]
-      )
-    ).rows[0];
-    if (!s) throw unavailable();
-    const rail = invoicePaymentRail(o.merchant);
-    if (choice && !(rail instanceof LocalInvoicePayments))
-      throw new HubError('FORBIDDEN', 'Local payment presentation is unavailable.');
-    const result =
-      choice && rail instanceof LocalInvoicePayments
-        ? await rail.present(db, o, choice)
-        : await rail.readCheckout(db, o, s.session_ref);
-    if (result.status === 'expired') {
-      await declineInvoiceCharge(db, {
-        tenantId: c.tenantId,
-        attemptId: o.attemptId,
-        gatewayId: o.merchant.id,
-        reason: 'checkout_expired'
-      });
-      return { status: 'expired' };
-    }
-    return { status: result.charge ? await receiveInvoiceCharge(db, o, result.charge) : result.status };
+    return refreshHostedCheckout(db,o,choice);
   });
+}
+export async function refreshHostedCheckout(
+  db: PoolClient,
+  o: HostedOrder,
+  choice?: 'approve' | 'decline' | 'delay' | 'cancel' | 'apple_pay' | 'google_pay'
+) {
+  const attempt = o.attemptId;
+  if (o.state === 'succeeded' || o.state === 'failed')
+    return { status: o.state === 'succeeded' ? 'succeeded' : 'declined' };
+  const s = (
+    await db.query<{ session_ref: string }>(
+      'SELECT session_ref FROM invoice_checkout_sessions WHERE tenant_id=$1 AND attempt_id=$2',
+      [o.merchant.tenantId, attempt]
+    )
+  ).rows[0];
+  if (!s) throw unavailable();
+  const rail = invoicePaymentRail(o.merchant);
+  if (choice && !(rail instanceof LocalInvoicePayments))
+    throw new HubError('FORBIDDEN', 'Local payment presentation is unavailable.');
+  const result =
+    choice && rail instanceof LocalInvoicePayments
+      ? await rail.present(db, o, choice)
+      : await rail.readCheckout(db, o, s.session_ref);
+  if (result.status === 'expired') {
+    await declineInvoiceCharge(db, {
+      tenantId: o.merchant.tenantId,
+      attemptId: o.attemptId,
+      gatewayId: o.merchant.id,
+      reason: 'checkout_expired',
+    });
+    return { status: 'expired' };
+  }
+  return { status: result.charge ? await receiveInvoiceCharge(db, o, result.charge) : result.status };
 }
 export { InvoiceRailError };

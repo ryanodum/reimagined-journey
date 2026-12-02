@@ -102,6 +102,11 @@ def main():
         page.get_by_label('Days to optimize').select_option('7')
         page.get_by_role('button',name='Optimize route').click()
         expect(page.get_by_text('Route order saved.')).to_be_visible()
+        page.get_by_label('Route worker').select_option(label='Entire team')
+        with page.expect_response(lambda r: r.request.method=='POST' and 'optimizeAnytimeRoutes' in (r.request.post_data or '')) as entire:
+            page.get_by_role('button',name='Optimize team routes',exact=True).click()
+        assert entire.value.request.post_data_json['variables']['input']['memberId'] is None
+        assert not entire.value.json().get('errors')
         page.get_by_role('button',name='Close Route planning').click()
         page.get_by_role('button',name='Crews',exact=True).click()
         page.get_by_label('Crew name').fill('North '+suffix)

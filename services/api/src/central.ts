@@ -15,7 +15,7 @@ import {
   headOffice,disconnectUnit,
   inviteUnit,
   acceptUnit,
-  changeCentralAccess,
+  changeCentralAccess,centralMemberDirectory,
   centralFinancials,
   assignRoyalty,
   royaltyStatement,royaltySource,
@@ -49,7 +49,7 @@ export const centralSchema = `
  input RoyaltyRuleInput {commandId:ID!,unitIds:[ID!]!,name:String!,basis:String!,rateBps:Int!,effectiveFrom:String!,effectiveUntil:String}
  input RoyaltyStatementInput {commandId:ID!,unitId:ID!,from:String!,until:String!,currency:String!}
  input DataExportInput {commandId:ID!}
- extend type Query {royaltySource(statementId:ID!,lineId:ID!):Answers!,originalWorkspaceSeats:[SharedSeat!]!,locationPerformance(input:NetworkScope!):NetworkReport!,centralLeadFunnel(input:NetworkScope!):NetworkReport!,centralLeadAttribution(input:NetworkScope!):NetworkReport!,centralSourceTrends(input:NetworkScope!):NetworkReport!,networkQuotes(input:NetworkScope!):NetworkReport!,networkInvoices(input:NetworkScope!):NetworkReport!,networkReviewMetrics(input:NetworkScope!):NetworkReport!,networkCampaignMetrics(input:NetworkScope!):NetworkReport!,headOfficeWorkspace:HeadOffice!,centralFinancialOverview(input:FinancialScopeInput!):[UnitFinancial!]!,linkedBusinessAccounts:[CentralAccount!]!}
+ extend type Query {centralMemberDirectory(search:String="",after:ID,limit:Int=40):Answers!,royaltySource(statementId:ID!,lineId:ID!):Answers!,originalWorkspaceSeats:[SharedSeat!]!,locationPerformance(input:NetworkScope!):NetworkReport!,centralLeadFunnel(input:NetworkScope!):NetworkReport!,centralLeadAttribution(input:NetworkScope!):NetworkReport!,centralSourceTrends(input:NetworkScope!):NetworkReport!,networkQuotes(input:NetworkScope!):NetworkReport!,networkInvoices(input:NetworkScope!):NetworkReport!,networkReviewMetrics(input:NetworkScope!):NetworkReport!,networkCampaignMetrics(input:NetworkScope!):NetworkReport!,headOfficeWorkspace:HeadOffice!,centralFinancialOverview(input:FinancialScopeInput!):[UnitFinancial!]!,linkedBusinessAccounts:[CentralAccount!]!}
  extend type Mutation {disconnectOperatingUnit(input:DisconnectUnitInput!):CentralResult!,exportSourceTrends(input:ExportNetworkReportInput!):CentralCsv!,exportNetworkReport(input:ExportNetworkReportInput!):CentralCsv!,inviteOperatingUnit(input:InviteUnitInput!):CentralResult!,acceptOperatingUnit(input:AcceptUnitInput!):CentralResult!,changeCentralMemberAccess(input:CentralMemberInput!):CentralResult!,assignRoyaltyRule(input:RoyaltyRuleInput!):CentralResult!,calculateRoyaltyStatement(input:RoyaltyStatementInput!):RoyaltyStatement!,switchBusinessAccount(tenantId:ID!):SwitchedSession!,requestDataExport(input:DataExportInput!):PortableExport!,exportLinkedAccounts(input:FinancialScopeInput!):CentralCsv!}
 `;
 function scope<T>(c: ApiContext, write: boolean, f: (db: PoolClient, c: CentralContext) => Promise<T>) {
@@ -67,6 +67,7 @@ function network(kind:ReportKind){return input((db,c,i:NetworkScope)=>centralNet
 export function centralResolvers(identityPool: Pool) {
   return {
     Query: {
+      centralMemberDirectory:(_:unknown,a:{search:string;after?:string;limit:number},c:ApiContext)=>scope(c,false,(db,b)=>centralMemberDirectory(db,b,a.search,a.after??null,a.limit)),
       royaltySource:(_:unknown,v:{statementId:string;lineId:string},c:ApiContext)=>scope(c,false,(db,b)=>royaltySource(db,b,v.statementId,v.lineId)),
       locationPerformance:network('performance'),
       centralLeadFunnel:network('funnel'),

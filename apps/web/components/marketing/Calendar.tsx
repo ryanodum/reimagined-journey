@@ -9,7 +9,7 @@ import {
   type Account,
   type Activity,
   type Line,
-  type Actions
+  type Actions,
 } from './data';
 export function Calendar({
   accounts,
@@ -17,7 +17,7 @@ export function Calendar({
   services,
   rev,
   busy,
-  run
+  run,
 }: Actions & { accounts: Account[]; lines: Line[]; services: { id: string; name: string }[]; rev: number }) {
   const [edit, setEdit] = useState<Line | null>(null),
     [name, setName] = useState(''),
@@ -26,6 +26,9 @@ export function Calendar({
     [ids, setIds] = useState<string[]>([]),
     [line, setLine] = useState(lines[0]?.id ?? ''),
     [quarter, setQuarter] = useState(quarterStart()),
+    [showcase, setShowcase] = useState(''),
+    [showcases, setShowcases] = useState<{ id: string; title: string }[]>([]),
+    [showcaseOffset, setShowcaseOffset] = useState(0),
     [idea, setIdea] = useState(''),
     [rows, setRows] = useState<Activity[]>([]),
     [current, setCurrent] = useState<Activity | null>(null),
@@ -49,6 +52,22 @@ export function Calendar({
       live = false;
     };
   }, [quarter, rev]);
+  useEffect(() => {
+    let live = true;
+    graph<{ marketingShowcases: { id: string; title: string }[] }>(
+      'query($offset:Int!){marketingShowcases(status:"schedulable",offset:$offset){id title}}',
+      { offset: showcaseOffset }
+    )
+      .then((r) => {
+        if (live) setShowcases(r.marketingShowcases);
+      })
+      .catch((e) => {
+        if (live) setError(message(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [rev, showcaseOffset]);
   const frequencies = ['reduced', 'steady', 'increased'];
   const choose = (l: Line | null) => {
     setEdit(l);
@@ -74,7 +93,7 @@ export function Calendar({
         action,
         ...(over
           ? { dueAt: over.dueAt }
-          : { dueAt: new Date(date).toISOString(), body: copy, accountId: account || null })
+          : { dueAt: new Date(date).toISOString(), body: copy, accountId: account || null }),
       });
       setCurrent(null);
     }, 'Calendar activity updated.');
@@ -105,7 +124,7 @@ export function Calendar({
         <div className="studio-row">
           {[
             ['Email frequency', email, setEmail],
-            ['Social frequency', social, setSocial]
+            ['Social frequency', social, setSocial],
           ].map(([title, value, set]) => (
             <label key={String(title)}>
               {String(title)}
@@ -146,7 +165,7 @@ export function Calendar({
                 name,
                 emailFrequency: email,
                 socialFrequency: social,
-                priorityIds: ids
+                priorityIds: ids,
               });
               setLine(d.id);
               choose(null);
@@ -197,7 +216,7 @@ export function Calendar({
                 mutate('generateMarketingCalendar', 'MarketingQuarterInput', {
                   lineId: line || lines[0].id,
                   quarter,
-                  idea: idea || null
+                  idea: idea || null,
                 }),
               'Quarterly suggestions ready.'
             )
@@ -206,7 +225,81 @@ export function Calendar({
           Generate quarterly plan
         </button>
       </fieldset>
-      <details><summary>Add a calendar activity</summary><label>Activity idea<textarea value={idea} onChange={e=>setIdea(e.target.value)}/></label><label>Activity date<input type="datetime-local" value={date} onChange={e=>setDate(e.target.value)}/></label><label>Activity channel<select value={account} onChange={e=>setAccount(e.target.value)}><option value="">Email</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label><button className="secondary" disabled={busy||!idea||!date||!lines.length} onClick={()=>run(()=>mutate('addMarketingActivity','ManualMarketingActivity',{lineId:line||lines[0].id,quarter,channel:accounts.find(a=>a.id===account)?.channel??'email',body:idea,dueAt:new Date(date).toISOString()}),'Calendar activity added.')}>Add activity</button></details>
+      <details>
+        <summary>Add a calendar activity</summary>
+        <label>
+          Approved showcase
+          <select value={showcase} onChange={(e) => setShowcase(e.target.value)}>
+            <option value="">Write an activity</option>
+            {showcases.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.title}
+              </option>
+            ))}
+          </select>
+        </label>
+        {showcaseOffset > 0 && (
+          <button
+            onClick={() => {
+              setShowcase('');
+              setShowcaseOffset((n) => Math.max(0, n - 50));
+            }}
+          >
+            Previous showcases
+          </button>
+        )}
+        {showcases.length === 50 && (
+          <button
+            onClick={() => {
+              setShowcase('');
+              setShowcaseOffset((n) => n + 50);
+            }}
+          >
+            More showcases
+          </button>
+        )}
+        {!showcase && (
+          <label>
+            Activity idea
+            <textarea value={idea} onChange={(e) => setIdea(e.target.value)} />
+          </label>
+        )}
+        <label>
+          Activity date
+          <input type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} />
+        </label>
+        <label>
+          Activity channel
+          <select value={account} onChange={(e) => setAccount(e.target.value)}>
+            <option value="">Email</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          className="secondary"
+          disabled={busy || (!idea && !showcase) || !date || !lines.length}
+          onClick={() =>
+            run(
+              () =>
+                mutate('addMarketingActivity', 'ManualMarketingActivity', {
+                  lineId: line || lines[0].id,
+                  quarter,
+                  channel: accounts.find((a) => a.id === account)?.channel ?? 'email',
+                  body: showcase ? null : idea,
+                  showcaseId: showcase || null,
+                  dueAt: new Date(date).toISOString(),
+                }),
+              'Calendar activity added.'
+            )
+          }
+        >
+          Add activity
+        </button>
+      </details>
       {rows.length > 0 && (
         <div className="studio-calendar">
           {Array.from({ length: 3 }, (_, i) => {
@@ -237,7 +330,7 @@ export function Calendar({
                               void act('update', {
                                 id: a.id,
                                 revision: a.revision,
-                                dueAt: key + a.dueAt.slice(10)
+                                dueAt: key + a.dueAt.slice(10),
                               });
                           }}
                         >
@@ -249,7 +342,7 @@ export function Calendar({
                                 key={a.id}
                                 className="studio-chip"
                                 title={a.body}
-                                draggable={['suggested', 'draft', 'declined','scheduled'].includes(a.status)}
+                                draggable={['suggested', 'draft', 'declined', 'scheduled'].includes(a.status)}
                                 onDragStart={(e) => e.dataTransfer.setData('text/plain', a.id)}
                                 onClick={() => select(a)}
                               >
@@ -293,9 +386,12 @@ export function Calendar({
               </select>
             </label>
           )}
-          {['suggested', 'draft', 'declined','scheduled'].includes(current.status) && (
+          {['suggested', 'draft', 'declined', 'scheduled'].includes(current.status) && (
             <div className="studio-row">
-              {(current.status==='scheduled'?['update','decline','remove']:['update','approve','decline','remove']).map((s) => (
+              {(current.status === 'scheduled'
+                ? ['update', 'decline', 'remove']
+                : ['update', 'approve', 'decline', 'remove']
+              ).map((s) => (
                 <button
                   key={s}
                   className={s === 'approve' ? 'primary' : 'secondary'}

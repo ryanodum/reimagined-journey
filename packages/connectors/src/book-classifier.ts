@@ -20,12 +20,14 @@ export class LocalBookClassifier implements BookClassifier {
     t: { memo: string; category: string; amountMinor: string },
     accounts: CategoryOption[]
   ): Promise<Categorization> {
-    const label = (t.category + ' ' + t.memo).toLowerCase();
-    const code = /hardware|suppl|materials|home depot/.test(label)
+    const label = (t.category + ' ' + t.memo).toLowerCase().replaceAll('_', ' ');
+    const code = /\b(?:transfer|refund|reimbursement)s?\b/.test(label)
+      ? null
+      : /\b(?:hardware|supplies|supply|materials?|home depot)\b/.test(label)
       ? 'BK-SUP'
-      : /rent|lease/.test(label)
+      : /\b(?:rent|rental|lease|leasing)\b/.test(label)
         ? 'BK-RENT'
-        : /client payment|service income|business income/.test(label)
+        : /\b(?:client payment|service income|business income)\b/.test(label)
           ? 'BK-SALES'
           : null;
     const acc = accounts.find((x) => x.code === code);
@@ -70,9 +72,10 @@ export class OpenAIBookClassifier implements BookClassifier {
       accountId?: string;
       confidence?: number;
     };
-    if (!Number.isFinite(c.confidence) || !c.accountId || !accounts.some((a) => a.id === c.accountId))
+    if (typeof c.confidence !== 'number' || !Number.isFinite(c.confidence) || c.confidence < 0 || c.confidence > 1 ||
+        !c.accountId || !accounts.some((a) => a.id === c.accountId))
       return { accountId: null, confidence: 0, model };
-    return { accountId: c.accountId, confidence: Math.max(0, Math.min(1, c.confidence!)), model };
+    return { accountId: c.accountId, confidence: c.confidence, model };
   }
 }
 export function bookClassifier(): BookClassifier {

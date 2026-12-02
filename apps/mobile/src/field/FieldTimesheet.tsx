@@ -6,12 +6,15 @@ import type { DayVisit } from '../../../../packages/contracts/src/field-offline'
 import { reusableCommand } from '../quotes';
 import { describe, graph } from '../transport';
 import { t } from '../locale';
-import { Button, Heading, Loading, Notice, s } from '../ui';
+import { scheduleBreakReminder, cancelBreakReminder } from './break-reminder';
+import { Button, Heading, Input, Loading, Notice, s } from '../ui';
 import { clockTime, f } from './FieldChrome';
 
 type TimeEntry = {
   id: string;
   visitId: string | null;
+  assessmentId?: string | null;
+  breakDueAt?: string | null;
   category: string;
   payable: boolean;
   startedAt: string;
@@ -37,14 +40,14 @@ function useDayTime(member: string, day: string, online: boolean, refresh: numbe
     if (online)
       graph<{ workforceHome: ClockAccess; workforceTime: TimeEntry[] }>(
         'query($m:ID!,$d:String!){workforceTime(memberId:$m,start:$d,end:$d) workforceHome}',
-        { m: member, d: day },
+        { m: member, d: day }
       )
         .then(({ workforceHome: access, workforceTime: entries }) => {
           if (live) {
             const active = access.currentTimer;
             setData({
               access,
-              rows: active && !entries.some((e) => e.id === active.id) ? [active, ...entries] : entries,
+              rows: active ? [active, ...entries.filter((e) => e.id !== active.id)] : entries,
             });
           }
         })
@@ -86,10 +89,10 @@ function paidTime(rows: TimeEntry[], now: number, dayStart: number) {
           v +
           Math.max(
             0,
-            (x.endedAt ? Date.parse(x.endedAt) : now) - Math.max(Date.parse(x.startedAt), dayStart),
+            (x.endedAt ? Date.parse(x.endedAt) : now) - Math.max(Date.parse(x.startedAt), dayStart)
           ),
-        0,
-      ),
+        0
+      )
   );
 }
 export function ClockCard({
@@ -144,18 +147,42 @@ export function FieldTimesheet({
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [refresh, setRefresh] = useState(0),
+    [choosing, setChoosing] = useState(false),
+    [breakMinutes, setBreakMinutes] = useState('15'),
+    [options, setOptions] = useState<{
+      activities: { code: string; label: string }[];
+      assessments: { id: string; title: string }[];
+    } | null>(null),
     [now, setNow] = useState(Date.now());
   const [command] = useState(() => reusableCommand()),
     [startId, setStartId] = useState(() => randomUUID());
   const { rows, access: actions, dayStart, error: loadError } = useDayTime(member, day, online, refresh);
   const running = rows?.find((entry) => !entry.endedAt);
   useEffect(() => {
+    let live = true;
+    setOptions(null);
+    if (online && choosing && actions?.canClockWrite)
+      graph<{ workPhoneClockOptions: NonNullable<typeof options> }>(
+        'query($day:String!){workPhoneClockOptions(day:$day)}',
+        { day }
+      )
+        .then((r) => {
+          if (live) setOptions(r.workPhoneClockOptions);
+        })
+        .catch((e) => {
+          if (live) setError(describe(e));
+        });
+    return () => {
+      live = false;
+    };
+  }, [choosing, online, actions?.canClockWrite, day, refresh]);
+  useEffect(() => {
     setNow(Date.now());
     if (!running) return;
     const h = setInterval(() => setNow(Date.now()), 10000);
     return () => clearInterval(h);
   }, [running?.id]);
-  async function clock(action: 'start' | 'stop', category?: 'break') {
+  async function clock(action: 'start' | 'stop', category?: string, assessmentId?: string) {
     if (busy || !online) return;
     setBusy(true);
     setError('');
@@ -166,12 +193,33 @@ export function FieldTimesheet({
           memberId: member,
           timerId,
           category,
+          assessmentId: action === 'stop' ? running?.assessmentId : assessmentId,
+          breakMinutes: category === 'break' ? Number(breakMinutes) : undefined,
           visitId: action === 'stop' ? running?.visitId : null,
         };
-      await graph('mutation($i:WorkTimerInput!){workTimer(input:$i){id}}', {
-        i: { ...input, commandId: command(input) },
-      });
+      if (
+        category === 'break' &&
+        (!/^\d+$/.test(breakMinutes) || Number(breakMinutes) < 1 || Number(breakMinutes) > 1440)
+      )
+        throw new Error(t('Enter a break duration from 1 to 1440 minutes.'));
+      const response = await graph<{ workTimer: { id: string; startedAt: string } }>(
+        'mutation($i:WorkTimerInput!){workTimer(input:$i){id startedAt}}',
+        {
+          i: { ...input, commandId: command(input) },
+        }
+      );
+      setChoosing(false);
       setStartId(randomUUID());
+      if (category === 'break') {
+        const end = new Date(Date.parse(response.workTimer.startedAt) + Number(breakMinutes) * 60000);
+        await scheduleBreakReminder(timerId, end).catch(() =>
+          setError(t('Break started. Device notification unavailable.'))
+        );
+      } else if (action === 'stop' && running && !running.payable) {
+        await cancelBreakReminder(timerId).catch(() =>
+          setError(t('Break ended. Check your device reminders.'))
+        );
+      }
       setRefresh((n) => n + 1);
     } catch (e) {
       setError(describe(e));
@@ -207,10 +255,48 @@ export function FieldTimesheet({
                 {t(running ? (running.payable ? 'Clock out' : 'End break') : 'Clock in')}
               </Button>
             )}
-            {!running && actions?.canStartBreak && (
-              <Button disabled={busy} onPress={() => void clock('start', 'break')}>
-                {t('Start unpaid break')}
+            {running?.breakDueAt && Date.parse(running.breakDueAt) <= now && (
+              <Notice text={t('Your planned break has ended.')} />
+            )}
+            {!running && actions?.canClockWrite && (
+              <Button variant="secondary" onPress={() => setChoosing(!choosing)}>
+                {t(choosing ? 'Hide work timers' : 'Choose work timer')}
               </Button>
+            )}
+            {!running &&
+              choosing &&
+              actions?.canClockWrite &&
+              (options ? (
+                <>
+                  {options.activities.map((a) => (
+                    <Button disabled={busy} key={a.code} onPress={() => void clock('start', a.code)}>
+                      {['Driving', 'Office', 'Supplies'].includes(a.label) ? t(a.label) : a.label}
+                    </Button>
+                  ))}
+                  {options.assessments.map((a) => (
+                    <Button disabled={busy} key={a.id} onPress={() => void clock('start', undefined, a.id)}>
+                      {t('Start assessment timer') + ' · ' + a.title}
+                    </Button>
+                  ))}
+                  {!options.activities.length && !options.assessments.length && (
+                    <Text>{t('No additional timers available today.')}</Text>
+                  )}
+                </>
+              ) : (
+                <Loading />
+              ))}
+            {!running && actions?.canStartBreak && (
+              <>
+                <Input
+                  label={t('Break reminder in minutes')}
+                  value={breakMinutes}
+                  keyboardType="number-pad"
+                  onChangeText={setBreakMinutes}
+                />
+                <Button disabled={busy} onPress={() => void clock('start', 'break')}>
+                  {t('Start unpaid break')}
+                </Button>
+              </>
             )}
           </View>
           <Heading small>{t('Time entries')}</Heading>

@@ -14,6 +14,7 @@ import {
   invoicePaymentRail,
   LocalInvoicePayments
 } from '../../../packages/connectors/src/invoice-payments.ts';
+import { quoteDepositOptions, startQuoteCheckout, refreshQuoteCheckout } from '../../../packages/domains/src/quote-deposit-checkout.ts';
 import { declineInvoiceCharge } from '../../../packages/domains/src/financial-payments.ts';
 
 const id = { type: 'string', format: 'uuid' },
@@ -66,6 +67,18 @@ export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool) {
     },
     (req) => refreshHubCheckout(pool, bearer(req), req.params.invoice, req.body.attemptId, req.body.choice)
   );
+  const quoteParams=object({quote:id});
+  app.get<{Params:{quote:string}}>('/hub/quotes/:quote/deposit-options',{schema:{params:quoteParams}},
+    req=>quoteDepositOptions(pool,bearer(req),req.params.quote));
+  app.post<{Params:{quote:string};Body:{commandId:string;channel:'card'|'ach'}}>('/hub/quotes/:quote/deposit-checkout',
+    {schema:{params:quoteParams,body:object({commandId:id,channel:{enum:['card','ach']}})}},
+    req=>startQuoteCheckout(pool,bearer(req),req.params.quote,req.body));
+  app.post<{Params:{quote:string};Body:{attemptId:string}}>('/hub/quotes/:quote/deposit-refresh',
+    {schema:{params:quoteParams,body:object({attemptId:id})}},
+    req=>refreshQuoteCheckout(pool,bearer(req),req.params.quote,req.body.attemptId));
+  app.post<{Params:{quote:string};Body:{attemptId:string;choice:'approve'|'decline'|'delay'|'cancel'|'apple_pay'|'google_pay'}}>('/hub/quotes/:quote/deposit-simulate',
+    {schema:{params:quoteParams,body:object({attemptId:id,choice:{enum:['approve','decline','delay','cancel','apple_pay','google_pay']}})}},
+    req=>refreshQuoteCheckout(pool,bearer(req),req.params.quote,req.body.attemptId,req.body.choice));
   app.register(async (hooks) => {
     hooks.removeContentTypeParser('application/json');
     hooks.addContentTypeParser(
@@ -130,7 +143,7 @@ export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool) {
             attempt = remote?.metadata?.fsm_attempt;
           if (
             remote?.metadata?.fsm_tenant === t &&
-            typeof remote.metadata.fsm_invoice === 'string' &&
+            (typeof remote.metadata.fsm_invoice === 'string' || typeof remote.metadata.fsm_quote === 'string') &&
             typeof attempt === 'string' &&
             [
               'checkout.session.completed',
@@ -146,6 +159,9 @@ export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool) {
               throw new HubError('INVALID_INPUT', 'Invalid payment reference.');
             const o = await loadInvoiceOrder(db, t, attempt),
               rail = invoicePaymentRail(o.merchant);
+            if ((o.quoteId ? remote.metadata.fsm_quote !== o.quoteId || remote.metadata.fsm_invoice != null
+                : remote.metadata.fsm_invoice !== o.invoiceId || remote.metadata.fsm_quote != null))
+              throw new HubError('FORBIDDEN', 'Incorrect payment document.');
             if (
               rail instanceof LocalInvoicePayments !== local ||
               (!local && event.account !== o.merchant.merchantRef)

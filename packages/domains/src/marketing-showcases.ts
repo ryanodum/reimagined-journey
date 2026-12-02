@@ -188,7 +188,7 @@ export async function showcases(
   const t = c.actor.tenantId;
   const rows = (
     await db.query(
-      `SELECT s.id,s.title,s.summary,s.status,s.revision,s.job_id AS "jobId",s.review_id AS "reviewId",s.author_id AS "authorId",author.display_name AS "author",s.public_slug AS slug,s.website_published_at IS NOT NULL AS website,s.campaign_id AS "campaignId" FROM marketing_showcases s JOIN members author ON(author.tenant_id,author.id)=(s.tenant_id,s.author_id) WHERE s.tenant_id=$1 AND($2::text IS NULL OR status=$2) AND($3::uuid IS NULL OR author_id=$3) AND($4::text IS NULL OR ($4='website' AND website_published_at IS NOT NULL) OR ($4='email' AND s.campaign_id IS NOT NULL) OR EXISTS(SELECT FROM social_posts p JOIN social_accounts a ON(a.tenant_id,a.id)=(p.tenant_id,p.account_id) WHERE(p.tenant_id,p.showcase_id)=(s.tenant_id,s.id) AND a.channel=$4)) ORDER BY title,s.id LIMIT 50 OFFSET $5`,
+      `SELECT s.id,s.title,s.summary,s.status,s.revision,s.job_id AS "jobId",s.review_id AS "reviewId",s.author_id AS "authorId",author.display_name AS "author",s.public_slug AS slug,s.website_published_at IS NOT NULL AS website,s.campaign_id AS "campaignId" FROM marketing_showcases s JOIN members author ON(author.tenant_id,author.id)=(s.tenant_id,s.author_id) WHERE s.tenant_id=$1 AND($2::text IS NULL OR status=$2 OR ($2='schedulable' AND status IN('approved','published'))) AND($3::uuid IS NULL OR author_id=$3) AND($4::text IS NULL OR ($4='website' AND website_published_at IS NOT NULL) OR ($4='email' AND s.campaign_id IS NOT NULL) OR EXISTS(SELECT FROM social_posts p JOIN social_accounts a ON(a.tenant_id,a.id)=(p.tenant_id,p.account_id) WHERE(p.tenant_id,p.showcase_id)=(s.tenant_id,s.id) AND a.channel=$4)) ORDER BY title,s.id LIMIT 50 OFFSET $5`,
       [t, i.status ?? null, i.authorId ? uuid(i.authorId) : null, i.channel ?? null, o]
     )
   ).rows;
@@ -202,6 +202,15 @@ export async function showcases(
     }
   }
   return out;
+}
+export async function calendarShowcase(db: PoolClient, c: FieldRecordContext, id: string) {
+  const t = c.actor.tenantId;
+  const row = (await db.query("SELECT summary,job_id,review_id FROM marketing_showcases WHERE tenant_id=$1 AND id=$2 AND status IN('approved','published') FOR SHARE",
+    [t, uuid(id)])).rows[0];
+  if (!row) fail('CONFLICT','Select an approved showcase.');
+  await source(db,c,row.job_id,row.review_id,'AP-040','read');
+  const photos = (await db.query<PostPhoto>('SELECT asset_id AS "assetId",origin_key AS "originKey" FROM showcase_media WHERE tenant_id=$1 AND showcase_id=$2 AND usage_approved_at IS NOT NULL ORDER BY position',[t,id])).rows;
+  return { summary: row.summary as string, photos };
 }
 export async function decideShowcase(
   db: PoolClient,
@@ -379,6 +388,12 @@ export async function withdrawShowcase(
       "UPDATE social_posts SET status='cancelled',revision=revision+1 WHERE tenant_id=$1 AND showcase_id=$2 AND status IN('draft','scheduled')",
       [t, i.id]
     );
+    await db.query(`UPDATE retention_deliveries d SET state='cancelled',last_error='showcase_withdrawn'
+      FROM campaign_recipients r JOIN campaign_runs run ON (run.tenant_id,run.id)=(r.tenant_id,r.run_id)
+      JOIN marketing_activities a ON (a.tenant_id,a.campaign_id)=(run.tenant_id,run.campaign_id)
+      WHERE (d.tenant_id,d.campaign_recipient_id)=(r.tenant_id,r.id) AND a.tenant_id=$1 AND a.showcase_id=$2 AND d.state='queued'`,[t,i.id]);
+    await db.query("UPDATE campaign_drafts d SET state='cancelled',revision=revision+1 FROM marketing_activities a WHERE (a.tenant_id,a.campaign_id)=(d.tenant_id,d.id) AND a.tenant_id=$1 AND a.showcase_id=$2 AND d.state IN('draft','scheduled')",[t,i.id]);
+    await db.query("UPDATE marketing_activities SET status='cancelled',version=version+1 WHERE tenant_id=$1 AND showcase_id=$2 AND status IN('draft','scheduled','suggested','missed')",[t,i.id]);
     await db.query('DELETE FROM showcase_web_photos WHERE tenant_id=$1 AND showcase_id=$2', [t, i.id]);
     await db.query(
       "UPDATE marketing_showcases SET website_published_at=NULL,status='declined',revision=revision+1 WHERE tenant_id=$1 AND id=$2",

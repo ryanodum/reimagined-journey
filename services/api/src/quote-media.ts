@@ -4,11 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { PoolClient } from 'pg';
-import { CrmError } from '../../../packages/domains/src/crm.ts';
 import { authorize } from '../../../packages/policy/src/index.ts';
-import { decision, staffQuoteContext } from '../../../packages/domains/src/quotes-access.ts';
-import type { TrustedPolicyContext } from '../../../packages/policy/src/types.ts';
 import {
   inspectQuoteUpload,
   readQuoteAsset,
@@ -21,46 +17,7 @@ import { withStaffContext, type ApiContext } from './staff-context.ts';
 import { streamedUploadLimit } from './upload-limit.ts';
 
 const uuid = { type: 'string', format: 'uuid' };
-async function allowed(
-  db: PoolClient,
-  policy: TrustedPolicyContext,
-  quote: string,
-  kind?: QuoteMediaKind,
-  lock = false
-) {
-  const auth = await staffQuoteContext(
-    db,
-    {
-      actor: { tenantId: policy.account.id, memberId: policy.principal.id },
-      policy: { ...policy, transaction: db }
-    },
-    quote,
-    lock
-  ).catch((error) => {
-    if (error instanceof CrmError && error.code === 'NOT_FOUND')
-      throw new MediaError(404, 'Quote unavailable.');
-    throw error;
-  });
-  const read = decision(auth, 'FIN-013', 'read');
-  if (!read.allowed) throw new MediaError(403, 'Access to this quote is restricted.');
-  if (!kind) return;
-  const result = await db.query<{ status: string }>(
-    'SELECT status FROM quotes WHERE tenant_id=$1 AND id=$2',
-    [policy.account.id, quote]
-  );
-  const status = result.rows[0]?.status;
-  if (status !== 'draft' && status !== 'changes_requested')
-    throw new MediaError(409, 'This quote revision is closed.');
-  const evidence = {
-    ...auth.policy.evidence,
-    transition: { expected: status, current: status, permitted: true },
-    requiredChecks: [{ kind: 'parent_media' as const, featureId: 'FIN-013', targetId: quote }],
-    nestedChecks: [{ kind: 'parent_media' as const, decision: read }]
-  };
-  const feature = kind === 'line' ? 'FIN-018' : kind === 'intro' ? 'FIN-022' : 'FIN-023';
-  if (!decision({ ...auth, policy: { ...auth.policy, evidence } }, feature).allowed)
-    throw new MediaError(403, 'The current plan or permissions do not allow this upload.');
-}
+import { authorizeQuoteMedia as allowed } from '../../../packages/domains/src/quote-media-access.ts';
 export function replyWithAsset(
   reply: FastifyReply,
   asset: { bytes: Buffer; mimeType: string; name: string } | null

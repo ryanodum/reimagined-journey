@@ -6,6 +6,7 @@ import type { IdentityPrincipal } from '../../../packages/domains/src/identity.t
 import { clientPolicyTarget, CrmError } from '../../../packages/domains/src/crm.ts';
 import {
   clientTimeline,
+  clientFinancialContext,
   mergeClients,
   mergeProperties,
   type HistoryInput,
@@ -30,8 +31,12 @@ export const crmTransferSchema = `
   type CrmImportResult {transferId:ID!,clientCount:Int!,createdCount:Int!,updatedCount:Int!}
   type CrmExportFile {name:String!,contentBase64:String!}
   type CrmExportResult {transferId:ID!,clientCount:Int!,files:[CrmExportFile!]!}
+  type CustomerCurrencyBalance { currency:String!,balanceMinor:String! }
+  type MaskedClientMethod { type:String!,brand:String,lastFour:String,isDefault:Boolean! }
+  type ClientFinancialContext { balances:[CustomerCurrencyBalance!],methods:[MaskedClientMethod!] }
   type CrmHistoryRow { id:ID!,kind:String!,label:String!,state:String!,occurredAt:String,sourceClientId:ID! }
   extend type Query {
+    clientFinancialContext(clientId:ID!):ClientFinancialContext!
     clientTimeline(clientId:ID!,limit:Int,offset:Int):[CrmHistoryRow!]!
     clientCommunications(clientId:ID!,limit:Int,offset:Int):[CrmHistoryRow!]!
   }
@@ -150,7 +155,7 @@ function resolver<I extends { requestId: string }, O>(
     }
   };
 }
-function history(communications: boolean) {
+function history(communications: boolean, finances=false) {
   return async (_: unknown, input: HistoryInput, ctx: ApiContext) => {
     try {
       return await withStaffContext(ctx, false, async (db, policy) => {
@@ -165,7 +170,7 @@ function history(communications: boolean) {
           { featureId: communications ? 'OPS005' : 'OPS004', operation: 'read', surface: 'api', target },
         );
         if (!decision.allowed) throw new CrmError('FORBIDDEN', 'Customer history is unavailable.');
-        return clientTimeline(db, ctx.actor, input, communications);
+        return finances ? clientFinancialContext(db,ctx.actor,input) : clientTimeline(db, ctx.actor, input, communications);
       });
     } catch (e) {
       if (e instanceof CrmError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
@@ -174,7 +179,7 @@ function history(communications: boolean) {
   };
 }
 export const crmTransferResolvers = {
-  Query: { clientTimeline: history(false), clientCommunications: history(true) },
+  Query: { clientFinancialContext:history(false,true), clientTimeline: history(false), clientCommunications: history(true) },
   Mutation: {
     mergeClients: resolver('OPS015', mergeClients),
     mergeProperties: resolver('OPS009', mergeProperties),

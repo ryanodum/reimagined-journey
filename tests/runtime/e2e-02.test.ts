@@ -7,6 +7,7 @@ import { drainDeveloperHook } from '../../packages/domains/src/developer-events.
 import { hashPassword } from '../../packages/domains/src/identity.ts';
 import type { PublicQuote, QuoteActionResult } from '../../packages/contracts/src/quote-proposal.ts';
 import { buildServer } from '../../services/api/src/server.ts';
+import { verifyQuoteDeposit } from './fixtures/quote-deposit.ts';
 import { drainQuoteDelivery } from '../../services/worker/src/quote-delivery.ts';
 
 type Entity = { id: string };
@@ -631,7 +632,9 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
         requestId: uuid(),
         quoteId: quote.id,
         expectedRevision: quote.revision,
-        clientMessage: 'Access after 10 AM.'
+        clientMessage: 'Access after 10 AM.',
+        depositAllowCard:false,depositAllowAch:true,
+        installmentTerms:[{label:'Materials',kind:'percentage',basisPoints:3000},{label:'Completion',kind:'remainder'}]
       },
       baseFields
     );
@@ -665,6 +668,12 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
     assert.equal((await request(prefix + '/approve', approval, preview.sessionToken)).status, 403);
     const signed = await json<QuoteActionResult>(await request(prefix + '/approve', approval, session));
     assert.equal(signed.status, 'approved');
+    const terms = await json<PublicQuote>(await request(prefix,undefined,session));
+    assert.deepEqual(terms.installmentTerms,[{label:'Materials',kind:'percentage',basisPoints:3000},{label:'Completion',kind:'remainder'}]);
+    assert.equal(terms.depositAllowCard,false);
+    assert.equal(terms.depositAllowAch,true);
+    await verifyQuoteDeposit({fixture:db,worker,origin,tenant,quote:quote.id,contact:contact.id,session,
+      foreignSession:otherSession,preview:preview.sessionToken,deposit:signed.depositMinor!,channel:'ach'});
     assert.equal(signed.totalMinor, restored.totalMinor);
     assert.deepEqual(await json(await request(prefix + '/approve', approval, session)), signed);
     const file = await request('/hub/documents/quote/' + quote.id + '/pdf', undefined, session);
@@ -719,12 +728,26 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
       );
     }
     await verifyAttestation(quote.id, 'portal', 'drawn');
+    // A mutable projection can be stale during an upgrade. Conversion must consume the sealed agreement.
+    await db.query("UPDATE quotes SET installment_terms='[]' WHERE tenant_id=$1 AND id=$2",[tenant,quote.id]);
     const converted = await mutate<{ jobId: string }>(
       'convertQuoteToJob',
       'ConvertQuoteInput',
       { requestId: uuid(), quoteId: quote.id, expectedRevision: quote.revision },
       'jobId'
     );
+    const followed = (await db.query(`SELECT s.label,s.amount_minor::text amount FROM progress_stages s JOIN progress_contracts c ON (c.tenant_id,c.id)=(s.tenant_id,s.contract_id)
+      WHERE c.tenant_id=$1 AND c.job_id=$2 AND c.quote_id=$3 ORDER BY s.sequence`,[tenant,converted.jobId,quote.id])).rows;
+    assert.deepEqual(followed,[{label:'Upfront deposit',amount:'3000'},{label:'Materials',amount:'4500'},{label:'Completion',amount:'7500'}]);
+    const stage=(await db.query(`SELECT s.id FROM progress_stages s JOIN progress_contracts c ON (c.tenant_id,c.id)=(s.tenant_id,s.contract_id)
+      WHERE c.tenant_id=$1 AND c.job_id=$2 ORDER BY s.sequence LIMIT 1`,[tenant,converted.jobId])).rows[0];
+    const billed=(await graph<{issueFinancialStage:{id:string;outstandingMinor:string}}>(
+      'mutation($i:FinancialIssueStage!){issueFinancialStage(input:$i)}',
+      {i:{commandId:uuid(),jobId:converted.jobId,stageId:stage.id,issuedOn:new Date().toISOString().slice(0,10)}})).issueFinancialStage;
+    const credit=(await db.query("SELECT id,original_minor::text amount FROM client_credits WHERE tenant_id=$1 AND quote_id=$2 AND kind='deposit'",[tenant,quote.id])).rows[0];
+    const applied=(await graph<{applyFinancialCredit:{outstandingMinor:string}}>('mutation($i:FinancialCredit!){applyFinancialCredit(input:$i)}',
+      {i:{commandId:uuid(),invoiceId:billed.id,creditId:credit.id,amountMinor:credit.amount,appliedOn:new Date().toISOString().slice(0,10)}})).applyFinancialCredit;
+    assert.equal(BigInt(applied.outstandingMinor),BigInt(billed.outstandingMinor)-BigInt(credit.amount));
     const jobLines = await db.query(
       'SELECT id,description AS name FROM job_lines WHERE tenant_id=$1 AND job_id=$2 ORDER BY position',
       [tenant, converted.jobId]
@@ -776,6 +799,31 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
       { requestId: uuid(), quoteId: onsiteQuote.id, expectedRevision: onsiteQuote.revision },
       'jobId'
     );
+    // Exercise both discount forms, multiple negative lines, conversion and a later job reprice.
+    const discounted=await mutate<Quote & {totalMinor:string}>('createQuote','CreateQuoteInput',{
+      requestId:uuid(),clientId:client.id,propertyId:property.id,globalDiscountFixedMinor:'400',signatureRequired:false,
+      lines:[
+        {name:'Repair',quantity:'1',unitPriceMinor:'10000',taxBps:1000,discountFixedMinor:'600'},
+        {name:'Travel',quantity:'1',unitPriceMinor:'2000',taxBps:0,useDocumentTax:false,discountBps:2000},
+        {name:'Warranty allowance',quantity:'1',unitPriceMinor:'-300',useDocumentTax:false},
+        {name:'Courtesy credit',quantity:'1',unitPriceMinor:'-100',useDocumentTax:false}
+      ]},baseFields+' totalMinor');
+    assert.equal(discounted.totalMinor,'11140');
+    await mutate('captureOnsiteApproval','ApproveQuoteInput',{requestId:uuid(),quoteId:discounted.id,expectedRevision:discounted.revision,consent:true},'status');
+    const dl=await mutate<{jobId:string}>('convertQuoteToJob','ConvertQuoteInput',{requestId:uuid(),quoteId:discounted.id,expectedRevision:discounted.revision},'jobId');
+    const date=new Date().toISOString().slice(0,10);
+    const billJob=async()=> (await graph<{issueFinancialInvoice:{id:string;totalMinor:string}}>('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',
+      {i:{commandId:uuid(),jobId:dl.jobId,clientId:client.id,propertyId:property.id,currency:'USD',issuedOn:date}})).issueFinancialInvoice;
+    const firstBill=await billJob();
+    assert.equal(firstBill.totalMinor,'11140');
+    const jr=(await graph<{serviceJob:{version:number;lines:{id:string;description:string;quantity:string;discountFixedMinor:string;discountBps:number}[]}}>(
+      'query($j:ID!){serviceJob:job(id:$j){version lines{id description quantity discountFixedMinor discountBps}}}',{j:dl.jobId})).serviceJob;
+    await mutate('reviseJob','ReviseJobInput',{requestId:uuid(),jobId:dl.jobId,expectedVersion:jr.version,globalDiscountBps:1000,lines:jr.lines.map(l=>({
+      id:l.id,description:l.description,quantity:l.quantity,discountFixedMinor:l.discountFixedMinor,discountBps:l.discountBps
+    }))},'id');
+    assert.equal((await billJob()).totalMinor,'10346');
+    const posted=await db.query('SELECT total_minor::text total FROM invoices WHERE tenant_id=$1 AND id=$2',[tenant,firstBill.id]);
+    assert.equal(posted.rows[0].total,'11140');
     const copiedLines = await db.query(
       'SELECT description FROM job_lines WHERE tenant_id=$1 AND job_id=$2 ORDER BY position',
       [tenant, secondJob.jobId]
@@ -784,6 +832,19 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
       copiedLines.rows.map((l) => l.description),
       jobLines.rows.map((l) => l.name)
     );
+    const cardDraft=await mutate<Quote>('createQuote','CreateQuoteInput',
+      {requestId:uuid(),clientId:client.id,propertyId:property.id},baseFields);
+    quote=await mutate<Quote>('applyQuoteTemplate','ApplyQuoteTemplateInput',
+      {requestId:uuid(),quoteId:cardDraft.id,expectedRevision:cardDraft.revision,templateId:template.id},baseFields);
+    quote=await mutate<Quote>('saveQuoteDraft','SaveQuoteDraftInput',{requestId:uuid(),quoteId:quote.id,
+      expectedRevision:quote.revision,depositMode:'fixed',depositAmountMinor:'500',depositAllowCard:true,depositAllowAch:false},baseFields);
+    const cardSession=await deliverySession((await send()).id);
+    assert.equal((await request('/hub/quotes/'+quote.id+'/deposit-options',undefined,cardSession)).status,404);
+    const cardSigned=await json<QuoteActionResult>(await request('/hub/quotes/'+quote.id+'/approve',
+      {...approval,requestId:uuid(),expectedRevision:quote.revision,selectedIds:[]},cardSession));
+    assert.equal(cardSigned.depositMinor,'500');
+    await verifyQuoteDeposit({fixture:db,worker,origin,tenant,quote:quote.id,contact:contact.id,session:cardSession,
+      foreignSession:otherSession,preview:preview.sessionToken,deposit:cardSigned.depositMinor!,channel:'card'});
   } finally {
     await server?.close();
     await Promise.all([db.end(), worker.end(), app.end(), identity.end()]);

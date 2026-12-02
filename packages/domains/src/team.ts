@@ -71,7 +71,7 @@ export async function requireAdmin(db: PoolClient, actor: TeamActor, capability:
 }
 
 type MutationResult<T> = {value: T; diff?: Record<string,unknown>; deactivatedIdentity?: string};
-async function command<T>(
+export async function teamCommand<T>(
   db: PoolClient, actor: TeamActor, capability: 'team' | 'settings', operation: string, requestId: string,
   objectType: 'member' | 'tenant', objectId: string, input: readonly unknown[],
   apply: () => Promise<MutationResult<T>>,
@@ -135,7 +135,7 @@ export async function listTeamMembers(db: PoolClient, actor: TeamActor, options:
 export async function assignTeamRole(db: PoolClient, actor: TeamActor, input: MemberCommand & {role: string}): Promise<TeamMember> {
   const id = uuid(input.memberId);
   if (!editableRoles.has(input.role)) throw new TeamError('INVALID_INPUT','Select an assignable team role.');
-  return command(db,actor,'team','member.role_assigned',input.requestId,'member',id,[input.role],async () => {
+  return teamCommand(db,actor,'team','member.role_assigned',input.requestId,'member',id,[input.role],async () => {
     const member = await target(db,actor.tenantId,id);
     if (member.role===input.role) return {value:projection(member)};
     const next = (await db.query<TeamMember>(
@@ -146,7 +146,7 @@ export async function assignTeamRole(db: PoolClient, actor: TeamActor, input: Me
 
 async function changeState(db: PoolClient, actor: TeamActor, input: MemberCommand, activate: boolean): Promise<TeamMember> {
   const id=uuid(input.memberId);
-  return command(db,actor,'team',activate ? 'member.reactivated' : 'member.deactivated',input.requestId,'member',id,[],async () => {
+  return teamCommand(db,actor,'team',activate ? 'member.reactivated' : 'member.deactivated',input.requestId,'member',id,[],async () => {
     const member = await target(db,actor.tenantId,id);
     if (activate !== (member.state==='deactivated')) return {value:projection(member)};
     const state = activate ? (member.activated ? 'active' : 'invited') : 'deactivated';
@@ -189,6 +189,18 @@ for (const binding of Object.values<Binding>(authorization.bindings)) {
   }
   roleCeilings.set(key,roles);
 }
+export async function memberPermissionOptions(db: PoolClient, actor: TeamActor, input: {memberId: string}) {
+  await requireAdmin(db,actor,'team',false);
+  const id = uuid(input.memberId);
+  const subject = (await db.query('SELECT role_key FROM members WHERE tenant_id=$1 AND id=$2',[actor.tenantId,id])).rows[0];
+  if(!subject) throw new TeamError('NOT_FOUND','Member unavailable.');
+  const rows = (await db.query(`SELECT a.capability,a.action,p.effect,p.scope,base.scope AS "presetScope"
+    FROM (SELECT DISTINCT capability,action FROM role_capabilities WHERE capability=ANY($4::text[])) a
+    LEFT JOIN role_capabilities base ON base.role_key=$3 AND (base.capability,base.action)=(a.capability,a.action)
+    LEFT JOIN member_permissions p ON p.tenant_id=$1 AND p.member_id=$2 AND (p.capability,p.action)=(a.capability,a.action)
+    ORDER BY a.capability,a.action`,[actor.tenantId,id,subject.role_key,[...configurableResources]])).rows;
+  return rows.map(r=>({...r,effect:r.effect ?? 'inherit',canAllow:roleCeilings.get(r.capability+'/'+r.action)?.has(subject.role_key) ?? true}));
+}
 export async function setMemberPermission(db: PoolClient, actor: TeamActor, input: PermissionInput, originSessionId?:string): Promise<PermissionSelection> {
   const id=uuid(input.memberId);
   const {capability,action,effect}=input;
@@ -201,7 +213,7 @@ export async function setMemberPermission(db: PoolClient, actor: TeamActor, inpu
   if(origin!==actor.tenantId && (!originSessionId || !(await db.query('SELECT fsm.verify_original_seat_admin($1,$2,$3) allowed',[originSessionId,actor.sessionId,id])).rows[0].allowed)){
     throw new TeamError('FORBIDDEN','Manage this shared teammate from the workspace that originally invited them.');
   }
-  return command(db,actor,'team','member.permission_changed',input.requestId,'member',id,[capability,action,effect,scope],async () => {
+  return teamCommand(db,actor,'team','member.permission_changed',input.requestId,'member',id,[capability,action,effect,scope],async () => {
     const member = await target(db,actor.tenantId,id);
     const eligibleRoles = roleCeilings.get(capability + '/' + action);
     if (effect==='allow' && eligibleRoles && !eligibleRoles.has(member.role)) {
@@ -237,7 +249,7 @@ export async function updateRegionalSettings(db: PoolClient, actor: TeamActor, i
   if (!fields.some(field=>input[field]!==undefined) || fields.some(field=>input[field]===null)) {
     throw new TeamError('INVALID_INPUT','Supply at least one valid regional setting.');
   }
-  return command(db,actor,'settings','tenant.region_changed',input.requestId,'tenant',actor.tenantId,fields.map(f=>input[f] ?? null),async () => {
+  return teamCommand(db,actor,'settings','tenant.region_changed',input.requestId,'tenant',actor.tenantId,fields.map(f=>input[f] ?? null),async () => {
     const old=(await db.query<RegionalSettings>(`SELECT ${regionsProjection} FROM tenants WHERE id=$1`,[actor.tenantId])).rows[0]!;
     const country=input.country ?? old.country;
     const pair=(await db.query<{currency:string}>('SELECT currency FROM regional_defaults WHERE country=$1',[country])).rows[0];

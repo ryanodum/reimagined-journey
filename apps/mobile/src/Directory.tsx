@@ -1,5 +1,6 @@
 import { t, stateLabel } from './locale';
 import {RequestAiDraft} from './RequestAiDraft';
+import {RequestPhotos} from "./field/RequestPhotos";
 import { useEffect, useRef, useState } from 'react';
 import { FieldText as Text } from './FieldText';
 import { View } from 'react-native';
@@ -48,6 +49,7 @@ export function Directory({ open }: { open: (id: string, quote?: StaffQuote) => 
         </Button>
       </View>
       <RequestAiDraft open={open}/>
+      <RequestPhotos/>
       <Notice text={error} error />
       {!rows.length && !busy && !error && <Text style={s.small}>{t('No quotes yet.')}</Text>}
       {rows.map((q) => (

@@ -1,3 +1,4 @@
+import { drainMembershipRenewals } from '../../../packages/domains/src/service-extensions.ts';
 import { batchReady } from './readiness.ts';
 import {drainResponsibidContacts} from '../../../packages/domains/src/responsibid.ts';
 import {drainRoofOrders} from '../../../packages/domains/src/roof-orders.ts';
@@ -33,6 +34,7 @@ import { drainJobRecurrence } from '../../../packages/domains/src/jobs-worker.ts
 import { flushWorkforceWorker } from '../../../packages/domains/src/workforce-worker.ts';
 import { drainTerminalCallback } from './terminal-callbacks.ts';
 import { drainFieldShare } from './field-share.ts';
+import { drainFieldPush } from "./field-push.ts";
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { drainQuoteDelivery, drainQuoteReceipt, drainSimQuoteCallback } from './quote-delivery.ts';
@@ -172,6 +174,7 @@ try {
         }
         const integrationsReady = await batchReady(pool, tenantId, 'integrations');
         for (const [name, processTenant] of [
+          ['Membership renewals',drainMembershipRenewals],
           ['Report scheduling',drainReportSchedule],
           ['Expired Central report downloads',pruneCentralExports],
           ['Site publication', drainSitePublications],
@@ -245,6 +248,7 @@ try {
           }
           try {
             await drainFieldShare(pool, tenantId);
+            await drainFieldPush(pool, tenantId);
           } catch {
             console.error('Field document delivery failed', tenantId);
           }

@@ -30,6 +30,7 @@ type Setup = Record<
   boolean
 >;
 type Data = {
+  profitFlags:{id:string;title:string;marginBps:number}[];
   day: string;
   tomorrowDay: string;
   hour: number;
@@ -43,7 +44,7 @@ type Data = {
   setup: Setup | null;
 };
 const query =
-  'query OfficeToday($crewOffset:Int!,$moneyOffset:Int!){staffWorkspaceHome(crewLimit:25,crewOffset:$crewOffset,moneyLimit:5,moneyOffset:$moneyOffset){moneyCount day tomorrowDay hour requests quotes overdue timesheets setup{account business pricebook clients crew payments quote} work{done inProgress late upcoming people tomorrow unassigned showTimers crew{id name current status done total}} money{currency invoiced collected owed}}}';
+  'query OfficeToday($crewOffset:Int!,$moneyOffset:Int!){staffWorkspaceHome(crewLimit:25,crewOffset:$crewOffset,moneyLimit:5,moneyOffset:$moneyOffset){profitFlags{id title marginBps} moneyCount day tomorrowDay hour requests quotes overdue timesheets setup{account business pricebook clients crew payments quote} work{done inProgress late upcoming people tomorrow unassigned showTimers crew{id name current status done total}} money{currency invoiced collected owed}}}';
 const stages = ['done', 'inProgress', 'late', 'upcoming'] as const;
 const label = { done: 'Done', inProgress: 'In progress', late: 'Past due', upcoming: 'Coming up' };
 const setupSteps: { key: keyof Setup; name: string; href: string; description: string; action: string }[] = [
@@ -360,6 +361,7 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
           </button>
         )}
       </header>
+      {!!data.profitFlags?.length && <section className="office-card"><h2>{t('Below profit threshold')}</h2>{data.profitFlags.map(j=><p key={j.id}><Link href={'/jobs/'+j.id}>{j.title}</Link> · {(j.marginBps/100).toFixed(2)}%</p>)}</section>}
       {w && (
         <section className="office-card office-progress" aria-label={t("Today's work")}>
           <div className="office-panel-heading">

@@ -42,13 +42,14 @@ export interface ChargeReservation {
   state: string;
 }
 interface ChargeRow extends ChargeReservation {
+  quoteId: string | null;
   jobId: string | null;
   reservationHash: Buffer;
   actorId: string | null;
   providerRef: string | null;
   channel: string;
 }
-const attemptCols = `id AS "attemptId",invoice_id AS "invoiceId",client_id AS "clientId",gateway_id AS "gatewayId",principal_minor::text AS "amountMinor",tip_minor::text AS "tipMinor",currency,state,job_id AS "jobId",reservation_hash AS "reservationHash",finance_actor_id AS "actorId",gateway_intent_ref AS "providerRef",channel`;
+const attemptCols = `id AS "attemptId",invoice_id AS "invoiceId",quote_id AS "quoteId",client_id AS "clientId",gateway_id AS "gatewayId",principal_minor::text AS "amountMinor",tip_minor::text AS "tipMinor",currency,state,job_id AS "jobId",reservation_hash AS "reservationHash",finance_actor_id AS "actorId",gateway_intent_ref AS "providerRef",channel`;
 const summary = (a: ChargeRow): ChargeReservation => ({
   attemptId: a.attemptId,
   invoiceId: a.invoiceId,
@@ -59,6 +60,37 @@ const summary = (a: ChargeRow): ChargeReservation => ({
   currency: a.currency,
   state: a.state,
 });
+export async function checkAchCapacity(
+  db: PoolClient,
+  t: string,
+  gatewayId: string,
+  gateway: {
+    timezone: string;
+    ach_transaction_limit_minor: string;
+    ach_day_limit_minor: string;
+    ach_30_day_limit_minor: string;
+  },
+  debit: bigint
+) {
+  // financeTenant serializes reservations. Unsettled debits consume capacity alongside settled sales.
+  const usage = (
+    await db.query(
+      `SELECT coalesce(sum(p.principal_minor+p.tip_minor) FILTER(WHERE
+          (p.created_at AT TIME ZONE $3)::date=(now() AT TIME ZONE $3)::date),0)::text daily,
+          coalesce(sum(p.principal_minor+p.tip_minor),0)::text rolling
+          FROM payment_attempts p LEFT JOIN payment_methods pm ON(pm.tenant_id,pm.id)=(p.tenant_id,p.method_id)
+          WHERE p.tenant_id=$1 AND p.gateway_id=$2 AND (p.channel='ach' OR (p.channel='autopay' AND pm.type='us_bank_account'))
+          AND p.state NOT IN('failed','cancelled') AND p.created_at>now()-interval '30 days'`,
+      [t, gatewayId, gateway.timezone]
+    )
+  ).rows[0];
+  if (
+    debit > BigInt(gateway.ach_transaction_limit_minor) ||
+    debit + BigInt(usage.daily) > BigInt(gateway.ach_day_limit_minor) ||
+    debit + BigInt(usage.rolling) > BigInt(gateway.ach_30_day_limit_minor)
+  )
+    return conflict('This bank debit exceeds the payment account’s current limit.');
+}
 export async function reserveInvoiceCharge(db: PoolClient, i: ReservationInput): Promise<ChargeReservation> {
   const t = i.tenantId,
     amt = money(i.amountMinor, true),
@@ -118,21 +150,7 @@ export async function reserveInvoiceCharge(db: PoolClient, i: ReservationInput):
     if (i.channel === 'ach' && !gateway.ach_transaction_limit_minor)
       return conflict('Bank debits are unavailable for this payment account.');
     if (gateway.ach_transaction_limit_minor) {
-      // financeTenant serializes reservations. Unsettled debits consume capacity alongside settled sales.
-      const usage = (await db.query(
-        `SELECT coalesce(sum(p.principal_minor+p.tip_minor) FILTER(WHERE
-          (p.created_at AT TIME ZONE $3)::date=(now() AT TIME ZONE $3)::date),0)::text daily,
-          coalesce(sum(p.principal_minor+p.tip_minor),0)::text rolling
-          FROM payment_attempts p LEFT JOIN payment_methods pm ON(pm.tenant_id,pm.id)=(p.tenant_id,p.method_id)
-          WHERE p.tenant_id=$1 AND p.gateway_id=$2 AND (p.channel='ach' OR (p.channel='autopay' AND pm.type='us_bank_account'))
-          AND p.state NOT IN('failed','cancelled') AND p.created_at>now()-interval '30 days'`,
-        [t,i.gatewayId,gateway.timezone]
-      )).rows[0];
-      const debit = amt+tip;
-      if (debit>BigInt(gateway.ach_transaction_limit_minor) ||
-          debit+BigInt(usage.daily)>BigInt(gateway.ach_day_limit_minor) ||
-          debit+BigInt(usage.rolling)>BigInt(gateway.ach_30_day_limit_minor))
-        return conflict('This bank debit exceeds the payment account’s current limit.');
+      await checkAchCapacity(db,t,i.gatewayId,gateway,amt+tip);
     }
   } else if (!inv.allowCard) return conflict('Cards are disabled for this invoice.');
   const src =
@@ -321,7 +339,7 @@ export async function settleInvoiceCharge(
     tip = money(i.actualTipMinor ?? '0');
   const ref = note(i.providerRef, 240);
   if (
-    !ref ||
+    !r.invoiceId || !ref ||
     (r.providerRef && r.providerRef !== ref) ||
     r.currency !== i.currency ||
     r.amountMinor !== principal.toString() ||
@@ -366,6 +384,94 @@ export async function settleInvoiceCharge(
   }
   const inv = await readInvoiceMoney(db, t, r.invoiceId);
   return { paymentId, invoiceId: r.invoiceId, outstandingMinor: inv.outstandingMinor, state: inv.state };
+}
+export async function settleQuoteDeposit(
+  db: PoolClient,
+  i: {
+    tenantId: string;
+    gatewayId: string;
+    attemptId: string;
+    quoteId: string;
+    providerRef: string;
+    principalMinor: string;
+    tipMinor: string;
+    currency: string;
+    walletBrand?: 'apple_pay' | 'google_pay';
+  }
+) {
+  const t = i.tenantId,
+    r = await lockedAttempt(db, t, i.attemptId, i.gatewayId);
+  if (
+    r.quoteId !== i.quoteId ||
+    r.invoiceId ||
+    !i.providerRef ||
+    (r.providerRef && r.providerRef !== i.providerRef) ||
+    r.amountMinor !== i.principalMinor ||
+    r.currency !== i.currency ||
+    r.tipMinor !== '0' ||
+    i.tipMinor !== '0'
+  )
+    return conflict('Processor settlement differs from the reserved quote deposit.');
+  const old = (
+    await db.query('SELECT id FROM payments WHERE tenant_id=$1 AND attempt_id=$2', [t, r.attemptId])
+  ).rows[0];
+  if (old) return old.id;
+  const amount = money(i.principalMinor, true),
+    credit = randomUUID(),
+    payment = randomUUID();
+  const date = (
+    await db.query(
+      "SELECT to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS local_day FROM tenants WHERE id=$1",
+      [t]
+    )
+  ).rows[0].local_day;
+  const journal = await postJournal(db, {
+    tenantId: t,
+    key: 'quote-deposit/' + r.attemptId,
+    document: 'credit/' + credit,
+    event: 'deposit.collected',
+    date,
+    externalSettlement: true,
+    currency: i.currency,
+    memo: 'Online quote deposit',
+    lines: [
+      { account: 'processor_clearing', clientId: r.clientId, amount },
+      { account: 'client_credit_liability', clientId: r.clientId, amount: -amount },
+    ],
+  });
+  await db.query(
+    `INSERT INTO payments(tenant_id,id,client_id,attempt_id,currency,principal_minor,method,
+    external_ref,posted_entry_id,received_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now())`,
+    [
+      t,
+      payment,
+      r.clientId,
+      r.attemptId,
+      i.currency,
+      i.principalMinor,
+      i.walletBrand ?? r.channel,
+      i.providerRef,
+      journal,
+    ]
+  );
+  await db.query(
+    `INSERT INTO client_credits(tenant_id,id,client_id,payment_id,quote_id,kind,currency,original_minor,entry_id)
+    VALUES($1,$2,$3,$4,$5,'deposit',$6,$7,$8)`,
+    [t, credit, r.clientId, payment, i.quoteId, i.currency, i.principalMinor, journal]
+  );
+  await db.query(
+    "UPDATE payment_attempts SET state='succeeded',gateway_intent_ref=$3,error_code=NULL WHERE tenant_id=$1 AND id=$2",
+    [t, r.attemptId, i.providerRef]
+  );
+  await storePaymentReceipt(db, t, payment);
+  await emitMoneyEvent(db, t, 'payment.settled', 'payment', payment, 1, {
+    paymentId: payment,
+    journalId: journal,
+    currency: i.currency,
+    creditId: credit,
+    quoteId: i.quoteId,
+  });
+  return payment;
 }
 export async function recordInvoicePayment(
   db: PoolClient,

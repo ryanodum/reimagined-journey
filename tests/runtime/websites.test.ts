@@ -100,6 +100,11 @@ test('Paid sites publish immutable reviewed pages, serve current embeds and scop
       shape,
       'INVALID_INPUT'
     );
+    const storySite = await mutation('generateBusinessSite','SiteGeneration',{
+      commandId: randomUUID(), subdomain: 'story-' + sub.slice(0,45),
+      story: 'Family-owned business. Our services include juniper trimming, lawn mowing and gutter cleaning.'
+    });
+    assert.deepEqual(storySite.pages.map((p: { slug: string }) => p.slug), ['home','juniper-trimming','lawn-mowing','gutter-cleaning']);
     let r = await mutation('generateBusinessSite', 'SiteGeneration', generation);
     assert.equal((await mutation('generateBusinessSite', 'SiteGeneration', generation)).id, r.id);
     assert.equal(r.pages.length, 2);

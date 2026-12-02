@@ -104,10 +104,13 @@ export default function InvoiceBatches({ h }: { h: BillingMeta }) {
     { kind: 'reminders', search: useSearchValue(rs) },
     revision
   );
+  const deliverySearch = useSearchValue(ds);
+  const deliverySearchPending = deliverySearch !== ds;
   const delivery = useBillingPage<BillingInvoice>(
     'invoices',
-    { status: 'delivery', search: useSearchValue(ds) },
-    revision
+    { status: 'delivery', search: deliverySearch },
+    revision,
+    !deliverySearchPending
   );
   const customers = useBillingChoice<BillingClient>({ kind: 'clients' }, revision);
   const client = customers.id;
@@ -312,9 +315,12 @@ export default function InvoiceBatches({ h }: { h: BillingMeta }) {
                 </button>
               </form>
             ) : (
-              <p>{t(delivery.loading ? 'Loading invoices…' : 'No invoices to deliver.')}</p>
+              <p>{t(deliverySearchPending || delivery.loading ? 'Loading invoices…' : 'No invoices to deliver.')}</p>
             )}
-            <BillingPager page={delivery} label={t('Delivery invoice pages')} />
+            <BillingPager
+              page={{ ...delivery, loading: deliverySearchPending || delivery.loading }}
+              label={t('Delivery invoice pages')}
+            />
             {files && (
               <div className="wf-fields">
                 <button onClick={() => downloadPdf(files.pdf, 'Invoices.pdf')}>{t('Download invoices')}</button>

@@ -1,3 +1,4 @@
+import { signedMinor, bps as discountBps } from './quote-pricing.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { authorize, grantedScope } from '../../policy/src/index.ts';
@@ -36,10 +37,11 @@ export interface LineInput {
   id?: string;
   description: string;
   quantity?: string;
-  unitPriceMinor?: string;
+  unitPriceMinor?: string; discountBps?:number; discountFixedMinor?:string;
   unitCostMinor?: string;
 }
 export interface Changes {
+  globalDiscountBps?:number; globalDiscountFixedMinor?:string;
   title?: string;
   jobNumber?: string;
   instructions?: string;
@@ -67,8 +69,10 @@ const joins = `FROM jobs j JOIN clients c ON(c.tenant_id,c.id)=(j.tenant_id,j.cl
 const statusFilter = `CASE $6
   WHEN 'all' THEN true WHEN 'active' THEN j.status='active' WHEN 'action_required' THEN j.status='action_required'
   WHEN 'closed' THEN j.status='closed' WHEN 'archived' THEN j.status='archived'
-  WHEN 'requires_invoicing' THEN j.status='requires_invoicing' OR (j.status NOT IN ('closed','archived') AND EXISTS(SELECT FROM billing_schedules b
-    WHERE (b.tenant_id,b.job_id)=(j.tenant_id,j.id) AND b.stopped_at IS NULL AND b.next_bill_at<=statement_timestamp()))
+  WHEN 'requires_invoicing' THEN j.status='requires_invoicing' OR (j.status NOT IN ('closed','archived') AND (
+    EXISTS(SELECT FROM billing_schedules b WHERE (b.tenant_id,b.job_id)=(j.tenant_id,j.id)
+      AND b.stopped_at IS NULL AND b.next_bill_at<=statement_timestamp())
+    OR EXISTS(SELECT FROM fsm.ready_billing_reminders r WHERE (r.tenant_id,r.job_id)=(j.tenant_id,j.id) AND r.kind='billing_schedule')))
   WHEN 'late' THEN j.status NOT IN ('closed','archived') AND EXISTS(SELECT FROM visits v JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
     WHERE (v.tenant_id,v.job_id)=(j.tenant_id,j.id) AND s.state='open' AND coalesce(s.ends_at,(s.local_day+1)::timestamp AT TIME ZONE s.tzid)<=statement_timestamp())
   WHEN 'ending_soon' THEN j.kind<>'one_off' AND j.status NOT IN ('closed','archived') AND j.ends_on BETWEEN (statement_timestamp() AT TIME ZONE tn.timezone)::date AND (statement_timestamp() AT TIME ZONE tn.timezone)::date+30 END`;
@@ -140,7 +144,7 @@ export async function getJob(db: PoolClient, ctx: JobContext, id: string) {
   const fields = priceAccess(ctx, target),
     base = (
       await db.query(
-        `SELECT ${summary},j.instructions,j.job_type "jobType",j.arrival_window_minutes "arrivalWindowMinutes",tn.timezone tzid ${joins} JOIN tenants tn ON tn.id=j.tenant_id WHERE j.tenant_id=$1 AND j.id=$2`,
+        `SELECT ${summary},j.quote_discount_bps "globalDiscountBps",j.discount_fixed_minor::text "globalDiscountFixedMinor",j.instructions,j.job_type "jobType",j.arrival_window_minutes "arrivalWindowMinutes",tn.timezone tzid ${joins} JOIN tenants tn ON tn.id=j.tenant_id WHERE j.tenant_id=$1 AND j.id=$2`,
         [t, id],
       )
     ).rows[0];
@@ -176,7 +180,7 @@ export async function getJob(db: PoolClient, ctx: JobContext, id: string) {
   const lines = (
     await db.query(
       `SELECT l.id,l.description,l.quantity::text,CASE WHEN $3 THEN l.unit_price_minor::text END "unitPriceMinor",
-    CASE WHEN $4 THEN l.unit_cost_minor::text END "unitCostMinor",l.source_quote_line_id "sourceQuoteLineId",ql.image_asset_id "imageId"
+    CASE WHEN $3 THEN coalesce(l.quote_line_discount_bps,0) END "discountBps", CASE WHEN $3 THEN l.discount_fixed_minor::text END "discountFixedMinor", CASE WHEN $4 THEN l.unit_cost_minor::text END "unitCostMinor",l.source_quote_line_id "sourceQuoteLineId",ql.image_asset_id "imageId"
     FROM job_lines l LEFT JOIN quote_lines ql ON(ql.tenant_id,ql.id)=(l.tenant_id,l.source_quote_line_id)
     WHERE l.tenant_id=$1 AND l.job_id=$2 ORDER BY l.position`,
       [t, id, fields.price, fields.cost],
@@ -216,7 +220,7 @@ export async function getJob(db: PoolClient, ctx: JobContext, id: string) {
     { featureId: 'OPS060', operation: 'write', surface: 'api', target },
   ).allowed;
   return {
-    ...base,
+    ...base, globalDiscountBps:fields.price ? base.globalDiscountBps??0 : null, globalDiscountFixedMinor:fields.price ? base.globalDiscountFixedMinor : null,
     visits,
     lines,
     pattern,
@@ -293,7 +297,7 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
     fields = priceAccess(ctx, target);
   const old = (
     await db.query(
-      'SELECT id,quantity::text,unit_price_minor::text price,unit_cost_minor::text cost FROM job_lines WHERE tenant_id=$1 AND job_id=$2',
+      'SELECT id,quantity::text,unit_price_minor::text price,unit_cost_minor::text cost,coalesce(quote_line_discount_bps,0) bps,discount_fixed_minor::text fixed FROM job_lines WHERE tenant_id=$1 AND job_id=$2',
       [t, j],
     )
   ).rows;
@@ -305,15 +309,18 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
     const id = previous?.id ?? randomUUID();
     if (seen.has(id)) invalid('Repeated job line.');
     seen.add(id);
-    if ((l.unitPriceMinor != null && !fields.price) || (l.unitCostMinor != null && !fields.cost)) forbidden();
+    if (((l.unitPriceMinor != null || l.discountBps!=null || l.discountFixedMinor!=null) && !fields.price) || (l.unitCostMinor != null && !fields.cost)) forbidden();
     if (l.unitCostMinor != null) permit(ctx, target, 'FIN-020');
     const price = l.unitPriceMinor ?? previous?.price ?? '0',
       cost = l.unitCostMinor ?? previous?.cost ?? '0',
       qty = l.quantity ?? previous?.quantity ?? '1';
-    minor(price);
+    signedMinor(price);
     minor(cost);
-    quantityUnits(qty);
-    return { id, description: str(l.description, 10000), qty, price, cost, existed: !!previous };
+    const quantity=quantityUnits(qty);
+    const rate=Number(discountBps(l.discountBps ?? previous?.bps ?? 0));
+    const fixed=minor(l.discountFixedMinor ?? previous?.fixed ?? '0');
+    if ((rate && fixed>0n) || (BigInt(price)<=0n && (rate>0||fixed>0n)) || (fixed>0n && fixed>(BigInt(price)*quantity+500000n)/1000000n)) invalid('Choose one discount on a positive-price job line.');
+    return {id,description:str(l.description,10000),qty,price,cost,rate,fixed:fixed.toString(),existed:!!previous};
   });
   // Stable IDs preserve document provenance and media links when a line is reordered.
   await db.query('DELETE FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND NOT(id=ANY($3::uuid[]))', [
@@ -328,15 +335,29 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
   for (const [pos, l] of prepared.entries()) {
     if (l.existed)
       await db.query(
-        'UPDATE job_lines SET position=$4,description=$5,quantity=$6,unit_price_minor=$7,unit_cost_minor=$8 WHERE tenant_id=$1 AND job_id=$2 AND id=$3',
-        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost],
+        'UPDATE job_lines SET position=$4,description=$5,quantity=$6,unit_price_minor=$7,unit_cost_minor=$8,quote_line_discount_bps=$9,discount_fixed_minor=$10 WHERE tenant_id=$1 AND job_id=$2 AND id=$3',
+        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost,l.rate,l.fixed],
       );
     else
       await db.query(
-        'INSERT INTO job_lines(tenant_id,job_id,id,position,description,quantity,unit_price_minor,unit_cost_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost],
+        'INSERT INTO job_lines(tenant_id,job_id,id,position,description,quantity,unit_price_minor,unit_cost_minor,quote_line_discount_bps,discount_fixed_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost,l.rate,l.fixed],
       );
   }
+}
+async function validateJobPricing(db:PoolClient,t:string,j:string) {
+  const result = (await db.query(`SELECT job.discount_fixed_minor <= coalesce(sum(greatest(p.gross-l.discount_fixed_minor-
+    CASE WHEN p.gross>0 AND l.discount_fixed_minor=0 THEN round(p.gross::numeric*coalesce(l.quote_line_discount_bps,0)/10000) ELSE 0 END,0)),0)
+    AND coalesce(sum(p.gross-p.discount),0)>=0 AS valid FROM jobs job LEFT JOIN fsm.job_pricing_lines($1,$2) p ON true
+    LEFT JOIN job_lines l ON(l.tenant_id,l.id)=(job.tenant_id,p.id) WHERE job.tenant_id=$1 AND job.id=$2 GROUP BY job.discount_fixed_minor`,[t,j])).rows[0];
+  if(!result?.valid) invalid('Job credits or discounts exceed the billable work.');
+}
+async function jobDiscount(db:PoolClient,ctx:JobContext,j:string,input:Changes) {
+  if(input.globalDiscountBps===undefined && input.globalDiscountFixedMinor===undefined) return;
+  if(!priceAccess(ctx,await jobTarget(db,ctx.actor.tenantId,j)).price) forbidden();
+  const rate=Number(discountBps(input.globalDiscountBps??0)), fixed=minor(input.globalDiscountFixedMinor??'0');
+  if(rate&&fixed>0n) invalid('Choose one job discount.');
+  await db.query('UPDATE jobs SET quote_discount_bps=$3,discount_fixed_minor=$4 WHERE tenant_id=$1 AND id=$2',[ctx.actor.tenantId,j,rate,fixed.toString()]);
 }
 function dates(s?: string | null, e?: string | null) {
   if (s) date(s);
@@ -384,7 +405,9 @@ export async function insertJob(db: PoolClient, ctx: JobContext, input: CreateIn
       windowMinutes(input.arrivalWindowMinutes),
     ],
   );
+  await jobDiscount(db,ctx,job,input);
   if (input.lines) await setLines(db, ctx, job, input.lines);
+  if(input.lines||input.globalDiscountBps!==undefined||input.globalDiscountFixedMinor!==undefined) await validateJobPricing(db,t,job);
   if (input.memberIds) await setTeam(db, ctx, job, input.memberIds, false);
   if (input.pattern) {
     permit(ctx, await jobTarget(db, t, job), 'OPS056');
@@ -449,7 +472,9 @@ export async function reviseJob(db: PoolClient, ctx: JobContext, input: JobKey &
         [t, j, input.title ?? null, input.propertyId ?? null],
       );
     if (input.memberIds) await setTeam(db, ctx, j, input.memberIds, true);
+    await jobDiscount(db,ctx,j,input);
     if (input.lines) await setLines(db, ctx, j, input.lines);
+    if(input.lines||input.globalDiscountBps!==undefined||input.globalDiscountFixedMinor!==undefined) await validateJobPricing(db,t,j);
     return { id: j };
   });
 }

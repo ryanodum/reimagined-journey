@@ -211,7 +211,7 @@ export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,i
     const {receipt_token}=(await db.query('INSERT INTO intake_submissions(tenant_id,request_id,form_id,submission_key,input_digest) VALUES($1,$2,$3,$4,$5) RETURNING receipt_token',[t,requestId,form.id,key,hash])).rows[0];
     await db.query(`INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,payload,correlation_id)
       VALUES($1,'request.submitted','request',$2,1,$3,$4)`,[t,requestId,{requestId,propertyId,formRevision:form.version},key]);
-    const booking=input.booking?await submitBooking(db,t,{requestId,startsAt:input.booking.startsAt,memberId:input.booking.memberId,commandId:key}):undefined;
+    const booking=input.booking?await submitBooking(db,t,{requestId,startsAt:input.booking.startsAt,commandId:key}):undefined;
     const services=selections.length?await receiptServices(db,t,requestId):[];
     const result:Receipt={requestId,receiptToken:receipt_token,status:booking?.status??'new',...(services.length?{services}:{}),...(booking?{booking}:{})};
     await db.query('UPDATE intake_submissions SET result=$3 WHERE tenant_id=$1 AND request_id=$2',[t,requestId,result]);
@@ -387,4 +387,15 @@ export async function getIntakeFormEditor(db:PoolClient,actor:TeamActor,input:{f
      CROSS JOIN LATERAL jsonb_array_elements(p->'questions') q) AS "questionCount" FROM booking_form_versions WHERE tenant_id=$1 AND form_id=$2 ORDER BY version DESC`,[t,id])).rows;
   const {token,version,logoAssetId,...settings}=record;
   return {token,history,logoAssetId,definition:{...settings,formId:id,expectedVersion:version,serviceIds,workWindows}};
+}
+
+export async function requestScopeTarget(db:PoolClient,tenantId:string,id:string){
+  const {rows}=await db.query<{ownerId?:string;memberIds:string[];crewIds:string[]}>(`
+    SELECT r.recorded_by AS "ownerId",ARRAY(SELECT a.assigned_to FROM assessments a WHERE a.tenant_id=r.tenant_id AND a.request_id=r.id AND a.assigned_to IS NOT NULL
+      UNION SELECT s.member_id FROM assessments a JOIN schedule_assignments s ON (s.tenant_id,s.schedule_item_id)=(a.tenant_id,a.schedule_item_id)
+      WHERE a.tenant_id=r.tenant_id AND a.request_id=r.id) AS "memberIds",
+      ARRAY(SELECT sc.crew_id FROM assessments a JOIN schedule_crews sc ON (sc.tenant_id,sc.schedule_item_id)=(a.tenant_id,a.schedule_item_id)
+      WHERE a.tenant_id=r.tenant_id AND a.request_id=r.id) AS "crewIds" FROM requests r WHERE r.tenant_id=$1 AND r.id=$2`,[tenantId,id]);
+  if(!rows.length) throw new IntakeError('NOT_FOUND','This request is unavailable.');
+  return {id,tenantId,...rows[0]};
 }

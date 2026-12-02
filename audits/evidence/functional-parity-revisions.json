@@ -1,0 +1,220 @@
+{
+  "baseRevision": "cb525a1",
+  "verificationDate": "2026-12-02",
+  "counts": {
+    "documentedFunctionalFindings": 39,
+    "extensionOperations": 2,
+    "benchmarkFeatures": 448,
+    "benchmarkAreas": 29,
+    "newMigrations": 14,
+    "totalMigrations": 164
+  },
+  "checks": {
+    "runtimeAndDomain": {
+      "testCount": 270,
+      "files": 112,
+      "collectionCount": 268,
+      "additionalRegressions": [
+        "tests/runtime/membership-renewal.test.ts",
+        "tests/runtime/profit-flags-scope.test.ts"
+      ],
+      "repeatedAfterCorrection": [
+        "Automation revisions, six AND predicates, local DST schedules, original-channel retry and current administrator authority",
+        "E2E-09 after-hours voice booking, transfer, concurrent allowance, signed callbacks, missed-call throttle and STOP",
+        "Plus report drafts, private/shared publication, cross-source aggregation, fixed snapshots and orphan prevention over HTTP",
+        "SIGKILL between ledger posting and command commit rolls back and restarts exactly once under live tenant and member authority",
+        "Shared staff messaging binds MMS to its thread, serves scoped assets, shares read state and rechecks STOP",
+        "Today charges selected scalar fields once and bounded crew and currencies per returned row",
+        "unexpected API errors retain their public response and emit only operational diagnostics"
+      ],
+      "finalResult": "passed"
+    },
+    "worker": 7,
+    "policy": 19,
+    "blueprint": 475,
+    "postgresInvariantScripts": 9,
+    "allBenchmarkScenarios": [
+      "E2E-01",
+      "E2E-02",
+      "E2E-03",
+      "E2E-04",
+      "E2E-05",
+      "E2E-06",
+      "E2E-07",
+      "E2E-08",
+      "E2E-09",
+      "E2E-10",
+      "E2E-11",
+      "E2E-12"
+    ],
+    "desktopBrowserJourneys": [
+      "apps/web/tests/staff-browser.py",
+      "tests/browser/accounting.py",
+      "tests/browser/assistant_access.py",
+      "tests/browser/assistant_insights.py",
+      "tests/browser/automations.py",
+      "tests/browser/billing.py",
+      "tests/browser/billing_pagination.py",
+      "tests/browser/bookkeeping.py",
+      "tests/browser/calendar_tools.py",
+      "tests/browser/central.py",
+      "tests/browser/client_hub.py",
+      "tests/browser/custom_reports.py",
+      "tests/browser/customer_bank.py",
+      "tests/browser/customer_partners.py",
+      "tests/browser/developer_console.py",
+      "tests/browser/dispatch.py",
+      "tests/browser/dispatch_backlog.py",
+      "tests/browser/document_settings.py",
+      "tests/browser/field_records.py",
+      "tests/browser/field_terminals.py",
+      "tests/browser/financial_services.py",
+      "tests/browser/form_editor.py",
+      "tests/browser/invoice_attachments.py",
+      "tests/browser/invoice_checkout.py",
+      "tests/browser/invoice_delivery.py",
+      "tests/browser/invoice_imports.py",
+      "tests/browser/jobs.py",
+      "tests/browser/marketing_studio.py",
+      "tests/browser/marketplace_continued.py",
+      "tests/browser/marketplace_providers.py",
+      "tests/browser/media_library.py",
+      "tests/browser/office_design.py",
+      "tests/browser/office_today.py",
+      "tests/browser/operational_layout.py",
+      "tests/browser/partner_marketing.py",
+      "tests/browser/pipeline.py",
+      "tests/browser/pricebook.py",
+      "tests/browser/property_bids.py",
+      "tests/browser/public_booking.py",
+      "tests/browser/quickbooks_migration.py",
+      "tests/browser/quote_approval.py",
+      "tests/browser/quote_editor.py",
+      "tests/browser/quote_editor_recovery.py",
+      "tests/browser/receptionist.py",
+      "tests/browser/receptionist_operations.py",
+      "tests/browser/recurring_billing.py",
+      "tests/browser/report_schedules.py",
+      "tests/browser/reports.py",
+      "tests/browser/request_ai.py",
+      "tests/browser/request_bucket.py",
+      "tests/browser/retention.py",
+      "tests/browser/seller_conversion.py",
+      "tests/browser/service_notices.py",
+      "tests/browser/spanish_operations.py",
+      "tests/browser/supplier_materials.py",
+      "tests/browser/support_security.py",
+      "tests/browser/tax_expenses.py",
+      "tests/browser/team_history.py",
+      "tests/browser/websites.py",
+      "tests/browser/workforce.py"
+    ],
+    "phoneBrowserJourneys": {
+      "runner": "Production Expo web via Chromium and migrated PostgreSQL per workflow",
+      "bundle_sha256": "2894c5c87764cebb137a87e5c5877202d4f39b5f4083969237b86eb23af2c9c0",
+      "workflows": [
+        {
+          "bundle": "field-photo-web",
+          "workflow": "assistant",
+          "status": "passed",
+          "seconds": 58.3
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "expenses",
+          "status": "passed",
+          "seconds": 88.5
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "field-day",
+          "status": "passed",
+          "seconds": 201.0
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "invoice-signature",
+          "status": "passed",
+          "seconds": 80.6
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "legacy-timer",
+          "status": "passed",
+          "seconds": 56.6
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "location-switch",
+          "status": "passed",
+          "seconds": 102.6
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "messages",
+          "status": "passed",
+          "seconds": 56.3
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "quote-mobile",
+          "status": "passed",
+          "seconds": 109.8
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "recorded-payments",
+          "status": "passed",
+          "seconds": 64.9
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "request-ai",
+          "status": "passed",
+          "seconds": 66.6
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "staff-invite",
+          "status": "passed",
+          "seconds": 59.6
+        },
+        {
+          "bundle": "field-photo-web",
+          "workflow": "support-voice",
+          "status": "passed",
+          "seconds": 67.3
+        }
+      ]
+    },
+    "officeOnShipArtifact": [
+      "tests/browser/billing.py",
+      "tests/browser/invoice_checkout.py",
+      "tests/browser/invoice_attachments.py",
+      "tests/browser/invoice_imports.py",
+      "tests/browser/billing_pagination.py",
+      "tests/browser/receptionist_operations.py"
+    ]
+  },
+  "productionBuilds": {
+    "next": [
+      "web",
+      "portal",
+      "sites",
+      "central",
+      "backoffice"
+    ],
+    "expo": [
+      "iOS",
+      "Android",
+      "web"
+    ],
+    "officeBuildId": "AyUVXFtfFapEKjXcA1A0s"
+  },
+  "upgrade": {
+    "freshCluster": "all migrations, nine invariants and exact ERD",
+    "priorRelease": "14 migrations, nine invariants and isolated simulator seed replay",
+    "populatedFixture": "two historical signed PDFs and related digests unchanged, $92.50 due period prepared once under concurrency, migration replay applied zero"
+  },
+  "scope": "Local PostgreSQL 16, Redis, Chromium, Expo bundles and provider simulators. Live provider activity and physical device operation were outside this run."
+}

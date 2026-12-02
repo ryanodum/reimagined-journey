@@ -1,5 +1,8 @@
+import { getNamedType, isObjectType, type GraphQLResolveInfo } from 'graphql';
+import { collectFields, collectSubfields } from 'graphql/execution/collectFields.js';
 import type { PoolClient } from 'pg';
 import { GraphQLError } from 'graphql';
+import { liveProfitFlags } from '../../../packages/domains/src/workforce-costs.ts';
 import { validHomePage, type HomePage } from './workspace-home-page.ts';
 import { dispatchAccess, dispatchResources, schedule } from '../../../packages/domains/src/dispatch.ts';
 import { buildScopedReportSource, type ReportInput } from '../../../packages/domains/src/reporting.ts';
@@ -14,8 +17,9 @@ export const workspaceHomeSchema = `
  type WorkspaceDay {done:Int!,inProgress:Int!,late:Int!,upcoming:Int!,people:Int!,crew:[WorkspaceCrewRow!]!,tomorrow:Int!,unassigned:Int!,showTimers:Boolean!}
  type WorkspaceMoney {currency:String!,invoiced:String!,collected:String!,owed:String!}
  type WorkspaceSetup {account:Boolean!,business:Boolean!,pricebook:Boolean!,clients:Boolean!,crew:Boolean!,payments:Boolean!,quote:Boolean!}
- type WorkspaceToday {day:String!,tomorrowDay:String!,hour:Int!,work:WorkspaceDay,requests:Int,quotes:Int,overdue:Int,timesheets:Int,money:[WorkspaceMoney!],moneyCount:Int,setup:WorkspaceSetup}
- extend type Query {staffWorkspaceIdentity:StaffIdentityCard!,staffWorkspaceHome(crewLimit:Int,crewOffset:Int,moneyLimit:Int,moneyOffset:Int):WorkspaceToday!}
+ type WorkspaceProfitFlag {id:ID!,title:String!,thresholdBps:Int!,marginBps:Float!}
+ type WorkspaceToday {profitFlags:[WorkspaceProfitFlag!]!,day:String!,tomorrowDay:String!,hour:Int!,work:WorkspaceDay,requests:Int,quotes:Int,overdue:Int,timesheets:Int,money:[WorkspaceMoney!],moneyCount:Int,setup:WorkspaceSetup}
+ extend type Query {jobProfitFlag(jobId:ID!):WorkspaceProfitFlag,staffWorkspaceIdentity:StaffIdentityCard!,staffWorkspaceHome(crewLimit:Int,crewOffset:Int,moneyLimit:Int,moneyOffset:Int):WorkspaceToday!}
 `;
 async function identity(db: PoolClient, p: TrustedPolicyContext) {
   const row = (
@@ -111,7 +115,7 @@ async function daySummary(db: PoolClient, p: TrustedPolicyContext, day: string, 
     showTimers: Boolean(timerScope),
   };
 }
-async function home(db: PoolClient, p: TrustedPolicyContext) {
+async function home(db: PoolClient, p: TrustedPolicyContext, includeProfit: boolean) {
   const { day, tomorrow, week, hour, currency } = (
     await db.query(
       `SELECT d::text AS "day",(d+1)::text tomorrow,
@@ -203,6 +207,7 @@ async function home(db: PoolClient, p: TrustedPolicyContext) {
     tomorrowDay: tomorrow,
     hour,
     work: await daySummary(db, p, day, tomorrow),
+    profitFlags: includeProfit ? await liveProfitFlags(db, p, day) : [],
     requests,
     quotes,
     overdue,
@@ -213,10 +218,22 @@ async function home(db: PoolClient, p: TrustedPolicyContext) {
 }
 // GraphQL siblings share one request context. A new refresh always repeats authorization.
 const requestSnapshots = new WeakMap<ApiContext, ReturnType<typeof home>>();
-function homeSnapshot(ctx: ApiContext) {
+function requestsProfitFlags(info: GraphQLResolveInfo) {
+  // A second alias can request flags even when the first alias only needs crew or currency.
+  const { schema, fragments, variableValues } = info;
+  const siblings = collectFields(schema, fragments, variableValues, info.parentType, info.operation.selectionSet);
+  const homes = [...siblings.values()].flat().filter((field) => field.name.value === info.fieldName);
+  const type = getNamedType(info.returnType);
+  if (!isObjectType(type)) return false;
+  const children = collectSubfields(schema, fragments, variableValues, type, homes);
+  return [...children.values()].some((fields) => fields[0]?.name.value === 'profitFlags');
+}
+
+function homeSnapshot(ctx: ApiContext, info: GraphQLResolveInfo) {
   let snapshot = requestSnapshots.get(ctx);
   if (!snapshot) {
-    snapshot = withStaffContext(ctx, 'read-snapshot', home);
+    const includeProfit = requestsProfitFlags(info);
+    snapshot = withStaffContext(ctx, 'read-snapshot', (db, policy) => home(db, policy, includeProfit));
     requestSnapshots.set(ctx, snapshot);
   }
   return snapshot;
@@ -224,13 +241,14 @@ function homeSnapshot(ctx: ApiContext) {
 
 export const workspaceHomeResolvers = {
   Query: {
+    jobProfitFlag: (_:unknown,{jobId}:{jobId:string},ctx:ApiContext)=>withStaffContext(ctx,false,async(db,p)=>(await liveProfitFlags(db,p,undefined,jobId))[0] ?? null),
     staffWorkspaceIdentity: (_: unknown, _a: unknown, c: ApiContext) => withStaffContext(c, false, identity),
-    staffWorkspaceHome: async (_: unknown, page: HomePage, ctx: ApiContext) => {
+    staffWorkspaceHome: async (_: unknown, page: HomePage, ctx: ApiContext, info: GraphQLResolveInfo) => {
       if (!validHomePage(page))
         throw new GraphQLError('Choose a page of 1 to 100 rows and a nonnegative offset.', {
           extensions: { code: 'INVALID_INPUT' },
         });
-      const result = await homeSnapshot(ctx);
+      const result = await homeSnapshot(ctx, info);
       const crewOffset = page.crewOffset ?? 0, moneyOffset = page.moneyOffset ?? 0;
       const work = result.work && page.crewLimit != null
         ? { ...result.work, crew: result.work.crew.slice(crewOffset, crewOffset + page.crewLimit) }

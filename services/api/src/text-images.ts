@@ -66,13 +66,18 @@ export function registerTextImages(
       async (req, rep) => {
         const ctx = await session(req);
         const image = await withStaffContext(ctx, false, async (db, p) => {
-          const allowed = await staffMessages(db, p, req.params.threadId, req.query.history !== '1');
           const r = (
             await db.query<{ bytes: Buffer; mime_type: string; message_id: string }>(
               "SELECT b.bytes,a.mime_type,m.message_id FROM comms_image_bytes b JOIN media_assets a ON(a.tenant_id,a.id)=(b.tenant_id,b.id) JOIN message_media m ON(m.tenant_id,m.asset_id)=(b.tenant_id,b.id) WHERE b.tenant_id=$1 AND b.thread_id=$2 AND b.id=$3 AND a.scan_state='ready'",
               [p.account.id, req.params.threadId, req.params.assetId]
             )
           ).rows[0];
+          const allowed = r
+            ? await staffMessages(db, p, req.params.threadId, req.query.history !== '1', {
+                onlyId: r.message_id,
+                limit: 1
+              })
+            : [];
           if (!r || !allowed.some((x) => x.id === r.message_id))
             fail('NOT_FOUND', 'Message image unavailable.');
           return r;

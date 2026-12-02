@@ -27,6 +27,8 @@ import { CrewClock } from './CrewClock';
 import { VehicleControls } from '../vehicle/VehicleControls';
 import { NoticeControls } from './NoticeControls';
 import { LocationControls } from './LocationControls';
+import {onMentionOpened} from "./mention-permission";
+import { MentionAlerts } from "./MentionAlerts";
 import { actionWaypoint } from './location-driver';
 import { TapPresentation } from '../terminal/TapPresentation';
 import { Button, Check, Heading, Input, Loading, Notice, colors, s } from '../ui';
@@ -98,6 +100,11 @@ export function FieldDay({
     setNotice('');
     scroll.current?.scrollTo({ y: 0, animated: false });
   };
+  const [mentionOpen,setMentionOpen]=useState(0);
+  useEffect(()=>onMentionOpened(()=>{
+    choose('More');
+    setMentionOpen(n=>n+1);
+  }),[viewer.tenantId,viewer.memberId]);
   const openVisit = (id: string, notice = false) => {
     setSelected(id);
     setNotify(notice);
@@ -540,6 +547,7 @@ export function FieldDay({
               {snap && (
                 <>
                   <LocationControls viewer={viewer} deviceId={snap.deviceId} online={online} />
+                  <MentionAlerts deviceId={snap.deviceId} online={online} openSignal={mentionOpen}/>
                   <VehicleControls snapshot={snap} online={online} />
                 </>
               )}
@@ -657,8 +665,8 @@ function Visit({
       setBusy(false);
     }
   }
-  async function pick(camera = false) {
-    const src = await photo(camera);
+  async function pick(camera = false, purpose: 'note'|'checklist'='note') {
+    const src = await photo(camera,purpose);
     return src ? cache.spool.prepare(src) : null;
   }
   const readableStatus = completed
@@ -706,7 +714,7 @@ function Visit({
                 key={form.id + '-' + form.revision}
                 form={form}
                 ops={ops}
-                pick={pick}
+                pick={()=>pick(false,'checklist')}
                 disabled={completed}
                 drawing={drawing}
                 save={(answers, photos) =>

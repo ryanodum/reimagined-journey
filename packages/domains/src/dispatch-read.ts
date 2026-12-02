@@ -274,7 +274,9 @@ export async function dispatchResources(db: PoolClient, p: TrustedPolicyContext)
       [p.account.id, scope, policy.principal.crewIds ?? []]
     )
   ).rows;
+  const region = (await db.query<{timezone:string;weekStart:number}>('SELECT timezone,week_start AS "weekStart" FROM tenants WHERE id=$1',[p.account.id])).rows[0]!;
   return {
+    ...region,
     members: result.rows.map(({ id, name }) => ({ id, name })),
     crews: crews.map((c) => ({
       ...c,

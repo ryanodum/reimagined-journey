@@ -59,6 +59,7 @@ import {
   configureCampaignCopy,
   copyCampaign,
   generateCampaign,
+  rewriteCampaign,
   campaignPicture
 } from '../../../packages/domains/src/marketing-campaign-content.ts';
 import { configureTrigger } from '../../../packages/domains/src/marketing-campaign-trigger.ts';
@@ -82,13 +83,14 @@ export const marketingSchema = `
  type CampaignSender{id:ID!,email:String!,name:String!,verified:Boolean!}
  input CampaignPresentationInput{commandId:ID!,id:ID!,expectedRevision:Int!,format:String!,ctaLabel:String,ctaUrl:String,photos:[SocialDraftPhoto!]!,confirmRights:Boolean!,referral:Boolean!}
  input CampaignCopyInput{commandId:ID!,id:ID!,name:String!,template:Boolean!}
+ input CampaignRewriteInput{commandId:ID!,id:ID!,expectedRevision:Int!,tone:String!,length:String!}
  input CampaignGenerationInput{commandId:ID!,name:String!,prompt:String!,tone:String!,length:String!,ctaUrl:String}
  input CampaignTriggerInput{commandId:ID!,id:ID!,expectedRevision:Int!,kind:String!,delayDays:Int!,enabled:Boolean!}
  input CampaignSenderInput{commandId:ID!,email:String!,name:String!}
  input CampaignPreviewInput{commandId:ID!,campaignId:ID!,senderId:ID!}
  type CampaignPresentation{id:ID!,format:String!,kind:String!,ctaLabel:String,ctaUrl:String,photos:[PublishingPhoto!]!,senderId:ID,triggerKind:String,delayDays:Int}
  extend type Query{campaignSenders:[CampaignSender!]!,campaignPresentation(id:ID!):CampaignPresentation!}
- extend type Mutation{configureCampaignCopy(input:CampaignPresentationInput!):RetentionChange!,duplicateCampaign(input:CampaignCopyInput!):RetentionChange!,generateCampaign(input:CampaignGenerationInput!):RetentionChange!,configureCampaignTrigger(input:CampaignTriggerInput!):RetentionChange!,verifyCampaignSender(input:CampaignSenderInput!):RetentionChange!,previewCampaignEmail(input:CampaignPreviewInput!):RetentionChange!}
+ extend type Mutation{configureCampaignCopy(input:CampaignPresentationInput!):RetentionChange!,duplicateCampaign(input:CampaignCopyInput!):RetentionChange!,generateCampaign(input:CampaignGenerationInput!):RetentionChange!,rewriteCampaign(input:CampaignRewriteInput!):RetentionChange!,configureCampaignTrigger(input:CampaignTriggerInput!):RetentionChange!,verifyCampaignSender(input:CampaignSenderInput!):RetentionChange!,previewCampaignEmail(input:CampaignPreviewInput!):RetentionChange!}
  type PerformanceAction{tab:String!,label:String!}
  type PerformanceSource{name:String!,leads30:Int!,firstJobRevenue90:String}
  type MarketingPerformance{start:String!,end:String!,visits90:Int,visitors90:Int,requests90:Int,connectedProfiles:Int!,liveSites:Int,campaignReceipts:Int,actions:[PerformanceAction!]!,bySource:[PerformanceSource!]!}
@@ -131,8 +133,8 @@ export const marketingSchema = `
  type MarketingServiceOption{id:ID!,name:String!}
  input MarketingFocusInput{commandId:ID!,id:ID,expectedRevision:Int!,name:String!,emailFrequency:String!,socialFrequency:String!,priorityIds:[ID!]!}
  input MarketingQuarterInput{commandId:ID!,lineId:ID!,quarter:String!,idea:String}
- type MarketingActivity{id:ID!,planId:ID!,lineId:ID!,line:String!,channel:String!,body:String!,revision:Int!,status:String!,dueAt:String!,postId:ID,campaignId:ID}
- input ManualMarketingActivity{commandId:ID!,lineId:ID!,quarter:String!,channel:String!,body:String!,dueAt:String!}
+ type MarketingActivity{id:ID!,showcaseId:ID,planId:ID!,lineId:ID!,line:String!,channel:String!,body:String!,revision:Int!,status:String!,dueAt:String!,postId:ID,campaignId:ID}
+ input ManualMarketingActivity{commandId:ID!,lineId:ID!,quarter:String!,channel:String!,body:String,showcaseId:ID,dueAt:String!}
  input MarketingActivityInput{commandId:ID!,id:ID!,expectedRevision:Int!,action:String!,body:String,dueAt:String,accountId:ID,photos:[SocialDraftPhoto!],approvePhotoUsage:Boolean}
  extend type Query{marketingBrand:MarketingBrand!,marketingVoices(channel:String!,idea:String!):[MarketingVoice!]!,publishingAccounts:[PublishingAccount!]!,publishingPhotos(id:ID!):[PublishingPhoto!]!,publishingPosts(state:String,search:String,limit:Int,offset:Int):[PublishingPost!]!,marketingLines:[MarketingLine!]!,marketingServices:[MarketingServiceOption!]!,marketingCalendar(quarter:String!):[MarketingActivity!]!}
  extend type Mutation{saveMarketingBrand(input:MarketingBrandInput!):RetentionChange!,startSocialConsent(driver:String!):PublishingConsent!,finishSocialConsent(input:SocialConsentInput!):RetentionChange!,disconnectSocial(id:ID!):RetentionChange!,generateSocialPosts(input:SocialGenerateInput!):RetentionChange!,saveSocialPost(input:SocialDraftInput!):RetentionChange!,scheduleSocialPost(input:ScheduleSocialInput!):RetentionChange!,saveMarketingLine(input:MarketingFocusInput!):RetentionChange!,generateMarketingCalendar(input:MarketingQuarterInput!):RetentionChange!,addMarketingActivity(input:ManualMarketingActivity!):RetentionChange!,changeMarketingActivity(input:MarketingActivityInput!):RetentionChange!}
@@ -230,6 +232,7 @@ export const marketingResolvers = {
     configureCampaignCopy: cmd(configureCampaignCopy),
     duplicateCampaign: cmd(copyCampaign),
     generateCampaign: cmd(generateCampaign),
+    rewriteCampaign: cmd(rewriteCampaign),
     configureCampaignTrigger: cmd(configureTrigger),
     verifyCampaignSender: cmd(verifySender),
     previewCampaignEmail: cmd(previewEmail),

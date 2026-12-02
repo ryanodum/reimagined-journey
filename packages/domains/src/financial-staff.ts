@@ -307,7 +307,7 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
       JOIN tenants t ON t.id=a.tenant_id
       WHERE a.tenant_id=$1 AND p.received_at>=(($2::date-29)::timestamp AT TIME ZONE t.timezone)
         AND p.received_at<(($2::date+1)::timestamp AT TIME ZONE t.timezone) GROUP BY a.invoice_id
-    ) recent ON recent.invoice_id=i.id WHERE i.tenant_id=$1 AND i.state IN('issued','paid','written_off','void')
+    ) recent ON recent.invoice_id=i.id WHERE i.tenant_id=$1 AND i.state IN('draft','issued','paid','written_off','void')
     ORDER BY i.issued_on DESC,i.number DESC`;
   for await (const page of billingPages<BillingInvoiceRow>(db, invoiceQuery, [t, cfg.today])) {
     invoices.push(...await financialInvoicePageRows(db, c, page));
@@ -335,7 +335,7 @@ export async function staffIssueInvoice(
     currency: string;
     lines?: InvoiceLine[];
     propertyId?: string;
-    discountMinor?: string;
+    discountMinor?: string; discountBps?:number;
     taxProfileId?: string;
     allowPartial?: boolean;
     allowCard?: boolean;
@@ -371,7 +371,7 @@ export async function staffIssueInvoice(
       dueOn: terms.dueOn, appliedTerm:{id:terms.termId,label:terms.label},
       lines: i.lines ?? (i.jobId ? await projectLines(db, t, i.jobId) : []),
       sourceKey: 'staff/' + i.commandId,
-      discountMinor: i.discountMinor,
+      discountMinor: i.discountMinor, discountBps:i.discountBps,
       taxProfileId: i.taxProfileId,
       allowPartial: i.allowPartial,
       allowCard: i.allowCard,

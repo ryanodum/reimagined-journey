@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { quotePostalRecipient } from '../../packages/domains/src/quote-brand.ts';
+import { renderFinancialInvoicePdf } from '../../packages/domains/src/financial-batches.ts';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { Pool } from 'pg';
@@ -136,7 +139,7 @@ describe('Staff customer history and property lookup on Core', () => {
       );
       const journal = entries.rows[0].id;
       const accounts = await seed.query(
-        "INSERT INTO chart_accounts(tenant_id,code,name,kind) VALUES($1,'1000','Bank','asset'),($1,'1100','Accounts receivable','asset') RETURNING id,code",
+        "INSERT INTO chart_accounts(tenant_id,code,name,kind,control_role) VALUES($1,'1000','Bank','asset',NULL),($1,'1100','Accounts receivable','asset','accounts_receivable') RETURNING id,code",
         [tenant],
       );
       await seed.query(
@@ -201,6 +204,44 @@ describe('Staff customer history and property lookup on Core', () => {
       );
       assert.equal((await gql(query, { client: outsider })).errors[0].extensions.code, 'NOT_FOUND');
     }
+  });
+  it('persists an independent mailing address and only returns grant-authorized customer financial context',async()=>{
+    const address={addressLine:'PO Box 22',line2:'Finance Department',city:'Salem',countryCode:'US'};
+    const create=await gql('mutation($i:CreateClientInput!){createClient(input:$i){id revision billingAddress{addressLine city countryCode}}}',
+      {i:{requestId:uuid(),displayName:'Landlord',kind:'company',billingAddress:address}});
+    assert.equal(create.errors,undefined,JSON.stringify(create.errors));
+    const c=create.data.createClient;
+    assert.equal(c.billingAddress.addressLine,address.addressLine);
+    const save=(i:object)=>gql('mutation($i:EditClientInput!){editClient(input:$i){revision billingAddress{addressLine}}}',{i});
+    const edit={requestId:uuid(),clientId:c.id,displayName:'Landlord LLC',kind:'company',expectedRevision:c.revision};
+    const retained=await save(edit);
+    assert.equal(retained.data.editClient.billingAddress.addressLine,address.addressLine);
+    const cleared=await save({...edit,requestId:uuid(),expectedRevision:retained.data.editClient.revision,billingAddress:null});
+    assert.equal(cleared.data.editClient.billingAddress,null);
+    const current=(await gql('query($id:ID!){clientDetail(clientId:$id){revision}}',{id:customer})).data.clientDetail;
+    const mailed=await save({requestId:uuid(),clientId:customer,expectedRevision:current.revision,displayName:'Owned',kind:'person',billingAddress:address});
+    assert.equal(mailed.errors,undefined,JSON.stringify(mailed.errors));
+    const print=await app.connect();
+    try {
+      await print.query('BEGIN');
+      await print.query("SELECT set_config('fsm.tenant_id',$1,true)",[tenant]);
+      const recipient=await quotePostalRecipient(print,tenant,quote);
+      assert.deepEqual(recipient?.lines,['PO Box 22','Finance Department','Salem','US']);
+      const pdf=await renderFinancialInvoicePdf(print,tenant,invoice);
+      const extracted=spawnSync('pdftotext',['-','-'],{input:pdf,encoding:'utf8'});
+      assert.equal(extracted.status,0);
+      assert.match(extracted.stdout,/PO Box 22/);
+      assert.doesNotMatch(extracted.stdout,/North|York/);
+    } finally { await print.query('ROLLBACK');print.release(); }
+    const g=uuid();
+    await admin.query("INSERT INTO payment_gateways(tenant_id,id,provider,country,merchant_ref,credential_ref,enabled) VALUES($1,$2,'stripe_connect','US',$3,'simulator:wallet',true)",[tenant,g,uuid()]);
+    await admin.query("INSERT INTO payment_methods(tenant_id,client_id,gateway_id,type,provider_token,last_four,brand,consented_at) VALUES($1,$2,$3,'card','private-test-token','4242','Visa',now())",[tenant,customer,g]);
+    const q='query($id:ID!){clientFinancialContext(clientId:$id){balances{currency balanceMinor} methods{type brand lastFour isDefault}}}';
+    const result=await gql(q,{id:customer});
+    assert.equal(result.errors,undefined,JSON.stringify(result.errors));
+    assert.deepEqual(result.data.clientFinancialContext,{balances:[{currency:'USD',balanceMinor:'-5500'}],methods:[{type:'card',brand:'Visa',lastFour:'4242',isDefault:false}]});
+    assert.deepEqual((await gql(q,{id:customer},crewToken)).data.clientFinancialContext,{balances:null,methods:null});
+    assert.equal((await gql(q,{id:outsider})).errors[0].extensions.code,'NOT_FOUND');
   });
   it('requires the corresponding scoped property create or edit grant for staff autocomplete and resolution', async () => {
     const search =

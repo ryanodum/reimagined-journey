@@ -1,5 +1,6 @@
 'use client';
 import { FieldworkWordmark } from '@fsm/ui/brand';
+import CentralMembers from './CentralMembers';
 import NetworkReport,{reports} from './NetworkReport';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 type Unit = { id: string; name: string; locationId: string; state: string };
@@ -318,32 +319,7 @@ export default function Workspace({ route }: { route: string }) {
             <button disabled={busy}>Send invitation</button>
           </form>
         )}
-        {model?.canManage && route === 'members' && (
-          <form
-            onSubmit={onForm(async (d) => {
-              await run('changeCentralMemberAccess', 'CentralMemberInput', {
-                commandId: crypto.randomUUID(),
-                memberId: d.get('member'),
-                unitIds: d.getAll('unit'),
-                active: true,
-                canManage: d.has('manage'),
-                canViewFinances: d.has('finance'),
-              });
-              setMsg('Member access updated.');
-            })}
-          >
-            <h2>Location access</h2>
-            {field('member', 'Head-office member ID')}
-            {selectLocation(true)}
-            <label>
-              <input type="checkbox" name="manage" /> Manage locations and members
-            </label>
-            <label>
-              <input type="checkbox" name="finance" /> View financials and royalties
-            </label>
-            <button disabled={busy}>Save member access</button>
-          </form>
-        )}
+        {model?.canManage && route === 'members' && <CentralMembers graph={graph} units={approved}/>}
         {model?.canViewFinances && ['financials', 'exports'].includes(route) && (
           <form
             onSubmit={onForm(async (d) => {

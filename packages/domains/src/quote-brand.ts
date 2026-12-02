@@ -1,3 +1,4 @@
+import { mailingLines } from './postal-address.ts';
 import type { PoolClient } from 'pg';
 import { authorize, type TrustedPolicyContext } from '../../policy/src/index.ts';
 import { saveBrandLogo } from './brand-logo.ts';
@@ -105,17 +106,17 @@ export async function updateDocumentBranding(db: PoolClient, ctx: TrustedPolicyC
   return documentBranding(db, ctx);
 }
 
-/** Freeze only the property already bound to this quote and its client. */
+/** Use the client’s mailing address, falling back to the property bound to this quote. */
 export async function quotePostalRecipient(db: PoolClient, tenant: string, id: string) {
   const row = (
-    await db.query<{ name: string; lines: string[] }>(
-      `SELECT c.display_name AS name,array_remove(ARRAY[p.address_line,
-   nullif(concat_ws(', ',nullif(p.city,''),nullif(concat_ws(' ',p.region,p.postal_code),'')),''),p.country_code::text],NULL) AS lines
+    await db.query<{ name:string; billing:Record<string,string|null>|null; property:Record<string,string|null> }>(
+      `SELECT c.display_name AS name,c.billing_address AS billing,
+        jsonb_build_object('addressLine',p.address_line,'city',p.city,'region',p.region,'postalCode',p.postal_code,'countryCode',p.country_code) AS property
    FROM quotes q JOIN clients c ON (c.tenant_id,c.id)=(q.tenant_id,q.client_id)
    LEFT JOIN properties p ON(p.tenant_id,p.id,p.client_id)=(q.tenant_id,q.property_id,q.client_id)
    WHERE q.tenant_id=$1 AND q.id=$2`,
       [tenant, id]
     )
   ).rows[0];
-  return row;
+  return row ? { name:row.name, lines:mailingLines(row.billing,row.property) } : undefined;
 }

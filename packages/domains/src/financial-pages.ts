@@ -174,6 +174,7 @@ function invoiceFilter(
   if (
     ![
       'all',
+      'draft',
       'issued',
       'paid',
       'partially paid',
@@ -194,7 +195,7 @@ function invoiceFilter(
   if (oneId) sql.push('i.id=' + p.add(id(oneId)));
   if (spec.clientId) sql.push('i.client_id=' + p.add(spec.clientId));
   if (spec.currency) sql.push('i.currency=' + p.add(spec.currency));
-  if (status === 'all') sql.push("i.state IN ('issued','paid','written_off','void')");
+  if (status === 'all') sql.push("i.state IN ('draft','issued','paid','written_off','void')");
   else if (status === 'signable') sql.push("i.state IN ('issued','paid')");
   else if (status === 'delivery') sql.push("i.state IN ('draft','issued','paid')");
   else if (status === 'partially paid' || status === 'past due') sql.push("i.state='issued'");
@@ -409,21 +410,18 @@ export async function financialChoices(db: PoolClient, c: WorkContext, input: Ch
     order = [{ column: 'cr.id', cast: 'uuid' }];
     keys = ['id'];
   } else {
-    from = `billing_reminders r JOIN jobs j ON (j.tenant_id,j.id)=(r.tenant_id,r.job_id)
+    from = `fsm.ready_billing_reminders r JOIN jobs j ON (j.tenant_id,j.id)=(r.tenant_id,r.job_id)
       JOIN clients c ON(c.tenant_id,c.id)=(j.tenant_id,j.client_id)
       JOIN fsm.job_access a ON(a.tenant_id,a.id)=(j.tenant_id,j.id)
       JOIN tenants ten ON ten.id=r.tenant_id`;
     where.push(
       'r.tenant_id=' + t,
-      'r.invoice_id IS NULL AND r.dismissed_at IS NULL AND r.due_at<=statement_timestamp()',
-      "j.kind='one_off' AND j.status<>'archived' AND NOT EXISTS(SELECT FROM progress_contracts x WHERE(x.tenant_id,x.job_id)=(r.tenant_id,j.id))",
-      "NOT EXISTS(SELECT FROM invoice_sources src JOIN invoices inv ON(inv.tenant_id,inv.id)=(src.tenant_id,src.invoice_id) WHERE(src.tenant_id,src.job_id)=(r.tenant_id,j.id) AND inv.state NOT IN('reverted','void'))",
       visibility(c, p, 'job', 'FIN-031'),
     );
     if (spec.clientId) where.push('j.client_id=' + p.add(spec.clientId));
     const visitsFrom = 'visits v JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)';
     const visitsWhere =
-      "(v.tenant_id,v.job_id)=(j.tenant_id,j.id) AND v.completed_at IS NULL AND s.state='open'";
+      "r.kind='job_complete' AND (v.tenant_id,v.job_id)=(j.tenant_id,j.id) AND v.completed_at IS NULL AND s.state='open'";
     if (kind === 'visits') {
       if (!input.id) return bad('Select a billing reminder to view its visits.');
       from += ' JOIN ' + visitsFrom + ' ON ' + visitsWhere;

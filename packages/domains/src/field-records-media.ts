@@ -1,3 +1,4 @@
+import { checklistPhotoMimeTypes as imageKinds } from '../../contracts/src/field-records.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
@@ -21,7 +22,6 @@ type Input = {
   mimeType: string;
   purpose?: 'note' | 'checklist' | 'library';
 };
-const imageKinds = ['image/jpeg', 'image/png', 'image/heic', 'image/heif'];
 export function mediaLimit(purpose: string) {
   return purpose === 'checklist' ? 49999999 : 500000000;
 }

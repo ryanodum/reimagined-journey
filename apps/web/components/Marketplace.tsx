@@ -2,12 +2,38 @@
 import {useEffect,useState} from 'react';
 import Link from 'next/link';
 import {graph,message} from '../lib/staff';
-type Listing={id:string;name:string;providerKey?:string;connectRoute?:string;regions:string[]};
-const purpose:Record<string,string>={companycam:'Keep dated project photos and annotations with the work at each property.',zapier:'Subscribe to work changes and create records from your Zaps.',mailchimp:'Keep opted-in client contacts and their tags in your Mailchimp audience.',quo:'Associate call summaries and transcripts with service requests.',hatch:'Sync contacts and log inbound and outbound communications.',loyalas:'Link referred customers to their referring clients and service requests.',broadly:'Request reviews following completed visits.',sendjim:'Sync contacts and send customer or neighbor mail when jobs close or payments arrive.',nicejob:'Enroll clients from closed jobs in a review campaign.',nicejob_sites:'Create service requests from your NiceJob website forms.',home_depot:'Find local material pricing and add products to quotes.',ply:'Reserve inventory for jobs and track warehouse and truck stock.',docusign:'Draft agreements from quotes and jobs, send them for signature and archive the signed PDF.',gusto:'Map employees and export approved time, tips and reimbursements to payroll.',thumbtack:'Turn purchased direct leads into service requests.',callrail:'Track completed calls, recording links and campaign attribution.',angi:'Receive and match Angi service leads.',yelp:'Receive Request a Quote inquiries from your claimed Yelp business.',azuga:'View live fleet locations and technician assignments on the schedule map.',force:'Track vehicles and send customers a time-limited arrival link.',fleetsharp:'Match vehicles with your field team and view their latest status.',deep_lawn:'Measure lawns, buildings, driveways and walkways for service estimates.',google_local_services:'Publish booking links for Google-approved advertisers.'};
-export function Marketplace(){const [items,setItems]=useState<Listing[]|null>(null),[error,setError]=useState(''),[search,setSearch]=useState('');
- useEffect(()=>{let active=true;graph<{marketplaceListings:Listing[]}>('{marketplaceListings}').then(r=>{if(active)setItems(r.marketplaceListings)}).catch(e=>{if(active)setError(message(e))});return()=>{active=false}},[]);
- const filtered=(items??[]).filter(a=>a.providerKey&&a.connectRoute&&(a.name+' '+(purpose[a.providerKey]??'')).toLowerCase().includes(search.trim().toLowerCase()));
- return <main className="page"><header className="page-head"><div><h1>App Marketplace</h1><p>Connect the services your team uses for sales, payroll, customer intake and dispatch.</p></div><Link className="button" href="/developers">Developer applications</Link></header><label>Find an integration<input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>{error&&<p role="alert">{error}</p>}{!items&&!error&&<p role="status">Loading integrations…</p>}{items&&filtered.length===0&&<p>No integrations match this search.</p>}
- <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(260px,100%),1fr))',gap:16,marginTop:18}}>{filtered.map(a=><article className="panel" key={a.id}><h2>{a.name}</h2><p>{purpose[a.providerKey!]}</p>{a.regions?.length>0&&<p>Available regions · {a.regions.join(', ')}</p>}<Link className="button" href={a.connectRoute!}>Configure {a.name}</Link></article>)}</div></main>;
+type Listing={id:string;name:string;providerKey?:string;connectRoute?:string;regions:string[];scopes:string[]};
+import {marketplaceDescriptions as purpose} from '../../../packages/contracts/src/marketplace-descriptions';
+type Page={items:Listing[];next:string|null};
+export function Marketplace() {
+  const [page,setPage]=useState<Page|null>(null),[error,setError]=useState(''),[search,setSearch]=useState('');
+  const [cursors,setCursors]=useState<(string|null)[]>([null]),[retry,setRetry]=useState(0);
+  useEffect(()=>{
+    let current=true;
+    setPage(null);setError('');
+    const timer=setTimeout(()=>void graph<{publishedMarketplace:Page}>(
+      'query($search:String!,$after:ID){publishedMarketplace(search:$search,after:$after)}',{search,after:cursors.at(-1)}
+    ).then(r=>{if(current)setPage(r.publishedMarketplace)}).catch(e=>{if(current)setError(message(e))}),search?180:0);
+    return ()=>{current=false;clearTimeout(timer)};
+  },[search,cursors,retry]);
+  return <main className="page">
+    <header className="page-head"><div><h1>App Marketplace</h1><p>Connect the services your team uses for sales, payroll, customer intake and dispatch.</p></div>
+      <Link className="button" href="/developers">Developer applications</Link></header>
+    <label>Find an integration<input type="search" value={search} onChange={e=>{setSearch(e.target.value);setCursors([null]);}}/></label>
+    {error&&<p role="alert">{error} <button onClick={()=>setRetry(n=>n+1)}>Retry</button></p>}
+    {!page&&!error&&<p role="status">Loading integrations…</p>}
+    {page?.items.length===0&&<p>No integrations match this search.</p>}
+    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(260px,100%),1fr))',gap:16,marginTop:18}}>
+      {page?.items.map(a=><article className="panel" key={a.id}><h2>{a.name}</h2>
+        {a.providerKey && purpose[a.providerKey]&&<p>{purpose[a.providerKey]}</p>}
+        {!!a.regions?.length&&<p>Available regions · {a.regions.join(', ')}</p>}
+        {a.connectRoute?<Link className="button" href={a.connectRoute}>Configure {a.name}</Link>:<details>
+          <summary>Application details</summary><p>To connect, open this application's authorization link and review its requested access.</p>
+          <p>Available permissions · {a.scopes.join(', ')}</p><p>Client ID <code>{a.id}</code></p></details>}
+      </article>)}
+    </div>
+    {(page?.next || cursors.length>1)&&<nav aria-label="Marketplace pages">
+      <button disabled={!page||cursors.length===1} onClick={()=>setCursors(c=>c.slice(0,-1))}>Previous page</button>
+      <button disabled={!page?.next} onClick={()=>{if(page?.next)setCursors(c=>[...c,page.next]);}}>Next page</button></nav>}
+  </main>;
 }
-

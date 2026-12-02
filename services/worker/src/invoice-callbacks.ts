@@ -32,7 +32,8 @@ export async function drainInvoiceCallback(
     const r = (
       await db.query<{
         attempt_id: string;
-        invoice_id: string;
+        invoice_id: string | null;
+        quote_id: string | null;
         session_ref: string | null;
         intent_ref: string;
         outcome: string;
@@ -41,7 +42,7 @@ export async function drainInvoiceCallback(
         `UPDATE invoice_sim_intents i SET deliveries=deliveries+1,lease_until=now()+interval '30 seconds',
    outcome=CASE WHEN outcome='awaiting' THEN 'expired' ELSE outcome END WHERE tenant_id=$1 AND attempt_id=(SELECT attempt_id FROM invoice_sim_intents WHERE tenant_id=$1 AND callback_at IS NULL
    AND (lease_until IS NULL OR lease_until<=now()) AND ((outcome='awaiting' AND expires_at<=now()) OR (outcome<>'awaiting' AND settles_at<=now()))
-   ORDER BY coalesce(settles_at,expires_at),attempt_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING attempt_id,invoice_id,session_ref,intent_ref,outcome,deliveries`,
+   ORDER BY coalesce(settles_at,expires_at),attempt_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING attempt_id,invoice_id,quote_id,session_ref,intent_ref,outcome,deliveries`,
         [t]
       )
     ).rows[0];
@@ -59,7 +60,7 @@ export async function drainInvoiceCallback(
       data: {
         object: {
           id: r.outcome === 'expired' ? r.session_ref : r.intent_ref,
-          metadata: { fsm_tenant: t, fsm_invoice: r.invoice_id, fsm_attempt: r.attempt_id }
+          metadata: { fsm_tenant: t, ...(r.quote_id ? {fsm_quote:r.quote_id} : {fsm_invoice:r.invoice_id}), fsm_attempt: r.attempt_id }
         }
       }
     });

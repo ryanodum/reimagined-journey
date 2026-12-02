@@ -46,8 +46,8 @@ export async function bookWorkspace(db: PoolClient, c: BookContext) {
   ).rows;
   const transactions = (
     await db.query(
-      `SELECT x.id,x.feed_id AS "feedId",to_char(x.effective_on,'YYYY-MM-DD') date,x.memo,x.amount_minor::text AS "amountMinor",x.state,x.suggested_category_id AS "suggestedAccount",x.approved_category_id AS "approvedAccount",x.confidence,x.entry_id AS "entryId",x.needs_amendment AS "needsAmendment",x.removed_at IS NOT NULL AS removed,x.source_snapshot->>'amountMinor' AS "sourceAmountMinor",x.source_snapshot->>'date' AS "sourceDate"
- FROM bank_transactions x JOIN bank_feeds f ON(f.tenant_id,f.id)=(x.tenant_id,x.feed_id) WHERE x.tenant_id=$1 AND f.engagement_id=$2 AND (x.removed_at IS NULL OR x.needs_amendment) ORDER BY x.effective_on DESC,x.id`,
+      `SELECT x.id,x.feed_id AS "feedId",to_char(x.effective_on,'YYYY-MM-DD') date,x.memo,x.amount_minor::text AS "amountMinor",x.state,x.suggested_category_id AS "suggestedAccount",x.approved_category_id AS "approvedAccount",x.confidence,x.entry_id AS "entryId",coalesce(j.event_type='bank.auto_categorized',false) AS "automaticallyCategorized",x.needs_amendment AS "needsAmendment",x.removed_at IS NOT NULL AS removed,x.source_snapshot->>'amountMinor' AS "sourceAmountMinor",x.source_snapshot->>'date' AS "sourceDate"
+ FROM bank_transactions x JOIN bank_feeds f ON(f.tenant_id,f.id)=(x.tenant_id,x.feed_id) LEFT JOIN journal_entries j ON (j.tenant_id,j.id)=(x.tenant_id,x.entry_id) WHERE x.tenant_id=$1 AND f.engagement_id=$2 AND (x.removed_at IS NULL OR x.needs_amendment) ORDER BY x.effective_on DESC,x.id`,
       [t, e]
     )
   ).rows;

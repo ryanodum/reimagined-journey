@@ -1,4 +1,18 @@
 {
+  "Line discount (%)": "Descuento por partida (%)",
+  "Line discount (": "Descuento por partida (",
+  "Job discount (%)": "Descuento del trabajo (%)",
+  "Job discount (": "Descuento del trabajo (",
+  "Invoice discount (%)": "Descuento de la factura (%)",
+  "Overall discount (": "Descuento global (",
+  "Accept cards for this deposit": "Aceptar tarjetas para este anticipo",
+  "Accept US bank payment for this deposit": "Aceptar pagos bancarios de EE. UU. para este anticipo",
+  "Installment name": "Nombre de la cuota",
+  "Payment schedule": "Calendario de pagos",
+  "Percentage of total": "Porcentaje del total",
+  "Installment (%)": "Cuota (%)",
+  "Add installment": "Añadir cuota",
+  "Remove installment": "Eliminar cuota",
   "The selected record is no longer available. Choose another.": "El registro seleccionado ya no está disponible. Elige otro.",
   "The selected invoice is outside the current filters.": "La factura seleccionada no coincide con los filtros actuales.",
   "Clear selected invoice": "Quitar factura seleccionada",
@@ -463,5 +477,8 @@
   "Failed": "Fallido",
   "records": "registros",
   "Receipt could not be confirmed. Check recent operations or retry the same submission.": "No se pudo confirmar la recepción. Consulta las operaciones recientes o repite el mismo envío.",
-  " appointments updated.": " citas actualizadas."
+  " appointments updated.": " citas actualizadas.",
+  "Below profit threshold": "Por debajo del umbral de beneficio",
+  "Margin": "Margen",
+  "Threshold": "Umbral"
 }

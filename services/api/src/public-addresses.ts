@@ -1,7 +1,7 @@
 import { requestSource } from './source.ts';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Context, Result } from '@fsm/contracts/provider-ports';
-import { googlePlaces, localPlaces } from '../../../packages/connectors/src/places.ts';
+import { configuredPlaces } from '../../../packages/connectors/src/places.ts';
 import type { AddressPort } from '../../../packages/connectors/src/places.ts';
 
 export function registerPublicAddresses(
@@ -9,12 +9,7 @@ export function registerPublicAddresses(
   authorizeForm: (token: string, ip: string) => Promise<string>,
   adapter?: AddressPort
 ) {
-  const mode =
-    process.env.FSM_PLACES_MODE ?? (process.env.NODE_ENV === 'production' ? 'production' : 'simulator');
-  if (!adapter && !['production', 'simulator'].includes(mode)) throw new Error('Invalid FSM_PLACES_MODE');
-  const places =
-    adapter ??
-    (mode === 'production' ? googlePlaces(process.env.GOOGLE_PLACES_API_KEY ?? '') : localPlaces());
+  const places = adapter ?? configuredPlaces();
   const params = {
     type: 'object',
     required: ['token'],

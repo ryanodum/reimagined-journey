@@ -25,8 +25,12 @@ with sync_playwright() as pw:
     button('Sign in').click();page.get_by_role('tab',name='More',exact=True).click();button('Assistant').click()
     expect(button('Business command')).to_have_count(0)
     button('Dictate').click();expect(page.get_by_label('Support question')).to_have_value('How do I open my schedule?')
-    button('Send question').click();expect(button('Stop reading aloud')).to_be_visible(timeout=30000)
-    page.wait_for_function('window.__heard.some(line=>line.includes("Schedule help"))')
+    with page.expect_response(lambda r:'openSupportVoice' in (r.request.post_data or '')) as answered:
+        button('Send question').click()
+    data=answered.value.json()
+    assert not data.get('errors') and data['data']['openSupportVoice']['text'], data
+    expect(button('Stop reading aloud')).to_be_visible(timeout=30000)
+    page.wait_for_function('expected=>window.__heard.join("").includes(expected)',arg=data['data']['openSupportVoice']['text'][:75])
     button('Stop reading aloud').click();expect(button('Confirm command')).to_have_count(0)
     browser.close()
 print('Passed restricted field-user speech input and spoken product help over the Expo app.')

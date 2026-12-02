@@ -1,3 +1,5 @@
+import { mailingLines } from './postal-address.ts';
+import { nextBillingDay } from './recurring-billing-worker.ts';
 import {resolveInvoiceTerms} from './invoice-terms.ts';
 import {isRecordedPaymentMethod} from '../../contracts/src/recorded-payments.ts';
 import {customerInvoiceLinks,drawInvoiceLinks,drawInvoiceSignature,type InvoiceSignatureBlock} from './invoice-pdf-content.ts';
@@ -49,11 +51,9 @@ export async function billingBatchWorkspace(db: PoolClient, c: WorkContext) {
   to_char(r.due_at AT TIME ZONE a.timezone,'YYYY-MM-DD') AS "dueOn",
   coalesce((SELECT jsonb_agg(jsonb_build_object('id',v.id,'version',s.version,'title',s.title) ORDER BY s.local_day,v.id)
    FROM visits v JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
-   WHERE(v.tenant_id,v.job_id)=(j.tenant_id,j.id) AND v.completed_at IS NULL AND s.state='open'),'[]') visits
-  FROM billing_reminders r JOIN jobs j ON(j.tenant_id,j.id)=(r.tenant_id,r.job_id) JOIN clients cl ON(cl.tenant_id,cl.id)=(j.tenant_id,j.client_id) JOIN tenants a ON a.id=r.tenant_id
-  WHERE r.tenant_id=$1 AND r.invoice_id IS NULL AND r.dismissed_at IS NULL AND r.due_at<=statement_timestamp() AND j.kind='one_off' AND j.status<>'archived'
-  AND NOT EXISTS(SELECT FROM progress_contracts x WHERE(x.tenant_id,x.job_id)=(r.tenant_id,j.id))
-  AND NOT EXISTS(SELECT FROM invoice_sources src JOIN invoices inv ON(inv.tenant_id,inv.id)=(src.tenant_id,src.invoice_id) WHERE(src.tenant_id,src.job_id)=(r.tenant_id,j.id) AND inv.state NOT IN('reverted','void'))
+   WHERE r.kind='job_complete' AND (v.tenant_id,v.job_id)=(j.tenant_id,j.id) AND v.completed_at IS NULL AND s.state='open'),'[]') visits
+  FROM fsm.ready_billing_reminders r JOIN jobs j ON(j.tenant_id,j.id)=(r.tenant_id,r.job_id) JOIN clients cl ON(cl.tenant_id,cl.id)=(j.tenant_id,j.client_id) JOIN tenants a ON a.id=r.tenant_id
+  WHERE r.tenant_id=$1
   ORDER BY r.due_at,j.job_number LIMIT 500`,
       [t]
     )
@@ -102,7 +102,7 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
   await financeTenant(db, t);
   const rows = (
     await db.query(
-      `SELECT r.id,r.invoice_id,r.dismissed_at,r.due_at,j.id job,j.client_id,j.property_id,j.currency,j.kind,j.status
+      `SELECT r.id,r.invoice_id,r.dismissed_at,r.due_at,r.schedule_id,r.visit_id,j.id job,j.client_id,j.property_id,j.currency,j.title,j.kind,j.status
   FROM billing_reminders r JOIN jobs j ON(j.tenant_id,j.id)=(r.tenant_id,r.job_id) WHERE r.tenant_id=$1 AND r.id=ANY($2::uuid[]) ORDER BY j.id FOR UPDATE OF r,j`,
       [t, requested]
     )
@@ -114,25 +114,26 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
     if (i.consolidate) financialPermission(c, 'FIN-029', target, true);
   }
   return financialCommand(db, c, 'batch.prepare', i, async () => {
-    if (
-      rows.some((r) => r.invoice_id || r.dismissed_at || r.kind !== 'one_off' || r.status === 'archived') ||
-      new Set(rows.map((r) => r.job)).size !== rows.length
-    )
+    // A staff reconfiguration or automatic worker locks the same schedule before
+    // changing its cadence. Re-read readiness after obtaining that lock.
+    const schedules = (await db.query<{
+      id: string; mode: string; tzid: string; anchor: string; rrule: string; fixed: string | null
+    }>(`SELECT id,mode,tzid,anchor_date::text AS anchor,rrule,fixed_amount_minor::text AS fixed
+        FROM billing_schedules WHERE tenant_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
+        [t, rows.flatMap(r => r.schedule_id ? [r.schedule_id] : [])])).rows;
+    const ready = (await db.query<{ id: string; cycle_on: string; earned: string | null }>(
+      `SELECT r.id,(r.due_at AT TIME ZONE b.tzid)::date::text cycle_on,e.revenue_minor::text earned
+       FROM fsm.ready_billing_reminders r
+       LEFT JOIN billing_schedules b ON(b.tenant_id,b.id)=(r.tenant_id,r.schedule_id)
+       LEFT JOIN job_visit_earnings e ON(e.tenant_id,e.visit_id,e.job_id)=(r.tenant_id,r.visit_id,r.job_id)
+       WHERE r.tenant_id=$1 AND r.id=ANY($2::uuid[])`, [t,requested])).rows;
+    const jobIds = [...new Set<string>(rows.map(r => r.job))];
+    const oneOff = rows.filter(r => !r.schedule_id);
+    if (ready.length !== rows.length || new Set(oneOff.map(r => r.job)).size !== oneOff.length)
       return conflict('A selected job is no longer ready for billing.');
     if (
-      (
-        await db.query(
-          `SELECT FROM billing_reminders WHERE tenant_id=$1 AND id=ANY($2::uuid[]) AND due_at>statement_timestamp()
-   UNION ALL SELECT FROM progress_contracts WHERE tenant_id=$1 AND job_id=ANY($3::uuid[])
-   UNION ALL SELECT FROM invoice_sources s JOIN invoices n ON(n.tenant_id,n.id)=(s.tenant_id,s.invoice_id) WHERE s.tenant_id=$1 AND s.job_id=ANY($3::uuid[]) AND n.state NOT IN('reverted','void')`,
-          [t, requested, rows.map((r) => r.job)]
-        )
-      ).rowCount
-    )
-      return conflict('Selected work is scheduled for later or has already been billed.');
-    if (
       i.consolidate &&
-      (rows.length < 2 || new Set(rows.map((r) => r.client_id + ' ' + r.currency)).size !== 1)
+      (jobIds.length < 2 || new Set(rows.map((r) => r.client_id + ' ' + r.currency)).size !== 1)
     )
       return conflict('Consolidation requires at least two jobs for one customer and currency.');
     const visits = i.completeVisits ?? [];
@@ -144,7 +145,7 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
       const eligible = (
         await db.query(
           'SELECT id FROM visits WHERE tenant_id=$1 AND id=ANY($2::uuid[]) AND job_id=ANY($3::uuid[]) AND completed_at IS NULL',
-          [t, confirmed, rows.map((r) => r.job)]
+          [t, confirmed, oneOff.map((r) => r.job)]
         )
       ).rows;
       if (eligible.length !== confirmed.length)
@@ -157,8 +158,13 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
           acceptWarnings: i.acceptWarnings === true,
         });
     }
-    const terms = [];
+    const terms: {reminder: string; schedule: typeof schedules[number] | undefined; cycleKey: string | null; cycleOn: string; doc: IssueInput; pricing: Awaited<ReturnType<typeof priceInvoice>>}[] = [];
     for (const r of rows) {
+      const schedule = schedules.find(b => b.id === r.schedule_id);
+      const occurrence = ready.find(x => x.id === r.id)!;
+      const cycleKey = schedule ? (r.visit_id ? 'visit/' + r.visit_id : 'period/' + occurrence.cycle_on) : null;
+      const cycleAmount = schedule?.mode === 'periodic' ? schedule.fixed : occurrence.earned;
+      if (schedule && cycleAmount == null) return conflict('Recurring cycle has no billable amount.');
       const resolved=await resolveInvoiceTerms(db,t,r.client_id,issued,null,due);
       const doc: IssueInput = {
         tenantId: t,
@@ -169,12 +175,26 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
         currency: r.currency,
         issuedOn: issued,
         dueOn: resolved.dueOn,appliedTerm:{id:resolved.termId,label:resolved.label},
-        lines: await projectLines(db, t, r.job),
-        sourceKey: 'reminder/' + r.id,
+        lines: schedule
+          ? [{description: r.title, quantity: '1', unitPriceMinor: cycleAmount!, taxable: true}]
+          : await projectLines(db, t, r.job),
+        visitId: r.visit_id,
+        ...(schedule?.mode === 'periodic' ? {billingScheduleId: schedule.id, cycleOn: occurrence.cycle_on} : {}),
+        sourceKey: cycleKey ? 'recurring/' + r.job + '/' + cycleKey : 'reminder/' + r.id,
         draftOnly: true,
       };
-      terms.push({ reminder: r.id, doc, pricing: await priceInvoice(db, doc) });
+      terms.push({ reminder: r.id, schedule, cycleKey, cycleOn: occurrence.cycle_on, doc, pricing: await priceInvoice(db, doc) });
     }
+    const recordCycle = async (item: typeof terms[number], invoice: string) => {
+      if (!item.schedule) return;
+      const b = item.schedule;
+      await db.query(`INSERT INTO recurring_invoice_cycles(tenant_id,job_id,schedule_id,source_key,cycle_on,visit_id,invoice_id,manual)
+        VALUES($1,$2,$3,$4,$5,$6,$7,true)`, [t,item.doc.jobId,b.id,item.cycleKey,item.cycleOn,item.doc.visitId,invoice]);
+      if (b.mode === 'periodic') {
+        const next = await nextBillingDay(db,b.anchor,item.cycleOn,b.rrule,b.tzid);
+        await db.query('UPDATE billing_schedules SET next_bill_at=$3 WHERE tenant_id=$1 AND id=$2',[t,b.id,next]);
+      }
+    };
     const results = [];
     if (i.consolidate) {
       const first = terms[0];
@@ -185,7 +205,8 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
         sourceKey: 'consolidated/' + i.commandId,
         jobId: null,
         propertyId: terms.every((x) => x.doc.propertyId === first.doc.propertyId) ? first.doc.propertyId : null,
-        consolidatedJobIds: terms.map((x) => x.doc.jobId!),
+        visitId: null, billingScheduleId: undefined, cycleOn: undefined,
+        consolidatedJobIds: jobIds,
         lineJobIds: terms.flatMap((x) => x.doc.lines.map(() => x.doc.jobId!)),
         taxProfileId: first.pricing.taxProfileId,
         taxSnapshot: first.pricing.taxSnapshot,
@@ -196,6 +217,7 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
         requested,
         inv.id,
       ]);
+      for (const item of terms) await recordCycle(item, inv.id);
       results.push(inv);
     } else
       for (const item of terms) {
@@ -205,6 +227,7 @@ export async function prepareInvoiceBatch(db: PoolClient, c: JobContext, i: Prep
           item.reminder,
           inv.id,
         ]);
+        await recordCycle(item, inv.id);
         results.push(inv);
       }
     return { invoices: results, completedVisitIds: visits.map((v) => v.id) };
@@ -224,11 +247,6 @@ async function printable(db: PoolClient, t: string, invoice: string) {
     )
   ).rows[0];
   if (!r) return lost('Invoice unavailable.');
-  const addr = r.address ?? {},
-    street = addr.line1 ?? addr.street1 ?? addr.addressLine ?? r.address_line;
-  const city = [addr.city ?? r.city, addr.region ?? addr.province ?? r.region, addr.postalCode ?? r.postal_code]
-    .filter(Boolean)
-    .join(' ');
   const lines = (
     await db.query(
       'SELECT description,quantity::text qty,net_minor::text total FROM invoice_lines WHERE tenant_id=$1 AND invoice_id=$2 ORDER BY sequence',
@@ -239,7 +257,7 @@ async function printable(db: PoolClient, t: string, invoice: string) {
     ...r,
     lines,
     links: await customerInvoiceLinks(db,t,invoice),
-    addressLines: [r.customer, street, addr.line2, city, addr.country ?? r.country_code].filter(Boolean),
+    addressLines: [r.customer, ...mailingLines(r.address, { addressLine:r.address_line, city:r.city, region:r.region, postalCode:r.postal_code, countryCode:r.country_code })],
   };
 }
 type PrintCopy = Awaited<ReturnType<typeof printable>>;

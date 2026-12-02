@@ -40,7 +40,7 @@ export async function createReportExport(db: PoolClient, p: TrustedPolicyContext
   await db.query('DECLARE report_rows NO SCROLL CURSOR FOR ' + query.sql, query.values);
   const questions=source.columns.includes('answers') ? source.questionColumns : [];
   const ordinary=source.columns.filter(k=>k!=='answers' || !questions.length);
-  const headings=[...ordinary,...questions.map(q=>q.heading)];
+  const headings=[...ordinary.map(k=>source.customFields.find(f=>f.key===k)?.heading ?? k),...questions.map(q=>q.heading)];
   const parts = [Buffer.from('\uFEFF' + headings.map(csvCell).join(',') + '\r\n')];
   let bytes = parts[0].length,
     count = 0;

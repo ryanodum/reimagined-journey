@@ -41,6 +41,7 @@ export function DispatchBoard() {
   const { t, locale } = useWebLocale();
   const [day, setDay] = useState(''),
     [zone, setZone] = useState('UTC'),
+    [weekStart,setWeekStart] = useState(1),
     [layout, setLayout] = useState<CalendarLayout>('day'),
     [teamView, setTeamView] = useState(true);
   const [showCompactTools, setShowCompactTools] = useState(false);
@@ -95,8 +96,9 @@ export function DispatchBoard() {
     const d = await bootstrap();
     setResources(d.dispatchResources);
     setAccess(d.dispatchAccess);
-    setZone(d.regionalSettings.timezone);
-    setDay((v) => v || todayIn(d.regionalSettings.timezone));
+    setZone(d.dispatchResources.timezone);
+    setWeekStart(d.dispatchResources.weekStart);
+    setDay((v) => v || todayIn(d.dispatchResources.timezone));
   }, []);
   useEffect(() => {
     loadResources().catch((e) => {
@@ -104,7 +106,7 @@ export function DispatchBoard() {
       setLoading(false);
     });
   }, [loadResources]);
-  const days = useMemo(() => (day ? dates(day, layout) : []), [day, layout]),
+  const days = useMemo(() => (day ? dates(day, layout, weekStart) : []), [day, layout, weekStart]),
     from = days[0],
     to = days.at(-1);
   useEffect(() => {

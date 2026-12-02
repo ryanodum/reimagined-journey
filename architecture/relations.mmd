@@ -113,6 +113,7 @@ erDiagram
   client_tag_assignments
   client_tags
   clients
+  commercial_offers
   comms_image_bytes
   comms_sim_inbound_media
   comms_sim_sms_mailbox
@@ -175,7 +176,10 @@ erDiagram
   field_attachments
   field_devices
   field_locales
+  field_mention_pushes
   field_notes
+  field_push_mailbox
+  field_push_subscriptions
   field_record_commands
   field_settings
   field_share_deliveries
@@ -212,6 +216,7 @@ erDiagram
   invoice_deliveries
   invoice_discounts
   invoice_edit_views
+  invoice_hub_views
   invoice_import_sources
   invoice_imports
   invoice_lines
@@ -260,6 +265,7 @@ erDiagram
   membership_offers
   membership_properties
   membership_redemptions
+  membership_renewal_events
   merchant_sim_changes
   merchant_sim_places
   merchant_sim_reviews
@@ -411,6 +417,7 @@ erDiagram
   receptionist_turns
   receptionist_verification_attempts
   receptionist_visit_changes
+  record_photo_edits
   recurring_charge_dispatch
   recurring_invoice_cycles
   recurring_mandate_messages
@@ -563,6 +570,7 @@ erDiagram
   workforce_mailbox
   workforce_notifications
   access_sessions ||..o{ auth_challenges : "tenant_id,session_id"
+  access_sessions ||..o{ field_push_subscriptions : "tenant_id,session_id"
   access_sessions |o..o{ portal_sessions : "tenant_id,delegate_session_id"
   access_sessions ||..o{ vehicle_enrollments : "tenant_id,session_id"
   accounting_connections ||..o{ accounting_callbacks : "tenant_id,connection_id"
@@ -599,6 +607,7 @@ erDiagram
   bank_feeds ||..o{ book_reconciliations : "tenant_id,feed_id"
   bank_transactions ||..o{ book_matches : "tenant_id,transaction_id"
   bank_transactions |o..o{ book_tasks : "tenant_id,transaction_id"
+  billing_schedules |o..o{ billing_reminders : "tenant_id,schedule_id"
   billing_schedules |o..o{ invoices : "tenant_id,billing_schedule_id"
   billing_schedules ||..o{ recurring_invoice_cycles : "tenant_id,schedule_id"
   billing_terms |o..o{ invoices : "tenant_id,billing_terms_id"
@@ -714,6 +723,7 @@ erDiagram
   clients ||..o{ client_library_uploads : "tenant_id,client_id"
   clients ||..o{ client_tag_assignments : "tenant_id,client_id"
   clients |o..o{ clients : "tenant_id,merged_into"
+  clients |o..o{ communication_messages : "tenant_id,sent_for_client"
   clients |o..o{ communication_threads : "tenant_id,client_id"
   clients ||..o{ consumer_financing : "tenant_id,client_id"
   clients ||..o{ contacts : "tenant_id,client_id"
@@ -873,10 +883,12 @@ erDiagram
   expenses |o..o{ stock_receipts : "tenant_id,expense_id"
   field_asset_uploads ||..o{ client_library_uploads : "tenant_id,id"
   field_asset_uploads ||..o{ field_asset_chunks : "tenant_id,asset_id"
+  field_devices ||..o{ field_push_subscriptions : "tenant_id,device_id"
   field_devices ||..o{ field_sync_receipts : "tenant_id,device_id"
   field_devices ||..o{ field_terminal_devices : "tenant_id,device_id"
   field_devices ||..o{ field_waypoints : "tenant_id,device_id"
   field_devices ||..o{ vehicle_enrollments : "tenant_id,device_id"
+  field_mention_pushes ||..o{ field_push_mailbox : "tenant_id,mention_id,device_id"
   field_notes |o..o{ customer_partner_inbound : "tenant_id,note_id"
   field_notes ||..o{ invoice_signatures : "tenant_id,note_id"
   field_notes ||..o{ media_library_reuses : "tenant_id,note_id"
@@ -886,6 +898,7 @@ erDiagram
   field_notes ||..o{ partner_camera_files : "tenant_id,note_id"
   field_notes ||..o{ partner_camera_groups : "tenant_id,note_id"
   field_notes ||..o{ quote_acceptances : "tenant_id,note_id"
+  field_push_subscriptions ||..o{ field_mention_pushes : "tenant_id,device_id"
   field_share_deliveries ||..o{ library_share_sources : "tenant_id,id"
   field_terminal_devices ||..o{ field_terminal_collections : "tenant_id,device_id"
   field_terminal_devices ||..o{ terminal_sim_rules : "tenant_id,device_id"
@@ -936,11 +949,12 @@ erDiagram
   invoices ||..o{ invoice_deliveries : "tenant_id,invoice_id"
   invoices ||..o{ invoice_discounts : "tenant_id,invoice_id"
   invoices ||..o{ invoice_edit_views : "tenant_id,invoice_id"
+  invoices ||..o{ invoice_hub_views : "tenant_id,invoice_id"
   invoices ||..o{ invoice_lines : "tenant_id,invoice_id"
   invoices ||..o{ invoice_media : "tenant_id,invoice_id"
   invoices ||..o{ invoice_publications : "tenant_id,invoice_id"
   invoices ||..o{ invoice_signatures : "tenant_id,invoice_id"
-  invoices ||..o{ invoice_sim_intents : "tenant_id,invoice_id"
+  invoices |o..o{ invoice_sim_intents : "tenant_id,invoice_id"
   invoices ||..o{ invoice_sources : "tenant_id,invoice_id"
   invoices ||..o{ invoice_tax_lines : "tenant_id,invoice_id"
   invoices |o..o{ invoices : "tenant_id,replaces_invoice_id"
@@ -1075,6 +1089,7 @@ erDiagram
   media_assets |o..o{ quote_lines : "tenant_id,image_asset_id,image_bytes"
   media_assets ||..o{ quote_media : "tenant_id,asset_id,byte_count"
   media_assets |o..o{ quote_sections : "tenant_id,header_asset_id"
+  media_assets ||..o{ record_photo_edits : "tenant_id,original_id"
   media_assets ||..o{ request_uploads : "tenant_id,asset_id,byte_count,mime_type"
   media_assets ||..o{ showcase_media : "tenant_id,asset_id"
   media_assets ||..o{ showcase_web_photos : "tenant_id,source_asset_id"
@@ -1129,6 +1144,7 @@ erDiagram
   members ||..o{ client_library_uploads : "tenant_id,uploaded_by"
   members |o..o{ clients : "tenant_id,created_by"
   members |o..o{ comms_image_bytes : "tenant_id,uploader_id"
+  members |o..o{ communication_messages : "tenant_id,alert_member_id"
   members |o..o{ communication_messages : "tenant_id,staff_id"
   members |o..o{ communication_settings : "tenant_id,configured_by"
   members ||..o{ connector_connections : "tenant_id,member_id"
@@ -1156,6 +1172,7 @@ erDiagram
   members ||..o{ field_devices : "tenant_id,member_id"
   members ||..o{ field_locales : "tenant_id,member_id"
   members ||..o{ field_notes : "tenant_id,author_id"
+  members ||..o{ field_push_subscriptions : "tenant_id,member_id"
   members ||..o{ field_record_commands : "tenant_id,author_id"
   members ||..o{ field_share_deliveries : "tenant_id,requested_by"
   members ||..o{ field_terminal_collections : "tenant_id,member_id"
@@ -1246,6 +1263,7 @@ erDiagram
   members |o..o{ receptionist_settings : "tenant_id,callback_owner"
   members ||..o{ receptionist_test_challenges : "tenant_id,requested_by"
   members ||..o{ receptionist_test_numbers : "tenant_id,approved_by"
+  members ||..o{ record_photo_edits : "tenant_id,author_id"
   members ||..o{ recurring_charge_dispatch : "tenant_id,authorized_by"
   members ||..o{ recurring_mandate_requests : "tenant_id,requested_by"
   members |o..o{ referral_programs : "tenant_id,configured_by"
@@ -1322,6 +1340,7 @@ erDiagram
   message_templates |o..o{ automation_actions : "tenant_id,template_id"
   message_templates |o..o{ communication_messages : "tenant_id,template_id"
   message_templates |o..o{ review_request_rules : "tenant_id,template_id"
+  note_mentions ||..o{ field_mention_pushes : "tenant_id,mention_id"
   oauth_apps ||..o{ api_usage_events : "app_id"
   oauth_apps ||..o{ api_usage_windows : "app_id"
   oauth_apps ||..o{ developer_sandboxes : "app_id"
@@ -1493,6 +1512,7 @@ erDiagram
   quotes |o..o{ custom_field_values : "tenant_id,quote_id"
   quotes |o..o{ document_reply_notices : "tenant_id,quote_id"
   quotes |o..o{ document_tax_overrides : "tenant_id,quote_id"
+  quotes |o..o{ invoice_sim_intents : "tenant_id,quote_id"
   quotes |o..o{ jobs : "tenant_id,client_id,quote_id"
   quotes |o..o{ jobs : "tenant_id,quote_id"
   quotes |o..o{ partner_envelopes : "tenant_id,quote_id"
@@ -1603,6 +1623,7 @@ erDiagram
   sender_identities |o..o{ retention_deliveries : "tenant_id,campaign_sender_id"
   service_memberships ||..o{ membership_properties : "tenant_id,membership_id"
   service_memberships ||..o{ membership_redemptions : "tenant_id,membership_id"
+  service_memberships ||..o{ membership_renewal_events : "tenant_id,membership_id"
   service_notice_deliveries ||..o{ service_notice_links : "tenant_id,message_id"
   service_notice_deliveries ||..o{ service_notice_sim_mailbox : "tenant_id,id"
   service_rounds |o..o{ visits : "tenant_id,service_round_id"
@@ -1752,6 +1773,7 @@ erDiagram
   tenants ||..o{ client_tag_assignments : "tenant_id"
   tenants ||..o{ client_tags : "tenant_id"
   tenants ||..o{ clients : "tenant_id"
+  tenants ||..o{ commercial_offers : "tenant_id"
   tenants ||..o{ comms_image_bytes : "tenant_id"
   tenants ||..o{ comms_sim_inbound_media : "tenant_id"
   tenants ||..o{ comms_sim_sms_mailbox : "tenant_id"

@@ -56,7 +56,7 @@ export function analyzeDocument(body: GraphBody, surface: 'staff' | 'developer' 
     return listLimit(first, 50, 100);
   }
   const paged = new Set(['teamMembers','clientDirectory','intakeRequests']);
-  const boundedLists:Record<string,number> = {bookableServices:100,leadSources:100,duplicateCandidates:25,
+  const boundedLists:Record<string,number> = {profitFlags:5,bookableServices:100,leadSources:100,duplicateCandidates:25,
     properties:20,contacts:20,methods:5,attributions:10,uploads:10,
     staffClientDirectory:25,staffReportOverview:25,staffWorkspaceHome:25};
   type HomeSelection = { parent: 'home' | 'work'; crew: number; money: number };

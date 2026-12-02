@@ -379,6 +379,7 @@ export async function executeStaffTool(
       ? await crm.updateProperty(db, actor, {
           ...common,
           propertyId: uuid(String(a.propertyId)),
+          label: (await db.query('SELECT label FROM properties WHERE tenant_id=$1 AND client_id=$2 AND id=$3',[actor.tenantId,clientId,uuid(String(a.propertyId))])).rows[0]?.label,
           expectedRevision: Number(a.expectedRevision),
         })
       : await crm.createProperty(db, actor, common);

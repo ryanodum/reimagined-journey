@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
-import { withHubInvoice } from '../../../packages/domains/src/client-hub.ts';
+import { withHubInvoice, withHubQuoteDeposit } from '../../../packages/domains/src/client-hub.ts';
 import { loadInvoiceOrder, receiveInvoiceCharge } from '../../../packages/domains/src/invoice-checkout.ts';
 import { invoicePaymentRail } from '../../../packages/connectors/src/invoice-payments.ts';
 import {
@@ -19,18 +19,11 @@ function equal(l: string, r: string) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 export function registerAlternativeGatewayRoutes(app: FastifyInstance, pool: Pool) {
-  app.get<{ Params: { invoice: string; attempt: string } }>(
-    '/hub/invoices/:invoice/hosted/:attempt',
-    async (q, r) =>
-      withHubInvoice(
-        pool,
-        (q.headers.authorization ?? '').replace(/^Bearer /, ''),
-        q.params.invoice,
-        false,
-        async (db, actor) => {
-          const x = await loadInvoiceOrder(db, actor.tenantId, q.params.attempt);
+  const hosted=(kind:'invoice'|'quote',document:string,attempt:string,r:import('fastify').FastifyReply)=>
+    async (db:import('pg').PoolClient,actor:{tenantId:string;clientId:string})=>{
+          const x = await loadInvoiceOrder(db, actor.tenantId, attempt);
           if (
-            x.invoiceId !== q.params.invoice ||
+            (kind==='quote'?x.quoteId:x.invoiceId) !== document ||
             x.clientId !== actor.clientId ||
             x.merchant.provider !== 'authorize_net'
           )
@@ -48,9 +41,11 @@ export function registerAlternativeGatewayRoutes(app: FastifyInstance, pool: Poo
           return r
             .header('Cache-Control', 'no-store')
             .send({ token: s.hosted_token, formAction: host + '/payment/payment' });
-        }
-      )
-  );
+    };
+  app.get<{Params:{document:string;attempt:string}}>('/hub/invoices/:document/hosted/:attempt',(q,r)=>
+    withHubInvoice(pool,(q.headers.authorization??'').replace(/^Bearer /,''),q.params.document,false,hosted('invoice',q.params.document,q.params.attempt,r)));
+  app.get<{Params:{document:string;attempt:string}}>('/hub/quotes/:document/hosted/:attempt',(q,r)=>
+    withHubQuoteDeposit(pool,(q.headers.authorization??'').replace(/^Bearer /,''),q.params.document,false,hosted('quote',q.params.document,q.params.attempt,r)));
   app.register(async (api) => {
     api.removeContentTypeParser('application/json');
     api.addContentTypeParser('application/json', { parseAs: 'string', bodyLimit: 1048576 }, (_q, raw, done) =>

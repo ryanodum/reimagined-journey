@@ -1,6 +1,8 @@
 import { voiceProfiles } from '../../../packages/connectors/src/receptionist-audio.ts';
 import { routeIncoming } from '../../../packages/domains/src/receptionist-operations.ts';
 import { yesReply } from '../../../packages/domains/src/service-notices.ts';
+import { receptionistSmsAction } from '../../../packages/domains/src/receptionist-sms.ts';
+import { configuredPlaces } from '../../../packages/connectors/src/places.ts';
 import { registerVoiceRecordings, recordingWriter } from './voice-recordings.ts';
 import { proveCallerPhone } from '../../../packages/domains/src/receptionist-changes.ts';
 import { storeTextImage, bindTextImages } from '../../../packages/domains/src/message-images.ts';
@@ -21,10 +23,7 @@ import {
   telephony,
   telephonyMode
 } from '../../../packages/connectors/src/telephony.ts';
-import {
-  assistantTextRail,
-  type AssistantProvider
-} from '../../../packages/connectors/src/assistant-llm.ts';
+import { assistantTextRail, type AssistantProvider } from '../../../packages/connectors/src/assistant-llm.ts';
 import { voiceAgent, type RealtimeVoice } from '../../../packages/connectors/src/voice-agent.ts';
 import {
   agentPolicy,
@@ -117,6 +116,7 @@ export function registerReceptionist(
   pool: Pool,
   staffSession?: (req: FastifyRequest) => Promise<import('./staff-context.ts').ApiContext>
 ) {
+  const places = configuredPlaces();
   if (staffSession) {
     registerTextImages(app, pool, staffSession);
     registerVoiceRecordings(app, staffSession);
@@ -171,9 +171,7 @@ export function registerReceptionist(
             rep,
             '<Dial timeout="25" answerOnBridge="true">' + escapeXml(routing.number) + '</Dial>'
           );
-        const c = await txn(pool, t, (db) =>
-          startCall(db, t, param('To'), param('From'), param('CallSid'))
-        );
+        const c = await txn(pool, t, (db) => startCall(db, t, param('To'), param('From'), param('CallSid')));
         if (!c.active)
           return xml(
             rep,
@@ -224,9 +222,16 @@ export function registerReceptionist(
             [t, sid]
           );
           if (prior.rowCount) return;
-          if (await proveCallerPhone(db, t, to, from, body)) return;
+          const proof = await proveCallerPhone(db, t, to, from, body);
+          if (proof && proof.channel !== 'sms') return;
           if (body && (await inboundStop(db, t, to, from, sid, body))) return;
-          if (body && (await yesReply(db, t, from, sid, body, to))) return;
+          const hasDialogue = (
+            await db.query(
+              "SELECT FROM receptionist_conversations c JOIN phone_numbers n ON (n.tenant_id,n.id)=(c.tenant_id,c.number_id) WHERE c.tenant_id=$1 AND n.e164=$2 AND c.remote_address=$3 AND c.channel='sms' AND c.state='engaged' AND c.stream_expires>now() AND c.sms_dialogue IS NOT NULL",
+              [t, to, from]
+            )
+          ).rowCount;
+          if (!hasDialogue && body && (await yesReply(db, t, from, sid, body, to))) return;
           const n = (
             await db.query(
               "SELECT id,inbound_target,provisioned_for FROM phone_numbers WHERE tenant_id=$1 AND e164=$2 AND registration_state='verified'",
@@ -276,21 +281,18 @@ export function registerReceptionist(
           const mediaCount = Number(param('NumMedia') || '0');
           if (!Number.isInteger(mediaCount) || mediaCount < 0 || mediaCount > 10)
             fail('INVALID_INPUT', 'Invalid MMS image count.');
+          const imageIds: string[] = [];
           if (mediaCount) {
-            const country = (await db.query('SELECT country FROM tenants WHERE id=$1', [t])).rows[0]
-              ?.country;
+            const country = (await db.query('SELECT country FROM tenants WHERE id=$1', [t])).rows[0]?.country;
             if (country === 'GB') fail('INVALID_INPUT', 'Incoming MMS is unavailable in the UK.');
-            const imageIds: string[] = [];
             for (let i = 0; i < mediaCount; i++) {
               const mime = param('MediaContentType' + i);
               const bytes = await receivePhoneMedia(db, t, sid, param('MediaUrl' + i), mime);
-              imageIds.push(
-                await storeTextImage(db, t, received.threadId, null, randomUUID(), bytes, mime)
-              );
+              imageIds.push(await storeTextImage(db, t, received.threadId, null, randomUUID(), bytes, mime));
             }
             await bindTextImages(db, t, received.threadId, received.id, null, imageIds);
           }
-          if (!agent || !body) return;
+          if (!agent || (!body && (!hasDialogue || !imageIds.length))) return;
           const inboundConsent = await smsConsent(db, t, from, n.id);
           if (inboundConsent.optedOut || !inboundConsent.purposeAllowed) return;
           const previous = (
@@ -303,16 +305,24 @@ export function registerReceptionist(
           if (!c.active || !c.id) return;
           const obj = await conv(db, t, c.id);
           await engage(db, t, obj);
-          await appendTurn(db, t, obj.id, sid, 'caller', body);
+          await appendTurn(db, t, obj.id, sid, 'caller', body || 'Photo attached.');
           const rule = await db.query(
             'SELECT FROM receptionist_rules WHERE tenant_id=$1 AND position(lower(keyword) in lower($2))>0',
             [t, body]
           );
           let reply: string;
-          if (rule.rowCount) {
-            await agentTool(db, t, obj.id, sid + ':escalate', 'escalate', { reason: body });
-            reply = 'A team member will follow up with you.';
-          } else {
+          const action = await receptionistSmsAction(
+            db,
+            t,
+            obj,
+            sid,
+            body,
+            imageIds,
+            places,
+            !!rule.rowCount
+          );
+          if (action !== null) reply = action;
+          else {
             const recent = await db.query(
               "SELECT speaker,transcript_ciphertext FROM receptionist_turns WHERE tenant_id=$1 AND conversation_id=$2 AND event_key NOT IN ($3,'greeting') AND speaker IN ('caller','assistant') ORDER BY sequence DESC LIMIT 6",
               [t, obj.id, sid]
@@ -325,9 +335,7 @@ export function registerReceptionist(
               });
             const lastPrompt = history.filter((r) => r.role === 'user').at(-1)?.text;
             const question =
-              lastPrompt && /\b(that|those|they|it|them|same)\b/i.test(body)
-                ? body + ' ' + lastPrompt
-                : body;
+              lastPrompt && /\b(that|those|they|it|them|same)\b/i.test(body) ? body + ' ' + lastPrompt : body;
             const evidence = await agentTool(db, t, obj.id, sid + ':info', 'knowledge', {
               question: question.slice(0, 512)
             });
@@ -356,7 +364,7 @@ export function registerReceptionist(
                     evidence: facts
                   })
                 ).text.slice(0, 1550)
-              : 'Tell us how we can help, or reply human for a callback.';
+              : 'Tell us how we can help. Text BOOK, REQUEST, RESCHEDULE, CANCEL or HUMAN.';
           }
           const cons = await smsConsent(db, t, from, n.id);
           if (cons.purposeAllowed && !cons.optedOut)
@@ -397,13 +405,7 @@ export function registerReceptionist(
             t,
             async (db) =>
               (await providerVerified(db, t, base, new URLSearchParams(), signature)) ||
-              (await providerVerified(
-                db,
-                t,
-                base.replace(/^http/, 'ws'),
-                new URLSearchParams(),
-                signature
-              ))
+              (await providerVerified(db, t, base.replace(/^http/, 'ws'), new URLSearchParams(), signature))
           );
           if (!ok) return rep.code(403).send();
         }

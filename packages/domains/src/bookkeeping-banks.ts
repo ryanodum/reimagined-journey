@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { bookCommand, bookCheck, type BookContext } from './bookkeeping-access.ts';
 import { bad, lost, conflict, id, note, day } from './workforce-access.ts';
 import { readBank, type BankChange } from '../../connectors/src/book-bank.ts';
+import { finalizeBankCategories } from './bookkeeping-cases.ts';
 import { bookClassifier, type CategoryOption } from '../../connectors/src/book-classifier.ts';
 
 function key() {
@@ -139,7 +140,7 @@ export async function simulateBookFeed(
       return bad('Local institution controls are unavailable.');
     const feed = (
       await db.query(
-        'SELECT external_account_ref FROM bank_feeds WHERE tenant_id=$1 AND bank_item_id=$2 AND id=$3 AND disconnected_at IS NULL',
+        'SELECT external_account_ref,currency FROM bank_feeds WHERE tenant_id=$1 AND bank_item_id=$2 AND id=$3 AND disconnected_at IS NULL',
         [c.tenant, row.id, id(i.feedId)]
       )
     ).rows[0];
@@ -161,6 +162,7 @@ export async function simulateBookFeed(
       amountMinor: i.amountMinor,
       category: note(i.category, 80),
       pending: false,
+      currency: feed.currency,
     };
     if (!v.ref) return bad('An institution transaction reference is required.');
     await db.query('INSERT INTO book_sim_changes(tenant_id,bank_item_id,kind,payload) VALUES($1,$2,$3,$4)', [
@@ -182,7 +184,7 @@ export async function synchronizeBookItem(db: PoolClient, t: string, item: strin
   if (!row) return lost('Bank connection authorization changed.');
   const feeds = (
     await db.query(
-      'SELECT id,external_account_ref FROM bank_feeds WHERE tenant_id=$1 AND bank_item_id=$2 AND disconnected_at IS NULL',
+      'SELECT id,external_account_ref,currency FROM bank_feeds WHERE tenant_id=$1 AND bank_item_id=$2 AND disconnected_at IS NULL',
       [t, row.id]
     )
   ).rows;
@@ -207,19 +209,21 @@ export async function synchronizeBookItem(db: PoolClient, t: string, item: strin
     for (const v of [...page.added, ...page.modified]) {
       const feed = feeds.find((f) => f.external_account_ref === v.account);
       if (!feed || v.pending) continue;
-      const suggestion = await bookClassifier().suggest(
-        { memo: v.memo, category: v.category, amountMinor: v.amountMinor },
-        chart
-      );
       const previous = (
         await db.query(
-          "SELECT state,amount_minor::text, to_char(coalesce(reviewed_bank_date,effective_on),'YYYY-MM-DD') reviewed_day,id FROM bank_transactions WHERE tenant_id=$1 AND feed_id=$2 AND external_ref=$3 FOR UPDATE",
+           `SELECT b.state,b.amount_minor::text,b.memo,b.auto_source_category,to_char(coalesce(b.reviewed_bank_date,b.effective_on),'YYYY-MM-DD') reviewed_day,b.id,
+                 j.event_type='bank.auto_categorized' AS automatic
+             FROM bank_transactions b LEFT JOIN journal_entries j ON (j.tenant_id,j.id)=(b.tenant_id,b.entry_id)
+             WHERE b.tenant_id=$1 AND b.feed_id=$2 AND b.external_ref=$3 FOR UPDATE OF b`,
           [t, feed.id, v.ref]
         )
       ).rows[0];
       if (previous && ['posted', 'matched'].includes(previous.state)) {
         const changed =
-          BigInt(previous.amount_minor) !== BigInt(v.amountMinor) || previous.reviewed_day !== v.date;
+          BigInt(previous.amount_minor) !== BigInt(v.amountMinor) || previous.reviewed_day !== v.date ||
+          ('currency' in v && v.currency !== feed.currency) ||
+          (previous.automatic && (previous.memo !== note(v.memo, 1000) ||
+            (previous.auto_source_category ?? '') !== (v.category ?? '')));
         await db.query(
           'UPDATE bank_transactions SET needs_amendment=$3,source_snapshot=$4,removed_at=NULL WHERE tenant_id=$1 AND id=$2',
           [t, previous.id, changed, JSON.stringify(v)]
@@ -234,7 +238,11 @@ export async function synchronizeBookItem(db: PoolClient, t: string, item: strin
             "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='The latest bank record agrees with the reviewed transaction.' WHERE tenant_id=$1 AND transaction_id=$2 AND audience='bookkeeper' AND state<>'resolved'",
             [t, previous.id]
           );
-      } else
+      } else {
+      const suggestion = await bookClassifier().suggest(
+        { memo: v.memo, category: v.category, amountMinor: v.amountMinor },
+        chart
+      );
         await db.query(
           `INSERT INTO bank_transactions(tenant_id,feed_id,external_ref,effective_on,memo,amount_minor,suggested_category_id,model_version,confidence,state,source_snapshot)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(tenant_id,feed_id,external_ref) DO UPDATE SET effective_on=EXCLUDED.effective_on,memo=EXCLUDED.memo,amount_minor=EXCLUDED.amount_minor,
@@ -254,6 +262,7 @@ export async function synchronizeBookItem(db: PoolClient, t: string, item: strin
             JSON.stringify(v),
           ]
         );
+      }
       if (previous) updated++;
       else added++;
     }
@@ -280,6 +289,7 @@ export async function synchronizeBookItem(db: PoolClient, t: string, item: strin
     cursor = page.cursor;
     more = page.more;
   }
+  await finalizeBankCategories(db, t, row.id, row.engagement_id);
   for (const acc of await rail.accounts(access))
     await db.query(
       'UPDATE bank_feeds SET balance_minor=$4,last_cursor=$5 WHERE tenant_id=$1 AND bank_item_id=$2 AND external_account_ref=$3',

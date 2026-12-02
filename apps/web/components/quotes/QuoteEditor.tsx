@@ -14,6 +14,7 @@ import { Alert, Feedback } from '../ui';
 import { major, minor, money, staffFields, type StaffQuote } from './model';
 import { QuoteItems, QuoteSections, toLine, wireLines, type Line } from './QuoteContent';
 import { QuoteActions } from './QuoteActions';
+import InstallmentEditor,{editInstallments, serializeInstallments} from './InstallmentEditor';
 import QuoteLeaveDialog from './QuoteLeaveDialog';
 import { reconcileDraft, describeDraftValue, type Choice } from './quote-reconciliation';
 import './quotes.css';
@@ -23,12 +24,13 @@ function initial(quote: StaffQuote) {
     terms: quote.terms ?? '',
     clientMessage: quote.clientMessage ?? '',
     signatureRequired: quote.signatureRequired,
+    installmentTerms: editInstallments(quote.installmentTerms ?? [],quote.currency), depositAllowCard: quote.depositAllowCard ?? true, depositAllowAch: quote.depositAllowAch ?? false,
     depositMode: quote.depositMode,
     deposit:
       quote.depositMode === 'fixed'
         ? major(quote.depositAmountMinor, quote.currency)
         : String((quote.depositBps ?? 0) / 100),
-    globalDiscountBps: quote.globalDiscountBps,
+    globalDiscountBps: quote.globalDiscountBps,globalFixed:major(quote.globalDiscountFixedMinor,quote.currency),
     showQuantity: quote.showQuantity,
     showUnitPrice: quote.showUnitPrice,
     showLineTotal: quote.showLineTotal,
@@ -45,10 +47,11 @@ function payload(draft: Draft, quote: StaffQuote): QuoteDraftInput {
     terms: draft.terms || null,
     clientMessage: draft.clientMessage || null,
     signatureRequired: draft.signatureRequired,
+    installmentTerms: serializeInstallments(draft.installmentTerms,quote.currency), depositAllowCard: draft.depositAllowCard, depositAllowAch: draft.depositAllowAch,
     depositMode: draft.depositMode,
     depositAmountMinor: draft.depositMode === 'fixed' ? minor(draft.deposit || '0', quote.currency) : null,
     depositBps: draft.depositMode === 'percent' ? Math.round(Number(draft.deposit) * 100) : null,
-    globalDiscountBps: draft.globalDiscountBps,
+    globalDiscountBps: draft.globalDiscountBps,globalDiscountFixedMinor:minor(draft.globalFixed || '0',quote.currency),
     showQuantity: draft.showQuantity,
     showUnitPrice: draft.showUnitPrice,
     showLineTotal: draft.showLineTotal,
@@ -149,12 +152,12 @@ export function QuoteEditor({ id }: { id: string }) {
           unitCostMinor: l.unitCostMinor ?? '0',
           taxBps: l.taxBps ?? 0,
           componentRateUnits: (l.useDocumentTax ?? (l.taxBps ?? 0) === 0) ? quote.documentRateUnits : undefined,
-          discountBps: l.discountBps ?? 0,
+          discountBps: l.discountBps ?? 0, discountFixedMinor:l.discountFixedMinor,
           isOptional: !!l.optional,
           isPreselected: !!l.preselected,
           isSelected: !l.optional || !!l.preselected
         })),
-        p
+        {...p,discountOrder:quote.discountOrder}
       );
     } catch {
       /* While a money field is being edited, wait for a complete amount. */
@@ -334,7 +337,7 @@ export function QuoteEditor({ id }: { id: string }) {
                     >
                       <option value="none">No deposit</option>
                       <option value="percent">Percentage</option>
-                      <option value="fixed">Fixed amount</option>
+                      <option value="fixed">{t('Fixed amount')}</option>
                     </select>
                   </label>
                   {draft.depositMode !== 'none' && (
@@ -350,6 +353,13 @@ export function QuoteEditor({ id }: { id: string }) {
                       />
                     </label>
                   )}
+                  {draft.depositMode !== 'none' && <>
+                    <label><input type="checkbox" checked={draft.depositAllowCard} disabled={!quote.canEditPrices} onChange={e=>update({depositAllowCard:e.target.checked})}/>{t('Accept cards for this deposit')}</label>
+                    <label><input type="checkbox" checked={draft.depositAllowAch} disabled={!quote.canEditPrices} onChange={e=>update({depositAllowAch:e.target.checked})}/>{t('Accept US bank payment for this deposit')}</label>
+                  </>}
+                  <InstallmentEditor value={draft.installmentTerms} currency={quote.currency} disabled={!quote.canEditPrices} change={installmentTerms=>update({installmentTerms})}/>
+                  <label>{t('Overall discount (')}{quote.currency})<input type="number" min="0" step="any" disabled={!quote.canEditPrices} value={draft.globalFixed}
+                    onChange={e=>update({globalFixed:e.target.value,globalDiscountBps:0})}/></label>
                   <label>
                     Overall discount (%)
                     <input
@@ -360,7 +370,7 @@ export function QuoteEditor({ id }: { id: string }) {
                       step=".01"
                       value={draft.globalDiscountBps / 100}
                       onChange={(e) =>
-                        update({ globalDiscountBps: Math.round(Number(e.target.value) * 100) })
+                        update({ globalDiscountBps: Math.round(Number(e.target.value) * 100),globalFixed:'' })
                       }
                     />
                   </label>
@@ -385,10 +395,10 @@ export function QuoteEditor({ id }: { id: string }) {
                     try {
                       setSellers(
                         (
-                          await graph<{ teamMembers: { id: string; displayName: string }[] }>(
-                            '{teamMembers(limit:100){id displayName}}'
+                          await graph<{ quoteSellerChoices: { id: string; displayName: string }[] }>(
+                            'query($quote:ID!){quoteSellerChoices(quoteId:$quote){id displayName}}',{quote:quote.id}
                           )
-                        ).teamMembers
+                        ).quoteSellerChoices
                       );
                     } catch (e) {
                       setError(message(e));

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -31,13 +32,15 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
       options: '-c role=fsm_worker_runtime'
     });
   const before = process.env.FSM_API_ORIGIN,
-    mode = process.env.FSM_TELEPHONY_MODE;
+    mode = process.env.FSM_TELEPHONY_MODE,
+    placesMode = process.env.FSM_PLACES_MODE;
   let server: Awaited<ReturnType<typeof buildServer>> | undefined;
   try {
+    process.env.FSM_TELEPHONY_MODE = 'simulator';
+    process.env.FSM_PLACES_MODE = 'simulator';
     server = await buildServer({ appPool, identityPool });
     const origin = await server.listen({ host: '127.0.0.1', port: 0 });
     process.env.FSM_API_ORIGIN = origin;
-    process.env.FSM_TELEPHONY_MODE = 'simulator';
     async function gql(
       token: string,
       query: string,
@@ -62,7 +65,8 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
       i: number,
       plan: 'Core' | 'Plus',
       used: number,
-      pauseAtCap: boolean
+      pauseAtCap: boolean,
+      imageQuestion?: string
     ): Promise<Account> {
       const tenant = randomUUID(),
         identity = randomUUID(),
@@ -126,7 +130,9 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
               pages: [
                 {
                   heading: 'Service',
-                  questions: [{ id: randomUUID(), label: 'Gate access', kind: 'text', required: true }]
+                  questions: imageQuestion
+                    ? [{ id: imageQuestion, label: 'Damage photo', kind: 'images', required: true }]
+                    : [{ id: randomUUID(), label: 'Gate access', kind: 'text', required: true }]
                 }
               ],
               services: [service]
@@ -426,6 +432,400 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     testContext.diagnostic(
       'A phone-verified test caller rescheduled and cancelled its visit. Both changes appear on the job, and the unconsented call has no audio recording.'
     );
+    const smsAccount = await seed(6, 'Plus', 0, false);
+    await fixture.query("UPDATE booking_work_windows SET local_end='12:00' WHERE tenant_id=$1", [
+      smsAccount.tenant
+    ]);
+    const staffPhone = smsAccount.number.slice(0, -3) + '811';
+    const responder = randomUUID(),
+      responderIdentity = randomUUID(),
+      responderEmail = responderIdentity + '@example.test',
+      responderPassword = randomUUID();
+    await fixture.query('INSERT INTO identities(id,email,password_hash) VALUES($1,$2,$3)', [
+      responderIdentity,
+      responderEmail,
+      await hashPassword(responderPassword)
+    ]);
+    await fixture.query(
+      "INSERT INTO members(tenant_id,id,identity_id,display_name,role_key,state,activated_at) VALUES($1,$2,$3,'On call','field_crew','active',now())",
+      [smsAccount.tenant, responder, responderIdentity]
+    );
+    const responderLogin = await fetch(origin + '/v1/session/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tenantId: smsAccount.tenant,
+        email: responderEmail,
+        password: responderPassword
+      })
+    });
+    const responderToken = (await responderLogin.json()).accessToken;
+    assert(responderToken);
+    await gql(responderToken, 'mutation($n:String!){setMyReceptionistAlertPhone(number:$n)}', {
+      n: staffPhone
+    });
+    await gql(smsAccount.token, 'mutation($i:AgentRuleInput!){setReceptionistRule(input:$i)}', {
+      i: { keyword: 'urgent', action: 'alert_staff', memberId: responder }
+    });
+    const options = await gql(
+      smsAccount.token,
+      '{receptionistRules{keyword memberId} receptionistAlertMembers(search:"On call"){id canText}}'
+    );
+    assert.equal(
+      options.receptionistRules.find((r: { keyword: string }) => r.keyword === 'urgent').memberId,
+      responder
+    );
+    assert.deepEqual(options.receptionistAlertMembers, [{ id: responder, canText: true }]);
+    async function reply(body: string, repeat = false) {
+      const input = {
+        MessageSid: 'SM' + randomUUID().replaceAll('-', ''),
+        To: smsAccount.number,
+        From: smsAccount.from,
+        Body: body
+      };
+      const send = () => simCallback(smsAccount.key, providerPath(smsAccount.tenant, 'sms'), input);
+      const response = await send();
+      assert.equal(response.status, 200, await response.text());
+      if (repeat) assert.equal((await send()).status, 200);
+      await drainCommunicationTexts(worker, smsAccount.tenant);
+      return (
+        await fixture.query(
+          'SELECT body FROM comms_sim_sms_mailbox WHERE tenant_id=$1 AND recipient=$2 ORDER BY received_at DESC LIMIT 1',
+          [smsAccount.tenant, smsAccount.from]
+        )
+      ).rows[0]?.body as string;
+    }
+    assert.match(await reply('Please book a service appointment'), /What work/);
+    assert.match(await reply('Gutter cleaning'), /street address/);
+    assert.match(await reply('24 Alder Street'), /postal code/);
+    assert.match(await reply('02110'), /Gate access/);
+    assert.match(await reply('Ring the side door'), /available time/);
+    assert.match(await reply('CONFIRM', true), /booked/);
+    const smsBooking = (
+      await fixture.query(
+        "SELECT id,booking_visit_id FROM receptionist_conversations WHERE tenant_id=$1 AND channel='sms' AND booking_visit_id IS NOT NULL",
+        [smsAccount.tenant]
+      )
+    ).rows;
+    assert.equal(smsBooking.length, 1);
+    const reviewed = (
+      await gql(smsAccount.token, 'query($id:ID!){receptionistConversation(id:$id){summary}}', {
+        id: smsBooking[0].id
+      })
+    ).receptionistConversation.summary;
+    assert.match(reviewed, /Service request recorded/);
+    assert.match(reviewed, /Appointment booked/);
+    for (const action of ['reschedule', 'cancel']) {
+      const challenge = await reply(action + ' my appointment');
+      const code = challenge.match(/CALL [0-9A-F]{10}/)?.[0];
+      assert(code, challenge);
+      assert.match(await reply(code), /Which appointment/);
+      const response = await reply('1');
+      if (action === 'reschedule') {
+        assert.match(response, /Choose a new time/);
+        assert.match(await reply('1'), /Move the visit/);
+      } else assert.match(response, /Cancel the visit/);
+      assert.match(await reply('CONFIRM', true), action === 'cancel' ? /cancelled/ : /moved/);
+    }
+    assert.match(await reply('This is urgent', true), /follow up/);
+    const alerts = await fixture.query(
+      'SELECT body FROM comms_sim_sms_mailbox WHERE tenant_id=$1 AND recipient=$2',
+      [smsAccount.tenant, staffPhone]
+    );
+    assert.equal(alerts.rowCount, 1);
+    assert.match(alerts.rows[0].body, /urgent Receptionist/);
+    const privateHistory = (await gql(smsAccount.token, '{communicationInbox{remote}}')).communicationInbox;
+    assert(
+      !privateHistory.some((r: { remote: string }) => r.remote === staffPhone),
+      'Staff alerts should stay out of customer history.'
+    );
+    const smsThread = await fixture.query(
+      'SELECT id FROM communication_threads WHERE tenant_id=$1 AND remote_address=$2',
+      [smsAccount.tenant, smsAccount.from]
+    );
+    // Legitimate retained history predating the current exchange, including legacy archived bodies.
+    await fixture.query(
+      "INSERT INTO communication_messages(tenant_id,thread_id,source,channel,direction,body_ciphertext,command_key,recorded_at) SELECT $1,$2,'transactional','sms','outbound','\\x00','archived:'||n,now()-interval '1 year'+n*interval '1 minute' FROM generate_series(1,505) n",
+      [smsAccount.tenant, smsThread.rows[0].id]
+    );
+    const historyPage = async (before?: string) =>
+      (
+        await gql(
+          smsAccount.token,
+          'query($id:ID!,$b:ID){visibleThreadMessages(id:$id,human:false,before:$b,limit:3){id body}}',
+          { id: smsThread.rows[0].id, b: before }
+        )
+      ).visibleThreadMessages;
+    const latest = await historyPage(),
+      priorPage = await historyPage(latest[0].id);
+    assert.equal(latest.length, 3);
+    assert.match(latest.at(-1).body, /follow up/);
+    assert.equal(new Set([...latest, ...priorPage].map((r: { id: string }) => r.id)).size, 6);
+    const full = (
+      await gql(smsAccount.token, 'query($id:ID!){visibleThreadMessages(id:$id,human:false){id body}}', {
+        id: smsThread.rows[0].id
+      })
+    ).visibleThreadMessages;
+    assert.equal(full.length, 500);
+    assert.match(full.at(-1).body, /follow up/);
+    await gql(smsAccount.token, 'mutation($n:String!){registerStaffNumber(number:$n)}', {
+      n: smsAccount.number
+    });
+    const manage = (u: boolean, a: boolean) =>
+      gql(
+        smsAccount.token,
+        'mutation($id:ID!,$u:Boolean!,$a:Boolean!){updateThreadIdentity(id:$id,unread:$u,archived:$a)}',
+        { id: smsThread.rows[0].id, u, a }
+      );
+    await manage(false, false);
+    assert.equal(
+      (await gql(smsAccount.token, '{searchMessageThreads(unread:true){id}}')).searchMessageThreads.length,
+      0
+    );
+    await manage(true, true);
+    assert.equal(
+      (await gql(smsAccount.token, '{searchMessageThreads(archived:true,unread:true){id}}'))
+        .searchMessageThreads[0].id,
+      smsThread.rows[0].id
+    );
+    await manage(true, false);
+    assert.equal(
+      (await gql(smsAccount.token, '{myReceptionistCallbacks{id}}')).myReceptionistCallbacks.length,
+      0
+    );
+    const mine = (await gql(responderToken, '{myReceptionistCallbacks{id reason remote}}'))
+      .myReceptionistCallbacks;
+    assert.equal(mine[0].remote, smsAccount.from);
+    assert.match(mine[0].reason, /urgent/);
+    await gql(responderToken, 'mutation($id:ID!){finishMyReceptionistCallback(id:$id)}', { id: mine[0].id });
+    assert.equal(
+      (await gql(responderToken, '{myReceptionistCallbacks{id}}')).myReceptionistCallbacks.length,
+      0
+    );
+    testContext.diagnostic(
+      'Signed SMS booked, verified, moved and cancelled real work, replayed commands, privately alerted staff and paged backwards through the newest replies.'
+    );
+    const threadKey = smsThread.rows[0].id,
+      findClient = async (phone: string) =>
+        (
+          await fixture.query(
+            "SELECT c.client_id FROM contacts c JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(c.tenant_id,c.id) WHERE c.tenant_id=$1 AND m.kind='phone' AND m.normalized_value=$2",
+            [smsAccount.tenant, phone]
+          )
+        ).rows[0].client_id;
+    const current = await findClient(smsAccount.from),
+      otherClient = await findClient(smsAccount.other);
+    const staffSend = (body: string, denied = false) =>
+      gql(
+        smsAccount.token,
+        'mutation($i:StaffTextInput!){sendStaffText(input:$i){id}}',
+        { i: { commandId: randomUUID(), threadId: threadKey, body } },
+        denied
+      );
+    const waiting = (await staffSend('Pending private customer reply')).sendStaffText.id;
+    const assign = (client: string) =>
+      gql(smsAccount.token, 'mutation($id:ID!,$c:ID!){updateThreadIdentity(id:$id,clientId:$c)}', {
+        id: threadKey,
+        c: client
+      });
+    await assign(otherClient);
+    await staffSend('Do not send with another contact consent', true);
+    assert.equal(
+      (
+        await fixture.query('SELECT state FROM comms_sms_queue WHERE tenant_id=$1 AND message_id=$2', [
+          smsAccount.tenant,
+          waiting
+        ])
+      ).rows[0].state,
+      'suppressed'
+    );
+    await assign(current);
+    const document = randomUUID();
+    const job = (
+      await fixture.query('SELECT job_id FROM visits WHERE tenant_id=$1 AND id=$2', [
+        smsAccount.tenant,
+        smsBooking[0].booking_visit_id
+      ])
+    ).rows[0].job_id;
+    await fixture.query(
+      "INSERT INTO communication_messages(tenant_id,id,thread_id,source,channel,direction,body_ciphertext,command_key,job_id,sent_at) VALUES($1,$2,$3,'transactional','email','outbound','\\x00','historical-delivery',$4,now())",
+      [smsAccount.tenant, document, threadKey, job]
+    );
+    await fixture.query(
+      "INSERT INTO message_delivery_events(tenant_id,message_id,event_type,provider_event_key,occurred_at) VALUES($1,$2,'opened','historical-open',now()),($1,$2,'bounced','historical-bounce',now()+interval '1 second')",
+      [smsAccount.tenant, document]
+    );
+    const event = (
+      await gql(
+        smsAccount.token,
+        'query($id:ID!){visibleThreadMessages(id:$id,human:false,limit:1){id delivery openCount lastOpenedAt bouncedAt work{kind path}}}',
+        { id: threadKey }
+      )
+    ).visibleThreadMessages[0];
+    assert.equal(event.id, document);
+    assert.equal(event.delivery, 'bounced');
+    assert.equal(event.openCount, 1);
+    assert(event.lastOpenedAt && event.bouncedAt);
+    assert.deepEqual(event.work, [{ kind: 'job', path: '/jobs/' + job }]);
+    await gql(smsAccount.token, 'mutation($id:ID!){removeCustomerThread(id:$id)}', { id: threadKey });
+    assert(
+      !(await gql(smsAccount.token, '{searchMessageThreads{id}}')).searchMessageThreads.some(
+        (x: { id: string }) => x.id === threadKey
+      )
+    );
+    assert.equal(
+      (
+        await fixture.query(
+          "SELECT count(*)::int n FROM audit_events WHERE tenant_id=$1 AND object_id=$2 AND event_type='communication_thread.deleted'",
+          [smsAccount.tenant, threadKey]
+        )
+      ).rows[0].n,
+      1
+    );
+    assert.equal(
+      (
+        await fixture.query(
+          "SELECT count(*)::int n FROM message_delivery_events WHERE tenant_id=$1 AND message_id=$2 AND event_type IN('opened','bounced')",
+          [smsAccount.tenant, document]
+        )
+      ).rows[0].n,
+      2
+    );
+    await reply('Hello again');
+    const reopened = await historyPage();
+    assert.equal(reopened.length, 1);
+    assert.notEqual(reopened[0].id, document);
+    const imgQuestion = randomUUID(),
+      account = await seed(7, 'Plus', 0, false, imgQuestion),
+      newCaller = account.number.slice(0, -3) + '788';
+    async function intakeText(body: string, picture = false, from = newCaller) {
+      const sid = 'SM' + randomUUID().replaceAll('-', ''),
+        extra: Record<string, string> = {};
+      if (picture) {
+        const mid = randomUUID(),
+          bytes = await readFile(new URL('./fixtures/inspection-flower.jpg', import.meta.url));
+        await fixture.query(
+          "INSERT INTO comms_sim_inbound_media(tenant_id,id,message_sid,media_type,bytes) VALUES($1,$2,$3,'image/jpeg',$4)",
+          [account.tenant, mid, sid, bytes]
+        );
+        Object.assign(extra, { NumMedia: '1', MediaContentType0: 'image/jpeg', MediaUrl0: 'sim:' + mid });
+      }
+      const result = await simCallback(account.key, providerPath(account.tenant, 'sms'), {
+        To: account.number,
+        From: from,
+        MessageSid: sid,
+        Body: body,
+        ...extra
+      });
+      assert.equal(result.status, 200, await result.text());
+      await drainCommunicationTexts(worker, account.tenant);
+      return (
+        await fixture.query(
+          'SELECT body FROM comms_sim_sms_mailbox WHERE tenant_id=$1 AND recipient=$2 ORDER BY received_at DESC LIMIT 1',
+          [account.tenant, from]
+        )
+      ).rows[0].body as string;
+    }
+    for (const text of [
+      'Request service',
+      'Tree inspection',
+      'June Sample',
+      'june@example.test',
+      '20 New St',
+      '02110',
+      'Boston',
+      'US',
+      '42.36, -71.06'
+    ])
+      await intakeText(text);
+    assert.match(await intakeText('', true), /request was submitted/);
+    const persisted = (
+      await fixture.query(
+        "SELECT r.summary,u.question_id,length(b.content) size FROM requests r JOIN request_uploads u ON(u.tenant_id,u.request_id)=(r.tenant_id,r.id) JOIN intake_image_content b ON(b.tenant_id,b.id)=(u.tenant_id,u.asset_id) WHERE r.tenant_id=$1 AND r.origin='receptionist'",
+        [account.tenant]
+      )
+    ).rows;
+    assert.equal(persisted.length, 1);
+    assert.equal(persisted[0].summary, 'Tree inspection');
+    assert.equal(persisted[0].question_id, imgQuestion);
+    assert(persisted[0].size > 0);
+    await gql(account.token, 'mutation($n:String!){registerStaffNumber(number:$n)}', { n: account.number });
+    const threadedPhoto = (
+      await fixture.query(
+        'SELECT m.thread_id,mm.asset_id FROM communication_messages m JOIN message_media mm ON(mm.tenant_id,mm.message_id)=(m.tenant_id,m.id) WHERE m.tenant_id=$1',
+        [account.tenant]
+      )
+    ).rows[0];
+    const readImage = () =>
+      fetch(origin + '/v1/messages/' + threadedPhoto.thread_id + '/media/' + threadedPhoto.asset_id, {
+        headers: { authorization: 'Bearer ' + account.token }
+      });
+    assert.equal((await readImage()).status, 200);
+    await gql(account.token, 'mutation($id:ID!){removeCustomerThread(id:$id)}', {
+      id: threadedPhoto.thread_id
+    });
+    await intakeText('hello again');
+    assert.equal((await readImage()).status, 404);
+    await fixture.query(
+      'UPDATE booking_forms SET service_area=ST_Multi(ST_MakeEnvelope(-73.25,44.45,-73.20,44.5,4326)) WHERE tenant_id=$1',
+      [account.tenant]
+    );
+    const caller = account.number.slice(0, -3) + '789';
+    const textAddress = (body: string, picture = false) => intakeText(body, picture, caller);
+    for (const text of [
+      'Book a visit',
+      'Tree pruning',
+      'Wren Sample',
+      'wren@example.test',
+      'Street',
+      '05401',
+      'Burlington'
+    ])
+      await textAddress(text);
+    const choices = await textAddress('US');
+    assert.match(choices, /1\. 1 Main Street/);
+    assert.match(choices, /2\. 20 Pine Street/);
+    assert.match(await textAddress('9'), /listed address number/);
+    assert.match(await textAddress('2'), /Damage photo/);
+    assert.match(await textAddress('', true), /available time/);
+    assert.match(await textAddress('CONFIRM'), /booked/);
+    const selected = await fixture.query(
+      `SELECT p.address_line,ST_Y(p.location::geometry) latitude,ST_X(p.location::geometry) longitude,r.summary,c.booking_visit_id
+      FROM receptionist_conversations c JOIN requests r ON(r.tenant_id,r.id)=(c.tenant_id,c.intake_request_id) JOIN properties p ON(p.tenant_id,p.id)=(r.tenant_id,r.property_id)
+      WHERE c.tenant_id=$1 AND c.remote_address=$2 AND c.channel='sms'`,
+      [account.tenant, caller]
+    );
+    assert.equal(selected.rowCount, 1);
+    assert.equal(selected.rows[0].address_line, '20 Pine Street');
+    assert.equal(selected.rows[0].latitude, 44.47914);
+    assert.equal(selected.rows[0].longitude, -73.21731);
+    assert(selected.rows[0].booking_visit_id);
+    const outside = account.number.slice(0, -3) + '790';
+    const outsideText = (body: string) => intakeText(body, false, outside);
+    for (const text of [
+      'Request service',
+      'Storm repairs',
+      'Drew Sample',
+      'drew@example.test',
+      '115 State Street',
+      '05602',
+      'Montpelier'
+    ])
+      await outsideText(text);
+    assert.match(await outsideText('US'), /1\. 115 State Street/);
+    assert.match(await outsideText('1'), /outside the service area.*HUMAN/);
+    assert.match(await outsideText('HUMAN'), /assigned to call you back/);
+    const outsideFollowup = await fixture.query(
+      `SELECT c.intake_request_id,c.booking_visit_id,task.reason FROM receptionist_conversations c JOIN receptionist_callbacks task ON(task.tenant_id,task.conversation_id)=(c.tenant_id,c.id) WHERE c.tenant_id=$1 AND c.remote_address=$2`,
+      [account.tenant, outside]
+    );
+    assert.equal(outsideFollowup.rowCount, 1);
+    assert.equal(outsideFollowup.rows[0].intake_request_id, null);
+    assert.equal(outsideFollowup.rows[0].booking_visit_id, null);
+    assert.match(outsideFollowup.rows[0].reason, /115 State Street/);
+    testContext.diagnostic(
+      'A new SMS customer selected a numbered address and booked without supplying coordinates. An out-of-area address produced a callback with the address and no booking.'
+    );
     const forgery = await fetch(origin + providerPath(a.tenant, 'call'), {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-fsm-telephony-signature': 'wrong' },
@@ -437,6 +837,8 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     else process.env.FSM_API_ORIGIN = before;
     if (mode === undefined) delete process.env.FSM_TELEPHONY_MODE;
     else process.env.FSM_TELEPHONY_MODE = mode;
+    if (placesMode === undefined) delete process.env.FSM_PLACES_MODE;
+    else process.env.FSM_PLACES_MODE = placesMode;
     if (server) await server.close();
     await Promise.all([appPool.end(), identityPool.end(), worker.end(), fixture.end()]);
   }

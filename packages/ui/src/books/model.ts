@@ -28,6 +28,7 @@ export interface Workspace {
     amountMinor: string;
     state: string;
     suggestedAccount: string | null;
+    automaticallyCategorized: boolean;
     needsAmendment: boolean;
     removed: boolean;
     approvedAccount: string | null;

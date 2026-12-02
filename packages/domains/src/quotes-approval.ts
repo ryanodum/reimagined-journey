@@ -1,3 +1,4 @@
+import { validateQuoteInstallments } from './financial-progress.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { digest as canonicalDigest } from './intake-validation.ts';
@@ -155,6 +156,7 @@ async function accept(
     snapshot.lines.map((l) => ({ ...l, isOptional: l.optional, isSelected: l.selected })),
     { ...snapshot, selectedOptionalIds: input.selectedIds ?? undefined },
   );
+  validateQuoteInstallments(price.totalMinor, price.depositMinor, snapshot.installmentTerms ?? []);
   const ids = price.lines.filter((l, i) => l.selected && snapshot.lines[i].optional).map((l) => l.id),
     q = snapshot.id,
     acceptedAt = new Date().toISOString(),

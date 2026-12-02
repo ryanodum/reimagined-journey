@@ -173,6 +173,9 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   assert.deepEqual((await g('askBusinessAssistant', ask, 'AssistantQuestion', 'owner')).sourceIds, [client]);
   await g('askBusinessAssistant', ask, 'AssistantQuestion', 'field_crew', true);
   await g('askBusinessAssistant', ask, 'AssistantQuestion', 'manager', true);
+  const employeeQuestion = {prompt:'Which employee handles field work?',kind:'employees',search:'field_crew'};
+  assert.deepEqual((await g('askBusinessAssistant',employeeQuestion,'AssistantQuestion','owner')).sourceIds,[members.field_crew.id]);
+  await g('askBusinessAssistant',employeeQuestion,'AssistantQuestion','field_crew',true);
   const coaching = await g(
     'requestBusinessCoaching',
     { prompt: 'Improve proposal response times.' },
@@ -791,12 +794,20 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   const review =
       'mutation($id:ID!){reviewMarketplaceApp(appId:$id,publish:true,note:"Validated scoped subscriber")}',
     reviewId = { id: appInfo.appId };
+  const published = () => graph('owner','{publishedMarketplace(search:"field assistant")}');
+  assert.ok(!(await published()).items.some((listing:{id:string})=>listing.id===appInfo.appId));
   await graph('reviewer', review, reviewId, true);
   await sql('INSERT INTO developer_marketplace_reviewers(identity_id) VALUES($1)', [reviewerIdentity]);
   assert.ok(
     (await graph('reviewer', '{pendingMarketplaceReviews}')).some((r: any) => r.id === appInfo.appId),
   );
   assert.equal(await graph('reviewer', review, reviewId), true);
+  const listing=(await published()).items.find((entry:{id:string})=>entry.id===appInfo.appId);
+  assert.equal(listing.name,'Field Assistant');
+  assert.deepEqual([...listing.scopes].sort(),[...scopes].sort());
+  const firstPage=await graph('owner','{publishedMarketplace(limit:1)}');
+  const secondPage=await graph('owner','query($after:ID!){publishedMarketplace(limit:1,after:$after)}',{after:firstPage.next});
+  assert.notEqual(firstPage.items[0].id,secondPage.items[0].id);
   assert.ok((await g('authorizePartner', auth, 'AppConsentInput', 'reviewer')).grantId);
   const pending = await dev('mutation{queueExport(kind:"clients"){id status}}');
   assert.equal(pending.value.errors, undefined, JSON.stringify(pending.value));

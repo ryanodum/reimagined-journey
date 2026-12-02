@@ -203,6 +203,16 @@ test('Managed bookkeeping | Assigned human, read-only feeds, escalation, exact c
     workspace = await home();
     const period = await action('months/open', { month: '2025-05' }),
       unknown = workspace.transactions.find((v: { state: string }) => v.state === 'imported');
+    const automatic = workspace.transactions.filter((tx: {state:string}) => tx.state === 'posted');
+    assert.equal(automatic.length, 2);
+    for (const tx of automatic) {
+      assert.equal(tx.approvedAccount, tx.suggestedAccount);
+      assert.equal(tx.automaticallyCategorized, true);
+    }
+    const specialist = workspace.tasks.filter((v: {audience:string;transactionId:string;state:string}) =>
+      v.audience === 'bookkeeper' && v.transactionId === unknown.id && v.state === 'open');
+    assert.equal(specialist.length, 1);
+    assert.equal((await staffHome()).tasks.length, 0);
     const task = await action('transactions/escalate', {
       transactionId: unknown.id,
       question: 'What service did this supplier provide?',
@@ -210,12 +220,7 @@ test('Managed bookkeeping | Assigned human, read-only feeds, escalation, exact c
     await graph('answerBookTask', 'BookAnswerInput', { taskId: task.id, answer: 'Shop rent.' });
     assert.equal((await op('months/close', { commandId: uuid(), periodId: period.id })).status, 409);
     const rent = workspace.accounts.find((a: { code: string }) => a.code === 'BK-RENT');
-    for (const tx of workspace.transactions) {
-      await action('transactions/categorize', {
-        transactionId: tx.id,
-        accountId: tx.suggestedAccount ?? rent.id,
-      });
-    }
+    await action('transactions/categorize', { transactionId: unknown.id, accountId: rent.id });
     assert.equal((await staffHome()).tasks[0].state, 'resolved');
     assert.equal(
       (
@@ -321,7 +326,10 @@ test('Managed bookkeeping | Assigned human, read-only feeds, escalation, exact c
     await simulated(cash.id, 'new-async', '-400', 'Supplies');
     await q('UPDATE book_bank_items SET due_at=now() WHERE tenant_id=$1 AND id=$2', [tenant, linked.itemId]);
     await drainManagedBooks(worker, tenant);
-    assert.equal((await home()).transactions.length, 4);
+    const deferred = (await home()).transactions.find((tx: { memo: string }) => tx.memo === 'Supplies');
+    assert.equal(deferred.state, 'suggested');
+    assert.equal(deferred.entryId, null);
+    assert.ok((await home()).tasks.some((task: any) => task.transactionId === deferred.id && task.audience === 'bookkeeper' && task.state === 'open'));
     // A bank statement correction and a newly reported transaction arrive after May was closed.
     await simulated(cash.id, 'income', '130000', 'Service income from installation', 'modified');
     await simulated(cash.id, 'late-income', '150', 'Late bank item');
@@ -522,6 +530,62 @@ test('Managed bookkeeping | Assigned human, read-only feeds, escalation, exact c
     await action('months/close', { periodId: july.id });
     assert.equal((await home()).periods.find((x: any) => x.id === july.id).state, 'closed');
 
+    // A simultaneous worker and staff refresh should produce one ledger entry.
+    await bankChange(checking.id, 'August hardware purchase', '-1200', 'added', '2025-08-01');
+    await q('UPDATE book_bank_items SET due_at=now() WHERE tenant_id=$1 AND id=$2', [tenant,secondItem.itemId]);
+    await Promise.all([drainManagedBooks(worker,tenant), importChanges()]);
+    const august = await transaction('August hardware purchase');
+    assert.equal(august.state, 'posted');
+    assert.equal(august.automaticallyCategorized, true);
+    const ledgerRows = () => q(`SELECT j.event_type,j.posted,j.currency,j.book_operator,
+      sum(l.debit_minor)::text debits,sum(l.credit_minor)::text credits
+      FROM journal_entries j JOIN journal_lines l ON (l.tenant_id,l.entry_id)=(j.tenant_id,j.id)
+      WHERE j.tenant_id=$1 AND j.document_key='bank/'||$2::text GROUP BY j.tenant_id,j.id ORDER BY j.created_at`,[tenant,august.id]);
+    assert.deepEqual((await ledgerRows()).rows, [{ event_type:'bank.auto_categorized', posted:true,
+      currency:'USD', book_operator:null, debits:'1200', credits:'1200' }]);
+    await bankChange(checking.id, 'August hardware purchase', '-1200', 'modified', '2025-08-01');
+    await importChanges();
+    assert.equal((await ledgerRows()).rowCount,1);
+    await bankChange(checking.id, 'August hardware purchase', '-1200', 'modified', '2025-08-01');
+    await q("UPDATE book_sim_changes SET payload=jsonb_set(payload,'{memo}',to_jsonb('Bank transfer'::text)) WHERE tenant_id=$1 AND id=(SELECT max(id) FROM book_sim_changes WHERE tenant_id=$1 AND payload->>'ref'='August hardware purchase')",[tenant]);
+    await importChanges();
+    assert.equal((await transaction('August hardware purchase')).needsAmendment,true);
+    assert.equal((await ledgerRows()).rowCount,1);
+    await bankChange(checking.id, 'August hardware purchase', '-1200', 'removed', '2025-08-01');
+    await importChanges();
+    await action('transactions/categorize', {transactionId:august.id,accountId:august.approvedAccount,amendOn:'2025-08-02'});
+    assert.equal((await ledgerRows()).rows[1].event_type,'bank.correction_reversal');
+
+    for (const [ref,amount,currency] of [['Foreign supplies','-250','EUR'],['Unspecified supplies','-250',null],['Supplies credit','250','USD'],['Worker rent','-102','USD']]) {
+      await bankChange(checking.id,ref!,amount!,'added','2025-08-03');
+      await q("UPDATE book_sim_changes SET payload=jsonb_set(payload,'{currency}',$3::jsonb) WHERE tenant_id=$1 AND payload->>'ref'=$2",
+        [tenant,ref,JSON.stringify(currency)]);
+    }
+    await q('UPDATE book_bank_items SET due_at=now() WHERE tenant_id=$1 AND id=$2', [tenant,secondItem.itemId]);
+    await drainManagedBooks(worker,tenant);
+    const guarded=await home();
+    assert.equal(guarded.transactions.find((v:any) => v.memo === 'Worker rent').automaticallyCategorized,true);
+    for (const name of ['Foreign supplies','Unspecified supplies','Supplies credit']) {
+      const tx=guarded.transactions.find((v:any) => v.memo === name);
+      assert.equal(tx.entryId,null);
+      assert.equal(guarded.tasks.filter((v:any) => v.transactionId===tx.id && v.audience==='bookkeeper' && v.state==='open').length,1);
+      if (name!=='Supplies credit')
+        assert.equal((await op('transactions/categorize',{commandId:uuid(),transactionId:tx.id,accountId:tx.suggestedAccount})).status,409);
+    }
+    // An existing transfer line can resemble income on another feed. Preserve the journal for matching.
+    await bankChange(checking.id,'August inter-account transfer','-715','added','2025-08-05');
+    await importChanges();
+    const sourceTransfer=await action('transactions/categorize',{
+      transactionId:(await transaction('August inter-account transfer')).id,accountId:chargeCard.accountId});
+    await bankChange(chargeCard.id,'Service income deposit','715','added','2025-08-05');
+    await importChanges();
+    const ambiguous=await transaction('Service income deposit');
+    assert.equal(ambiguous.entryId,null);
+    assert.ok((await home()).tasks.some((v:any)=>v.transactionId===ambiguous.id && /possible match/.test(v.description)));
+    const matched=await action('transactions/categorize',{transactionId:ambiguous.id,accountId:checking.accountId,
+      match:{entryId:sourceTransfer.entryId,sequence:2}});
+    assert.equal(matched.state,'matched');
+    assert.equal(matched.entryId,sourceTransfer.entryId);
     assert.equal((await q('SELECT count(*)::int n FROM members WHERE identity_id=$1', [clerk])).rows[0].n, 0);
     await q(
       "UPDATE addon_subscriptions SET effective_during=tstzrange(lower(effective_during),now(),'[)') WHERE tenant_id=$1 AND addon='bookkeeping'",

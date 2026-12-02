@@ -1,3 +1,4 @@
+import { WorkError } from '../../../packages/domains/src/workforce-access.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { CrmError } from '../../../packages/domains/src/crm.ts';
@@ -59,10 +60,12 @@ const proposal = object({
   clientMessage: nullableText,
   signatureRequired: flag,
   canSelectOptions: flag,
+  installmentTerms: array(object({label:text,kind:text,amountMinor:nullableText,basisPoints:{type:['integer','null']},dueOn:nullableText},['label','kind'])),
+  depositAllowCard: flag, depositAllowAch: flag,
   depositMode: text,
   depositAmountMinor: nullableText,
   depositBps: { type: ['integer', 'null'] },
-  globalDiscountBps: count,
+  globalDiscountFixedMinor:nullableText,discountOrder:text,globalDiscountBps: count,
   showQuantity: flag,
   showUnitPrice: flag,
   showLineTotal: flag,
@@ -83,7 +86,7 @@ const proposal = object({
       selected: flag,
       imageId: nullableText,
       taxBps: count,
-      discountBps: count
+      discountFixedMinor:nullableText,discountBps: count
     })
   ),
   sections: array(
@@ -125,7 +128,7 @@ async function respond<T>(operation: Promise<T>) {
   try {
     return await operation;
   } catch (error) {
-    if (error instanceof CrmError || error instanceof QuotePricingError)
+    if (error instanceof CrmError || error instanceof QuotePricingError || error instanceof WorkError)
       throw new HubError(error.code, error.message);
     throw error;
   }

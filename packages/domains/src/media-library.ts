@@ -86,7 +86,7 @@ export async function authorizeLibraryOrigin(
   feature = 'AP-106',
   operation: 'read' | 'write' = 'read'
 ) {
-  return checkMediaOrigin(db, c, r, feature, operation, false);
+  return checkMediaOrigin(db, c, r, feature, operation, undefined);
 }
 
 // Invoice-only selection checks a live invoice publish permission at the call site,
@@ -97,10 +97,10 @@ async function checkMediaOrigin(
   r: LibraryItem,
   feature: string,
   operation: 'read' | 'write',
-  invoicePicker: boolean
+  picker?: 'quote' | 'invoice'
 ) {
   const client = await fieldParent(db, c, { kind: 'client', id: r.clientId });
-  if (!invoicePicker) fieldDecision(client, 'AP-106', 'read');
+  if (!picker) fieldDecision(client, 'AP-106', 'read');
   if (r.originalKey) {
     const original = await libraryOrigin(
       db,
@@ -111,7 +111,7 @@ async function checkMediaOrigin(
     );
     // A reuse can only reference an original. Both relationships must still be readable.
     if (original.originalKey) fail('NOT_FOUND', 'Original file unavailable.');
-    await checkMediaOrigin(db, c, original, invoicePicker ? 'OPS-SUP10' : 'AP-106', 'read', invoicePicker);
+    await checkMediaOrigin(db, c, original, picker ? feature : 'AP-106', 'read', picker);
   }
   const source = await fieldParent(db, c, { kind: r.parentKind, id: r.parentId });
   if (source.clientId !== r.clientId) fail('NOT_FOUND', 'This source no longer belongs to the client.');
@@ -132,7 +132,7 @@ async function checkMediaOrigin(
     source,
     feature,
     operation,
-    invoicePicker ? 'readInvoiceAttachmentSource' : undefined,
+    picker === 'invoice' ? 'readInvoiceAttachmentSource' : picker === 'quote' ? 'readQuoteGallerySource' : undefined,
     evidence
   );
   return { source, proof, result, evidence };
@@ -318,6 +318,11 @@ export async function clientFileDetails(
   await authorizeLibraryOrigin(db, c, r, 'AP-109');
   return r;
 }
+export async function quoteGalleryOrigin(db:PoolClient,c:FieldScopeContext,assetId:string,originKey:string) {
+  const origin = await libraryOrigin(db,c.actor.tenantId,assetId,originKey,mediaEmbeddings().revision);
+  await checkMediaOrigin(db,c,origin,'FIN-023','read','quote');
+  return origin;
+}
 export async function invoicePickerOrigin(
   db: PoolClient,
   c: FieldScopeContext,
@@ -325,7 +330,7 @@ export async function invoicePickerOrigin(
   originKey: string
 ) {
   const origin = await libraryOrigin(db, c.actor.tenantId, assetId, originKey, mediaEmbeddings().revision);
-  await checkMediaOrigin(db, c, origin, 'OPS-SUP10', 'read', true);
+  await checkMediaOrigin(db, c, origin, 'OPS-SUP10', 'read', 'invoice');
   return origin;
 }
 export async function libraryChunk(db: PoolClient, t: string, r: LibraryItem, part: number) {

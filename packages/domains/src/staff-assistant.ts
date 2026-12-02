@@ -19,6 +19,7 @@ import {
   resolveTarget,
   toolSourceDecision,
 } from './assistant-tools.ts';
+import { sendStaff, smsConsent, humanNumber, threadTarget, permission as communicationPermission } from './communications.ts';
 import { checkMember, stop, uuid, type ToolName } from './developer-oauth.ts';
 function requireAllow(d: PolicyDecision) {
   if (!d.allowed) stop('forbidden', 'This assistant is unavailable for your role or selection.');
@@ -118,6 +119,14 @@ export async function answer(
         .filter((r) => r.keywords.test(input.prompt))
         .slice(0, 4)
         .map(({ label, value }) => ({ label, value }));
+  } else if (input.kind === 'employees' && purpose === 'business') {
+    const scope = requireAllow(authorize(p,{featureId:'OPS124',surface:'api',operation:'read',target}));
+    requireAllow(authorize(scopedPolicy(p,scope,'source',t),{featureId:feature,surface:'api',operation:'write',target}));
+    const rows = (await db.query<{id:string;name:string;role:string;state:string}>(
+      "SELECT id,display_name name,role_key role,state FROM members WHERE tenant_id=$1 AND position(lower($2) IN lower(display_name))>0 ORDER BY display_name,id LIMIT 15",
+      [t,input.search ?? ''])).rows;
+    evidence = rows.map(row=>({label:row.name.slice(0,140),value:row.role.replaceAll('_',' ')+' · '+row.state}));
+    ids = rows.map(row=>row.id);
   } else {
     const kind = 'search_' + (input.kind ?? 'clients');
     if (!isLookup(kind)) stop('invalid_params', 'Choose a supported business dataset.');
@@ -239,7 +248,7 @@ async function voiceGate(
   deviceId: string,
 ) {
   await device(db, p, deviceId);
-  const tool = commandNames[op];
+  const tool = op === 'sendStaffText' ? 'sendStaffText' : commandNames[op];
   if (!tool) stop('invalid_params', 'Unsupported mobile command.');
   if (
     (op === 'createClient' && args.clientId) ||
@@ -248,9 +257,22 @@ async function voiceGate(
     (op === 'updateProperty' && !args.propertyId)
   )
     stop('invalid_params', 'Command does not match target.');
-  const target = await resolveTarget(db, p, tool, args),
-    under = toolSourceDecision(p, tool, args, target),
-    ctx = scopedPolicy(p, under, 'ai_command', target.id);
+  let target, under;
+  if (tool === 'sendStaffText') {
+    if (Object.keys(args).some(k=>!['threadId','body','requestId'].includes(k)) || typeof args.body !== 'string' || !args.body.trim() || args.body.length>1600)
+      stop('invalid_params','Enter a text message of up to 1,600 characters.');
+    const thread = await threadTarget(db,p,uuid(String(args.threadId)));
+    target = thread.target;
+    const line = await humanNumber(db,p.account.id,thread.r.local_number_id);
+    under = communicationPermission(p,'AP-099','write',target,{
+      humanBoundNumber: !!line && line.id===thread.r.local_number_id,
+      communication: await smsConsent(db,p.account.id,thread.r.remote_address,thread.r.local_number_id)
+    });
+  } else {
+    target = await resolveTarget(db,p,tool,args);
+    under = toolSourceDecision(p,tool,args,target);
+  }
+  const ctx = scopedPolicy(p,under,'ai_command',target.id);
   requireAllow(
     authorize(
       {
@@ -301,7 +323,9 @@ export async function confirmCommand(
   if (!r) stop('not_found', 'The command preview is unavailable.');
   const tool = await voiceGate(db, p, r.operation, r.arguments, i.deviceId);
   if (r.consumed_at) return r.result;
-  const { result } = await executeStaffTool(db, p, actor, tool, r.arguments);
+  const result = tool === 'sendStaffText'
+    ? await sendStaff(db,p,{threadId:r.arguments.threadId,body:r.arguments.body,commandId:r.arguments.requestId})
+    : (await executeStaffTool(db, p, actor, tool, r.arguments)).result;
   await db.query(
     'UPDATE assistant_command_previews SET consumed_at=now(),result=$3 WHERE tenant_id=$1 AND id=$2',
     [actor.tenantId, r.id, JSON.stringify(result)],

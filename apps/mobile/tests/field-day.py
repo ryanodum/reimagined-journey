@@ -178,9 +178,19 @@ def main():
         assert parse_qs(urlparse(handoff.value.url).query)['destination']==['44.478,-73.211']
         handoff.value.close()
         expect(page.get_by_text('Tomorrow’s inspection',exact=True)).to_have_count(0)
+        tab('More').click()
+        b('Enable mention alerts').click();expect(b('Disable mention alerts')).to_be_visible()
+        b('Work mentions').click();expect(page.get_by_text('No mentions.',exact=True)).to_be_visible()
+        b('Disable mention alerts').click();expect(b('Enable mention alerts')).to_be_visible()
         tab('Timesheet').click();expect(page.get_by_role('heading',name='Time entries')).to_be_visible()
         b('Clock in').click();expect(b('Clock out')).to_be_visible();phone();shot('field-timesheet')
         b('Clock out').click();expect(b('Clock in')).to_be_visible()
+        b('Choose work timer').click()
+        b('Office').click();expect(b('Clock out')).to_be_visible();b('Clock out').click();expect(b('Clock in')).to_be_visible()
+        b('Choose work timer').click()
+        b('Start assessment timer · Field survey').click();expect(b('Clock out')).to_be_visible()
+        b('Clock out').click();expect(page.get_by_text('Assessment',exact=True).first).to_be_visible()
+        page.get_by_label('Break reminder in minutes').fill('5')
         b('Start unpaid break').click();expect(page.get_by_text('On break',exact=True)).to_be_visible()
         b('End break').click();expect(b('Clock in')).to_be_visible()
         tab('Today').click()
@@ -205,6 +215,8 @@ def main():
         page.get_by_label('Valve condition (required)').fill('Clean and pressure tested')
         with page.expect_file_chooser() as chooser:
             b('Add checklist photo').click()
+        accepted=set(chooser.value.element.get_attribute('accept').split(','))
+        assert accepted=={'image/jpeg','image/png','image/heif','image/heic'},accepted
         chooser.value.set_files(photo)
         expect(page.get_by_text('1 photos',exact=True)).to_be_visible()
         b('Save checklist').click()

@@ -375,9 +375,12 @@ test('billing returns ordered pages and evaluates scoped invoices against one po
       [tenant, client, owner],
     );
     assert.equal((await page(actors[0], { status: 'delivery', first: 1 })).items[0]!.number, 'Undated draft');
-    assert.deepEqual((await page(actors[0], { search: 'Undated draft' })).items, []);
+    assert.equal((await page(actors[0], { search: 'Undated draft' })).items[0]!.state, 'draft');
+    assert.equal((await totals(actors[0], { status: 'draft' })).open.count, 0);
+    assert.equal((await totals(actors[0], { status: 'draft' })).totalCount, 1);
+    assert.equal((await page(actors[0], { status: 'draft' })).items[0]!.number, 'Undated draft');
     const draft = (await page(actors[0], { status: 'delivery', first: 1 })).items[0]!;
-    assert.equal(await api.financialInvoiceDetail(undefined, { invoiceId: draft.id }, actors[0]), null);
+    assert.equal((await api.financialInvoiceDetail(undefined, { invoiceId: draft.id }, actors[0]))?.state, 'draft');
     assert.equal(
       (await api.financialInvoiceDetail(undefined, { invoiceId: draft.id, delivery: true }, actors[0]))!
         .number,
@@ -393,6 +396,57 @@ test('billing returns ordered pages and evaluates scoped invoices against one po
     assert.equal(openReminder.moreVisits, false);
     assert.equal(openReminder.visits.length, 1);
     assert.deepEqual((await choice({ kind: 'visits', id: reminder, first: 1 })).items, openReminder.visits);
+    const signedInvoice = await financialResolvers.Mutation.issueFinancialInvoice(undefined,{input:{
+      commandId:randomUUID(),clientId:client,issuedOn:dates.today,currency:'USD',discountBps:1000,
+      lines:[{description:'Repair',quantity:'1',unitPriceMinor:'10000',taxable:true,taxRateBps:1000,discountBps:2000},
+        {description:'Courtesy',quantity:'1',unitPriceMinor:'-300',taxable:false},
+        {description:'Allowance',quantity:'1',unitPriceMinor:'-100',taxable:false}]}}, actors[0]);
+    assert.equal(signedInvoice.totalMinor,'7520');
+    assert.deepEqual((await admin.query(`SELECT d.basis_points, d.applied_minor::text amount FROM invoice_discounts d WHERE d.tenant_id=$1 AND d.invoice_id=$2 ORDER BY d.basis_points`,[tenant,signedInvoice.id])).rows,
+      [{basis_points:1000,amount:'800'},{basis_points:2000,amount:'2000'}]);
+    const recurringJob = randomUUID(), schedule = randomUUID();
+    await admin.query(`INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,title,kind,status,currency,created_by)
+      VALUES($1,$2,$3,$4,377,'Manual monthly service','recurring','active','USD',$5)`,[tenant,recurringJob,client,property,owner]);
+    await admin.query(`INSERT INTO billing_schedules(tenant_id,id,job_id,mode,fixed_amount_minor,rrule,tzid,anchor_date,next_bill_at,autocollect,authorized_by)
+      VALUES($1,$2,$3,'periodic',12750,'FREQ=MONTHLY','UTC',current_date-1,current_date-1,false,$4)`,[tenant,schedule,recurringJob,owner]);
+    const manual = (await choice({ kind:'reminders', search:'Manual monthly' })).items[0]!;
+    assert.equal(manual.jobId, recurringJob);
+    assert.deepEqual(manual.visits, []);
+    const prepare = (commandId: string) => financialResolvers.Mutation.prepareInvoiceBatch(undefined,
+      {input:{commandId,reminderIds:[manual.id],consolidate:false,issuedOn:dates.today}},actors[0]);
+    const commandId = randomUUID();
+    const [first, again] = await Promise.all([prepare(commandId),prepare(commandId)]);
+    assert.deepEqual(again, first);
+    assert.equal(first.invoices[0]!.totalMinor, '12750');
+    assert.equal(first.invoices[0]!.state, 'draft');
+    await assert.rejects(()=>prepare(randomUUID()),/no longer ready/);
+    assert.deepEqual((await choice({ kind:'reminders', search:'Manual monthly' })).items, []);
+    const cycle = (await admin.query(`SELECT h.manual,b.next_bill_at>now() AS advanced,
+       NOT EXISTS(SELECT FROM recurring_charge_dispatch d WHERE d.tenant_id=h.tenant_id AND d.cycle_id=h.id) uncharged
+       FROM recurring_invoice_cycles h JOIN billing_schedules b ON(b.tenant_id,b.id)=(h.tenant_id,h.schedule_id)
+       WHERE h.tenant_id=$1 AND h.invoice_id=$2`,[tenant,first.invoices[0]!.id])).rows;
+    assert.deepEqual(cycle,[{manual:true,advanced:true,uncharged:true}]);
+    // Reconfiguring the anchor to the billed date cannot recreate an already invoiced period.
+    await admin.query('UPDATE billing_schedules SET next_bill_at=current_date-1 WHERE tenant_id=$1 AND id=$2',[tenant,schedule]);
+    assert.equal((await admin.query('SELECT next_bill_at>now() advanced FROM billing_schedules WHERE tenant_id=$1 AND id=$2',[tenant,schedule])).rows[0].advanced,true);
+    assert.deepEqual((await choice({ kind:'reminders', search:'Manual monthly' })).items, []);
+    // Two visits on a single day are distinct cycles, with snapshots captured at completion.
+    await admin.query('UPDATE billing_schedules SET stopped_at=now() WHERE tenant_id=$1 AND id=$2',[tenant,schedule]);
+    await admin.query(`INSERT INTO billing_schedules(tenant_id,id,job_id,mode,tzid,anchor_date,configured_at,autocollect,authorized_by)
+      VALUES($1,$2,$3,'per_visit','UTC',current_date-1,now()-interval '1 day',false,$4)`,[tenant,randomUUID(),recurringJob,owner]);
+    for(const amount of ['4300','2700']) {
+      const visit=randomUUID(), item=randomUUID();
+      await admin.query(`INSERT INTO schedule_items(tenant_id,id,kind,title,duration_minutes,tzid,state) VALUES($1,$2,'visit','Complete',30,'UTC','open')`,[tenant,item]);
+      await admin.query(`INSERT INTO visits(tenant_id,id,job_id,schedule_item_id,completed_at) VALUES($1,$2,$3,$4,now())`,[tenant,visit,recurringJob,item]);
+      await admin.query(`INSERT INTO job_visit_earnings(tenant_id,job_id,visit_id,completed_at,currency,revenue_minor,line_cost_minor)
+        VALUES($1,$2,$3,now(),'USD',$4,500)`,[tenant,recurringJob,visit,amount]);
+    }
+    const visitsToBill=(await choice({kind:'reminders',search:'Manual monthly'})).items;
+    assert.equal(visitsToBill.length,2);
+    const visitBatch=await financialResolvers.Mutation.prepareInvoiceBatch(undefined,
+      {input:{commandId:randomUUID(),reminderIds:visitsToBill.map(r=>r.id),consolidate:false,issuedOn:dates.today}},actors[0]);
+    assert.deepEqual(visitBatch.invoices.map(v=>v.totalMinor).sort(),['2700','4300']);
+    assert.deepEqual((await choice({kind:'reminders',search:'Manual monthly'})).items,[]);
     await admin.query('UPDATE access_sessions SET revoked_at=now() WHERE tenant_id=$1 AND id=$2', [
       tenant,
       scoped.actor.sessionId,

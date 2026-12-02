@@ -209,6 +209,9 @@ export async function mentionTeamMembers(
       ).rows[0];
       if (notice) {
         delivered.push(m);
+        await db.query(`INSERT INTO field_mention_pushes(tenant_id,mention_id,device_id,subscription_revision)
+          SELECT s.tenant_id,$2,s.device_id,s.revision FROM field_push_subscriptions s
+          WHERE s.tenant_id=$1 AND s.member_id=$3 AND s.enabled ON CONFLICT DO NOTHING`,[t,notice.id,m]);
         await db.query(
           `INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,payload,correlation_id)
      VALUES($1,'note.mentioned','mention',$2,1,$3,$4)`,

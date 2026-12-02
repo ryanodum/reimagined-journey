@@ -106,6 +106,15 @@ test('Plus report drafts, private/shared publication, cross-source aggregation, 
     needsRefresh: boolean;
     plan: { series: { dataset: string }[] };
   };
+  await db.query("INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor) VALUES($1,$2,0,'Field work',2,1200,700)",[tenant,seed.job]);
+  const jobReport=await ok<{id:string}>(await request(successor.token,'generate',{
+    commandId:randomUUID(),title:'Field work profit',prompt:'Show total profit for one-off jobs by currency.'
+  }));
+  const jobResults=await ok<D>(await request(successor.token,jobReport.id+'?view=draft'));
+  assert.deepEqual(jobResults.plan.series.map(s=>s.dataset),['one-off-jobs']);
+  const jobMeasure=jobResults.snapshot?.columns.find(c=>c.label.startsWith('One Off Jobs sum'));
+  assert.ok(jobMeasure,JSON.stringify(jobResults.snapshot));
+  assert.equal(jobResults.snapshot?.rows[0][jobMeasure.key],'1000');
   const generate = {
     commandId: randomUUID(),
     title: 'Visits and invoicing',

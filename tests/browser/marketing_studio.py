@@ -70,6 +70,10 @@ with sync_playwright() as engine:
         page.get_by_label("AI campaign idea").fill("Seasonal garden cleanup bookings")
         page.get_by_role("button", name="Generate campaign draft").click()
         expect(page.get_by_text("Generated campaign draft.",exact=True)).to_be_visible()
+        page.get_by_label("Writing tone").select_option("energetic")
+        page.get_by_label("Copy length").select_option("short")
+        page.get_by_role("button",name="Rewrite this draft").click()
+        expect(page.get_by_text("Campaign rewritten. Review the updated copy before sending.",exact=True)).to_be_visible()
         print("Brand, social consent, calendar, merchant verification and generated campaign passed.")
     finally:
         browser.close()

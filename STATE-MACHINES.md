@@ -2,6 +2,23 @@
 
 This audit follows commands from staff, portal and mobile clients through PostgreSQL, the offline SQLite store, workers and provider callbacks. The comparison point is commit `b9f27e40669c7905afbfbdabfea4ea1029ea68ac`. Issue IDs below refer to this audit.
 
+## December 2 functional parity revisions
+
+| Workflow | State and transition | Invariant and regression |
+| --- | --- | --- |
+| Commercial terms | Current paid or trial coverage → owner reviews terms → confirmed replacement or add-on change. Prior coverage ends at the effective instant. | The command checks tenant, current owner, occupied seats, offer eligibility and expected account version. Replays return the original receipt. Finite paid coverage retains its scheduled end. `team.test.ts` |
+| Quote installments and deposit | Draft proposal → selected amounts and methods → signed revision → hosted deposit attempt → processor outcome → posted deposit. Conversion carries signed installment terms into progress billing. | Only an eligible billing contact can pay. Paid deposits are credited once, return items keep their tax sign, and stage invoices retain the partial-payment lock. `invoice-rail.test.ts`, `e2e-02.test.ts`, `e2e-03.test.ts` |
+| Manual recurring billing | Period becomes due → reminder is selectable → batch posts period → next cycle becomes eligible. | A due period can be consumed once. Its billing schedule is independent of visit completion. `e2e-03.test.ts`, `e2e-04.test.ts` |
+| Bank feed classifications | Unclassified → automatic posting or specialist review. A correction to a posted entry opens an amendment task. | Confidence, account eligibility, posting period and classification control automatic posting. A provider correction preserves the original ledger entry. `bookkeeping.test.ts` |
+| Human SMS and Receptionist | New message → open/read or unread → archived/restored or removed from staff views. Automated inquiry → booking selection or identity verification → confirmed change, escalation or callback. | Thread pages retain a stable boundary. The member’s human inbox entitlement is enforced independently of the receptionist number. Inbound replay and STOP retain their effects. `communication-inbox.test.ts`, `e2e-09.test.ts` |
+| Mention delivery | New authorized mention → device-specific queue → provider ticket → delivered, failed or cancelled. | Delivery rechecks device registration and current access. A withdrawn registration is ineligible. Simulated delivery records one mailbox receipt. `field-records.test.ts` |
+| Photo edits | Original asset → authorized markup → new revision and rendered image. | The original is retained. A stale or out-of-scope edit cannot replace the current rendering. `field-records.test.ts` |
+| Marketing content | Automated campaign → duplicated inactive draft. Draft → rewrite at current revision. Approved showcase → scheduled activity → published or withdrawn. | Copies retain their trigger and delay. Rewrites preserve audience and destination. A withdrawn showcase cannot advance a pending activity. `marketing-campaign.test.ts`, `marketing-studio.test.ts` |
+| Mobile staff command | Typed or dictated proposal → scoped preview → confirmed write or rejected after live authority changes. | The command is bound to the member, device and underlying record. Repeated confirmation returns the saved effect. Human SMS rechecks STOP. `communication-inbox.test.ts`, `e2e-11.test.ts` |
+| Membership renewal and service history | Active agreement reaches renewal date → one receipt and outbox event → next renewal date. Completed work → equipment service entry. | Workers serialize the same due renewal. Equipment links require completed work on the matching property. `membership-renewal.test.ts`, `jobs.test.ts` |
+
+The functional parity register ties each changed operating surface to its own regression coverage. [Repair register](audits/FUNCTIONAL-PARITY-REMEDIATION.md)
+
 ## December 2 stress remediation
 
 | Lifecycle | From | Trigger | To and invariant |

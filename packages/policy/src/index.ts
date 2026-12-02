@@ -188,9 +188,10 @@ function checkGuard(name:string, ctx:TrustedPolicyContext, req:PolicyRequest, bi
  * and apply the returned filter and field paths before loading/serializing results. */
 interface NamedOperation {principal?:'member'|'portal_customer'|'worker';feature:string; operation:'read'|'write'; resource:string; action:string; scopeClass:string}
 const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
+  myReceptionistCallback:{principal:'member',feature:'AP-077',operation:'read',resource:'receptionist',action:'callback',scopeClass:'conversation'},
   manageOriginalSharedMember:{principal:'member',feature:'FR-02',operation:'write',resource:'team',action:'configure',scopeClass:'tenant'},
   ...Object.fromEntries(Object.entries({client:'clients',request:'requests',quote:'quotes',job:'jobs',visit:'schedule',assessment:'schedule',invoice:'invoices'}).map(([kind,resource])=>['fieldParent.'+kind,{feature:'OPS001',operation:'read',resource,action:'read',scopeClass:kind}])),
-  ...Object.fromEntries(['clients','jobs','schedule','invoices','requests','quotes','ledger','pricing','comms','timesheets','expenses','audit_deletions'].map(resource=>['reportSource.'+resource,{feature:'OPS001',operation:'read',resource,action:'read',scopeClass:'report'}])),
+  ...Object.fromEntries(['clients','properties','jobs','schedule','invoices','requests','quotes','ledger','pricing','comms','timesheets','expenses','audit_deletions'].map(resource=>['reportSource.'+resource,{feature:'OPS001',operation:'read',resource,action:'read',scopeClass:'report'}])),
   'reportSource.checklists':{feature:'OPS001',operation:'read',resource:'checklists',action:'complete',scopeClass:'report'},
   'reportSource.waypoints':{feature:'OPS001',operation:'read',resource:'timesheets',action:'read',scopeClass:'time'},
   ...Object.fromEntries(Object.entries({'OPS119':'create','OPS120':'publish','OPS121':'refresh'}).map(([feature,action])=>['readCustomReport.'+feature,{feature,operation:'read',resource:'custom_reports',action,scopeClass:'tenant'}])),
@@ -219,6 +220,7 @@ const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
     return (['read','write'] as const).map(operation => [`customFields.${kind}.${operation}`,
       {feature:'OPS019',operation,resource,action:kind==='member'?'configure':operation==='read'?'read':'edit',scopeClass:kind==='member'?'tenant':kind}]);
   })),
+  readQuoteGallerySource:{feature:'FIN-023',operation:'read',resource:'media',action:'read',scopeClass:'parent'},
   readInvoiceAttachmentSource:{feature:'OPS-SUP10',operation:'read',resource:'media',action:'read',scopeClass:'parent'},
   listInvoiceReceipts:{feature:'FIN-067',operation:'read',resource:'payments',action:'receipt',scopeClass:'payment'},
   readOwnWebLanguage:{feature:'EXT-009',operation:'read',resource:'profile',action:'edit',scopeClass:'self'},

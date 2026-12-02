@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { snapshotCatalogItem, persistAssemblySnapshot } from './pricebook.ts';
 import { assertQuoteAsset, reuseCatalogQuoteAsset } from './quote-media.ts';
-import { markedUpPrice, minor, quantityUnits } from './quote-pricing.ts';
+import { markedUpPrice, minor, signedMinor, quantityUnits } from './quote-pricing.ts';
 import type { AssemblyComponent } from './quote-pricing.ts';
 import {
   decision,
@@ -150,7 +150,7 @@ async function saveLines(
     if (
       !template &&
       !canPrice &&
-      ((!was && !catalog) || line.unitPriceMinor != null || line.taxBps != null || line.useDocumentTax != null || line.discountBps != null)
+      ((!was && !catalog) || line.unitPriceMinor != null || line.taxBps != null || line.useDocumentTax != null || line.discountBps != null || line.discountFixedMinor != null)
     )
       denied();
     let cost = line.unitCostMinor ?? catalog?.unitCostMinor ?? was?.unitCostMinor ?? '0';
@@ -174,7 +174,7 @@ async function saveLines(
         price = markedUpPrice(cost, Math.round(Number(markup) * 10000));
       }
     }
-    minor(price);
+    signedMinor(price);
     minor(cost);
     const optional = line.optional ?? was?.optional ?? false,
       preselected = line.preselected ?? was?.preselected ?? false;
@@ -201,9 +201,12 @@ async function saveLines(
       line.description === undefined ? (catalog?.description ?? was?.description) : line.description,
       10000,
     );
+    const lineDiscountRate = bps(line.discountBps ?? was?.discountBps ?? 0);
+    const lineDiscountAmount = minor(line.discountFixedMinor ?? was?.discountFixedMinor ?? '0');
+    if (lineDiscountRate > 0 && lineDiscountAmount > 0n) invalid('Choose a percentage or fixed line discount.');
     await db.query(
-      `INSERT INTO quote_lines(tenant_id,quote_id,id,section_id,catalog_item_id,position,name,description,quantity,unit_price_minor,unit_cost_minor,markup_rate,is_optional,is_preselected,is_selected,image_asset_id,image_bytes,tax_bps,discount_bps,uses_document_tax)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+      `INSERT INTO quote_lines(tenant_id,quote_id,id,section_id,catalog_item_id,position,name,description,quantity,unit_price_minor,unit_cost_minor,markup_rate,is_optional,is_preselected,is_selected,image_asset_id,image_bytes,tax_bps,discount_bps,uses_document_tax,discount_fixed_minor)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
       [
         t,
         q,
@@ -223,8 +226,9 @@ async function saveLines(
         image,
         bytes,
         bps(line.taxBps ?? was?.taxBps ?? 0),
-        bps(line.discountBps ?? was?.discountBps ?? 0),
+        lineDiscountRate,
         line.useDocumentTax ?? (was && (line.taxBps == null || line.taxBps === was.taxBps) ? was.useDocumentTax : (line.taxBps ?? 0) === 0),
+        lineDiscountAmount.toString(),
       ],
     );
     const components = template
@@ -319,21 +323,26 @@ export async function applyDraft(
   )
     requireFeature(a, 'FIN-005');
   if (
-    [input.depositMode, input.depositAmountMinor, input.depositBps, input.globalDiscountBps].some(
+    [input.depositMode, input.depositAmountMinor, input.depositBps, input.globalDiscountBps,input.globalDiscountFixedMinor,input.installmentTerms,input.depositAllowCard,input.depositAllowAch].some(
       (v) => v !== undefined,
     ) &&
     !template &&
     !mayPrice(a)
   )
     denied();
+  if (input.installmentTerms !== undefined && (!Array.isArray(input.installmentTerms) || input.installmentTerms.length>100))
+    invalid('Use at most 100 quote installments.');
   const depositMode = input.depositMode ?? quote.depositMode,
     amount = input.depositAmountMinor === undefined ? quote.depositAmountMinor : input.depositAmountMinor,
     rate = input.depositBps === undefined ? quote.depositBps : input.depositBps;
   if (!['fixed', 'percent', 'none'].includes(depositMode)) invalid('Invalid deposit mode.');
   if (depositMode === 'fixed') minor(amount);
   if (depositMode === 'percent') bps(rate ?? -1);
+  const globalDiscountRate = bps(input.globalDiscountBps ?? quote.globalDiscountBps);
+  const globalDiscountAmount = minor(input.globalDiscountFixedMinor ?? quote.globalDiscountFixedMinor ?? '0');
+  if (globalDiscountRate > 0 && globalDiscountAmount > 0n) invalid('Choose a percentage or fixed quote discount.');
   await db.query(
-    `UPDATE quotes SET terms=$3,client_message=$4,signature_required=$5,deposit_mode=$6,deposit_amount_minor=$7,deposit_bps=$8,show_quantity=$9,show_unit_price=$10,show_line_total=$11,show_total=$12,salesperson_id=$13,global_discount_bps=$14 WHERE tenant_id=$1 AND id=$2`,
+    `UPDATE quotes SET terms=$3,client_message=$4,signature_required=$5,deposit_mode=$6,deposit_amount_minor=$7,deposit_bps=$8,show_quantity=$9,show_unit_price=$10,show_line_total=$11,show_total=$12,salesperson_id=$13,global_discount_bps=$14,installment_terms=$15::jsonb,deposit_allow_card=$16,deposit_allow_ach=$17,discount_fixed_minor=$18 WHERE tenant_id=$1 AND id=$2`,
     [
       t,
       q,
@@ -348,7 +357,10 @@ export async function applyDraft(
       input.showLineTotal ?? quote.showLineTotal,
       input.showTotal ?? quote.showTotal,
       input.salespersonId === undefined ? quote.salespersonId : input.salespersonId,
-      bps(input.globalDiscountBps ?? quote.globalDiscountBps),
+      globalDiscountRate,
+      JSON.stringify(input.installmentTerms ?? quote.installmentTerms ?? []),
+      input.depositAllowCard ?? quote.depositAllowCard ?? true, input.depositAllowAch ?? quote.depositAllowAch ?? false,
+      globalDiscountAmount.toString(),
     ],
   );
 }

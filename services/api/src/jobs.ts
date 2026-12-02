@@ -1,3 +1,4 @@
+import {recordEquipmentService} from '../../../packages/domains/src/service-extensions.ts';
 import {requireAdmin} from '../../../packages/domains/src/team.ts';
 import {permit,jobTarget} from '../../../packages/domains/src/jobs-access.ts';
 import {windowMinutes} from '../../../packages/domains/src/jobs.ts';
@@ -35,17 +36,17 @@ import { withStaffContext, type ApiContext } from './staff-context.ts';
 const base =
   'id:ID!,number:String!,title:String!,kind:String!,status:String!,version:Int!,clientId:ID!,clientName:String!,propertyId:ID!,address:String!,startsOn:String,endsOn:String,currency:String!,quoteId:ID,requestId:ID';
 const changes =
-  'title:String,propertyId:ID,jobNumber:String,instructions:String,jobType:String,startsOn:String,endsOn:String,arrivalWindowMinutes:Int,memberIds:[ID!],lines:[ServiceJobLineInput!]';
+  'title:String,propertyId:ID,jobNumber:String,instructions:String,jobType:String,startsOn:String,endsOn:String,arrivalWindowMinutes:Int,globalDiscountBps:Int,globalDiscountFixedMinor:String,memberIds:[ID!],lines:[ServiceJobLineInput!]';
 const key = 'requestId:ID!,jobId:ID!,expectedVersion:Int!';
 export const jobsSchema = `
 type FieldSearchPage {clients:[ClientSummary!]!,jobs:[JobSummary!]!}
  type VisitNavigation {id:ID!,jobId:ID!,clientId:ID!,clientName:String!,title:String!,instructions:String!,address:String!,latitude:Float,longitude:Float,localDay:String,timezone:String!,routePosition:Int}
  type JobSummary {${base}}
-type ServiceJobLine {id:ID!,description:String!,quantity:String!,unitPriceMinor:String,unitCostMinor:String,sourceQuoteLineId:ID,imageId:ID}
+type ServiceJobLine {id:ID!,description:String!,quantity:String!,discountBps:Int,discountFixedMinor:String,unitPriceMinor:String,unitCostMinor:String,sourceQuoteLineId:ID,imageId:ID}
 type ServiceJobVisit {id:ID!,scheduleItemId:ID!,version:Int!,state:String!,day:String,startsAt:String,endsAt:String,tzid:String!,durationMinutes:Int!,memberIds:[ID!]!,instructions:String!,instructionOverride:String,roundId:ID,oneOffSlot:Int}
 type ServiceJobPattern {id:ID!,rrule:String!,tzid:String!,startsOn:String!,endsOn:String,localTime:String,durationMinutes:Int!,through:String,fillError:String,retryAt:String}
 type ServiceJobBilling {id:ID!,mode:String!,rrule:String,fixedAmountMinor:String,anchorDate:String!,nextBillAt:String,tzid:String!,autocollect:Boolean!}
-type ServiceJob {${base},instructions:String!,jobType:String!,tzid:String!,arrivalWindowMinutes:Int,memberIds:[ID!]!,visits:[ServiceJobVisit!]!,lines:[ServiceJobLine!]!,pattern:ServiceJobPattern,billing:ServiceJobBilling,canPrice:Boolean!,canCost:Boolean!,canEdit:Boolean!}
+type ServiceJob {${base},globalDiscountBps:Int,globalDiscountFixedMinor:String,instructions:String!,jobType:String!,tzid:String!,arrivalWindowMinutes:Int,memberIds:[ID!]!,visits:[ServiceJobVisit!]!,lines:[ServiceJobLine!]!,pattern:ServiceJobPattern,billing:ServiceJobBilling,canPrice:Boolean!,canCost:Boolean!,canEdit:Boolean!}
 type ServiceRound {id:ID!,visitIds:[ID!]!}
 type CompletedJobVisit {visitId:ID!,jobId:ID!,version:Int!,completedAt:String!}
 type JobImportResult {id:ID!,count:Int!}
@@ -53,13 +54,13 @@ input JobCsvInput {requestId:ID!,csv:String!}
 type WorkCounts {jobs:Int!,quotes:Int,invoices:Int}
 type JobWorkspaceAccess {createJobs:Boolean!,imports:Boolean!,rounds:Boolean!,manageArrivalWindow:Boolean!}
 type JobTeamChoice {id:ID!,name:String!}
-input ServiceJobLineInput {id:ID,description:String!,quantity:String,unitPriceMinor:String,unitCostMinor:String}
+input ServiceJobLineInput {id:ID,description:String!,quantity:String,discountBps:Int,discountFixedMinor:String,unitPriceMinor:String,unitCostMinor:String}
 input ServiceJobVisitInput {day:String,localTime:String,tzid:String,durationMinutes:Int!,memberIds:[ID!]}
 input ServiceJobPatternInput {frequency:String!,interval:Int,weekdays:[Int!],startsOn:String!,endsOn:String,through:String!,localTime:String,durationMinutes:Int!,tzid:String}
 input ServiceJobBillingInput {mode:String!,fixedAmountMinor:String,anchorDate:String!,tzid:String,frequency:String,interval:Int,autocollect:Boolean}
 input SetJobWindowInput {requestId:ID!,jobId:ID!,expectedVersion:Int!,minutes:Int}
 input DefaultWindowInput {requestId:ID!,minutes:Int}
-input CreateJobInput {requestId:ID!,clientId:ID!,kind:String!,title:String!,propertyId:ID!,jobNumber:String,instructions:String,jobType:String,startsOn:String,endsOn:String,arrivalWindowMinutes:Int,memberIds:[ID!],lines:[ServiceJobLineInput!],pattern:ServiceJobPatternInput,billing:ServiceJobBillingInput,visits:[ServiceJobVisitInput!]}
+input CreateJobInput {requestId:ID!,clientId:ID!,kind:String!,title:String!,propertyId:ID!,jobNumber:String,instructions:String,jobType:String,startsOn:String,endsOn:String,arrivalWindowMinutes:Int,globalDiscountBps:Int,globalDiscountFixedMinor:String,memberIds:[ID!],lines:[ServiceJobLineInput!],pattern:ServiceJobPatternInput,billing:ServiceJobBillingInput,visits:[ServiceJobVisitInput!]}
 input ReviseJobInput {${key},${changes}}
 input JobStatusInput {${key},status:String!,cancelOpenVisits:Boolean}
 input AddOneOffVisitInput {${key},visit:ServiceJobVisitInput!}
@@ -70,7 +71,9 @@ input VisitInstructionsInput {${key},visitId:ID!,instructions:String}
 input CompleteJobVisitInput {requestId:ID!,visitId:ID!,expectedVersion:Int!,acceptWarnings:Boolean}
 input ServiceRoundInput {requestId:ID!,name:String!,jobIds:[ID!]!,visit:ServiceJobVisitInput!}
 extend type Query {defaultArrivalWindow:Int,fieldWorkspace(search:String!,limit:Int=30):FieldSearchPage!,visitNavigation(visitId:ID!):VisitNavigation!,mobileItinerary(day:String!):[VisitNavigation!]!,fieldItinerary(day:String!):[VisitNavigation!]!,jobs(search:String,queue:String,limit:Int=50,offset:Int=0):[JobSummary!]!,job(id:ID!):ServiceJob!,jobQueues(queue:String!,limit:Int=50,offset:Int=0):[JobSummary!]!,workCounts:WorkCounts!,jobTeamChoices:[JobTeamChoice!]!,jobWorkspaceAccess:JobWorkspaceAccess!}
-extend type Mutation {setDefaultArrivalWindow(input:DefaultWindowInput!):Int,setJobArrivalWindow(input:SetJobWindowInput!):ServiceJob!,setVisitPattern(input:ConfigureJobPatternInput!):ServiceJob!,importJobsCsv(input:JobCsvInput!):JobImportResult!,createJob(input:CreateJobInput!):ServiceJob!,reviseJob(input:ReviseJobInput!):ServiceJob!,setJobStatus(input:JobStatusInput!):ServiceJob!,addOneOffVisit(input:AddOneOffVisitInput!):ServiceJob!,configureVisitPattern(input:ConfigureJobPatternInput!):ServiceJob!,extendRecurringJob(input:ExtendRecurringJobInput!):ServiceJob!,configureBillingSchedule(input:ConfigureBillingScheduleInput!):ServiceJob!,setVisitInstructions(input:VisitInstructionsInput!):ServiceJob!,dispatchServiceRound(input:ServiceRoundInput!):ServiceRound!,completeJobVisit(input:CompleteJobVisitInput!):CompletedJobVisit!}
+type EquipmentServiceEvent { id:ID!,equipmentId:ID!,performedOn:String! }
+input EquipmentServiceInput {requestId:ID!,jobId:ID!,visitId:ID,equipmentId:ID,serialNumber:String,model:String,eventKind:String!,description:String!,performedOn:String}
+extend type Mutation {recordEquipmentService(input:EquipmentServiceInput!):EquipmentServiceEvent!,setDefaultArrivalWindow(input:DefaultWindowInput!):Int,setJobArrivalWindow(input:SetJobWindowInput!):ServiceJob!,setVisitPattern(input:ConfigureJobPatternInput!):ServiceJob!,importJobsCsv(input:JobCsvInput!):JobImportResult!,createJob(input:CreateJobInput!):ServiceJob!,reviseJob(input:ReviseJobInput!):ServiceJob!,setJobStatus(input:JobStatusInput!):ServiceJob!,addOneOffVisit(input:AddOneOffVisitInput!):ServiceJob!,configureVisitPattern(input:ConfigureJobPatternInput!):ServiceJob!,extendRecurringJob(input:ExtendRecurringJobInput!):ServiceJob!,configureBillingSchedule(input:ConfigureBillingScheduleInput!):ServiceJob!,setVisitInstructions(input:VisitInstructionsInput!):ServiceJob!,dispatchServiceRound(input:ServiceRoundInput!):ServiceRound!,completeJobVisit(input:CompleteJobVisitInput!):CompletedJobVisit!}
 `;
 export async function jobsTx<T>(
   ctx: ApiContext,
@@ -139,6 +142,7 @@ export const jobsResolvers = {
       }),
   },
   Mutation: {
+    recordEquipmentService:command(recordEquipmentService),
     importJobsCsv: command(importJobsCsv),
     createJob: edit(createJob),
     reviseJob: edit(reviseJob),

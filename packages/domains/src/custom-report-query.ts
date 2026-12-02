@@ -99,7 +99,7 @@ export async function compileCustomReport(
       to: plan.to,
     });
     if (src.recordScoped && !provenance.some((source) => source.dataset === s.dataset))
-      provenance.push({ dataset: s.dataset, sql: src.provenanceSql, values: src.values });
+      provenance.push({ dataset: s.dataset, sql: src.provenanceSql, values: src.provenanceValues });
     for (const d of src.proofs) {
       if (!d.allowed) return deny();
       proofs.push(d);

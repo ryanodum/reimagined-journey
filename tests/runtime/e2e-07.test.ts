@@ -276,6 +276,12 @@ test('E2E-07 | Frozen labor, trailing job margins, overtime and irreversible pay
     assert.deepEqual((await digest()).jobIds, [one]);
     await limit('job_type', null, { jobType: 'install' });
     assert.equal((await margin(one)).thresholdBps, 7000);
+    const flags=(await graph('query($id:ID!){jobProfitFlag(jobId:$id){id marginBps thresholdBps} calendar:staffWorkspaceHome{day} staffWorkspaceHome{...Flags} runBuiltInReport(input:{dataset:"one-off-jobs",columns:["jobId","belowThreshold"]})} fragment Flags on WorkspaceToday {alerts:profitFlags{id}}',{id:one}));
+    assert.equal(flags.jobProfitFlag.id,one);
+    assert.equal(flags.jobProfitFlag.thresholdBps,7000);
+    assert(flags.staffWorkspaceHome.alerts.some((f:{id:string})=>f.id===one));
+    assert(flags.runBuiltInReport.rows.some((r:{jobId:string;belowThreshold:boolean})=>r.jobId===one && r.belowThreshold));
+    assert((await graph('query($id:ID!){recordHistory(type:"job",id:$id){eventType}}',{id:one})).recordHistory.some((row:{eventType:string})=>row.eventType==='job.below_margin'));
     assert.deepEqual((await digest()).jobIds, [one]);
     assert(await workerAction(deliverProfitMail));
     assert(!(await workerAction(deliverProfitMail)));
@@ -570,6 +576,27 @@ test('E2E-07 | Frozen labor, trailing job margins, overtime and irreversible pay
         })
       ).workforceTime;
     assert.equal((await personal()).find((e: { id: string }) => e.id === owned).category, 'Inventory');
+    const assessment = uuid(), assessmentSlot = uuid(), inquiry = uuid();
+    await sql("INSERT INTO requests(tenant_id,id,client_id,property_id,origin,status,summary,submission_key) VALUES($1,$2,$3,$4,'staff','scheduled','Site survey',$2::uuid::text)",[t,inquiry,client,property]);
+    await sql("INSERT INTO schedule_items(tenant_id,id,kind,title,local_day,duration_minutes,tzid,state) VALUES($1,$2,'assessment','Site survey',$3,45,'UTC','open')",[t,assessmentSlot,local]);
+    await sql("INSERT INTO assessments(tenant_id,id,request_id,schedule_item_id,assigned_to,status) VALUES($1,$2,$3,$4,$5,'scheduled')",[t,assessment,inquiry,assessmentSlot,owner]);
+    await sql("INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES ($1,$2,$3)",[t,assessmentSlot,owner]);
+    const phoneChoices = async () => (await graph('query($d:String!){workPhoneClockOptions(day:$d)}',{d:local})).workPhoneClockOptions;
+    assert.deepEqual((await phoneChoices()).assessments,[{id:assessment,title:'Site survey'}]);
+    assert.deepEqual((await phoneChoices()).activities.map((a:{code:string})=>a.code).sort(),['driving','office','supplies']);
+    const surveyTimer = uuid();
+    await cmd('workTimer','WorkTimerInput',{memberId:owner,timerId:surveyTimer,action:'start',assessmentId:assessment},'id');
+    assert.equal((await graph('{workforceHome}')).workforceHome.currentTimer.assessmentId,assessment);
+    token = fieldToken;
+    assert.deepEqual((await phoneChoices()).assessments,[]);
+    token = ownerToken;
+    await sql("UPDATE assessments SET status='cancelled' WHERE tenant_id=$1 AND id=$2",[t,assessment]);
+    assert.deepEqual((await phoneChoices()).assessments,[]);
+    await cmd('workTimer','WorkTimerInput',{memberId:owner,timerId:surveyTimer,action:'stop',assessmentId:assessment},'id');
+    const surveyEntry = (await personal()).find((row:{id:string})=>row.id===surveyTimer);
+    assert.equal(surveyEntry.assessmentId,assessment);
+    assert.equal(surveyEntry.jobId,null);
+    assert.equal(surveyEntry.category,'Assessment');
     const breakHome = async () => (await graph('{workforceHome}')).workforceHome;
     assert.equal((await breakHome()).canStartBreak, true);
     const breakId = uuid();
@@ -591,6 +618,7 @@ test('E2E-07 | Frozen labor, trailing job margins, overtime and irreversible pay
     assert.equal(onBreak.canStartBreak, false);
     assert.equal(onBreak.currentTimer.id, breakId);
     assert.equal(onBreak.currentTimer.payable, false);
+    assert.equal(Date.parse(onBreak.currentTimer.breakDueAt), due.due_at.getTime());
     await cmd('workTimer', 'WorkTimerInput', { memberId: owner, timerId: breakId, action: 'stop' }, 'id');
     assert.equal((await personal()).find((e: { id: string }) => e.id === breakId).payable, false);
     assert.equal((await breakHome()).currentTimer, null);

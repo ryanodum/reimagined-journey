@@ -24,7 +24,7 @@ export const websiteSchema = `
  type WebsiteRevision {id:ID!,siteId:ID!,subdomain:String!,revision:Int!,version:Int!,state:String!,reviewReason:String,theme:Answers,chatEnabled:Boolean,pages:[WebsitePage!]}
  type WebsitePage {id:ID!,slug:String!,parentId:ID,nav:String!,title:String!,description:String!,position:Int!,sections:Answers!}
  type WebsiteDomain {id:ID!,hostname:String!,state:String!,method:String,renewalDate:String,orderKey:String}
- input SiteGeneration {commandId:ID!,subdomain:String!,story:String!,serviceNames:[String!]!}
+ input SiteGeneration {commandId:ID!,subdomain:String!,story:String!,serviceNames:[String!]}
  input SiteRevision {commandId:ID!,releaseId:ID!,expectedVersion:Int!}
  input SiteNavigationPage {id:ID,parentId:ID,nav:String!,slug:String!}
  input SiteNavigation {commandId:ID!,releaseId:ID!,expectedVersion:Int!,pages:[SiteNavigationPage!]!}

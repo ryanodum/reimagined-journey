@@ -121,10 +121,9 @@ export async function fetchRoutes(from: string, to: string, member: string | nul
 export async function bootstrap() {
   return graph<{
     dispatchAccess: Access;
-    dispatchResources: Resources;
-    regionalSettings: { timezone: string };
+    dispatchResources: Resources & { timezone: string; weekStart: number };
   }>(
-    '{dispatchAccess{schedule edit assign crew optimize findTime scope} dispatchResources{members{id name} crews{id name memberIds}} regionalSettings{timezone}}'
+    '{dispatchAccess{schedule edit assign crew optimize findTime scope} dispatchResources{timezone weekStart members{id name} crews{id name memberIds}}}'
   );
 }
 export function editSchedule(changes: ScheduleChange[], commandId: string) {
@@ -195,15 +194,16 @@ export function addDays(day: string, count: number) {
   d.setUTCDate(d.getUTCDate() + count);
   return d.toISOString().slice(0, 10);
 }
-export function dates(day: string, view: CalendarLayout) {
+export function dates(day: string, view: CalendarLayout, firstWeekday = 1) {
   if (view === 'map' || view === 'day') return [day];
   const base = view === 'month' ? day.slice(0, 7) + '-01' : day;
-  const weekStart = addDays(base, -((new Date(base + 'T12:00Z').getUTCDay() + 6) % 7));
+  const leadingDays = (new Date(base + 'T12:00Z').getUTCDay() + 7 - firstWeekday) % 7;
+  const weekStart = addDays(base, -leadingDays);
   const n =
     view === 'week'
       ? 7
       : Math.ceil(
-          (((new Date(base + 'T12:00Z').getUTCDay() + 6) % 7) +
+          (leadingDays +
             new Date(Number(base.slice(0, 4)), Number(base.slice(5, 7)), 0).getDate()) /
             7
         ) * 7;

@@ -1,3 +1,5 @@
+import QuotePaymentTerms,{mobileStages,stageTerms} from './QuotePaymentTerms';
+import { MobileGalleryPicker, MobileSellerPicker } from './QuotePickers';
 import { t } from './locale';
 import { useRef, useState } from 'react';
 import { FieldText as Text } from './FieldText';
@@ -19,11 +21,12 @@ import {
   type StaffQuote,
   type Template,
 } from './quotes';
+import { RecordPhotoControl } from './field/PhotoMarkup';
 import { describe, imageSource, upload, type MediaKind } from './transport';
 import { commandId } from './upload';
 import { Button, Check, Heading, Input, Notice, s } from './ui';
 export type Page = 'Details' | 'Items' | 'Proposal' | 'Approve';
-type Line = QuoteLineInput & { key: string; price: string; cost: string };
+type Line = QuoteLineInput & { key: string; price: string; cost: string; fixedText?:string; percentText?:string };
 const emptyLine = (): Line => ({
   key: commandId(),
   name: '',
@@ -51,13 +54,15 @@ function draftLines(q: StaffQuote): Line[] {
     sectionId: l.sectionId,
     taxBps: l.taxBps,
     useDocumentTax: l.useDocumentTax,
-    discountBps: l.discountBps,
+    discountBps: l.discountBps, fixedText:minorText(l.discountFixedMinor??'0',q.currency),percentText:minorText(String(l.discountBps??0)),
   }));
 }
 type Change =
+  | 'salesperson'
   | 'terms'
   | 'clientMessage'
   | 'signatureRequired'
+  | 'quoteFinancialTerms'
   | 'deposit'
   | 'display'
   | 'lines'
@@ -78,9 +83,14 @@ export function Draft({
 }) {
   const [lines, setLines] = useState(() => draftLines(q)),
     [sections, setSections] = useState<QuoteSection[]>(q.sections),
+    [seller,setSeller]=useState(q.salespersonId),
     [terms, setTerms] = useState(q.terms ?? ''),
     [msg, setMsg] = useState(q.clientMessage ?? ''),
     [signature, setSignature] = useState(q.signatureRequired),
+    [stages,setStages]=useState(()=>mobileStages(q.installmentTerms??[],q.currency)),
+    [globalFixed,setGlobalFixed]=useState(minorText(q.globalDiscountFixedMinor??'0',q.currency)),
+    [globalPct,setGlobalPct]=useState(minorText(String(q.globalDiscountBps??0),'USD')),
+    [allowCard,setAllowCard]=useState(q.depositAllowCard ?? true),[allowAch,setAllowAch]=useState(q.depositAllowAch ?? false),
     [mode, setMode] = useState(q.depositMode),
     [amount, setAmount] = useState(minorText(q.depositAmountMinor, q.currency) || '0.00'),
     [bps, setBps] = useState(minorText(q.depositBps === null ? '0' : String(q.depositBps))),
@@ -165,22 +175,29 @@ export function Draft({
             Number(l.quantity) <= 0
           )
             throw new Error(t('Each item needs a name and a positive quantity.'));
-          const { key: _, cost, price, markupRate, taxBps, useDocumentTax, discountBps, ...rest } = l;
+          const { key: _, cost, price, markupRate, taxBps, useDocumentTax, discountBps, fixedText,percentText,discountFixedMinor, ...rest } = l;
           return {
             ...rest,
             name: rest.name?.trim(),
             ...(q.canEditPrices
-              ? { unitPriceMinor: fromMoney(price, q.currency), taxBps, useDocumentTax, discountBps }
+              ? { unitPriceMinor: fromMoney(price, q.currency,true), taxBps, useDocumentTax, discountBps:percentText!==undefined?Number(fromMoney(percentText||'0','USD')):discountBps,discountFixedMinor:fixedText!==undefined?fromMoney(fixedText||'0',q.currency):discountFixedMinor }
               : {}),
             ...(q.canEditCosts
               ? { unitCostMinor: fromMoney(cost || '0', q.currency), markupRate }
               : {}),
           };
         });
+      if (changed.includes('salesperson')) payload.salespersonId=seller;
       if (changed.includes('terms')) payload.terms = terms;
       if (changed.includes('clientMessage')) payload.clientMessage = msg;
       if (changed.includes('signatureRequired')) payload.signatureRequired = signature;
+      if(changed.includes('quoteFinancialTerms')){
+        payload.installmentTerms=stageTerms(stages,q.currency);
+        payload.globalDiscountFixedMinor=fromMoney(globalFixed||'0',q.currency);
+        payload.globalDiscountBps=Number(fromMoney(globalPct||'0','USD'));
+      }
       if (changed.includes('deposit')) {
+        payload.depositAllowCard=allowCard; payload.depositAllowAch=allowAch;
         payload.depositMode = mode;
         payload.depositAmountMinor = mode === 'fixed' ? fromMoney(amount, q.currency) : null;
         payload.depositBps = mode === 'percent' ? Number(fromMoney(bps)) : null;
@@ -201,6 +218,7 @@ export function Draft({
       {page === 'Details' && (
         <>
           <Heading small>{t('Quote details')}</Heading>
+          {has('FIN-025') && <MobileSellerPicker quote={q.id} selected={seller} onChange={v=>{setSeller(v);touch('salesperson');}}/>}
           <Input
             label={t('Client message')}
             value={msg}
@@ -253,6 +271,10 @@ export function Draft({
                   </Button>
                 ))}
               </View>
+              {mode!=='none' && <>
+                <Check disabled={!edit||busy} checked={allowCard} onPress={()=>{setAllowCard(!allowCard);touch('deposit');}}>{t('Accept cards for this deposit')}</Check>
+                <Check disabled={!edit||busy} checked={allowAch} onPress={()=>{setAllowAch(!allowAch);touch('deposit');}}>{t('Accept US bank payment for this deposit')}</Check>
+              </>}
               {mode === 'fixed' && (
                 <Input
                   label={t('Deposit amount')}
@@ -279,6 +301,13 @@ export function Draft({
               )}
             </>
           )}
+          {q.canEditPrices && <>
+            <Input label={t('Overall discount amount')} value={globalFixed} editable={edit&&!busy} keyboardType="decimal-pad"
+              onChangeText={v=>{setGlobalFixed(v);setGlobalPct('');touch('quoteFinancialTerms');}}/>
+            <Input label={t('Overall discount percent')} value={globalPct} editable={edit&&!busy} keyboardType="decimal-pad"
+              onChangeText={v=>{setGlobalPct(v);setGlobalFixed('');touch('quoteFinancialTerms');}}/>
+            <QuotePaymentTerms rows={stages} currency={q.currency} editable={edit&&!busy} change={v=>{setStages(v);touch('quoteFinancialTerms');}}/>
+          </>}
           <Text style={s.strong}>{t('Customer pricing display')}</Text>
           {(Object.keys(display) as Array<keyof typeof display>).map((k) => (
             <Check
@@ -466,6 +495,10 @@ export function Draft({
                       />
                     )}
                   </View>
+                  {q.canEditPrices && <>
+                    <Input label={t('Line discount amount')} editable={edit&&!busy} keyboardType="decimal-pad" value={l.fixedText??''} onChangeText={v=>line(i,{fixedText:v,percentText:''})}/>
+                    <Input label={t('Line discount percent')} editable={edit&&!busy} keyboardType="decimal-pad" value={l.percentText??''} onChangeText={v=>line(i,{percentText:v,fixedText:''})}/>
+                  </>}
                   {q.canEditCosts && (
                     <>
                       <Input
@@ -522,6 +555,7 @@ export function Draft({
                           {l.imageId ? t('Replace image') : t('Add image')}
                         </Button>
                       )}
+                      {has('FIN-018') && l.imageId && <RecordPhotoControl record="quote" mediaKind="line" parentId={q.id} assetId={l.imageId} name={l.name||t('Item image')} onSave={id=>line(i,{imageId:id})}/>}
                       {has('FIN-018') && l.imageId && (
                         <Button
                           variant="text"
@@ -599,6 +633,7 @@ export function Draft({
                   {t('Upload intro image')}
                 </Button>
               )}
+              {sec.headerImageId && edit && <RecordPhotoControl record="quote" mediaKind="intro" parentId={q.id} assetId={sec.headerImageId} name={t('Intro image')} onSave={id=>section(i,{headerImageId:id})}/>}
               {(sec.kind === 'gallery' || sec.kind === 'attachments') && (
                 <>
                   {sec.assetIds.map((id, j) => (
@@ -616,6 +651,7 @@ export function Draft({
                           {j + 1}
                         </Text>
                       )}
+                      {sec.kind==='gallery'&&edit&&<RecordPhotoControl record="quote" mediaKind="gallery" parentId={q.id} assetId={id} name={t('Gallery image ') + (j+1)} onSave={newId=>section(i,{assetIds:sec.assetIds.map((a,n)=>n===j?newId:a)})}/>}
                       {sectionAllowed(sec.kind) && (
                         <Button
                           variant="text"
@@ -642,6 +678,8 @@ export function Draft({
                   )}
                 </>
               )}
+              {sec.kind==='gallery' && sectionAllowed(sec.kind) && sec.assetIds.length<10 &&
+                <MobileGalleryPicker quote={q.id} selected={sec.assetIds} onSelect={asset=>section(i,{assetIds:[...sec.assetIds,asset]})}/>}
               {sectionAllowed(sec.kind) && (
                 <View style={s.row}>
                   <Button

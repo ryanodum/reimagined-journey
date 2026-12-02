@@ -7,7 +7,7 @@ import type { AccountState, Grant, TrustedPolicyContext, PolicyRequest } from '.
 import { clientDetail, clientPolicyTarget } from './crm.ts';
 import { customerDocumentCustomFields } from './custom-fields.ts';
 import { decodeIntakePhoto } from './intake.ts';
-import { bookingAreaEligibility, bookingSlots, submitBooking, visibleFormServiceSnapshot, lockSelectedFormServices } from './booking.ts';
+import { bookingAreaEligibility, customerBookingSlots, submitBooking, visibleFormServiceSnapshot, lockSelectedFormServices } from './booking.ts';
 import { sendHubMail } from './client-hub-mail.ts';
 import { digest, validateSubmission, uuid } from './intake-validation.ts';
 import type { IntakePage, SubmissionInput } from './intake-validation.ts';
@@ -467,7 +467,8 @@ async function checkPolicy(
   targetId = c.clientId,
   invoice?: {progress:boolean;partialEnabled:boolean}, paymentGatewayId?: string
 ) {
-  if (c.quoteScope && !['CC-001', 'CC-003', 'FIN-009', 'FIN-010', 'FIN-016'].includes(feature))
+  if (c.quoteScope && !['CC-001', 'CC-003', 'FIN-009', 'FIN-010', 'FIN-016'].includes(feature) &&
+      !(c.quoteScope === targetId && ['FIN-051','FIN-056'].includes(feature)))
     throw new HubError('FORBIDDEN', 'This link is limited to the shared quote');
   if (write && c.preview) throw new HubError('FORBIDDEN', 'Staff preview is read-only');
   const kind = c.preview ? 'portal_preview' : 'portal_customer';
@@ -746,6 +747,61 @@ export function withHubInvoice<T>(pool:Pool,token:string,invoiceId:string,write:
   });
  },write);
 }
+export function withHubQuoteDeposit<T>(
+  pool: Pool,
+  token: string,
+  quote: string,
+  write: boolean,
+  work: (
+    db: PoolClient,
+    c: Principal,
+    revision: number,
+    authorizeRail: (channel: string, gateway: string) => Promise<void>
+  ) => Promise<T>
+) {
+  return withHub(
+    pool,
+    token,
+    'CC-003',
+    false,
+    async (db, c) => {
+      const target = uuid(quote);
+      if (c.preview) throw new HubError('FORBIDDEN', 'A verified billing contact is required.');
+      const visible = (await documents(db, c, 'quote', target))[0];
+      const delivered =
+        visible &&
+        (
+          await db.query<{ revision: number }>(
+            `SELECT d.revision FROM quote_deliveries d
+        JOIN contacts p ON (p.tenant_id,p.id,p.client_id)=(d.tenant_id,d.contact_id,d.client_id)
+        WHERE d.tenant_id=$1 AND d.quote_id=$2 AND d.contact_id=$3 AND d.client_id=$4
+          AND d.sent_at IS NOT NULL AND p.hub_access AND p.billing_contact
+        ORDER BY d.revision DESC,d.sent_at DESC,d.id DESC LIMIT 1`,
+            [c.tenantId, target, c.contactId, c.clientId]
+          )
+        ).rows[0];
+      if (!delivered) throw new HubError('NOT_FOUND', 'Quote deposit unavailable.');
+      return work(db, c, delivered.revision, async (channel, gateway) => {
+        const transition = {
+          expected: visible.status,
+          current: visible.status,
+          permitted: ['approved', 'converted'].includes(visible.status),
+        };
+        await checkPolicy(
+          db,
+          c,
+          channel === 'ach' ? 'FIN-056' : 'FIN-051',
+          true,
+          transition,
+          target,
+          undefined,
+          gateway
+        );
+      });
+    },
+    write
+  );
+}
 export async function withHubQuote<T>(
   pool: Pool,
   token: string,
@@ -820,6 +876,12 @@ export async function withHubQuote<T>(
     Boolean(action)
   );
 }
+async function trackInvoiceView(db: PoolClient, customer: Principal, kind: string, id: string) {
+  if (kind === 'invoice' && !customer.preview) {
+    await db.query('INSERT INTO invoice_hub_views(tenant_id,invoice_id) VALUES($1,$2) ON CONFLICT DO NOTHING',
+      [customer.tenantId, id]);
+  }
+}
 export async function hubDocument(
   pool: Pool,
   token: string,
@@ -831,6 +893,7 @@ export async function hubDocument(
       throw new HubError('NOT_FOUND', 'Document unavailable');
     const item = (await documents(db, c, kind, doc))[0];
     if (!item) throw new HubError('NOT_FOUND', 'Document unavailable');
+    await trackInvoiceView(db, c, kind, item.id);
     const customFields =
       kind === 'receipt'
         ? []
@@ -882,6 +945,7 @@ export async function readHubPdf(
   return withHub(pool, token, 'CC-003', false, async (db, c) => {
     const visible = (await documents(db, c, kind, id))[0];
     if (!visible) throw new HubError('NOT_FOUND', 'Document unavailable');
+    await trackInvoiceView(db, c, kind, visible.id);
     if(kind==='receipt'){
       const file=(await db.query<{pdf:Buffer}>('SELECT pdf FROM financial_receipt_files WHERE tenant_id=$1 AND receipt_id=$2',[c.tenantId,id])).rows[0];
       if(file)return file.pdf;
@@ -1060,7 +1124,7 @@ export async function hubBookingSlots(
     if (!form || !prop) throw new HubError('NOT_FOUND', 'Form or property unavailable');
     if (prop.latitude === null || prop.longitude === null)
       throw new HubError('INVALID_INPUT', 'This address needs a map pin for online scheduling');
-    return bookingSlots(db, c.tenantId, { ...input, latitude: prop.latitude, longitude: prop.longitude });
+    return customerBookingSlots(db, c.tenantId, { ...input, latitude: prop.latitude, longitude: prop.longitude });
   });
 }
 export async function authorizeHubSubmission(pool: Pool, token: string) {
@@ -1226,7 +1290,6 @@ export async function submitHubRequest(pool: Pool, token: string, input: HubSubm
       ? await submitBooking(db, c.tenantId, {
           requestId,
           startsAt: input.booking.startsAt,
-          memberId: input.booking.memberId,
           commandId: key
         })
       : null;

@@ -3,6 +3,8 @@ import json
 import os
 import re
 import subprocess
+from contextlib import ExitStack
+from time import monotonic
 from datetime import date, timedelta
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -119,8 +121,26 @@ def browser_flow():
             page.get_by_label('I agree to save a card for future payments.').check()
             page.get_by_role('button', name='Continue to card setup').click()
             page.get_by_label('Simulation result').select_option(outcome)
-            page.get_by_role('button', name='Complete simulation').click()
+            # The success message follows provider authorization, tokenized card persistence,
+            # and a fresh wallet read. Check each real response before inspecting rendered state.
+            endpoints = ['walletSimulate'] if outcome == 'decline' else ['walletSimulate', 'walletComplete', 'wallet']
+            responses = {}
+            started = monotonic()
+            with ExitStack() as waiters:
+                for endpoint in endpoints:
+                    responses[endpoint] = waiters.enter_context(
+                        page.expect_response(PORTAL + '/api/hub/' + endpoint, timeout=30000)
+                    )
+                page.get_by_role('button', name='Complete simulation').click()
+            for endpoint, observed in responses.items():
+                assert observed.value.ok, f'{endpoint} returned HTTP {observed.value.status}'
+            if outcome == 'visa':
+                saved_id = responses['walletComplete'].value.json()['methodId']
+                methods = responses['wallet'].value.json()['methods']
+                assert any(card['id'] == saved_id and card['lastFour'] == '4242' for card in methods)
             expect(page.get_by_text(message)).to_be_visible()
+            elapsed = monotonic() - started
+            print(f'Wallet {outcome} verified HTTP success and the visible result in {elapsed:.2f}s.')
         expect(page.get_by_text('VISA ending in 4242').first).to_be_visible()
         page.get_by_role('button', name='Remove', exact=True).first.click()
         page.get_by_role('button', name='Confirm removal').click()

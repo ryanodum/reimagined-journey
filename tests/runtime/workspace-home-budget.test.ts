@@ -7,9 +7,11 @@ test('Today charges selected scalar fields once and bounded crew and currencies 
   const source = readFileSync(new URL('../../apps/web/components/workspace/Today.tsx', import.meta.url), 'utf8');
   const query = source.match(/'(query OfficeToday[^']+)'/)?.[1];
   assert.ok(query, 'Use the same operation as the staff screen.');
+  const olderQuery: string = query.replace('profitFlags{id title marginBps} ', '');
   for (const offset of [0, 5, 25, 1000]) {
     const cost: number = analyzeDocument({query, variables:{crewOffset:offset, moneyOffset:offset}}).cost;
-    assert.equal(cost, 250);
+    assert.equal(cost, 250 + 5 * 4, 'At most five profit flags with three selected scalar fields each');
+    assert.equal(analyzeDocument({query:olderQuery, variables:{crewOffset:offset,moneyOffset:offset}}).cost,250);
     assert.ok(3 * cost < 2000, 'Three minute-polling screens leave capacity for staff actions.');
   }
   const queryWithFragments = `query Home($crew:Int=4,$money:Int=2){...Root}

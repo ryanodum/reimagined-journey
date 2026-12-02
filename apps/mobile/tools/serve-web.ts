@@ -69,7 +69,10 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   const card=/^\/v1\/field\/visits\/[a-f0-9-]{36}\/card-present$/i.test(path);
   const query=new URL(req.url??'/',origin).searchParams;
   if(path==='/v1/field/snapshot'||path==='/v1/field/sync'||card||fieldAsset)allowed.set(path,'POST');if(fieldInvoice||fieldRead||libraryRead)allowed.set(path,'GET');
-  const forward=new URL(path,target);if(fieldAsset)forward.searchParams.set('purpose',query.get('purpose')??'note');if(fieldInvoice)forward.searchParams.set('deviceId',query.get('deviceId')??'');
+  const messageMedia=/^\/v1\/messages\/[a-f0-9-]{36}\/media\/[a-f0-9-]{36}$/i.test(path);
+  const messageUpload=/^\/v1\/messages\/[a-f0-9-]{36}\/uploads\/[a-f0-9-]{36}$/i.test(path);
+  if(messageMedia)allowed.set(path,'GET');if(messageUpload)allowed.set(path,'POST');
+  const forward=new URL(path,target);if(messageMedia && query.get('history')==='1')forward.searchParams.set('history','1');if(fieldAsset)forward.searchParams.set('purpose',query.get('purpose')??'note');if(fieldInvoice)forward.searchParams.set('deviceId',query.get('deviceId')??'');
   if (path === '/v1/field/snapshot' && query.has('contentHash')) {
     forward.searchParams.set('contentHash', query.get('contentHash')!);
   }
@@ -80,6 +83,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   if(path==='/v1/expenses/workspace'){allowed.set(path,'GET');for(const k of ['q','jobId','offset'])if(query.has(k))forward.searchParams.set(k,query.get(k)!);}
   if(expenseFile||/^\/v1\/expenses\/(?:uploads|records|drafts\/[a-f0-9-]{36}|uploads\/[a-f0-9-]{36}\/submit)$/i.test(path))allowed.set(path,'POST');
   if(/^\/v1\/expenses\/records\/[a-f0-9-]{36}$/i.test(path))allowed.set(path,'PATCH');
+  if(/^\/v1\/record-photos\/(?:quote|request|receipt|expense)\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/preview$/i.test(path))allowed.set(path,'GET');
   const method = media ? (media[1].length === 36 ? 'GET' : 'POST') : allowed.get(path);
   if (!method || req.method !== method) return fail(res, 404, 'Unknown route.');
   if (
@@ -87,9 +91,9 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     (req.headers.origin !== origin.origin || req.headers['sec-fetch-site'] === 'cross-site')
   )
     return fail(res, 403, 'A same-origin request is required.');
-  if (method !== 'GET' && !expenseFile && !media && !fieldAsset && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? ''))
+  if (method !== 'GET' && !expenseFile && !media && !fieldAsset && !messageUpload && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? ''))
     return fail(res, 415, 'Send a JSON request.');
-  const headers = new Headers({ accept: media||fieldRead||libraryRead ? '*/*' : 'application/json' });
+  const headers = new Headers({ accept: media||fieldRead||libraryRead||messageMedia ? '*/*' : 'application/json' });
   const source = signedIngressHeaders(
     {
       get(name) {
@@ -111,7 +115,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   const trusted=(req.headers.cookie??'').split('; ').find(c=>c.startsWith('fw_mobile_device='))?.slice('fw_mobile_device='.length);
   if(['/v1/session/login','/v1/session/switch-location'].includes(path)&&trusted)headers.set('x-fieldwork-device-trust',trusted);
   if (bearer) headers.set('authorization', 'Bearer ' + bearer);
-  const max = expenseFile?500000000:fieldAsset?(query.get('purpose')==='checklist'?49999999:500000000):media ? (media[1] === 'line' || media[1] === 'attachment' ? 100 : 25) * 1000000 : 1024 * 1024;
+  const max = messageUpload ? 5_000_000 : expenseFile?500000000:fieldAsset?(query.get('purpose')==='checklist'?49999999:500000000):media ? (media[1] === 'line' || media[1] === 'attachment' ? 100 : 25) * 1000000 : 1024 * 1024;
   if (Number(req.headers['content-length'] ?? 0) > max)
     return fail(res, 413, 'Request exceeds the upload limit.');
   const deadline = AbortSignal.timeout(

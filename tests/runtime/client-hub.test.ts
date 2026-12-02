@@ -454,6 +454,9 @@ describe('Passwordless Client Hub', () => {
         'UPDATE invoices SET revision=2,subtotal_minor=23000 WHERE tenant_id=$1 AND id=$2',
         [tenant, b]
       );
+      const viewed = () => fixture.query('SELECT FROM invoice_hub_views WHERE tenant_id=$1 AND invoice_id=$2',[tenant,b]);
+      assert.equal((await authorized('/hub/documents/invoice/'+b,preview)).statusCode,200);
+      assert.equal((await viewed()).rowCount,0);
       for (const [kind, id] of [
         ['quote', q],
         ['invoice', b]
@@ -480,6 +483,7 @@ describe('Passwordless Client Hub', () => {
         assert.match(content, kind === 'quote' ? /Inspection/ : /Kitchen repair/);
         assert(!content.includes('Internal margin'));
         if (kind === 'invoice') {
+          assert.equal((await viewed()).rowCount,1);
           assert(content.includes('USD 84.00'));
           assert(!content.includes('USD 234.00'));
         }

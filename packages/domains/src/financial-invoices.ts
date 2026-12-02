@@ -1,3 +1,4 @@
+import {commercialDiscounts} from './quote-pricing.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
@@ -23,6 +24,7 @@ export interface InvoiceLine {
   taxRateBps?: number;
   unitCostMinor?: string;
   discountMinor?: string;
+  discountBps?: number;
 }
 export interface IssueInput {
   appliedTerm?: {id:string|null;label:string};
@@ -46,6 +48,7 @@ export interface IssueInput {
   taxProfileId?: string | null;
   taxSnapshot?: {id:string|null; discount_order:string; rates:TaxRate[]};
   discountMinor?: string;
+  discountBps?: number;
   allowPartial?: boolean;
   allowCard?: boolean;
   allowAch?: boolean;
@@ -109,7 +112,7 @@ function scaled(raw: string, places: number, positive = false) {
   if (positive && value <= 0n) return bad('Quantity must be positive.');
   return value;
 }
-const rounded = (n: bigint, d: bigint) => (n + d / 2n) / d;
+const rounded = (n: bigint, d: bigint) => n<0n ? -((-n+d/2n)/d) : (n+d/2n)/d;
 interface TaxRate {
   id: string | null;
   name: string;
@@ -153,14 +156,14 @@ export function priceInvoiceSnapshot(i: IssueInput, tax: NonNullable<IssueInput[
     if (!description || typeof l.taxable !== 'boolean')
       return bad('Each invoice line needs a description and tax treatment.');
     const qty = scaled(l.quantity, 6, true),
-      price = scaled(l.unitPriceMinor, 4);
+      price = l.unitPriceMinor?.startsWith('-') ? -scaled(l.unitPriceMinor.slice(1),4) : scaled(l.unitPriceMinor, 4);
     if (l.unitCostMinor != null) scaled(l.unitCostMinor, 4);
     const gross =
         i.importId && l.importedLineTotalMinor !== undefined
           ? money(l.importedLineTotalMinor)
           : rounded(qty * price, 10000000000n),
       lineDiscount = money(l.discountMinor ?? '0');
-    if (lineDiscount > gross) return bad('Line discount exceeds its gross amount.');
+
     return {
       item: l,
       id: randomUUID(),
@@ -173,38 +176,15 @@ export function priceInvoiceSnapshot(i: IssueInput, tax: NonNullable<IssueInput[
       taxes: [] as { rate: TaxRate; amount: bigint }[],
     };
   });
-  const requested = money(i.discountMinor ?? '0'),
-    available = lines.reduce((s, l) => s + l.base, 0n);
-  if (requested > available) return bad('Invoice discount exceeds remaining line values.');
-  function allocate(selected: typeof lines, target: bigint) {
-    const sum = selected.reduce((s, l) => s + l.base, 0n);
-    if (!sum) return 0n;
-    const part = target < sum ? target : sum;
-    const shares = selected.map((l, n) => ({
-      l,
-      n,
-      whole: (part * l.base) / sum,
-      remainder: (part * l.base) % sum,
-    }));
-    let rest = part - shares.reduce((s, x) => s + x.whole, 0n);
-    for (const x of shares.sort((a, b) =>
-      a.remainder === b.remainder ? a.n - b.n : a.remainder > b.remainder ? -1 : 1
-    )) {
-      x.l.global = x.whole + (rest > 0n ? 1n : 0n);
-      if (rest > 0n) rest--;
-    }
-    return part;
+  const documentTaxable = rates.some((r) => scaled(r.rate, 7) > 0n);
+  const discounts=commercialDiscounts(lines.map(l=>({gross:l.gross,selected:true,
+    exempt:!l.item.taxable || (l.item.taxRateBps == null ? !documentTaxable : l.item.taxRateBps === 0),
+    lineBps:l.item.discountBps??0,fixed:l.lineDiscount})),
+    {bps:i.discountBps??0,fixed:money(i.discountMinor??'0'),order:order==='proportional'?'proportional':'exempt_first'},bad);
+  for (const [index,l] of lines.entries()) {
+    l.lineDiscount=discounts[index]!.line; l.global=discounts[index]!.global;
+    l.base=l.gross-l.lineDiscount;
   }
-  if (order === 'exempt_first') {
-    const applied = allocate(
-      lines.filter((l) => !l.item.taxable),
-      requested
-    );
-    allocate(
-      lines.filter((l) => l.item.taxable),
-      requested - applied
-    );
-  } else allocate(lines, requested);
   for (const l of lines)
     if (l.item.taxable) {
       if (
@@ -383,7 +363,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       return conflict('Progress stage does not match the invoice.');
     const l = priced.lines[0];
     l.taxes = (stage.tax_snapshot as { id: string | null; name: string; rate: string; minor: string }[]).map(
-      (x) => ({ rate: { id: x.id, name: x.name, rate: x.rate }, amount: money(x.minor) })
+      (x) => ({ rate: { id: x.id, name: x.name, rate: x.rate }, amount: BigInt(x.minor) })
     );
     l.tax = l.taxes.reduce((s, x) => s + x.amount, 0n);
     priced.tax = l.tax;
@@ -462,11 +442,13 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       ['Line discount', line.lineDiscount],
       ['Invoice discount allocation', line.global],
     ] as const)
-      if (q > 0n)
+      if (q > 0n) {
+        const rate = label === 'Line discount' ? line.item.discountBps : i.discountBps;
         await db.query(
-          'INSERT INTO invoice_discounts(tenant_id,invoice_id,invoice_line_id,description,fixed_minor,applied_minor) VALUES($1,$2,$3,$4,$5,$5)',
-          [t, invoice, line.id, label, q.toString()]
+          'INSERT INTO invoice_discounts(tenant_id,invoice_id,invoice_line_id,description,fixed_minor,basis_points,applied_minor) VALUES($1,$2,$3,$4,$5,$6,$7)',
+          [t,invoice,line.id,label,rate?null:q.toString(),rate||null,q.toString()]
         );
+      }
     for (const x of line.taxes)
       await db.query(
         'INSERT INTO invoice_tax_lines(tenant_id,invoice_id,invoice_line_id,rate_id,label,rate_snapshot,tax_base_minor,tax_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',

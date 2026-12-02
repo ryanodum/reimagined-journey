@@ -49,7 +49,7 @@ export function ReceptionistOperations({ screen }: { screen: Screen }) {
     [text, setText] = useState('');
   const selectedLine = lines.find((l) => l.id === selected),
     purpose = screen === 'routing' ? 'outbound' : 'inbound';
-  async function load() {
+  async function load(connectedLineId?: string) {
     if (screen === 'voice') {
       const d = (
         await graph<{
@@ -82,7 +82,14 @@ export function ReceptionistOperations({ screen }: { screen: Screen }) {
         )
       ).telephoneRoutingLines;
       setLines(rows);
-      const chosen = rows.find((l) => l.id === selected) ?? rows[0];
+      const chosen = connectedLineId
+        ? rows.find((l) => l.id === connectedLineId)
+        : rows.find((l) => l.id === selected) ?? rows[0];
+      if (!chosen && connectedLineId) {
+        setSelected('');
+        setReady(false);
+        throw new Error('The connected telephone line is unavailable.');
+      }
       if (chosen) {
         setSelected(chosen.id);
         setRoute(chosen.route);
@@ -94,13 +101,14 @@ export function ReceptionistOperations({ screen }: { screen: Screen }) {
   useEffect(() => {
     load().catch((e) => setError(message(e)));
   }, [screen]);
-  async function run(work: () => Promise<void>) {
+  async function run(work: () => Promise<void | { connectedLineId: string }>) {
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      await work();
-      await load();
+      const connected = await work();
+      await load(connected?.connectedLineId);
+      if (connected) setNotice('Staff telephone connected.');
     } catch (e) {
       setError(message(e));
     } finally {
@@ -290,11 +298,15 @@ export function ReceptionistOperations({ screen }: { screen: Screen }) {
               onSubmit={(e) => {
                 e.preventDefault();
                 void run(async () => {
-                  await graph('mutation($n:String!){registerStaffNumber(number:$n)}', {
-                    n: staffNumber
-                  });
+                  const result = await graph<{ registerStaffNumber: string }>(
+                    'mutation($n:String!){registerStaffNumber(number:$n)}',
+                    { n: staffNumber }
+                  );
                   setStaffNumber('');
-                  setNotice('Staff telephone connected.');
+                  setExternal('');
+                  setChallenge('');
+                  setCode('');
+                  return { connectedLineId: result.registerStaffNumber };
                 });
               }}
             >

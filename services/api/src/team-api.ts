@@ -5,23 +5,30 @@ import type { ApiContext } from './staff-context.ts';
 export type { ApiContext } from './staff-context.ts';
 import type { IdentityPrincipal } from '../../../packages/domains/src/identity.ts';
 import { assignTeamRole, deactivateTeamMember, getRegionalSettings, listTeamMembers, reactivateTeamMember,
-  setMemberPermission, TeamError, updateRegionalSettings } from '../../../packages/domains/src/team.ts';
+  memberPermissionOptions, setMemberPermission, TeamError, updateRegionalSettings } from '../../../packages/domains/src/team.ts';
 
+import { commercialAccount, changeCommercialAccount } from '../../../packages/domains/src/commercial.ts';
 export const typeDefs = `
   type Viewer { sessionId: ID!, memberId: ID!, identityId: ID!, tenantId: ID!, roleKey: String! }
   type TeamMember { id: ID!, displayName: String!, role: String!, state: String!, preferredLocale: String! }
   type RegionalSettings { country: String!, currency: String!, timezone: String!, weekStart: Int!, dateFormat: String!, hourCycle: Int! }
+  type MemberPermissionOption { capability:String!,action:String!,effect:String!,scope:String,presetScope:String,canAllow:Boolean! }
   type PermissionSelection { memberId: ID!, capability: String!, action: String!, effect: String!, scope: String }
+  input CommercialChangeInput {requestId:ID!,expectedVersion:String!,plan:String,includedSeats:Int,extraSeats:Int,commitment:String,addon:String,enabled:Boolean,offerId:ID}
+  type CommercialReceipt {version:String!}
   input AssignTeamRoleInput { memberId: ID!, role: String!, requestId: ID! }
   input TeamStateInput { memberId: ID!, requestId: ID! }
   input MemberPermissionInput { memberId: ID!, capability: String!, action: String!, effect: String!, scope: String, requestId: ID! }
   input RegionalSettingsInput { country: String, currency: String, timezone: String, weekStart: Int, dateFormat: String, hourCycle: Int, requestId: ID! }
   type Query {
+    commercialAccount:Answers!
     viewer: Viewer!
     teamMembers(limit: Int, afterId: ID): [TeamMember!]!
+    memberPermissionOptions(memberId:ID!):[MemberPermissionOption!]!
     regionalSettings: RegionalSettings!
   }
   type Mutation {
+    changeCommercialAccount(input:CommercialChangeInput!):CommercialReceipt!
     assignTeamRole(input: AssignTeamRoleInput!): TeamMember!
     deactivateTeamMember(input: TeamStateInput!): TeamMember!
     reactivateTeamMember(input: TeamStateInput!): TeamMember!
@@ -61,11 +68,14 @@ function permitted<I extends object,O>(contract: Contract, action: TeamAction<I,
 const teamWrite: Contract = {feature:'OPS122',write:true,inputs:['memberId','requestId'],fields:teamFields};
 export const resolvers = {
   Query: {
+    commercialAccount: (_:unknown,_args:unknown,ctx:ApiContext)=>withStaffContext(ctx,false,db=>commercialAccount(db,ctx.actor)),
     viewer: (_:unknown,_args:unknown,ctx:ApiContext) => ctx.actor,
     teamMembers: permitted({feature:'OPS124',write:false,inputs:['limit','afterId'],fields:teamFields},listTeamMembers),
+    memberPermissionOptions: permitted({feature:'OPS124',write:false,inputs:['memberId'],fields:['capability','action','effect','scope','presetScope','canAllow']},memberPermissionOptions),
     regionalSettings: permitted({feature:'OPS124',write:false,inputs:[],fields:regionalFields},getRegionalSettings)
   },
   Mutation: {
+    changeCommercialAccount: (_:unknown,{input}:{input:Parameters<typeof changeCommercialAccount>[2]},ctx:ApiContext)=>withStaffContext(ctx,true,db=>changeCommercialAccount(db,ctx.actor,input)),
     assignTeamRole: permitted({...teamWrite,inputs:[...teamWrite.inputs,'role']},assignTeamRole),
     deactivateTeamMember: permitted(teamWrite,deactivateTeamMember),
     reactivateTeamMember: permitted(teamWrite,reactivateTeamMember),

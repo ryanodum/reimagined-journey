@@ -15,6 +15,9 @@ import {
   queueFieldShare,
   treatmentCsv
 } from '../../packages/domains/src/field-records-export.ts';
+import { drainFieldPush } from '../../services/worker/src/field-push.ts';
+import { expenseWorkspace, reviewReceipt } from '../../packages/domains/src/expense-review.ts';
+import { setFieldPush } from '../../packages/domains/src/field-push.ts';
 import { drainFieldShare } from '../../services/worker/src/field-share.ts';
 
 import { defineCustomField, recordCustomFields } from '../../packages/domains/src/custom-fields.ts';
@@ -116,6 +119,68 @@ describe('Scoped field records and document delivery', () => {
     await fixture.end();
     await auth.end();
   });
+  it('edits request, quote and receipt photos through the staff API with scoped originals, replay and version conflicts',async()=>{
+    const server=await buildServer({appPool:app,identityPool:auth});
+    const authorization='Bearer '+bearer.get(owner.actor.memberId);
+    const jpeg=await readFile(new URL('./fixtures/inspection-flower.jpg',import.meta.url));
+    const q=id(),r=id(),requestAsset=id(),batch=id(),receipt=id(),expenseAsset=id(), requestKey=id();
+    await fixture.query("INSERT INTO quotes(tenant_id,id,client_id,property_id,created_by,quote_number,currency,status) VALUES($1,$2,$3,$4,$5,'Q-markup','USD','draft')",[t,q,client,prop,owner.actor.memberId]);
+    const upload=await server.inject({method:'POST',url:'/v1/quotes/'+q+'/media/line',headers:{authorization,'content-type':'image/jpeg','x-file-name':'Survey.jpg','idempotency-key':id()},payload:jpeg});
+    assert.equal(upload.statusCode,201,upload.body);
+    const qa=upload.json().assetId;
+
+    await fixture.query("INSERT INTO requests(tenant_id,id,client_id,property_id,origin,status,summary,submission_key,recorded_by) VALUES($1,$2,$3,$4,'staff','new','Survey',$5,$6)",[t,r,client,prop,requestKey,owner.actor.memberId]);
+    for(const a of [requestAsset,expenseAsset])await fixture.query("INSERT INTO media_assets(tenant_id,id,created_by,storage_key,byte_length,mime_type,display_name,sha256,scan_state) VALUES($1,$2,$3,$4,$5,'image/jpeg','Survey.jpg',$6,'ready')",[t,a,owner.actor.memberId,'test/'+a,jpeg.length,createHash('sha256').update(jpeg).digest()]);
+    await fixture.query("INSERT INTO request_uploads(tenant_id,request_id,asset_id,slot,mime_type,byte_count) VALUES($1,$2,$3,1,'image/jpeg',$4)",[t,r,requestAsset,jpeg.length]);
+    await fixture.query("INSERT INTO intake_image_content(tenant_id,id,content) VALUES($1,$2,$3)",[t,requestAsset,jpeg]);
+    await fixture.query("INSERT INTO ocr_submissions(tenant_id,id,member_id,channel,source_key,requested_mode) VALUES($1,$2,$3,'mobile',$4,'manual')",[t,batch,owner.actor.memberId,batch]);
+    await fixture.query("INSERT INTO ocr_documents(tenant_id,id,submission_id,asset_id,ordinal,state) VALUES($1,$2,$3,$4,1,'needs_manual')",[t,receipt,batch,expenseAsset]);
+    await fixture.query("INSERT INTO expense_file_slots(tenant_id,batch_id,ordinal,name,mime,expected_bytes,asset_id) VALUES($1,$2,1,'Survey.jpg','image/jpeg',$3,$4)",[t,batch,jpeg.length,expenseAsset]);
+    await fixture.query("INSERT INTO expense_file_chunks(tenant_id,asset_id,seq,content) VALUES($1,$2,0,$3)",[t,expenseAsset,jpeg]);
+    const graph=async(query:string,variables:object,member=owner)=>{const res=await server.inject({method:'POST',url:'/api/graphql/2026-11-01',headers:{authorization:'Bearer '+bearer.get(member.actor.memberId)},payload:{query,variables}});return res.json();};
+    const get='query($k:String!,$r:ID!,$a:ID!){recordPhoto(kind:$k,recordId:$r,assetId:$a){originalId revision editable renderedId}}';
+    const save='mutation($i:RecordPhotoInput!){annotateRecordPhoto(input:$i){revision originalId renderedId}}';
+    try{
+      for(const [kind,recordId,assetId] of [['quote',q,qa],['request',r,requestAsset],['receipt',receipt,expenseAsset]]){
+        const v={k:kind,r:recordId,a:assetId};
+        const meta=await graph(get,v);
+        assert.deepEqual(meta.data?.recordPhoto,{originalId:assetId,revision:0,editable:true,renderedId:null},JSON.stringify(meta.errors));
+        const commandId=id(), i={kind,recordId,assetId,commandId,...(kind==='quote'?{mediaKind:'line'}:{}),expectedRevision:0,drawing:[{kind:'rectangle',color:'#B44422',width:0.02,points:[{x:0.1,y:0.2},{x:0.5,y:0.6}]}]};
+        const changed=await graph(save,{i}),saved=changed.data?.annotateRecordPhoto;
+        assert.equal(saved?.revision,1,JSON.stringify(changed.errors));
+        assert.deepEqual((await graph(save,{i})).data.annotateRecordPhoto,saved);
+        assert.equal((await graph(save,{i:{...i,commandId:id()}})).errors[0].extensions.code,'CONFLICT');
+        const url='/v1/record-photos/'+kind+'/'+recordId+'/';
+        const output=await server.inject({method:'GET',url:url+saved.renderedId+'/preview',headers:{authorization}});
+        assert.equal(output.statusCode,200,output.body.slice(0,250));
+        assert.equal(output.rawPayload.subarray(1,4).toString(),'PNG');
+        assert.equal((await graph(get,{...v,a:saved.renderedId})).data.recordPhoto.originalId,assetId);
+        assert((await graph(get,{...v,r:id()})).errors?.length);
+        if(kind==='quote'){
+          assert.equal((await server.inject({method:'GET',url:'/v1/quotes/'+q+'/media/'+saved.renderedId,headers:{authorization}})).statusCode,200);
+    await fixture.query("INSERT INTO quote_asset_links(tenant_id,quote_id,asset_id,kind,member_id,command_id) VALUES($1,$2,$3,'gallery',$4,$5)",[t,q,saved.renderedId,owner.actor.memberId,id()]);
+          const gallery=await graph(save,{i:{...i,commandId:id(),expectedRevision:1,mediaKind:'gallery'}});
+          const galleryId=gallery.data?.annotateRecordPhoto.renderedId;
+          assert.ok(galleryId,JSON.stringify(gallery.errors));
+          assert.deepEqual((await fixture.query('SELECT kind FROM quote_asset_links WHERE tenant_id=$1 AND quote_id=$2 AND asset_id=$3 ORDER BY kind',[t,q,saved.renderedId])).rows,[{kind:'gallery'},{kind:'line'}]);
+          assert.deepEqual((await fixture.query('SELECT kind FROM quote_asset_links WHERE tenant_id=$1 AND quote_id=$2 AND asset_id=$3',[t,q,galleryId])).rows,[{kind:'gallery'}]);
+        }
+      }
+      const draft=(await run(owner,false,(db,c)=>expenseWorkspace(db,c))).drafts.find(d=>d.id===receipt)!;
+      const category=(await run(owner,false,(db,c)=>expenseWorkspace(db,c))).categories[0].id;
+      const posted=await run(owner,true,(db,c)=>reviewReceipt(db,c,receipt,{commandId:id(),action:'approve',revision:draft.revision,date:'2026-09-01',amountMinor:'1250',title:'Field supplies',categoryId:category}));
+      assert.ok(posted.expenseId);
+      const inherited=(await graph(get,{k:'expense',r:posted.expenseId,a:expenseAsset})).data.recordPhoto;
+      assert.equal(inherited.revision,1);
+      assert.equal((await server.inject({method:'GET',url:'/v1/record-photos/expense/'+posted.expenseId+'/'+inherited.renderedId+'/preview',headers:{authorization}})).statusCode,200);
+      const second=await graph(save,{i:{kind:'expense',recordId:posted.expenseId,assetId:inherited.renderedId,expectedRevision:1,commandId:id(),drawing:[{kind:'text',text:'Verified',color:'#333333',width:.02,points:[{x:.5,y:.5}]}]}});
+      assert.equal(second.data?.annotateRecordPhoto.revision,2,JSON.stringify(second.errors));
+      assert.equal((await graph(get,{k:'receipt',r:receipt,a:expenseAsset})).data.recordPhoto.revision,1);
+      assert.deepEqual((await fixture.query('SELECT content FROM intake_image_content WHERE tenant_id=$1 AND id=$2',[t,requestAsset])).rows[0].content,jpeg);
+      assert.deepEqual((await fixture.query('SELECT content FROM expense_file_chunks WHERE tenant_id=$1 AND asset_id=$2 AND seq=0',[t,expenseAsset])).rows[0].content,jpeg);
+      assert((await graph(get,{k:'receipt',r:receipt,a:expenseAsset},other)).errors?.length);
+    }finally{await server.close();}
+  });
   it('stores streamed photo evidence, replays a command, pins linked notes, limits mentions to authorized fields, and rechecks access at email delivery', async () => {
     const server = await buildServer({ appPool: app, identityPool: auth }),
       authorization = 'Bearer ' + bearer.get(owner.actor.memberId);
@@ -192,6 +257,12 @@ describe('Scoped field records and document delivery', () => {
       (await run(owner, false, (db, c) => readFieldAnnotation(db, c, visitParent, asset.id))).revision,
       1
     );
+    const device = id(), revoked = id();
+    for(const d of [device,revoked]){
+      await fixture.query("INSERT INTO field_devices(tenant_id,id,member_id,install_key,platform,locale) VALUES($1,$2,$3,$4,'ios','es')",[t,d,crew.actor.memberId,id()]);
+      assert.equal((await run(crew,true,(db,c)=>setFieldPush(db,c,{deviceId:d,enabled:true}))).enabled,true);
+    }
+    await assert.rejects(run(other,true,(db,c)=>setFieldPush(db,c,{deviceId:device,enabled:true})),/unavailable/);
     const mentions = await run(owner, true, (db, c) =>
       F.mentionTeamMembers(db, c, {
         commandId: id(),
@@ -201,9 +272,22 @@ describe('Scoped field records and document delivery', () => {
       })
     );
     assert.deepEqual(mentions.delivered, [crew.actor.memberId]);
+    await fixture.query("UPDATE field_devices SET revoked_at=now() WHERE tenant_id=$1 AND id=$2",[t,revoked]);
+    assert.equal(await drainFieldPush(fixture,t),true);
+    assert.equal(await drainFieldPush(fixture,t),true);
+    assert.equal(await drainFieldPush(fixture,t),false);
+    const pushed=(await fixture.query('SELECT device_id,payload FROM field_push_mailbox WHERE tenant_id=$1',[t])).rows;
+    assert.deepEqual(pushed,[{device_id:device,payload:{title:'Fieldwork',body:'Te mencionaron en una nota de trabajo.',channelId:'field-mentions',data:{type:'field_mention'}}}]);
+    const pendingNote=await run(owner,true,(db,c)=>F.appendFieldNote(db,c,{commandId:id(),parent:visitParent,body:'Scope changed after mention'}));
+    await run(owner,true,(db,c)=>F.mentionTeamMembers(db,c,{commandId:id(),parent:visitParent,noteId:pendingNote.id,memberIds:[crew.actor.memberId]}));
+    await fixture.query('DELETE FROM schedule_assignments WHERE tenant_id=$1 AND schedule_item_id=$2 AND member_id=$3',[t,item,crew.actor.memberId]);
+    for(let n=0;n<2;n++)await drainFieldPush(fixture,t);
+    assert.equal((await fixture.query('SELECT count(*)::int n FROM field_push_mailbox WHERE tenant_id=$1',[t])).rows[0].n,1);
+    await fixture.query('INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES($1,$2,$3)',[t,item,crew.actor.memberId]);
     const feed = await run(crew, false, F.myFieldMentions);
-    assert.equal(feed[0].noteId, note.id);
-    await run(crew, true, (db, c) => F.markMentionRead(db, c, feed[0].id));
+    const originalMention=feed.find(m=>m.noteId===note.id)!;
+    assert.ok(originalMention);
+    await run(crew, true, (db, c) => F.markMentionRead(db, c, originalMention.id));
     assert.ok((await run(owner, false, (db, c) => F.noteReaders(db, c, visitParent, note.id)))[0].readAt);
     const share = await run(owner, true, (db, c) =>
       queueFieldShare(db, c, {

@@ -276,12 +276,15 @@ async function repriceDraftInvoice(
     await db.query(
       `SELECT l.id,l.description,l.quantity::text,l.unit_price_minor::text AS "unitPriceMinor",l.taxable,l.fixed_tax_bps,
     coalesce(sum(d.applied_minor) FILTER(WHERE d.description='Line discount'),0)::text AS "discountMinor",
+    max(d.basis_points) FILTER(WHERE d.description='Line discount') AS "lineBps",
+    max(d.basis_points) FILTER(WHERE d.description='Invoice discount allocation') AS "globalBps",
     coalesce(sum(d.applied_minor) FILTER(WHERE d.description='Invoice discount allocation'),0)::text AS "globalDiscount"
     FROM invoice_lines l LEFT JOIN invoice_discounts d ON(d.tenant_id,d.invoice_line_id)=(l.tenant_id,l.id)
     WHERE l.tenant_id=$1 AND l.invoice_id=$2 GROUP BY l.tenant_id,l.id ORDER BY l.sequence`,
       [t, invoiceId],
     )
   ).rows;
+  const globalBps: number | undefined = lines.find((line) => line.globalBps != null)?.globalBps;
   const priced = await priceInvoice(db, {
     tenantId: t,
     clientId: invoice.client_id,
@@ -291,14 +294,16 @@ async function repriceDraftInvoice(
     dueOn: invoice.due_on,
     currency: invoice.currency,
     taxProfileId: profile,
-    discountMinor: lines.reduce((total, l) => total + BigInt(l.globalDiscount), 0n).toString(),
+    discountBps: globalBps,
+    discountMinor: globalBps === undefined ? lines.reduce((total, l) => total + BigInt(l.globalDiscount), 0n).toString() : undefined,
     lines: lines.map((l) => ({
       description: l.description,
       quantity: l.quantity,
       unitPriceMinor: l.unitPriceMinor,
       taxable: l.taxable,
       taxRateBps: l.fixed_tax_bps,
-      discountMinor: l.discountMinor,
+      discountBps: l.lineBps ?? undefined,
+      discountMinor: l.lineBps == null ? l.discountMinor : undefined,
     })),
   });
   await db.query('DELETE FROM invoice_tax_lines WHERE tenant_id=$1 AND invoice_id=$2', [t, invoiceId]);
@@ -312,9 +317,9 @@ async function repriceDraftInvoice(
     await db.query('UPDATE invoice_lines SET net_minor=$3 WHERE tenant_id=$1 AND id=$2', [t, key, base]);
     if (line.global > 0n)
       await db.query(
-        `INSERT INTO invoice_discounts(tenant_id,invoice_id,invoice_line_id,description,fixed_minor,applied_minor)
-      VALUES($1,$2,$3,'Invoice discount allocation',$4,$4)`,
-        [t, invoiceId, key, line.global.toString()],
+        `INSERT INTO invoice_discounts(tenant_id,invoice_id,invoice_line_id,description,fixed_minor,basis_points,applied_minor)
+      VALUES($1,$2,$3,'Invoice discount allocation',$4,$5,$6)`,
+        [t, invoiceId, key, globalBps === undefined ? line.global.toString() : null, globalBps ?? null, line.global.toString()],
       );
     for (const x of line.taxes)
       await db.query(

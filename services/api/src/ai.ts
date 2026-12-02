@@ -3,6 +3,8 @@ import type { PoolClient } from 'pg';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
 import * as a from '../../../packages/domains/src/staff-assistant.ts';
+import { VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
+import { CrmError } from '../../../packages/domains/src/crm.ts';
 import { DeveloperError } from '../../../packages/domains/src/developer-oauth.ts';
 export const aiSchema = `
  input AssistantQuestion{prompt:String!,kind:String,search:String,sessionId:ID,visibleIds:[ID!]}
@@ -14,7 +16,7 @@ export const aiSchema = `
 `;
 function run<T>(c: ApiContext, write: boolean, fn: (db: PoolClient, p: TrustedPolicyContext) => Promise<T>) {
   return withStaffContext(c, write, (db, p) => fn(db, { ...p, transaction: db })).catch((e) => {
-    if (e instanceof DeveloperError)
+    if (e instanceof DeveloperError || e instanceof VoiceError || e instanceof CrmError)
       throw new GraphQLError(e.message, { extensions: { code: e.code.toUpperCase() } });
     throw e;
   });

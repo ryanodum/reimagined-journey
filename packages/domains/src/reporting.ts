@@ -6,7 +6,9 @@ import {
   type PolicyDecision
 } from '../../policy/src/index.ts';
 import { grantedScope } from '../../policy/src/facts.ts';
+import { readsProfitFlags } from './workforce-costs.ts';
 import { reportDatasets, type ReportDataset } from './report-datasets.ts';
+import { fieldsForReport, projectReportFields, reportFieldDefinitions } from './report-custom-fields.ts';
 import { TeamError } from './team.ts';
 
 export interface ReportInput {
@@ -98,13 +100,14 @@ function available(p: TrustedPolicyContext, d: ReportDataset) {
       )
     );
   return base
-    .concat(d.extras)
+    .concat(d.extras,d.aggregateColumns ?? [])
     .filter(
-      (k) => !(['amountMinor', ...d.monetary].includes(k) && !price) && !(!cost && d.costs.includes(k))
+      (k) => !(['amountMinor', ...d.monetary].includes(k) && !price) && !(!cost && d.costs.includes(k)) && (k!=='belowThreshold' || readsProfitFlags(p))
     );
 }
 export async function reportCatalog(db: PoolClient, p: TrustedPolicyContext) {
   const list = [];
+  const definitions = await reportFieldDefinitions(db,p);
   for (const d of reportDatasets) {
     try {
       auth(db, p, d);
@@ -112,12 +115,14 @@ export async function reportCatalog(db: PoolClient, p: TrustedPolicyContext) {
       if (e instanceof TeamError && e.code === 'FORBIDDEN') continue;
       throw e;
     }
+    const customFields=fieldsForReport(d.key,p,definitions);
     list.push({
+      customFields,
       key: d.key,
       label: d.label,
-      columns: available(p, d),
+      columns: [...available(p, d),...customFields.map(f=>f.key)],
       dateBases: Object.keys(d.dateBases),
-      canExport: !d.noCsv && !!grantedScope(p.grants, 'reports', 'export')
+      canExport: !!grantedScope(p.grants, 'reports', 'export')
     });
   }
   return list;
@@ -175,10 +180,12 @@ export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyCo
   if (!d) bad('Unknown report.');
   const { proofs, reportScope, report } = auth(db, p, d);
   const columns = input.columns ?? available(p, d);
+  const customFields=columns.some(c=>c.startsWith('cf')) ? fieldsForReport(d.key,p,await reportFieldDefinitions(db,p)).filter(f=>columns.includes(f.key)) : [];
+  const approvedColumns=[...available(p,d), ...customFields.map(f=>f.key)];
   if (
     !columns.length ||
     new Set(columns).size !== columns.length ||
-    columns.some((k) => !available(p, d).includes(k))
+    columns.some((k) => !approvedColumns.includes(k))
   )
     bad('Select visible report columns.');
   const dateKey = input.dateBasis ?? Object.keys(d.dateBases)[0];
@@ -235,20 +242,26 @@ export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyCo
       kind === 'source'
         ? ',sum("leadCount")::int AS "leadCount"'
         : kind === 'tax'
-          ? ',sum("taxableMinor"::numeric)::text AS "taxableMinor"'
+          ? ',sum("taxableMinor"::numeric)::text AS "taxableMinor",sum("unallocatedMinor"::numeric)::text AS "unallocatedMinor"'
           : kind === 'products'
             ? ',sum(quantity::numeric)::text AS quantity'
             : kind === 'team'
-              ? ',sum(seconds::numeric)::text AS seconds,sum(visits)::int AS visits'
+              ? `,sum(seconds::numeric)::text AS seconds,sum(visits)::int AS visits,
+                coalesce(sum(seconds::numeric) FILTER(WHERE status<>'general_time'),0)::text AS "jobSeconds",
+                coalesce(sum(seconds::numeric) FILTER(WHERE status='general_time'),0)::text AS "generalSeconds",
+                round(sum("amountMinor"::numeric)*3600/nullif(sum(seconds::numeric) FILTER(WHERE status<>'general_time'),0))::text AS "revenuePerJobHourMinor",
+                round(sum("amountMinor"::numeric)*3600/nullif(sum(seconds::numeric),0))::text AS "revenuePerTotalHourMinor"`
               : ',min("dueOn") AS "dueOn",max("daysOverdue") AS "daysOverdue"';
     const byClient = kind === 'aging' && d.key === 'aged-receivables',
       byStatus = ['tax', 'products', 'aging'].includes(kind);
     const label = kind === 'aging' ? (byClient ? '"clientName"' : 'status') : 'label';
-    relation = `SELECT min(id::text) id,${byClient ? '"clientId"' : 'NULL::uuid'} "clientId",${byClient ? '"clientName"' : 'NULL::text'} "clientName",${label} label,max(date) date,${byStatus ? 'status' : "'summary'::text"} status,currency,sum("amountMinor"::numeric)::text "amountMinor"${detail} FROM (${filtered}) f GROUP BY ${[label, 'currency', ...(byClient ? ['"clientId"'] : []), ...(byStatus && label !== 'status' ? ['status'] : [])].join(',')}`;
+    relation = `SELECT min(id::text) id,${byClient ? '"clientId"' : 'NULL::uuid'} "clientId",${byClient ? '"clientName"' : 'NULL::text'} "clientName",${label} label,max(date) date,${byStatus ? 'status' : "'summary'::text"} status,currency,sum("amountMinor"::numeric)::text "amountMinor"${detail} FROM (${filtered}) f GROUP BY ${[label, 'currency', ...(kind==='team'?['id']:[]), ...(byClient ? ['"clientId"'] : []), ...(byStatus && label !== 'status' ? ['status'] : [])].join(',')}`;
   }
+  const provenanceValues=[...values];
+  relation=projectReportFields(d.key,relation,customFields,values);
   const sql = `SELECT ${columns.map(quote).join(', ')} FROM (${relation}) report`;
-  return { sql, values, columns, proofs, report, questionColumns, recordScoped: Boolean(recordAccess),
-    provenanceSql: `SELECT DISTINCT id FROM (${filtered}) permitted` };
+  return { sql, values, columns, proofs, report, customFields, questionColumns, recordScoped: Boolean(recordAccess),
+    provenanceValues,provenanceSql: `SELECT DISTINCT id FROM (${filtered}) permitted` };
 }
 export async function expenseFilterChoices(db: PoolClient, policy: TrustedPolicyContext) {
   const source = await buildScopedReportSource(db, policy, {
@@ -265,7 +278,7 @@ export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: 
   if (!d) bad('Unknown report.');
   auth(db, p, d);
   const columns = input.columns ?? available(p, d),
-    availableCols = available(p, d);
+    availableCols = [...available(p,d), ...columns.filter(k=>k.startsWith('cf'))];
   if (
     !columns.length ||
     columns.some((k) => !availableCols.includes(k)) ||
@@ -276,6 +289,11 @@ export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: 
     offset = input.offset ?? 0;
   if (!Number.isInteger(limit) || limit < 1 || limit > 500 || !Number.isInteger(offset) || offset < 0)
     bad('Choose a page of 1 to 500 rows.');
+  const money = availableCols.includes('amountMinor');
+  const metrics = ['currency', ...(money ? ['amountMinor'] : []),
+    ...(d.key === 'quote-conversion' ? ['sentAt', 'convertedAt'] : [])];
+  // Only materialize fields used by the page, its deterministic ordering or its KPIs.
+  const populationColumns = [...new Set([...columns, 'date', 'id', 'label', ...metrics])];
   async function roll(benchmark: boolean) {
     const source = await buildScopedReportSource(db, p, {
       ...input,
@@ -284,9 +302,8 @@ export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: 
       jobId: benchmark ? null : input.jobId,
       workerId: benchmark ? null : input.workerId,
       accountingCode: benchmark ? null : input.accountingCode,
-      columns: availableCols
+      columns: populationColumns
     });
-    const money = availableCols.includes('amountMinor');
     const quoteMetrics = input.dataset==='quote-conversion' ? `,
        count(*) FILTER(WHERE "sentAt" IS NOT NULL)::int AS "sentCount",
        count(*) FILTER(WHERE "sentAt" IS NOT NULL AND "convertedAt" IS NOT NULL)::int AS "sentAndConvertedCount",

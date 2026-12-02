@@ -123,6 +123,12 @@ export async function renderSignedQuotePdf(
     if (snapshot.showTotal) {
       space(78);
       paragraph('Total   ' + formatMinor(selection.totalMinor, snapshot.currency), 15, true);
+      if (snapshot.installmentTerms?.length) {
+        paragraph('Payment schedule', 12, true);
+        for (const stage of snapshot.installmentTerms)
+          paragraph(stage.label + ' · ' + (stage.kind==='fixed' ? formatMinor(stage.amountMinor!,snapshot.currency) :
+            stage.kind==='percentage' ? String(stage.basisPoints!/100)+'%' : 'Remaining balance') + (stage.dueOn ? ' · '+stage.dueOn : ''));
+      }
       if (selection.depositMinor && selection.depositMinor !== '0')
         paragraph('Deposit   ' + formatMinor(selection.depositMinor, snapshot.currency));
       pdf.moveDown();

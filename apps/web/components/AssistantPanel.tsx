@@ -51,6 +51,7 @@ export function AssistantPanel() {
           value={mode}
           onChange={(e) => {
             choose(e.target.value);
+            if(e.target.value !== 'Business assistant' && kind==='employees') select('clients');
             setHistory([]);
             setSession(null);
             setError('');
@@ -83,7 +84,7 @@ export function AssistantPanel() {
               <label>
                 Records
                 <select aria-label="Records" value={kind} onChange={(e) => select(e.target.value)}>
-                  {['clients', 'properties', 'requests', 'quotes', 'jobs', 'invoices'].map((s) => (
+                  {['clients', 'properties', 'requests', 'quotes', 'jobs', 'invoices', ...(mode === 'Business assistant' ? ['employees'] : [])].map((s) => (
                     <option value={s} key={s}>
                       {s}
                     </option>

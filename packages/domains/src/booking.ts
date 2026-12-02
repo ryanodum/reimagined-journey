@@ -381,6 +381,17 @@ async function candidates(
       a.memberId.localeCompare(b.memberId)
   );
 }
+/** Customers choose an appointment time. Only the transaction that books it assigns a worker. */
+export async function customerBookingSlots(db: PoolClient, tenant: string, input: SlotInput) {
+  const candidates = await bookingSlots(db, tenant, { ...input, memberId: undefined });
+  const seen = new Set<string>();
+  return candidates.flatMap(({ startsAt, endsAt, travelSeconds }) => {
+    if (seen.has(startsAt)) return [];
+    seen.add(startsAt);
+    return [{ startsAt, endsAt, travelSeconds }];
+  });
+}
+
 export async function bookingSlots(
   db: PoolClient,
   tenant: string,

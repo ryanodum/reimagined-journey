@@ -42,6 +42,11 @@ with sync_playwright() as playwright:
             {'i': {'commandId':uid(), 'clientId':client_id, 'propertyId':prop, 'issuedOn':today, 'currency':'USD',
                    'lines':[{'description':f'Page repair {n}', 'quantity':'1','unitPriceMinor':'1500','taxable':False}]}})['issueFinancialInvoice']
         invoices[result['number']] = result['id']
+    # A newer invoice for another fixture customer sorts first when searching this cohort.
+    unrelated=staff_graph(page,'mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',{'i':{
+        'commandId':uid(),'clientId':other_id,'issuedOn':today,'currency':'USD',
+        'lines':[{'description':'Unrelated newer delivery','quantity':'1','unitPriceMinor':'4700','taxable':False}]
+    }})['issueFinancialInvoice']
     hub_queries = []
     def observe(req):
         if '/api/staff/graphql' in req.url:
@@ -127,9 +132,51 @@ with sync_playwright() as playwright:
     expect(form.get_by_role('button',name='Issue invoice',exact=True)).to_be_enabled()
     page.get_by_role('button', name='Batches', exact=True).click()
     delivery = page.locator('section.wf-card').filter(has=page.get_by_role('heading', name='Invoice delivery', exact=True))
-    delivery.get_by_label('Find invoices to deliver').fill(customer_name)
+    def scoped_delivery(response, after, search=customer_name):
+        req=response.request
+        if '/api/staff/graphql' not in response.url or req.method!='POST': return False
+        body=req.post_data_json or {}; inputs=body.get('variables',{}).get('input',{})
+        return ('financialInvoicePage' in body.get('query','') and inputs.get('status')=='delivery'
+                and inputs.get('search')==search and bool(inputs.get('after'))==after)
+    search_delivery = delivery.get_by_label('Find invoices to deliver')
+    broad_search = f'Page {group} customer'
+    with page.expect_response(lambda response: scoped_delivery(response, False, broad_search)) as broad_delivery:
+        search_delivery.fill(broad_search)
+    broad_result = broad_delivery.value.json()
+    assert not broad_result.get('errors'), broad_result.get('errors')
+    assert broad_result['data']['result']['items'][0]['id'] == unrelated['id']
+    expect(delivery.get_by_label(unrelated['number'], exact=False)).to_be_visible()
+    # Capture the first rendered interaction state after real user input. Previous
+    # customer rows and their cursor must become unavailable while lookup settles.
+    search_delivery.evaluate('''input => {
+        input.addEventListener('input', () => requestAnimationFrame(() => {
+            const container = input.closest('section');
+            const next = [...container.querySelectorAll('button')].find(button => button.textContent.trim() === 'Next');
+            window.deliverySearchState = { cursorEnabled: !!next && !next.disabled,
+                selectableRows: container.querySelectorAll('form input[name=invoice]:not(:disabled)').length };
+        }), { once: true });
+    }''')
+    with page.expect_response(lambda response: scoped_delivery(response,False)) as filtered_delivery:
+        search_delivery.fill(customer_name)
+    initial_result=filtered_delivery.value.json()
+    assert not initial_result.get('errors'),initial_result.get('errors')
+    initial=initial_result['data']['result']
+    assert len(initial['items'])==25 and initial['nextCursor']
+    assert all(row['clientId']==client_id for row in initial['items'])
+    assert initial['items'][0]['id']==invoices[first]
+    page.wait_for_function('window.deliverySearchState !== undefined')
+    observed_search=page.evaluate('window.deliverySearchState')
+    assert observed_search=={'cursorEnabled':False,'selectableRows':0}, f'Stale invoice delivery controls after filter input: {observed_search}'
+    expect(delivery.get_by_label(unrelated['number'], exact=False)).to_have_count(0)
     delivery.get_by_label(first, exact=False).check()
-    delivery.get_by_role('button', name='Next', exact=True).click()
+    with page.expect_response(lambda response: scoped_delivery(response,True)) as second_delivery:
+        delivery.get_by_role('button', name='Next', exact=True).click()
+    second_result=second_delivery.value.json()
+    assert not second_result.get('errors'),second_result.get('errors')
+    second=second_result['data']['result']
+    assert len(second['items'])==2 and second['nextCursor'] is None
+    assert all(row['clientId']==client_id for row in second['items'])
+    assert {row['id'] for row in initial['items']+second['items']}==set(invoices.values())
     delivery.get_by_label(last, exact=False).check()
     expect(delivery.get_by_text('2 selected across pages',exact=True)).to_be_visible()
     delivery.get_by_role('button',name='Clear selection').click()

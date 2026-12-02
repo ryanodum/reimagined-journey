@@ -237,6 +237,9 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
             setTab('Documents');
             const id = current.sharedQuoteId;
             const query = new URLSearchParams({ kind: 'quote', document: id });
+            const returningPayment=url.searchParams.get('payment');
+            if (url.searchParams.get('kind')==='quote' && url.searchParams.get('document')===id &&
+                returningPayment && validInvoice.test(returningPayment)) query.set('payment',returningPayment);
             const tenantId = url.searchParams.get('tenant');
             if (tenantId) query.set('tenant', tenantId);
             history.replaceState(null, '', url.pathname + '?' + query);

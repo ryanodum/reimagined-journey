@@ -6,7 +6,7 @@ import { Platform } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import type { MediaKind } from './transport';
 export const commandId = () => Crypto.randomUUID();
-export async function pickAndSend(url: string, kind: MediaKind, bearer?: string) {
+export async function pickAndSend(url: string, kind: MediaKind | 'message', bearer?: string) {
   const selected = await DocumentPicker.getDocumentAsync({
     type: kind === 'attachment' ? '*/*' : 'image/*',
     multiple: false,
@@ -14,7 +14,7 @@ export async function pickAndSend(url: string, kind: MediaKind, bearer?: string)
   });
   if (selected.canceled) return null;
   const asset = selected.assets[0];
-  const max = kind === 'line' || kind === 'attachment' ? 100000000 : 25000000;
+  const max = kind === 'message' ? 5_000_000 : kind === 'line' || kind === 'attachment' ? 100000000 : 25000000;
   if (typeof asset.size === 'number' && asset.size > max)
     throw new Error(t("Choose a file under ") + max / 1000000 + ' MB.');
   const headers: Record<string, string> = {

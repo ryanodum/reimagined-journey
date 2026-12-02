@@ -356,3 +356,28 @@ export async function clientTimeline(
     )
   ).rows;
 }
+
+/** Account-wide balances cannot be inferred from a narrower selection of visible work. */
+export async function clientFinancialContext(db: PoolClient, actor: Actor, input: HistoryInput) {
+  await requireClientScope(db, actor, await crmPermission(db, actor, 'clients', 'read'), input.clientId);
+  async function seesAll(resource: string) {
+    try { return (await crmPermission(db, actor, resource, 'read')) === 'all'; }
+    catch (error) {
+      if (error instanceof CrmError && error.code === 'FORBIDDEN') return false;
+      throw error;
+    }
+  }
+  const values = [actor.tenantId,input.clientId];
+  const balances = await seesAll('invoices') && await seesAll('pricing') ? (await db.query(
+    `SELECT e.currency,sum(l.debit_minor-l.credit_minor)::text AS "balanceMinor"
+     FROM crm_client_families f JOIN journal_lines l ON (l.tenant_id,l.client_id)=(f.tenant_id,f.client_id)
+     JOIN journal_entries e ON (e.tenant_id,e.id)=(l.tenant_id,l.entry_id)
+     JOIN chart_accounts a ON (a.tenant_id,a.id)=(l.tenant_id,l.account_id)
+     WHERE f.tenant_id=$1 AND f.canonical_id=$2 AND e.posted AND a.control_role IN ('accounts_receivable','client_credit_liability')
+     GROUP BY e.currency ORDER BY e.currency`, values)).rows : null;
+  const methods = await seesAll('payments') ? (await db.query(
+    `SELECT m.type,m.brand,m.last_four AS "lastFour",coalesce(w.default_method_id=m.id,false) AS "isDefault"
+     FROM payment_methods m LEFT JOIN wallet_customers w ON(w.tenant_id,w.client_id,w.gateway_id)=(m.tenant_id,m.client_id,m.gateway_id)
+     WHERE m.tenant_id=$1 AND m.client_id=$2 AND m.disabled_at IS NULL ORDER BY "isDefault" DESC,m.id`,values)).rows : null;
+  return { balances, methods };
+}
