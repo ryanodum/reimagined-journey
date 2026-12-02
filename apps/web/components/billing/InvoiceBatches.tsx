@@ -1,10 +1,22 @@
 'use client';
-import {recordedPaymentMethods} from '../../../../packages/contracts/src/recorded-payments';
-import { useCallback, useEffect, useState } from 'react';
-import { graph, message } from '../../lib/staff';
+import { recordedPaymentMethods } from '../../../../packages/contracts/src/recorded-payments';
+import { useState } from 'react';
+import { useWebLocale } from '../WebLocale';
+import { message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
 import { downloadPdf } from './StatementExport';
-import { amount, minor, mutate, val, type Home, type Invoice } from './model';
+import { amount, minor, mutate, val, type Invoice } from './model';
+import {
+  BillingPager,
+  BillingPicker,
+  useBillingChoice,
+  useBillingPage,
+  useSearchValue,
+  type BillingClient,
+  type BillingInvoice,
+  type BillingMeta,
+} from './billing-pages';
+type Visit = { id: string; version: number; title: string };
 type Reminder = {
   id: string;
   jobId: string;
@@ -13,31 +25,110 @@ type Reminder = {
   customer: string;
   clientId: string;
   dueOn: string;
-  visits: { id: string; version: number; title: string }[];
+  visits: Visit[];
+  moreVisits: boolean;
 };
-type Batch = { reminders: Reminder[]; invoices: Invoice[] };
-export default function InvoiceBatches({ h }: { h: Home }) {
-  const [data, setData] = useState<Batch>(),
-    [pending, setPending] = useState(false),
+function BatchVisits({
+  reminder,
+  revision,
+  selected,
+  toggle,
+}: {
+  reminder: Reminder;
+  revision: number;
+  selected: Record<string, Visit & { reminderId: string }>;
+  toggle: (v: Visit, checked: boolean) => void;
+}) {
+  const { t } = useWebLocale();
+  const [all, setAll] = useState(false);
+  const page = useBillingPage<Visit>('choices', { kind: 'visits', id: reminder.id }, revision, all);
+  const visits = all ? (page.data?.items ?? []) : reminder.visits;
+  return (
+    <>
+      {visits.map((v) => (
+        <label key={v.id}>
+          <input
+            type="checkbox"
+            name="visit"
+            value={v.id}
+            checked={!!selected[v.id]}
+            onChange={(e) => toggle(v, e.target.checked)}
+          />
+          {t('Mark')} {v.title} {t('complete while creating invoices')}
+        </label>
+      ))}
+      {reminder.moreVisits && !all && (
+        <button type="button" onClick={() => setAll(true)}>
+          {t('Browse all visits')}
+        </button>
+      )}
+      {all && <BillingPager page={page} label={t('Visits') + ' · ' + reminder.number} />}
+      <Alert>{page.error}</Alert>
+    </>
+  );
+}
+function SelectionCount({ count, clear }: { count: number; clear: () => void }) {
+  const { t } = useWebLocale();
+  if (!count) return null;
+  return (
+    <div className="billing-pages">
+      <span>
+        {count} {t('selected across pages')}
+      </span>
+      <button type="button" onClick={clear}>
+        {t('Clear selection')}
+      </button>
+    </div>
+  );
+}
+function withCheck<T>(state: Record<string, T>, id: string, value: T | undefined) {
+  const next = { ...state };
+  if (value === undefined) delete next[id];
+  else next[id] = value;
+  return next;
+}
+export default function InvoiceBatches({ h }: { h: BillingMeta }) {
+  const { t } = useWebLocale();
+  const [revision, setRevision] = useState(0),
+    [rs, setRs] = useState(''),
+    [ds, setDs] = useState('');
+  const [checkedReminders, setCheckedReminders] = useState<Record<string, true>>({});
+  const [checkedVisits, setCheckedVisits] = useState<Record<string, Visit & { reminderId: string }>>({});
+  const [checkedDocs, setCheckedDocs] = useState<Record<string, true>>({});
+  const [entered, setEntered] = useState<{ client: string; values: Record<string, string> }>({
+    client: '',
+    values: {},
+  });
+  const reminders = useBillingPage<Reminder>(
+    'choices',
+    { kind: 'reminders', search: useSearchValue(rs) },
+    revision
+  );
+  const delivery = useBillingPage<BillingInvoice>(
+    'invoices',
+    { status: 'delivery', search: useSearchValue(ds) },
+    revision
+  );
+  const customers = useBillingChoice<BillingClient>({ kind: 'clients' }, revision);
+  const client = customers.id;
+  const allocations = useBillingPage<BillingInvoice>(
+    'invoices',
+    { status: 'issued', clientId: client, currency: h.currency },
+    revision,
+    !!client
+  );
+  const values = entered.client === client ? entered.values : {};
+  const [pending, setPending] = useState(false),
     [error, setError] = useState(''),
     [status, setStatus] = useState(''),
-    [files, setFiles] = useState<{ pdf: string; labelsPdf: string | null }>(),
-    [client, setClient] = useState(h.clients[0]?.id ?? '');
-  const load = useCallback(
-    async () =>
-      setData((await graph<{ billingBatchWorkspace: Batch }>('{billingBatchWorkspace}')).billingBatchWorkspace),
-    []
-  );
-  useEffect(() => {
-    load().catch((e) => setError(message(e)));
-  }, [load]);
+    [files, setFiles] = useState<{ pdf: string; labelsPdf: string | null }>();
   async function work(fn: () => Promise<string>) {
     setPending(true);
     setError('');
     setStatus('');
     try {
       setStatus(await fn());
-      await load();
+      setRevision((r) => r + 1);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -46,21 +137,22 @@ export default function InvoiceBatches({ h }: { h: Home }) {
   }
   return (
     <>
-      <Alert>{error}</Alert>
+      <Alert>{error || reminders.error || delivery.error || allocations.error}</Alert>
       <Feedback>{status}</Feedback>
-      {!data ? (
-        <p role="status">Loading invoices…</p>
-      ) : (
+      {
         <fieldset disabled={pending} className="wf-body">
           <section className="wf-card">
-            <h2>Ready to invoice</h2>
-            {data.reminders.length ? (
+            <h2>{t('Ready to invoice')}</h2>
+            <label>
+              {t('Find ready jobs')}
+              <input type="search" value={rs} onChange={(e) => setRs(e.target.value)} />
+            </label>
+            {reminders.data?.items.length || Object.keys(checkedReminders).length ? (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   const f = new FormData(e.currentTarget),
-                    reminderIds = f.getAll('reminder').map(String),
-                    vis = f.getAll('visit').map(String);
+                    reminderIds = Object.keys(checkedReminders);
                   work(async () => {
                     const result = await mutate<{ invoices: Invoice[]; completedVisitIds: string[] }>(
                       'prepareInvoiceBatch',
@@ -70,68 +162,92 @@ export default function InvoiceBatches({ h }: { h: Home }) {
                         consolidate: f.has('consolidate'),
                         issuedOn: val(f, 'issued'),
                         dueOn: val(f, 'due') || undefined,
-                        completeVisits: data.reminders
-                          .filter((r) => reminderIds.includes(r.id))
-                          .flatMap((r) =>
-                            r.visits
-                              .filter((v) => vis.includes(v.id))
-                              .map((v) => ({ id: v.id, version: v.version }))
-                          ),
+                        completeVisits: Object.values(checkedVisits)
+                          .filter((v) => checkedReminders[v.reminderId])
+                          .map((v) => ({ id: v.id, version: v.version })),
                         acceptWarnings: f.has('warnings'),
                       }
                     );
-                    return result.invoices.map((x) => x.number).join(', ') + ' saved as draft.';
+                    setCheckedReminders({});
+                    setCheckedVisits({});
+                    return result.invoices.map((x) => x.number).join(', ') + ' ' + t('saved as draft.');
                   });
                 }}
               >
-                {data.reminders.map((r) => (
+                {reminders.data?.items.map((r) => (
                   <div key={r.id}>
                     <label>
-                      <input name="reminder" type="checkbox" value={r.id} /> {r.customer} · {r.title} · Job{' '}
-                      {r.number}
+                      <input
+                        name="reminder"
+                        type="checkbox"
+                        value={r.id}
+                        checked={!!checkedReminders[r.id]}
+                        onChange={(e) =>
+                          setCheckedReminders((old) => withCheck(old, r.id, e.target.checked ? true : undefined))
+                        }
+                      />{' '}
+                      {r.customer} · {r.title} {t('· Job')} {r.number}
                     </label>
-                    {r.visits.map((v) => (
-                      <label key={v.id}>
-                        <input type="checkbox" name="visit" value={v.id} /> Mark {v.title} complete while
-                        creating invoices
-                      </label>
-                    ))}
+                    <BatchVisits
+                      reminder={r}
+                      revision={revision}
+                      selected={checkedVisits}
+                      toggle={(v, checked) =>
+                        setCheckedVisits((old) =>
+                          withCheck(old, v.id, checked ? { ...v, reminderId: r.id } : undefined)
+                        )
+                      }
+                    />
                   </div>
                 ))}
                 <div className="wf-fields">
                   <label>
-                    Invoice date
+                    {t('Invoice date')}
                     <input type="date" name="issued" required defaultValue={h.today} />
                   </label>
                   <label>
-                    Due date
-                    <input type="date" name="due"/><small>Leave blank to use each client’s terms.</small>
+                    {t('Due date')}
+                    <input type="date" name="due" />
+                    <small>{t('Leave blank to use each client’s terms.')}</small>
                   </label>
                 </div>
                 <label>
-                  <input type="checkbox" name="consolidate" /> Combine selected jobs into one invoice for the
-                  same customer
+                  <input type="checkbox" name="consolidate" />{' '}
+                  {t('Combine selected jobs into one invoice for the same customer')}
                 </label>
-                {data.reminders.some((r) => r.visits.length > 0) && (
+                {(reminders.data?.items.some((r) => r.visits.length > 0) ||
+                  Object.keys(checkedVisits).length > 0) && (
                   <label>
-                    <input type="checkbox" name="warnings" /> Confirm selected visit completion with checklist
-                    warnings
+                    <input type="checkbox" name="warnings" />{' '}
+                    {t('Confirm selected visit completion with checklist warnings')}
                   </label>
                 )}
-                <button>Create drafts</button>
+                <SelectionCount
+                  count={Object.keys(checkedReminders).length}
+                  clear={() => {
+                    setCheckedReminders({});
+                    setCheckedVisits({});
+                  }}
+                />
+                <button disabled={!Object.keys(checkedReminders).length}>{t('Create drafts')}</button>
               </form>
             ) : (
-              <p>No jobs currently require an invoice.</p>
+              <p>{t(reminders.loading ? 'Loading jobs…' : 'No jobs currently require an invoice.')}</p>
             )}
+            <BillingPager page={reminders} label={t('Ready job pages')} />
           </section>
           <section className="wf-card">
-            <h2>Invoice delivery</h2>
-            {data.invoices.length ? (
+            <h2>{t('Invoice delivery')}</h2>
+            <label>
+              {t('Find invoices to deliver')}
+              <input type="search" value={ds} onChange={(e) => setDs(e.target.value)} />
+            </label>
+            {delivery.data?.items.length || Object.keys(checkedDocs).length ? (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   const f = new FormData(e.currentTarget),
-                    ids = f.getAll('invoice').map(String),
+                    ids = Object.keys(checkedDocs),
                     submit = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
                   work(async () => {
                     if (submit?.value === 'print') {
@@ -144,7 +260,7 @@ export default function InvoiceBatches({ h }: { h: Home }) {
                         labels: f.has('labels'),
                       });
                       setFiles(result);
-                      return result.invoiceIds.length + ' invoice PDFs prepared.';
+                      return result.invoiceIds.length + ' ' + t('invoice PDFs prepared.');
                     }
                     const rows = await mutate<{ contacts: number; state: string }[]>(
                       'emailInvoiceBatch',
@@ -153,65 +269,71 @@ export default function InvoiceBatches({ h }: { h: Home }) {
                     );
                     return (
                       rows.reduce((n, x) => n + x.contacts, 0) +
-                      ' billing contacts selected for delivery. ' +
+                      ' ' +
+                      t('billing contacts selected for delivery.') +
+                      ' ' +
                       rows.filter((x) => x.state === 'no_billing_contact' || x.state === 'skipped').length +
-                      ' invoices skipped.'
+                      ' ' +
+                      t('invoices skipped.')
                     );
                   });
                 }}
               >
-                {data.invoices.map((i) => (
+                {delivery.data?.items.map((i) => (
                   <label key={i.id}>
-                    <input type="checkbox" name="invoice" value={i.id} />
-                    {i.number} · {h.clients.find((c) => c.id === i.clientId)?.name ?? 'Customer'} ·{' '}
-                    {amount(i.totalMinor, i.currency)} · {i.state}
+                    <input
+                      type="checkbox"
+                      name="invoice"
+                      value={i.id}
+                      checked={!!checkedDocs[i.id]}
+                      onChange={(e) =>
+                        setCheckedDocs((old) => withCheck(old, i.id, e.target.checked ? true : undefined))
+                      }
+                    />
+                    {i.number} · {i.clientName ?? t('Customer')} · {amount(i.totalMinor, i.currency)} · {i.state}
                   </label>
                 ))}
                 <label>
-                  Customer message
+                  {t('Customer message')}
                   <textarea name="message" maxLength={1600} />
                 </label>
                 <label>
-                  <input type="checkbox" name="pdf" defaultChecked /> Attach invoice PDF to email
+                  <input type="checkbox" name="pdf" defaultChecked /> {t('Attach invoice PDF to email')}
                 </label>
-                <button value="email">Email selected invoices</button>
+                <SelectionCount count={Object.keys(checkedDocs).length} clear={() => setCheckedDocs({})} />
+                <button value="email" disabled={!Object.keys(checkedDocs).length}>
+                  {t('Email selected invoices')}
+                </button>
                 <label>
-                  <input type="checkbox" name="labels" defaultChecked /> Include mailing labels
+                  <input type="checkbox" name="labels" defaultChecked /> {t('Include mailing labels')}
                 </label>
-                <button value="print">Prepare print files</button>
+                <button value="print" disabled={!Object.keys(checkedDocs).length}>
+                  {t('Prepare print files')}
+                </button>
               </form>
             ) : (
-              <p>No invoices to deliver.</p>
+              <p>{t(delivery.loading ? 'Loading invoices…' : 'No invoices to deliver.')}</p>
             )}
+            <BillingPager page={delivery} label={t('Delivery invoice pages')} />
             {files && (
               <div className="wf-fields">
-                <button onClick={() => downloadPdf(files.pdf, 'Invoices.pdf')}>Download invoices</button>
+                <button onClick={() => downloadPdf(files.pdf, 'Invoices.pdf')}>{t('Download invoices')}</button>
                 {files.labelsPdf && (
                   <button onClick={() => downloadPdf(files.labelsPdf!, 'Mailing labels.pdf')}>
-                    Download mailing labels
+                    {t('Download mailing labels')}
                   </button>
                 )}
               </div>
             )}
           </section>
           <section className="wf-card">
-            <h2>Allocate one payment</h2>
-            <label>
-              Paying customer
-              <select value={client} onChange={(e) => setClient(e.target.value)}>
-                {h.clients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <h2>{t('Allocate one payment')}</h2>
+            <BillingPicker choice={customers} label={t('Paying customer')} format={(c) => c.name} />
             <form
               key={client}
               onSubmit={(e) => {
                 e.preventDefault();
-                const f = new FormData(e.currentTarget),
-                  selected = data.invoices.filter((i) => i.clientId === client && val(f, 'amount-' + i.id));
+                const f = new FormData(e.currentTarget);
                 work(async () => {
                   const result = await mutate<{ creditMinor: string }>(
                     'allocateInvoicePayment',
@@ -224,57 +346,75 @@ export default function InvoiceBatches({ h }: { h: Home }) {
                       reference: val(f, 'reference'),
                       principalMinor: minor(val(f, 'principal'), h.currency),
                       tipMinor: minor(val(f, 'tip') || '0', h.currency),
-                      allocations: selected.map((x) => ({
-                        invoiceId: x.id,
-                        amountMinor: minor(val(f, 'amount-' + x.id), h.currency),
+                      allocations: Object.entries(values).map(([invoiceId, v]) => ({
+                        invoiceId,
+                        amountMinor: minor(v, h.currency),
                       })),
                     }
                   );
+                  setEntered({ client, values: {} });
                   return (
-                    'Payment recorded. Unallocated customer credit ' +
+                    t('Payment recorded. Unallocated customer credit') +
+                    ' ' +
                     amount(result.creditMinor, h.currency) +
                     '.'
                   );
                 });
               }}
             >
-              {data.invoices
-                .filter((i) => i.clientId === client && i.state === 'issued' && i.currency === h.currency)
-                .map((i) => (
-                  <label key={i.id}>
-                    {i.number} allocation · {amount(i.availableMinor, i.currency)} available
-                    <input type="number" min="0" step="any" name={'amount-' + i.id} />
-                  </label>
-                ))}
+              {allocations.data?.items.map((i) => (
+                <label key={i.id}>
+                  {i.number} {t('allocation ·')} {amount(i.availableMinor, i.currency)} {t('available')}
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    name={'amount-' + i.id}
+                    value={values[i.id] ?? ''}
+                    onChange={(e) =>
+                      setEntered({ client, values: withCheck(values, i.id, e.target.value || undefined) })
+                    }
+                  />
+                </label>
+              ))}
+              <BillingPager page={allocations} label={t('Customer invoice allocation pages')} />
               <div className="wf-fields">
                 <label>
-                  Principal received
+                  {t('Principal received')}
                   <input type="number" min="0.01" step="any" name="principal" required />
                 </label>
                 <label>
-                  Tip
+                  {t('Tip')}
                   <input type="number" min="0" step="any" name="tip" />
                 </label>
                 <label>
-                  Received on
+                  {t('Received on')}
                   <input name="date" type="date" required defaultValue={h.today} />
                 </label>
                 <label>
-                  Method
+                  {t('Method')}
                   <select name="method">
-                    {Object.entries(recordedPaymentMethods).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+                    {Object.entries(recordedPaymentMethods).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
                   </select>
                 </label>
                 <label>
-                  Reference
+                  {t('Reference')}
                   <input name="reference" />
                 </label>
               </div>
-              <button>Record allocated payment</button>
+              <SelectionCount
+                count={Object.keys(values).length}
+                clear={() => setEntered({ client, values: {} })}
+              />
+              <button disabled={!customers.selected}>{t('Record allocated payment')}</button>
             </form>
           </section>
         </fieldset>
-      )}
+      }
     </>
   );
 }

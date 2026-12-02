@@ -62,5 +62,13 @@ export function connectConsumer(connection: string | Redis, tenantId: string, ru
       throw new Error('Mismatched event pointer');
     }
     await runtime.consume(job.data);
-  }, {connection:typeof connection === 'string' ? connectionOptions(connection,true) : connection, concurrency:4, autorun:false});
+  }, {
+    connection: typeof connection === 'string' ? connectionOptions(connection,true) : connection,
+    concurrency: 4,
+    autorun: false,
+    // Look for expired locks promptly while keeping the full renewal window
+    // for a healthy consumer waiting on a slow database transaction.
+    lockDuration: 30_000,
+    stalledInterval: 5_000,
+  });
 }

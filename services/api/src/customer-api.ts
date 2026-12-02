@@ -89,7 +89,7 @@ function staff<I extends object,O>(op:Procedure,action:StaffCommand<I,O>) {
   return async (_:unknown,args:I|{input:I},ctx:ApiContext,info:GraphQLResolveInfo) => {
     const input:I='input' in args?args.input:args;
     try {
-      return await withStaffContext(ctx,op.write,async(db,policy)=>{
+      return await withStaffContext(ctx,op.named === 'createClient' ? 'crm-command' : op.write,async(db,policy)=>{
         const selected=requested(info);
         const fieldClasses: Record<string,FieldClass> = Object.fromEntries(op.fields.map(f=>[f,f==='unitPriceMinor'?'price':'internal']));
         const crew=await db.query<{crew_id:string}>('SELECT crew_id FROM fsm.current_crew_memberships WHERE tenant_id=$1 AND member_id=$2',[ctx.actor.tenantId,ctx.actor.memberId]);

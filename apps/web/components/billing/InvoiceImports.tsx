@@ -2,6 +2,7 @@
 import { useWebLocale } from '../WebLocale';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Feedback } from '../ui';
+import { OfficeOperations, useOfficeOperations } from '../OfficeOperations';
 import { graph, message } from '../../lib/staff';
 
 type Batch = {
@@ -23,6 +24,20 @@ export function InvoiceImports() {
     [confirm, setConfirm] = useState('');
   const key = useRef(''),
     authorized = useRef(false);
+  const reversal = useRef<{batch:string;key:string}|null>(null);
+  const operations = useOfficeOperations('billing', op => {
+    if (op.state === 'failed') {
+      setError(op.errorMessage ?? t('Import failed.'));
+      // A confirmed rejection has no financial effects. A corrected attempt needs a new receipt.
+      if (op.id === key.current) key.current = '';
+    }
+    else if (op.kind==='invoice-import') {
+      setNotice(op.affected+t(' invoices imported.'));
+      if (op.id===key.current) { setFile(null);key.current=''; }
+    } else { setNotice(t('Import reversed.'));setConfirm(''); }
+    if (op.kind==='invoice-revert') reversal.current=null;
+    void load().catch(e=>setError(message(e)));
+  },authorized.current);
   async function load() {
     const r = await graph<{ invoiceImports: Batch[] }>('{invoiceImports{' + fields + '}}');
     authorized.current = true;
@@ -48,16 +63,7 @@ export function InvoiceImports() {
   async function upload() {
     if (!file) return;
     if (!key.current) key.current = crypto.randomUUID();
-    const result = await fetch('/api/staff/invoice-imports/' + key.current, {
-      method: 'POST',
-      headers: { 'content-type': 'text/csv', 'x-invoice-filename': encodeURIComponent(file.name) },
-      body: file
-    });
-    const output = await result.json();
-    if (!result.ok) throw new Error(output.error?.message ?? 'Import failed.');
-    setNotice(output.documentCount + t(' invoices imported.'));
-    setFile(null);
-    key.current = '';
+    await operations.submit(key.current,file);
   }
   return (
     <section>
@@ -71,6 +77,7 @@ export function InvoiceImports() {
               'Import historical invoices as UTF-8 CSV. Group line items by invoice number and identify each customer by ID, email or exact name. Enter each complete line price in currency minor units.'
             )}
           </p>
+          <OfficeOperations rows={operations.rows} unavailable={operations.unavailable} />
           <a href="/invoice-import-template.csv" download>
             {t('Download CSV template')}
           </a>
@@ -91,7 +98,7 @@ export function InvoiceImports() {
                 }}
               />
             </label>
-            <button className="primary" disabled={!file || busy}>
+            <button className="primary" disabled={!file || busy || operations.pending}>
               {t('Import invoices')}
             </button>
           </form>
@@ -113,17 +120,12 @@ export function InvoiceImports() {
                         <p>{t('Reverse every unchanged invoice in this batch?')}</p>
                         <button
                           className="secondary"
-                          disabled={busy}
+                          disabled={busy || operations.pending}
                           onClick={() =>
                             run(async () => {
-                              await graph(
-                                'mutation($b:ID!){revertInvoiceImport(batchId:$b){id state}}',
-                                {
-                                  b: b.id
-                                }
-                              );
-                              setNotice(t('Import reversed.'));
-                              setConfirm('');
+                              if (reversal.current?.batch!==b.id)
+                                reversal.current={batch:b.id,key:crypto.randomUUID()};
+                              await operations.submit(reversal.current.key,{kind:'invoice-revert',batchId:b.id});
                             })
                           }
                         >

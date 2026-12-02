@@ -172,7 +172,8 @@ async function permission(
   write = false,
 ): Promise<Scope> {
   if (write)
-    await db.query('SELECT id FROM tenants WHERE id=$1 AND id=fsm.tenant_id() FOR UPDATE', [actor.tenantId]);
+    await db.query('SELECT id FROM tenants WHERE id=$1 AND id=fsm.tenant_id() ' +
+      (resource === 'clients' && action === 'create' ? 'FOR NO KEY UPDATE' : 'FOR UPDATE'), [actor.tenantId]);
   const row = (
     await db.query<{ scope: Scope | null; role_key: string }>(
       `

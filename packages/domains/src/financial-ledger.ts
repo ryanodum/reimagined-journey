@@ -9,6 +9,10 @@ export function money(input: string, positive = false) {
     return bad('Supply a positive amount in integer minor units.');
   return BigInt(input);
 }
+/** Acquire the CSV posting slot before locking a tenant or a session for authorization. */
+export async function lockInvoiceImportSlot(db: PoolClient, tenantId: string) {
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended('invoice-import/'||$1::text,0))", [tenantId]);
+}
 export async function financeTenant(db: PoolClient, t: string, receivedFunds = false) {
   const r = (
     await db.query(
@@ -68,6 +72,26 @@ const controls = {
   card_spending: ['CARDSPEND','Spend card purchases','expense'],
   bad_debt_expense: ['BADDEBT', 'Uncollectible receivables', 'expense'],
 } as const;
+/** Install only the control accounts used by these lines, rejecting any inactive control. */
+export async function invoiceControlAccounts(
+  db: PoolClient, tenantId: string, roles: Set<keyof typeof controls>
+) {
+  const values = Array.from(roles, role => {
+    const [code, name, kind] = controls[role];
+    return { role, code, name, kind };
+  });
+  await db.query(
+    `INSERT INTO chart_accounts(tenant_id,code,name,kind,control_role)
+     SELECT $1,s.code,s.name,s.kind,s.role FROM jsonb_to_recordset($2) s(role text,code text,name text,kind text)
+     ON CONFLICT(tenant_id,control_role) DO NOTHING`, [tenantId, JSON.stringify(values)]
+  );
+  const { rows } = await db.query<{ control_role: keyof typeof controls; id: string }>(
+    'SELECT control_role,id FROM chart_accounts WHERE tenant_id=$1 AND control_role=ANY($2::text[]) AND active',
+    [tenantId, [...roles]]
+  );
+  if (rows.length !== roles.size) return conflict('Control account is inactive.');
+  return new Map(rows.map(row => [row.control_role, row.id]));
+}
 export interface Posting {
   account: keyof typeof controls;
   treasuryLedgerId?: string;

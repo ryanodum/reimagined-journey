@@ -1,3 +1,4 @@
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { grantedScope, type TrustedPolicyContext } from '../../policy/src/index.ts';
 import { executeDispatch } from './dispatch-commands.ts';
@@ -55,17 +56,40 @@ function clientNameScope(scope: string | undefined) {
   return `(v.client_owner=$2 OR EXISTS(SELECT ${jobs} JOIN schedule_assignments sa ON(sa.tenant_id,sa.schedule_item_id)=(vi.tenant_id,vi.schedule_item_id)
    WHERE j.tenant_id=$1 AND family.canonical_id=v.client_id AND sa.member_id=$2)${crew})`;
 }
-function afterId(after: string | null | undefined, bound: string) {
-  if (!after) return null;
+// The boundary belongs to the page the caller saw. Keep earlier page anchors
+// only while their live sort value has moved ahead of that boundary.
+type Seek = { id: string; key: string | null; moved: string[] };
+function legacyAnchor(after: string, bound: string) {
   if (after.length > 250) invalid('Invalid backlog cursor.');
   let v;
   try {
-    v = JSON.parse(Buffer.from(after, 'base64url').toString('utf8')) as { id: string; filter: string };
+    v = JSON.parse(Buffer.from(after, 'base64url').toString('utf8'));
   } catch {
     invalid('Invalid backlog cursor.');
   }
   if (!v || v.filter !== bound) invalid('The backlog filters changed. Start on the first page.');
   return uuid(v.id);
+}
+function readSeek(token: string, secret: Buffer, bound: Buffer): Seek {
+  if (token.length > 65_536) invalid('Invalid backlog cursor.');
+  try {
+    const bytes = Buffer.from(token.slice(3), 'base64url');
+    if (bytes.length < 29 || bytes.toString('base64url') !== token.slice(3))
+      invalid('Invalid backlog cursor.');
+    const cipher = createDecipheriv('aes-256-gcm', secret, bytes.subarray(0, 12));
+    cipher.setAAD(bound);
+    cipher.setAuthTag(bytes.subarray(12, 28));
+    return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString('utf8'));
+  } catch {
+    invalid('Invalid backlog cursor or changed filters. Start on the first page.');
+  }
+}
+function writeSeek(seek: Seek, secret: Buffer, bound: Buffer) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', secret, nonce);
+  cipher.setAAD(bound);
+  const payload = Buffer.concat([cipher.update(JSON.stringify(seek), 'utf8'), cipher.final()]);
+  return 'v2.' + Buffer.concat([nonce, cipher.getAuthTag(), payload]).toString('base64url');
 }
 export async function backlogPage(db: PoolClient, p: TrustedPolicyContext, i: BacklogInput) {
   const policy = await withCurrentCrews(db, p),
@@ -90,9 +114,32 @@ export async function backlogPage(db: PoolClient, p: TrustedPolicyContext, i: Ba
   )
     invalid('Choose a valid sort, filter and page size from 1 to 100.');
   if (sort === 'value' && (!visiblePrice || !jobRead)) deny();
-  const bound = digest([tenant, p.principal.id, sort, member, crew, workers, kinds]).toString('hex'),
-    anchor = afterId(i.after, bound);
+  const legacyBound = digest([tenant, p.principal.id, sort, member, crew, workers, kinds]).toString('hex');
+  const crewIds = [...(policy.principal.crewIds ?? [])].sort();
+  const bound = digest([
+    legacyBound,
+    scope,
+    visibleClient ?? null,
+    visiblePrice ?? null,
+    jobRead ?? null,
+    crewIds
+  ]);
+  let secret: Buffer | undefined;
+  async function cursorKey() {
+    if (!secret) {
+      secret = (await db.query<{ key: Buffer }>('SELECT fsm.dispatch_backlog_cursor_key() AS key')).rows[0]
+        .key;
+    }
+    return secret;
+  }
+  const seek = i.after?.startsWith('v2.') ? readSeek(i.after, await cursorKey(), bound) : null;
+  const anchor = seek?.id ?? (i.after ? legacyAnchor(i.after, legacyBound) : null);
+  const excluded = anchor ? [anchor, ...(seek?.moved ?? [])] : [];
   const keys = { date: 'coalesce(day,created_day)', client: 'lower(name)', value: '-value', manual: 'rank' };
+  const keyType = sort === 'date' || sort === 'client' ? 'text' : 'numeric';
+  // Mirrors ORDER BY sort_key NULLS LAST,id, including multiple masked NULL values.
+  const follows = `(o.sort_key>b.sort_key OR (o.sort_key IS NULL AND b.sort_key IS NOT NULL)
+                   OR (o.sort_key IS NOT DISTINCT FROM b.sort_key AND o.id>b.id))`;
   type BacklogRaw = Raw & {
     created_day: string;
     created_at: Date;
@@ -102,6 +149,9 @@ export async function backlogPage(db: PoolClient, p: TrustedPolicyContext, i: Ba
     value: string | null;
     currency: string | null;
     count: number;
+    seek_key: string | null;
+    anchor_found: boolean;
+    moved: string[];
   };
   // This request is interactive. Avoid compiling a fresh JIT plan for every cursor and sort.
   await db.query('SET LOCAL jit=off');
@@ -119,37 +169,57 @@ export async function backlogPage(db: PoolClient, p: TrustedPolicyContext, i: Ba
      CASE WHEN ${priceScope} AND price_job IS NOT NULL THEN(coalesce((SELECT sum(round(quantity*unit_price_minor))
        FROM job_lines jl WHERE jl.tenant_id=$1 AND jl.job_id=v.price_job),0)) END AS value,
      CASE WHEN ${priceScope} THEN job_currency END AS currency FROM visible v),
- ordered AS(SELECT display.*, row_number() OVER(ORDER BY ${keys[sort]} NULLS LAST,id) AS rownum, row_number() OVER(ORDER BY rank,id)::text AS display_rank,count(*) OVER()::int AS count FROM display)
- SELECT * FROM ordered WHERE ($8::uuid IS NULL OR rownum>(SELECT rownum FROM ordered WHERE id=$8)) ORDER BY rownum LIMIT $9`,
+ ordered AS MATERIALIZED (SELECT display.*, ${keys[sort]} AS sort_key,
+    row_number() OVER(ORDER BY rank,id)::text AS display_rank FROM display),
+ boundary AS (
+    SELECT $8::uuid AS id,$9::${keyType} AS sort_key WHERE $10::boolean
+    UNION ALL SELECT id,sort_key FROM ordered WHERE NOT $10 AND id=$8
+ ), page AS (
+    SELECT o.* FROM ordered o WHERE NOT (o.id=ANY($11::uuid[]))
+    AND ($8::uuid IS NULL OR EXISTS(SELECT FROM boundary b WHERE ${follows}))
+    ORDER BY o.sort_key NULLS LAST,o.id LIMIT $12
+ ), metadata AS (
+    SELECT (SELECT count(*)::int FROM ordered) AS count,EXISTS(SELECT FROM boundary) AS anchor_found,
+    ARRAY(SELECT o.id FROM ordered o,boundary b WHERE o.id=ANY($11) AND ${follows}) AS moved
+ )
+ SELECT page.*,page.sort_key::text AS seek_key,metadata.* FROM metadata LEFT JOIN page ON true
+ ORDER BY page.sort_key NULLS LAST,page.id`,
       [
         tenant,
         p.principal.memberId,
-        policy.principal.crewIds ?? [],
+        crewIds,
         kinds,
         member,
         crew,
         workers,
         anchor,
+        seek?.key ?? null,
+        !!seek,
+        excluded,
         limit + 1
       ]
     )
   ).rows;
-  if (anchor && !rows.length) conflict('The backlog changed. Start on the first page.');
-  const items = rows
-    .slice(0, limit)
-    .map((row) => ({
-      item: dispatchProjection(policy, row),
-      clientName: row.name,
-      valueMinor: row.value,
-      currency: row.currency,
-      backlogRank: row.display_rank,
-      createdAt: row.created_at.toISOString()
-    }));
+  const meta = rows[0];
+  if (anchor && !seek && !meta.anchor_found) {
+    conflict('The legacy backlog cursor no longer has an anchor. Start on the first page.');
+  }
+  // The outer join retains the scoped total even if the entire trailing page was removed.
+  const records = rows.filter((row) => row.id !== null);
+  const items = records.slice(0, limit).map((row) => ({
+    item: dispatchProjection(policy, row),
+    clientName: row.name,
+    valueMinor: row.value,
+    currency: row.currency,
+    backlogRank: row.display_rank,
+    createdAt: row.created_at.toISOString()
+  }));
+  const last = records[limit - 1];
   const nextCursor =
-    rows.length > limit
-      ? Buffer.from(JSON.stringify({ id: items.at(-1)!.item.id, filter: bound })).toString('base64url')
+    records.length > limit
+      ? writeSeek({ id: last.id, key: last.seek_key, moved: meta.moved }, await cursorKey(), bound)
       : null;
-  return { items, totalCount: rows[0]?.count ?? 0, nextCursor, canSortByValue: !!visiblePrice && !!jobRead };
+  return { items, totalCount: meta.count, nextCursor, canSortByValue: !!visiblePrice && !!jobRead };
 }
 
 export async function reorderBacklog(

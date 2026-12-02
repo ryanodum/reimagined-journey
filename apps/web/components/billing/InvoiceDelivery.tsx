@@ -1,13 +1,19 @@
 'use client';
 import { useEffect, useState, useRef, type FormEvent } from 'react';
 import { graph, message } from '../../lib/staff';
-type Invoice = { id: string; number: string; revision: number; dueOn: string; state: string };
-type Home = { invoices: Invoice[]; clients: { id: string; name?: string; displayName?: string }[] };
+import { BillingPicker, useInvoiceChoice, useBillingChoice, type BillingClient } from './billing-pages';
 type Row = { id: string; name: string; address: string; channel: 'email' | 'sms' };
 type Settings = {
   administrative: boolean;
   mayRemind: boolean;
-  settings: { audience: string; clientId: string | null; mode: string; name: string; days: number | null }[];
+  settings: {
+    audience: string;
+    clientName?: string | null;
+    clientId: string | null;
+    mode: string;
+    name: string;
+    days: number | null;
+  }[];
   rule: {
     firstDays: number | null;
     secondDays: number | null;
@@ -30,19 +36,25 @@ const reset = (e: FormEvent<HTMLFormElement>) => {
   delete e.currentTarget.dataset.command;
 };
 export default function InvoiceDelivery() {
-  const [home, setHome] = useState<Home>(),
-    [data, setData] = useState<Settings>(),
-    [doc, setDoc] = useState(''),
+  const docs = useInvoiceChoice({ status: 'all' });
+  const doc = docs.id;
+  const [data, setData] = useState<Settings>(),
     [which, setWhich] = useState(''),
     [section, setSection] = useState('Delivery'),
     [audience, setAudience] = useState('residential'),
-    [client, setClient] = useState(''),
     [term, setTerm] = useState('0'),
     [working, setWorking] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
   const refreshSequence = useRef(0);
-  const invoice = home?.invoices.find((i) => i.id === doc),
+  const customers = useBillingChoice<BillingClient>(
+    { kind: 'clients' },
+    0,
+    false,
+    section === 'Payment terms' && audience === 'client'
+  );
+  const client = customers.id;
+  const invoice = docs.selected,
     recipient = data?.recipients.find((r) => r.id + '/' + r.channel === which);
   async function refresh(key: string) {
     const sequence = ++refreshSequence.current;
@@ -53,13 +65,10 @@ export default function InvoiceDelivery() {
     if (sequence === refreshSequence.current) setData(r.invoiceDeliveryWorkspace);
   }
   useEffect(() => {
-    Promise.all([
-      graph<{ financialWorkspace: Home }>('{financialWorkspace}').then((r) => setHome(r.financialWorkspace)),
-      refresh(''),
-    ]).catch((e) => setError(message(e)));
+    refresh('').catch((e) => setError(message(e)));
   }, []);
   async function choose(k: string) {
-    setDoc(k);
+    docs.select(k);
     setWhich('');
     setError('');
     setNotice('');
@@ -123,17 +132,14 @@ export default function InvoiceDelivery() {
       </nav>
       {section === 'Delivery' && (
         <>
-          <label>
-            Invoice
-            <select aria-label="Invoice" value={doc} onChange={(e) => void choose(e.target.value)}>
-              <option value="">Choose an invoice</option>
-              {home?.invoices.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.number}
-                </option>
-              ))}
-            </select>
-          </label>
+          <fieldset className="wf-body" disabled={working}>
+            <BillingPicker
+              choice={{ ...docs, select: (k) => void choose(k) }}
+              label="Invoice"
+              blank="Choose an invoice"
+              format={(i) => i.number}
+            />
+          </fieldset>
           {invoice && data && (
             <>
               <section className="book-card">
@@ -274,17 +280,13 @@ export default function InvoiceDelivery() {
               </select>
             </label>
             {audience === 'client' && (
-              <label>
-                Client
-                <select value={client} onChange={(e) => setClient(e.target.value)} required>
-                  <option value="">Choose a client</option>
-                  {home?.clients.map((c) => (
-                    <option value={c.id} key={c.id}>
-                      {c.name ?? c.displayName}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <BillingPicker
+                choice={customers}
+                label="Client"
+                required
+                blank="Choose a client"
+                format={(c) => c.name}
+              />
             )}
             <label>
               Payment term
@@ -313,8 +315,7 @@ export default function InvoiceDelivery() {
           <ul>
             {data.settings.map((s) => (
               <li key={s.audience + (s.clientId ?? '')}>
-                {s.clientId ? (home?.clients.find((c) => c.id === s.clientId)?.name ?? 'Client') : s.audience} ·{' '}
-                {s.name}
+                {s.clientId ? (s.clientName ?? 'Client') : s.audience} · {s.name}
               </li>
             ))}
           </ul>
@@ -360,9 +361,7 @@ export default function InvoiceDelivery() {
                   Customer message
                   <textarea
                     name={key + 'Message'}
-                    defaultValue={
-                      data.rule?.[i ? 'secondMessage' : 'firstMessage'] ?? 'Your invoice is past due.'
-                    }
+                    defaultValue={data.rule?.[i ? 'secondMessage' : 'firstMessage'] ?? 'Your invoice is past due.'}
                     maxLength={1450}
                   />
                 </label>

@@ -134,7 +134,6 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
     )
   ).rows[0];
   if (i.taxProfileId && !tax) return lost('Tax profile unavailable.');
-  const order = tax?.discount_order ?? 'exempt_first';
   const rates: TaxRate[] = frozen ? frozen.rates : tax
     ? (
         await db.query<TaxRate>(
@@ -143,6 +142,12 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
         )
       ).rows
     : [];
+  return priceInvoiceSnapshot(i, { id: tax?.id ?? null, discount_order: tax?.discount_order ?? 'exempt_first', rates });
+}
+
+/** Price an invoice against the resolved, dated tax configuration in its posting transaction. */
+export function priceInvoiceSnapshot(i: IssueInput, tax: NonNullable<IssueInput['taxSnapshot']>) {
+  const order = tax.discount_order, rates = tax.rates;
   const lines = i.lines.map((l) => {
     const description = note(l.description, 800);
     if (!description || typeof l.taxable !== 'boolean')
@@ -238,7 +243,7 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
     discount,
     tax: taxes,
     total,
-    taxProfileId: tax?.id as string | undefined,
+    taxProfileId: tax.id ?? undefined,
     taxSnapshot: {id:tax?.id ?? null, discount_order:order, rates},
     order,
     fingerprint: fingerprint({ order, rates }).toString('hex'),
@@ -480,6 +485,14 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
   if (i.draftOnly) return readInvoiceMoney(db, t, invoice);
   return postInvoiceDraft(db, t, invoice, i.memberId ?? null, i.publish !== false);
 }
+export function invoiceSalePostings(net: bigint, gross: bigint, discounts: bigint[], taxes: bigint[]) {
+  return [
+    { account: 'accounts_receivable' as const, amount: net + taxes.reduce((a, b) => a + b, 0n) },
+    { account: 'sales_revenue' as const, amount: -gross },
+    ...discounts.map(amount => ({ account: 'sales_discounts' as const, amount })),
+    ...taxes.map(amount => ({ account: 'sales_tax_payable' as const, amount: -amount }))
+  ];
+}
 /** Issuance always uses the saved commercial, tax and job snapshots, including a batch-created draft. */
 export async function postInvoiceDraft(
   db: PoolClient,
@@ -520,16 +533,8 @@ export async function postInvoiceDraft(
       const dims = { clientId: row.client_id, jobId: l.job_id },
         taxes: bigint[] = l.taxes.map(BigInt),
         discounts: bigint[] = l.discounts.map(BigInt);
-      return [
-        {
-          ...dims,
-          account: 'accounts_receivable' as const,
-          amount: BigInt(l.net) + taxes.reduce((a, b) => a + b, 0n),
-        },
-        { ...dims, account: 'sales_revenue' as const, amount: -BigInt(l.gross) },
-        ...discounts.map((amount) => ({ ...dims, account: 'sales_discounts' as const, amount })),
-        ...taxes.map((amount) => ({ ...dims, account: 'sales_tax_payable' as const, amount: -amount })),
-      ];
+      return invoiceSalePostings(BigInt(l.net), BigInt(l.gross), discounts, taxes)
+        .map(posting => ({ ...dims, ...posting }));
     }),
   });
   await db.query("UPDATE invoices SET state='issued',issue_entry_id=$3 WHERE tenant_id=$1 AND id=$2", [

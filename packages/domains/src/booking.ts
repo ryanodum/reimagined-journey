@@ -277,10 +277,20 @@ stops AS (
   SELECT i.local_day AS d,r.member_id,lower(r.reserved) AS starts,upper(r.reserved) AS ends,
     CASE WHEN p.location IS NOT NULL THEN
       json_build_object('latitude',ST_Y(p.location::geometry),'longitude',ST_X(p.location::geometry)) END AS point
-  FROM (SELECT DISTINCT d,member_id FROM work) w
-  JOIN schedule_items i ON i.tenant_id=$1 AND i.local_day=w.d
-  JOIN worker_reservations r ON (r.tenant_id,r.schedule_item_id,r.member_id)=(i.tenant_id,i.id,w.member_id)
+  FROM schedule_items i
+  -- Each dated item is looked up once, regardless of how many workers are offered.
+  -- The correlated lookup uses the reservation index by tenant/item. Its boundary
+  -- avoids scanning historical reservations when a small form has sparse openings.
+  JOIN LATERAL (
+    SELECT member_id,reserved FROM worker_reservations r
+    WHERE (r.tenant_id,r.schedule_item_id)=(i.tenant_id,i.id)
+      AND ($6::uuid IS NULL OR r.member_id=$6)
+      AND r.member_id=ANY(ARRAY(SELECT DISTINCT member_id FROM work))
+    OFFSET 0
+  ) r ON true
   LEFT JOIN properties p ON (p.tenant_id,p.id)=(i.tenant_id,i.property_id)
+  WHERE i.tenant_id=$1 AND i.local_day >= $3::date AND i.local_day < $3::date+$4::int
+    AND i.local_day IN (SELECT d FROM days)
 ),
 ordered_stops AS (
   SELECT *,row_number() OVER route AS position,

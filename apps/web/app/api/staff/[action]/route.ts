@@ -85,6 +85,15 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
       await fetch(new URL('/v1/session/logout',apiOrigin()),{method:'POST',headers:close,body:'{}',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)}).catch(()=>{});
     }
   }
+  let deadline=20000;
+  if (action==='graphql' && /\b(?:bulkChangeSchedule|importInvoiceCsv|revertInvoiceImport)\b/.test(body)) {
+    // Old clients still wait synchronously. The API extends its socket deadline
+    // only when the authenticated resolver actually executes the bulk command.
+    try {
+      const {query}=JSON.parse(body);
+      if (typeof query==='string' && /\b(?:bulkChangeSchedule|importInvoiceCsv|revertInvoiceImport)\b/.test(query)) deadline=120000;
+    } catch { return error('Send a valid GraphQL request.',400); }
+  }
   let result: Response;
   try {
     result = await fetch(apiOrigin() + paths[action], {
@@ -93,7 +102,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
       body,
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(deadline),
     });
   } catch {
     return error('The workspace service is unavailable. Try again.', 503);

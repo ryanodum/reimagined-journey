@@ -369,7 +369,7 @@ function Frame() {
             <Loading />
           ) : !viewer ? (
             <Login signed={setViewer} />
-          ) : !online && !quote ? (
+          ) : !online && !quote && workspace !== 'invoices' ? (
             <View style={s.panel}><Heading>{t('Connection required')}</Heading>
               <Text style={s.p}>{t('Reconnect to use this tool. You can still work on downloaded visits.')}</Text>
               <Button onPress={()=>{setFieldStart('Today');setWorkspace('field');}}>{t('Return to assigned visits')}</Button></View>
@@ -378,7 +378,12 @@ function Frame() {
               {workspace === 'quotes' ? (
                 <Directory open={open} />
               ) : workspace === 'invoices' ? (
-                <SignInvoice />
+                <>
+                  <SignInvoice />
+                  {!online && <Button onPress={() => {setFieldStart('Today');setWorkspace('field');}}>
+                    {t('Return to assigned visits')}
+                  </Button>}
+                </>
               ) : workspace === 'activity' ? (
                 <TeamHistory />
               ) : workspace === 'support' ? (

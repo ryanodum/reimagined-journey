@@ -82,7 +82,7 @@ export function registerFieldSync(
     async (req, rep) =>
       result(rep, async () => {
         const ctx = await session(req);
-        const day = await withStaffContext(ctx, true, (db, policy) =>
+        const day = await withStaffContext(ctx, 'field-snapshot', (db, policy) =>
           fieldDaySnapshot(db, { actor: ctx.actor, policy }, req.body)
         );
         return snapshotResponse(day, req.query.contentHash);

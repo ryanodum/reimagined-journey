@@ -195,6 +195,38 @@ async function invoicePageTargets(db: PoolClient, c: Viewer, rows: BillingInvoic
   return targets;
 }
 
+export function financialPreview(c: Viewer): Viewer {
+  return {
+    ...c,
+    policy: {
+      ...c.policy,
+      evidence: {
+        ...c.policy.evidence,
+        transition: { expected: 'available', current: 'available', permitted: true },
+      },
+    },
+  };
+}
+
+export async function financialInvoicePageRows(db: PoolClient, c: Viewer, page: BillingInvoiceRow[]) {
+  if (!page.length || !grantedScope(c.policy.grants, 'pricing', 'read')) return [];
+  const preview = financialPreview(c);
+  const targets = await invoicePageTargets(db, c, page);
+  const authorized = page.filter(row => can(() => financialPermission(c, 'FIN-037', targets.get(row.id)!, false)));
+  const amounts = await readInvoiceMoneyBatch(db, c.actor.tenantId, authorized.map(row => row.id));
+  return authorized.map(row => {
+    const target = targets.get(row.id)!;
+    return {
+      ...amounts.get(row.id)!,
+      recentPaidMinor: row.recentPaidMinor,
+      canRecord: can(() => financialPermission(preview, 'FIN-066', target, true)),
+      canCredit: can(() => financialPermission(preview, 'FIN-047', target, true)),
+      canVoid: can(() => financialPermission(preview, 'FIN-038', target, true)),
+      canWriteOff: can(() => financialPermission(preview, 'FIN-039', target, true)),
+    };
+  });
+}
+
 export async function staffBillingHome(db: PoolClient, c: Viewer) {
   const t = c.actor.tenantId,
     clients = [],
@@ -206,16 +238,7 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
       [t],
     )
   ).rows[0];
-  const preview = {
-    ...c,
-    policy: {
-      ...c.policy,
-      evidence: {
-        ...c.policy.evidence,
-        transition: { expected: 'available', current: 'available', permitted: true },
-      },
-    },
-  };
+  const preview = financialPreview(c);
   const clientQuery = `SELECT c.id,c.display_name name FROM clients c
     WHERE c.tenant_id=$1 AND c.archived_at IS NULL AND c.merged_into IS NULL ORDER BY c.display_name,c.id`;
   for await (const page of billingPages<{ id: string; name: string }>(db, clientQuery, [t])) {
@@ -286,28 +309,8 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
         AND p.received_at<(($2::date+1)::timestamp AT TIME ZONE t.timezone) GROUP BY a.invoice_id
     ) recent ON recent.invoice_id=i.id WHERE i.tenant_id=$1 AND i.state IN('issued','paid','written_off','void')
     ORDER BY i.issued_on DESC,i.number DESC`;
-  const canReadPrices = Boolean(grantedScope(c.policy.grants, 'pricing', 'read'));
   for await (const page of billingPages<BillingInvoiceRow>(db, invoiceQuery, [t, cfg.today])) {
-    const targets = await invoicePageTargets(db, c, page);
-    const authorized = page.filter(
-      (row) => canReadPrices && can(() => financialPermission(c, 'FIN-037', targets.get(row.id)!, false)),
-    );
-    const amounts = await readInvoiceMoneyBatch(
-      db,
-      t,
-      authorized.map((row) => row.id),
-    );
-    for (const row of authorized) {
-      const a = targets.get(row.id)!;
-      invoices.push({
-        ...amounts.get(row.id)!,
-        recentPaidMinor: row.recentPaidMinor,
-        canRecord: can(() => financialPermission(preview, 'FIN-066', a, true)),
-        canCredit: can(() => financialPermission(preview, 'FIN-047', a, true)),
-        canVoid: can(() => financialPermission(preview, 'FIN-038', a, true)),
-        canWriteOff: can(() => financialPermission(preview, 'FIN-039', a, true)),
-      });
-    }
+    invoices.push(...await financialInvoicePageRows(db, c, page));
   }
   const eligible = clients.filter((client) => client.canStatement || client.canDeposit).map((c) => c.id);
   const credits = (

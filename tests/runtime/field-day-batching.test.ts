@@ -9,7 +9,7 @@ import { buildServer } from '../../services/api/src/server.ts';
 
 test('field-day revalidation preserves per-visit note limits and reflects concurrent dispatch and permission edits', async (t) => {
   const fixture = new Pool({ connectionString: process.env.FSM_TEST_DATABASE_URL });
-  const appPool = new Pool({ connectionString: process.env.FSM_DATABASE_URL });
+  const appPool = new Pool({ connectionString: process.env.FSM_DATABASE_URL, options: '-c lock_timeout=4000' });
   const identityPool = new Pool({ connectionString: process.env.FSM_IDENTITY_DATABASE_URL });
   let reads = 0;
   appPool.on('connect', (client) => {
@@ -73,12 +73,12 @@ test('field-day revalidation preserves per-visit note limits and reflects concur
         assert.equal(result.errors, undefined);
         return result.data as { fieldNotes: { id: string }[]; fieldChecklists: { id: string }[] };
       },
-      read: (preference?: string) =>
+      read: (preference?: string, installation = installKey) =>
         api.inject({
           method: 'POST',
           url: '/v1/field/snapshot' + (preference ? '?contentHash=' + preference : ''),
           headers: { authorization: 'Bearer ' + sign.json().accessToken },
-          payload: { installKey, platform: 'web', locale: 'en' },
+          payload: { installKey: installation, platform: 'web', locale: 'en' },
         }),
     };
   }
@@ -96,6 +96,25 @@ test('field-day revalidation preserves per-visit note limits and reflects concur
       [tenant, owner.member, visit.id],
     );
   }
+  // A simultaneous snapshot reader can share the company policy lock, including
+  // when another device is registering for the first time.
+  const reader = await fixture.connect();
+  try {
+    await reader.query('BEGIN');
+    await reader.query('SELECT id FROM tenants WHERE id=$1 FOR SHARE', [tenant]);
+    assert.equal((await owner.read()).statusCode, 200);
+    const contested = randomUUID();
+    const sessions = [owner, crew];
+    const registrations = await Promise.all(sessions.map((actor) => actor.read('include', contested)));
+    assert.deepEqual(registrations.map((r) => r.statusCode).sort(), [200, 403]);
+    const device = await fixture.query('SELECT member_id FROM field_devices WHERE tenant_id=$1 AND install_key=$2', [tenant, contested]);
+    assert.equal(device.rowCount, 1);
+    assert.equal(device.rows[0].member_id, sessions[registrations.findIndex((r) => r.statusCode === 200)].member);
+  } finally {
+    await reader.query('ROLLBACK');
+    reader.release();
+  }
+
   const canonicalRecords = await owner.visitRecords(route.today.id);
   const uppercaseRecords = await owner.visitRecords(route.today.id.toUpperCase());
   assert.equal(canonicalRecords.fieldNotes.length, 100);
@@ -160,11 +179,24 @@ test('field-day revalidation preserves per-visit note limits and reflects concur
   );
   const removed = (await crew.read(denied.contentHash!)).json<ValidatedFieldDay>();
   assert.deepEqual(removed.visits, []);
-  await fixture.query('UPDATE field_devices SET revoked_at=now() WHERE tenant_id=$1 AND member_id=$2', [
-    tenant,
-    crew.member,
-  ]);
-  assert.equal((await crew.read(removed.contentHash!)).statusCode, 403);
+  const revoker = await fixture.connect();
+  try {
+    await revoker.query('BEGIN');
+    const pid = (await revoker.query('SELECT pg_backend_pid() AS id')).rows[0].id;
+    await revoker.query('UPDATE field_devices SET revoked_at=now() WHERE tenant_id=$1 AND member_id=$2', [tenant, crew.member]);
+    const confirming = crew.read(removed.contentHash!);
+    let waiting = false;
+    for (let attempt = 0; attempt < 75 && !waiting; attempt++) {
+      waiting = (await fixture.query('SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS waiting',[pid])).rows[0].waiting;
+      if (!waiting) await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(waiting, 'the in-flight confirmation must wait for a revocation on its own device');
+    await revoker.query('COMMIT');
+    assert.equal((await confirming).statusCode, 403);
+  } finally {
+    await revoker.query('ROLLBACK');
+    revoker.release();
+  }
 
   const beforeSmall = reads;
   const small = (await owner.read('include')).json<ValidatedFieldDay>();

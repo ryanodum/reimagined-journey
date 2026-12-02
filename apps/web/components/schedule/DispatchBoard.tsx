@@ -3,6 +3,7 @@ import { useWebLocale } from '../WebLocale';
 import '../operations.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Feedback } from '../ui';
+import { OfficeOperations, useOfficeOperations } from '../OfficeOperations';
 import { message } from '../../lib/staff';
 import { CalendarTools, type CalendarPreferences } from '../CalendarTools';
 import { TeamBoard } from './TeamBoard';
@@ -159,7 +160,33 @@ export function DispatchBoard() {
       return next;
     });
   }
+  const submittedItems = useRef(new Map<string, Set<string>>());
+  const operations = useOfficeOperations('dispatch', op => {
+    const submitted = submittedItems.current.get(op.id);
+    submittedItems.current.delete(op.id);
+    if (op.state === 'failed') {
+      setError(op.errorMessage ?? t('The schedule could not be updated.'));
+    } else {
+      setNotice(op.affected + t(' appointments updated.'));
+      if (submitted) setChosen(current => new Set([...current].filter(item => !submitted.has(item))));
+    }
+    void refresh().catch(e => setError(message(e)));
+  }, Boolean(access?.edit));
+  const waitingForSelection = operations.rows.some(op =>
+    (op.state === 'queued' || op.state === 'running') &&
+    selected.some(item => submittedItems.current.get(op.id)?.has(item.id))
+  );
   async function save(changes: ScheduleChange[], id: string) {
+    if (changes.length > 1) {
+      submittedItems.current.set(id, new Set(changes.map(change => change.itemId)));
+      try {
+        await operations.submit(id, { kind: 'schedule-bulk', changes });
+      } catch (error) {
+        submittedItems.current.delete(id);
+        throw error;
+      }
+      return;
+    }
     const { bulkChangeSchedule: saved } = await editSchedule(changes, id);
     const changed = new Map(saved.map((item) => [item.id, item]));
     setItems((previous) => [
@@ -302,6 +329,7 @@ export function DispatchBoard() {
       </header>
       <Alert>{error}</Alert>
       <Feedback>{notice}</Feedback>
+      <OfficeOperations rows={operations.rows} unavailable={operations.unavailable} />
       {access && !access.schedule ? (
         <p>Your workspace permissions restrict schedule access.</p>
       ) : (
@@ -359,7 +387,7 @@ export function DispatchBoard() {
               {!!selected.length && (
                 <div className="dc-selected">
                   <strong>{selected.length} selected</strong>
-                  <button className="secondary" onClick={() => setPanel({ type: 'edit', items: selected })}>
+                  <button className="secondary" disabled={waitingForSelection} onClick={() => setPanel({ type: 'edit', items: selected })}>
                     Edit selected work
                   </button>
                   <button className="dc-link" onClick={() => setChosen(new Set())}>

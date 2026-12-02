@@ -114,9 +114,10 @@ export const dispatchResolvers = {
     moveScheduleItem: change('OPS038'),
     assignWorkers: change('OPS043'),
     assignCrew: change('OPS050'),
-    bulkChangeSchedule: command((db, p, i: { commandId: string; changes: d.Change[] }) =>
-      d.changeSchedule(db, p, 'OPS042', i)
-    ),
+    bulkChangeSchedule: (_:unknown, {input}:{input:{commandId:string;changes:d.Change[]}}, ctx:ApiContext) => {
+      if (input.changes.length>1) ctx.extendCommandTimeout?.();
+      return tx(ctx,true,(db,p)=>d.changeSchedule(db,p,'OPS042',input));
+    },
     createCalendarItem: command(d.createCalendarItem),
     saveDispatchCrew: command(d.saveDispatchCrew),
     moveCrewMember: command(d.moveCrewMember),

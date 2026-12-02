@@ -15,7 +15,7 @@ import type {
   DayVisit,
   FieldCommandBody,
 } from '../../../../packages/contracts/src/field-offline';
-import type { QueueEntry, StoredPhoto } from '../../../../packages/domains/src/field-sync-store';
+import type { QueueEntry, QueuedNoteReview, StoredPhoto } from '../../../../packages/domains/src/field-sync-store';
 import { dayAt, currentVisitTimer } from '../../../../packages/domains/src/field-sync-store';
 import { fieldStorage } from './local';
 import { snapshot, transport, collectible, collect, type CollectibleInvoice } from './field-api';
@@ -88,6 +88,7 @@ export function FieldDay({
   const choseTab = useRef<FieldTab | null>(null), typedSearch = useRef<string | null>(null);
   const [search, setSearch] = useState(() => quickRead('search') ?? '');
   const choose = (v: FieldTab) => {
+    setNoteReview(null);
     choseTab.current = v;
     quickWrite('tab', v);
     void cache?.store.setPreference('tab', v).catch((e) => setError(describe(e)));
@@ -118,6 +119,7 @@ export function FieldDay({
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [discardId, setDiscardId] = useState<string | null>(null),
+    [noteReview, setNoteReview] = useState<QueuedNoteReview | null>(null),
     [selected, setSelected] = useState<string | null>(null);
   const [firstView, setFirstView] = useState(false);
   const active = useRef(online);
@@ -257,6 +259,8 @@ export function FieldDay({
   }
   const visits = (snap?.visits ?? []).filter((v) => v.localDay === dayAt(new Date(), v.timezone));
   const visit = visits.find((v) => v.id === selected) ?? null;
+  const reviewedVisit = visits.find((v) => v.id === noteReview?.visitId);
+  const review = reviewedVisit?.allowNotes && !reviewedVisit.completed && reviewedVisit.version === noteReview?.version ? noteReview : null;
   const completed = new Set(
     visits
       .filter(
@@ -399,6 +403,15 @@ export function FieldDay({
                             try {
                               if (!cache) return;
                               await refreshDay(cache);
+                              if (o.kind === 'add_note' && review?.notes[0].id !== o.id) {
+                                const notes = await cache.store.reviewQueuedNotes(o.id);
+                                if (notes) {
+                                  setNoteReview(notes);
+                                  await reload();
+                                  return;
+                                }
+                              }
+                              setNoteReview(null);
                               await cache.store.rebase(o.id);
                               await synchronize(true);
                             } catch (e) {
@@ -406,8 +419,33 @@ export function FieldDay({
                             }
                           }}
                         >
-                          {t('Retry against current visit')}
+                          {review?.notes[0].id === o.id ? t('Retry this note only') : t('Retry against current visit')}
                         </Button>
+                        {review?.notes[0].id === o.id && (
+                          <View style={s.stack}>
+                            <Text style={s.strong}>{t('Review queued notes for this visit')}</Text>
+                            {review.notes.map((note) => (
+                              <View key={note.id}>
+                                {!!note.body && <Text style={s.p}>{note.body}</Text>}
+                                {!!note.files.length && <Text style={s.small}>{note.files.map((file) => file.name).join(', ')}</Text>}
+                              </View>
+                            ))}
+                            <Button disabled={!online || busy} onPress={async () => {
+                              try {
+                                if (!cache) return;
+                                await refreshDay(cache);
+                                await cache.store.retryReviewedNotes(review);
+                                setNoteReview(null);
+                                await synchronize(true);
+                              } catch (e) {
+                                setNoteReview(null);
+                                await reload();
+                                setError(describe(e));
+                              }
+                            }}>{t('Retry all reviewed notes')}</Button>
+                            <Button onPress={() => setNoteReview(null)}>{t('Cancel')}</Button>
+                          </View>
+                        )}
                         {discardId === o.id ? (
                           <>
                             <Text style={s.small}>

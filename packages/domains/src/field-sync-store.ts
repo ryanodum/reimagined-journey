@@ -58,18 +58,27 @@ export type QueueEntry = {
   result: FieldAck | null;
 };
 /** Overlay unacknowledged device commands on the most recently confirmed visit timer. */
-export function currentVisitTimer(visit: DayVisit, operations: QueueEntry[]) {
+type ClockOperation = { visitId: string; status: QueueEntry['status']; body: FieldCommandBody | null };
+export function currentVisitTimer(visit: Pick<DayVisit, 'id' | 'activeTimerId'>, operations: ClockOperation[]) {
   let active = visit.activeTimerId ?? null;
   for (const entry of operations) {
     if (entry.visitId !== visit.id) continue;
     // Replay stops at the first rejected command for this visit.
     if (entry.status === 'conflict') break;
-    if (entry.status === 'superseded' || entry.status === 'done' || entry.body.kind !== 'timer_event')
+    if (entry.status === 'superseded' || entry.status === 'done' || entry.body?.kind !== 'timer_event')
       continue;
     if (entry.body.action === 'start') active = entry.body.timerId;
     else if (active === entry.body.timerId) active = null;
   }
   return active;
+}
+function applyConfirmedVisitCommand(visit: Pick<DayVisit, 'activeTimerId' | 'completed' | 'allowNotes' | 'allowComplete'>, body: FieldCommandBody) {
+  if (body.kind === 'timer_event') visit.activeTimerId = body.action === 'start' ? body.timerId : null;
+  if (body.kind === 'complete_visit') {
+    visit.completed = true;
+    visit.allowNotes = false;
+    visit.allowComplete = false;
+  }
 }
 export function visitMedia(v: DayVisit) {
   return [
@@ -81,7 +90,7 @@ export function visitMedia(v: DayVisit) {
     ).values(),
   ];
 }
-function matchesCompletedVisitClock(visit: DayVisit, body: FieldCommandBody) {
+function matchesCompletedVisitClock(visit: Pick<DayVisit, 'completed' | 'allowTimer' | 'activeTimerId'>, body: FieldCommandBody) {
   return (
     visit.completed &&
     visit.allowTimer &&
@@ -98,6 +107,10 @@ const schema = `PRAGMA foreign_keys=ON;
  PRAGMA busy_timeout=3000;
  CREATE TABLE IF NOT EXISTS installation(k TEXT PRIMARY KEY,v TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS local_snapshot(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS field_visit_state(
+   id TEXT PRIMARY KEY,localDay TEXT NOT NULL,timezone TEXT NOT NULL,version INTEGER NOT NULL,
+   completed INTEGER NOT NULL,allowNotes INTEGER NOT NULL,allowTimer INTEGER NOT NULL,allowComplete INTEGER NOT NULL,
+   activeTimerId TEXT,checklistIds TEXT NOT NULL,observedAt TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS field_ops(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,visit_id TEXT NOT NULL,
     version INTEGER NOT NULL,body TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,error TEXT,next_attempt INTEGER NOT NULL DEFAULT 0,result TEXT);
  CREATE TABLE IF NOT EXISTS spool_files(hash TEXT PRIMARY KEY,length INTEGER NOT NULL CHECK(length BETWEEN 1 AND 500000000),name TEXT NOT NULL,mime TEXT NOT NULL);
@@ -107,9 +120,36 @@ const schema = `PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS visit_drafts(visit_id TEXT PRIMARY KEY,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS draft_files(visit_id TEXT NOT NULL REFERENCES visit_drafts(visit_id) ON DELETE CASCADE,hash TEXT NOT NULL REFERENCES spool_files(hash),PRIMARY KEY(visit_id,hash));
  CREATE TABLE IF NOT EXISTS visit_previews(visit_id TEXT NOT NULL,asset_id TEXT NOT NULL,uri TEXT NOT NULL,PRIMARY KEY(visit_id,asset_id));
+ CREATE INDEX IF NOT EXISTS field_photo_references ON op_photos(hash);
+ CREATE INDEX IF NOT EXISTS field_draft_photo_references ON draft_files(hash);
+ CREATE INDEX IF NOT EXISTS field_completion ON field_ops(visit_id)
+   WHERE status!='superseded' AND json_extract(body,'$.kind')='complete_visit';
+ CREATE INDEX IF NOT EXISTS field_pending_clock ON field_ops(visit_id,sequence)
+   WHERE status='conflict' OR (status IN ('pending','sending','retry') AND json_extract(body,'$.kind')='timer_event');
+ CREATE INDEX IF NOT EXISTS field_clock_receipts ON field_ops(visit_id,sequence)
+   WHERE status='done' AND json_extract(body,'$.kind') IN ('timer_event','complete_visit');
  CREATE INDEX IF NOT EXISTS field_visit_sequence ON field_ops(visit_id,sequence);
  CREATE INDEX IF NOT EXISTS checklist_receipts ON field_ops(json_extract(result,'$.resourceId'),sequence) WHERE status='done';
  CREATE INDEX IF NOT EXISTS queue_read ON field_ops(status,next_attempt,sequence);`;
+// This small projection is regenerated atomically with the authorized snapshot.
+const projectVisits = `INSERT INTO field_visit_state
+ SELECT json_extract(v.value,'$.id'),json_extract(v.value,'$.localDay'),json_extract(v.value,'$.timezone'),
+   json_extract(v.value,'$.version'),json_extract(v.value,'$.completed'),json_extract(v.value,'$.allowNotes'),
+   json_extract(v.value,'$.allowTimer'),json_extract(v.value,'$.allowComplete'),json_extract(v.value,'$.activeTimerId'),
+   (SELECT json_group_array(json_extract(c.value,'$.id')) FROM json_each(v.value,'$.checklists') c),
+   substr(rtrim(json_extract(s.data,'$.asOf'),'Z')||'000000',1,26)
+ FROM local_snapshot s,json_each(s.data,'$.visits') v`;
+export interface QueuedNoteReview {
+  visitId: string;
+  version: number;
+  notes: { id: string; body: string; files: { name: string; hash: string }[] }[];
+}
+
+type VisitState = Pick<DayVisit, 'id' | 'localDay' | 'timezone' | 'version' | 'completed' | 'allowNotes'
+  | 'allowTimer' | 'allowComplete' | 'activeTimerId'> & { checklistIds: string; observedAt: string };
+type StoredVisitState = Omit<VisitState, 'completed' | 'allowNotes' | 'allowTimer' | 'allowComplete'>
+  & { completed: number; allowNotes: number; allowTimer: number; allowComplete: number };
+
 export function dayAt(date: Date, timezone: string) {
   const p = new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone,
@@ -180,6 +220,9 @@ export class FieldDayStore {
       AND json_extract(result,'$.kind')=json_extract(body,'$.kind')`);
     await this.sql.run("UPDATE field_ops SET status='retry',next_attempt=0 WHERE status='sending'");
     await this.tx(async () => {
+      // Existing installations may already have a current, offline-only snapshot.
+      if (!(await this.sql.all('SELECT 1 FROM field_visit_state LIMIT 1')).length)
+        await this.sql.run(projectVisits);
       await this.sql.run(
         "DELETE FROM op_photos WHERE id IN (SELECT id FROM field_ops WHERE status IN ('done','superseded'))",
       );
@@ -191,6 +234,7 @@ export class FieldDayStore {
   async revokeReadCache() {
     await this.tx(async () => {
       await this.sql.run('DELETE FROM local_snapshot');
+      await this.sql.run('DELETE FROM field_visit_state');
       await this.sql.run('DELETE FROM visit_previews');
       await this.sql.run('DELETE FROM visit_drafts');
       await this.dropUnreferencedFiles();
@@ -218,9 +262,14 @@ export class FieldDayStore {
   }
   async saveDraft(visitId: string, body: string, photo?: StoredPhoto) {
     await this.tx(async () => {
-      const v = (await this.snapshot())?.visits.find((v) => v.id === visitId);
-      if (!v?.allowNotes || v.completed || dayAt(this.clock(), v.timezone) !== v.localDay)
-        throw new Error('This visit is unavailable.');
+      const [v] = await this.sql.all<{ localDay: string; timezone: string }>(
+        `SELECT localDay,timezone FROM field_visit_state v WHERE v.id=? AND v.allowNotes AND NOT v.completed
+         AND NOT EXISTS(SELECT 1 FROM field_ops o WHERE o.visit_id=v.id AND o.status='done'
+           AND json_extract(o.body,'$.kind')='complete_visit'
+           AND substr(rtrim(json_extract(o.result,'$.appliedAt'),'Z')||'000000',1,26)>v.observedAt)`,
+        visitId,
+      );
+      if (!v || dayAt(this.clock(), v.timezone) !== v.localDay) throw new Error('This visit is unavailable.');
       await this.sql.run(
         'INSERT INTO visit_drafts VALUES(?,?) ON CONFLICT(visit_id) DO UPDATE SET body=excluded.body',
         visitId,
@@ -338,6 +387,30 @@ export class FieldDayStore {
         throw new Error('Snapshot belongs to another device or staff account.');
       if (old && snapshotTime(snapshot.asOf) < snapshotTime(old.asOf)) return;
       await this.sql.run('INSERT OR REPLACE INTO local_snapshot VALUES(1,?)', JSON.stringify(snapshot));
+      await this.sql.run('DELETE FROM field_visit_state');
+      // The fresh snapshot is already parsed. Send only indexed fields across
+      // the SQLite bridge so the worker never re-parses visit notes or photos.
+      const visits = snapshot.visits.map((visit) => ({
+        id: visit.id,
+        localDay: visit.localDay,
+        timezone: visit.timezone,
+        version: visit.version,
+        completed: visit.completed,
+        allowNotes: visit.allowNotes,
+        allowTimer: visit.allowTimer,
+        allowComplete: visit.allowComplete,
+        activeTimerId: visit.activeTimerId,
+        checklistIds: visit.checklists.map((checklist) => checklist.id),
+      }));
+      await this.sql.run(
+        `INSERT INTO field_visit_state(id,localDay,timezone,version,completed,allowNotes,allowTimer,
+           allowComplete,activeTimerId,checklistIds,observedAt)
+         SELECT value ->> '$.id',value ->> '$.localDay',value ->> '$.timezone',value ->> '$.version',
+           value ->> '$.completed',value ->> '$.allowNotes',value ->> '$.allowTimer',value ->> '$.allowComplete',
+           value ->> '$.activeTimerId',value -> '$.checklistIds',? FROM json_each(?)`,
+        snapshotTime(snapshot.asOf),
+        JSON.stringify(visits),
+      );
       const ids = snapshot.visits.filter((v) => v.allowNotes && !v.completed).map((v) => v.id);
       await this.sql.run(
         'DELETE FROM visit_drafts WHERE visit_id NOT IN (SELECT value FROM json_each(?))',
@@ -370,14 +443,7 @@ export class FieldDayStore {
     for (const op of timers) {
       const visit = snap.visits.find((v) => v.id === op.visitId);
       const body = JSON.parse(op.body) as FieldCommandBody;
-      if (visit && body.kind === 'timer_event') {
-        if (body.action === 'start') visit.activeTimerId = body.timerId;
-        else visit.activeTimerId = null;
-      } else if (visit && body.kind === 'complete_visit') {
-        visit.completed = true;
-        visit.allowNotes = false;
-        visit.allowComplete = false;
-      }
+      if (visit) applyConfirmedVisitCommand(visit, body);
     }
     return snap;
   }
@@ -412,15 +478,55 @@ export class FieldDayStore {
       )[0].size,
     );
   }
+  private async visitStatesForCommand(visitId: string, body: FieldCommandBody) {
+    const allVisits = body.kind === 'timer_event' && body.action === 'start';
+    const scope = allVisits ? '' : ' WHERE id=?';
+    const args = allVisits ? [] : [visitId];
+    const rows = await this.sql.all<StoredVisitState>('SELECT * FROM field_visit_state' + scope, ...args);
+    const visits = new Map<string, VisitState>(rows.map((row) => [row.id, {
+      ...row, completed: Boolean(row.completed), allowNotes: Boolean(row.allowNotes),
+      allowTimer: Boolean(row.allowTimer), allowComplete: Boolean(row.allowComplete),
+    }]));
+    const pending = new Map<string, ClockOperation[]>();
+    if (!rows.length || (body.kind !== 'timer_event' && body.kind !== 'complete_visit')) return { visits, pending };
+
+    const whereVisit = allVisits ? '' : ' AND visit_id=?';
+    const receipts = await this.sql.all<{ visitId: string; body: string }>(
+      `SELECT visit_id AS visitId,body FROM field_ops WHERE status='done'
+       AND json_extract(body,'$.kind') IN ('timer_event','complete_visit')
+       AND substr(rtrim(json_extract(result,'$.appliedAt'),'Z')||'000000',1,26)>?` + whereVisit + ' ORDER BY sequence',
+      rows[0].observedAt, ...args
+    );
+    for (const receipt of receipts) {
+      const v = visits.get(receipt.visitId);
+      if (v) applyConfirmedVisitCommand(v, JSON.parse(receipt.body));
+    }
+    // A conflict on any type of operation stops later timer overlays for that visit.
+    const changes = await this.sql.all<{ visitId: string; status: QueueEntry['status']; body: string | null }>(
+      `SELECT visit_id AS visitId,status,CASE WHEN status!='conflict' THEN body END body FROM field_ops
+       WHERE (status='conflict' OR (status IN ('pending','sending','retry') AND json_extract(body,'$.kind')='timer_event'))`
+       + whereVisit + ' ORDER BY sequence', ...args
+    );
+    for (const change of changes) {
+      const events = pending.get(change.visitId) ?? [];
+      events.push({ ...change, body: change.body ? JSON.parse(change.body) : null });
+      pending.set(change.visitId, events);
+    }
+    return { visits, pending };
+  }
   async enqueue(visitId: string, body: FieldCommandBody, photos: StoredPhoto[] = []) {
     return this.tx(async () => {
-      const snap = await this.snapshot(),
-        v = snap?.visits.find((x) => x.id === visitId);
+      const { visits, pending } = await this.visitStatesForCommand(visitId, body);
+      const v = visits.get(visitId);
       if (!v || dayAt(this.clock(), v.timezone) !== v.localDay)
         throw new Error('Open today’s assigned visit online before recording work.');
-      const old = (await this.queue()).filter((o) => o.visitId === visitId && o.status !== 'superseded');
+      const completion = await this.sql.all(
+        "SELECT 1 FROM field_ops WHERE visit_id=? AND status!='superseded' AND json_extract(body,'$.kind')='complete_visit' LIMIT 1",
+        visitId
+      );
+      const clocks = pending.get(visitId) ?? [];
       if (
-        (v.completed || old.some((o) => o.kind === 'complete_visit')) &&
+        (v.completed || completion.length > 0) &&
         !matchesCompletedVisitClock(v, body)
       )
         throw new Error('The visit already has a completion recorded.');
@@ -428,20 +534,19 @@ export class FieldDayStore {
         throw new Error('Enter a note or attach a photo.');
       if (body.kind === 'timer_event') {
         if (!v.allowTimer) throw new Error('Timers are unavailable.');
-        const current = currentVisitTimer(v, old);
+        const current = currentVisitTimer(v, clocks);
         if (body.action === 'stop' && current !== body.timerId)
           throw new Error('Timer state has changed.');
         if (body.action === 'start') {
-          const operations = await this.queue();
-          if (snap?.visits.some((visit) => currentVisitTimer(visit, operations)))
+          if ([...visits.values()].some((visit) => currentVisitTimer(visit, pending.get(visit.id) ?? [])))
             throw new Error('Stop the running timer first.');
         }
       }
-      if (body.kind === 'complete_visit' && currentVisitTimer(v, old))
+      if (body.kind === 'complete_visit' && currentVisitTimer(v, clocks))
         throw new Error('Stop the running timer first.');
       if (body.kind === 'complete_visit' && !v.allowComplete)
         throw new Error('Visit completion is unavailable.');
-      if (body.kind === 'save_checklist' && !v.checklists.some((f) => f.id === body.instanceId))
+      if (body.kind === 'save_checklist' && !(JSON.parse(v.checklistIds) as string[]).includes(body.instanceId))
         throw new Error('This form is unavailable on the cached visit.');
       const id = this.uuid();
       await this.sql.run(
@@ -636,6 +741,46 @@ export class FieldDayStore {
   private async releaseOperationPhotos(id: string) {
     await this.sql.run('DELETE FROM op_photos WHERE id=?', id);
     await this.dropUnreferencedFiles();
+  }
+  private async readNoteReview(firstId: string): Promise<QueuedNoteReview | null> {
+    const [head] = await this.sql.all<{ visitId: string; previous: number; current: number; sequence: number; localDay: string; timezone: string }>(
+      `SELECT o.visit_id AS visitId,o.version AS previous,o.sequence,v.version AS current,v.localDay,v.timezone
+       FROM field_ops o JOIN field_visit_state v ON v.id=o.visit_id WHERE o.id=?
+       AND o.status='conflict' AND json_extract(o.body,'$.kind')='add_note'
+       AND o.version!=v.version AND v.allowNotes AND NOT v.completed`, firstId
+    );
+    if (!head || dayAt(this.clock(), head.timezone) !== head.localDay) return null;
+    const rows = await this.sql.all<{ id: string; version: number; status: QueueEntry['status']; attempts: number; body: string; files: string }>(
+      `SELECT o.id,o.version,o.status,o.attempts,o.body,(SELECT json_group_array(json_object('name',name,'hash',hash)) FROM (
+         SELECT s.name,s.hash FROM op_photos p JOIN spool_files s ON s.hash=p.hash WHERE p.id=o.id ORDER BY s.name,s.hash)) files
+       FROM field_ops o WHERE o.visit_id=? AND o.sequence>=? AND o.status NOT IN ('done','superseded')
+       ORDER BY o.sequence LIMIT 25`, head.visitId,head.sequence
+    );
+    const notes: QueuedNoteReview['notes'] = [];
+    for (const row of rows) {
+      const body = JSON.parse(row.body) as FieldCommandBody;
+      if (row.version !== head.previous || body.kind !== 'add_note' || body.assetIds.length) break;
+      if (row.id !== firstId && (row.status !== 'pending' || row.attempts !== 0)) break;
+      notes.push({ id: row.id, body: body.body, files: JSON.parse(row.files) });
+    }
+    return notes.length > 1 ? { visitId: head.visitId, version: head.current, notes } : null;
+  }
+  reviewQueuedNotes(firstId: string) {
+    return this.serialize(() => this.readNoteReview(firstId));
+  }
+  retryReviewedNotes(review: QueuedNoteReview) {
+    return this.tx(async () => {
+      const first = review.notes[0]?.id;
+      const current = first ? await this.readNoteReview(first) : null;
+      if (!current || JSON.stringify(current) !== JSON.stringify(review))
+        throw new Error('The visit or queued notes changed. Review them again.');
+      // Keep the original keys and original sequence. If a previous request actually
+      // committed, the server can never append a duplicate under a new operation ID.
+      for (const note of current.notes) await this.sql.run(
+        "UPDATE field_ops SET version=?,status='pending',attempts=0,error=NULL,next_attempt=0 WHERE id=?",
+        current.version, note.id
+      );
+    });
   }
   async rebase(id: string) {
     await this.tx(async () => {

@@ -1,5 +1,5 @@
 """Draw and consent on the Expo invoice, then read its immutable note PDF through staff APIs."""
-from datetime import date
+from datetime import date, timedelta
 import os
 import re
 import subprocess
@@ -22,14 +22,52 @@ def main():
         def graph(query, variables=None):
             return staff_graph(staff, query, variables)
         customer=graph('{clientDirectory(search:"Avery Morgan",limit:1){id}}')['clientDirectory'][0]['id']
-        invoice=graph('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',{'i':{
-            'commandId':str(uuid4()),'clientId':customer,'issuedOn':date.today().isoformat(),'currency':'USD',
-            'lines':[{'description':'Pump inspection','quantity':'1','unitPriceMinor':'9750','taxable':False}]
-        }})['issueFinancialInvoice']
+        def issue(day, description):
+            return graph('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}', {'i': {
+                'commandId': str(uuid4()), 'clientId': customer, 'issuedOn': day.isoformat(), 'currency': 'USD',
+                'lines': [{'description': description, 'quantity': '1', 'unitPriceMinor': '9750', 'taxable': False}]
+            }})['issueFinancialInvoice']
+        invoice = issue(date.today() - timedelta(days=5), 'Pump inspection')
+        # The signed invoice must be reachable even when it is older than a full page.
+        for n in range(31):
+            additional = issue(date.today(), 'Additional service ' + str(n + 1))
         page=browser.new_page(viewport={'width':390,'height':844})
+        queries = []
+        def capture(request):
+            if request.method == 'POST' and request.url.endswith('/api/graphql/2026-11-01'):
+                queries.append(request.post_data_json or {})
+        page.on('request', capture)
         login(page,os.environ['FSM_MOBILE_ORIGIN'],True)
         button=lambda name:page.get_by_role('button',name=name,exact=True)
         button('Invoices').click()
+        expect(button('Load more invoices')).to_be_visible()
+        expect(button(invoice['number'])).to_have_count(0)
+        button('Load more invoices').click()
+        expect(button(invoice['number'])).to_be_visible()
+        term = page.get_by_label('Invoice number or client', exact=True)
+        term.fill('No matching service customer ' + uuid4().hex)
+        button('Search invoices').click()
+        expect(page.get_by_text('No invoices match this view.', exact=True)).to_be_visible()
+        button('Clear search').click()
+        expect(button('Load more invoices')).to_be_visible()
+        # Voiding a selected invoice while the phone is disconnected must close
+        # its form on reconnect and keep it out of subsequent search results.
+        term.fill(additional['number'])
+        button('Search invoices').click()
+        button(additional['number']).click()
+        page.get_by_label('Customer name', exact=True).fill('Unsubmitted draft')
+        page.context.set_offline(True)
+        detail = graph('query($id:ID!){financialInvoiceDetail(invoiceId:$id)}', {'id': additional['id']})['financialInvoiceDetail']
+        graph('mutation($i:InvoiceStatusInput!){changeInvoiceStatus(input:$i)}', {'i': {
+            'commandId': str(uuid4()), 'invoiceId': additional['id'], 'expectedRevision': detail['revision'],
+            'action': 'void', 'effectiveOn': date.today().isoformat(), 'reason': 'Service cancelled before signing.'
+        }})
+        page.context.set_offline(False)
+        expect(page.get_by_text('Review the current invoice before signing.', exact=True)).to_be_visible()
+        expect(button('Save signed invoice')).to_have_count(0)
+        expect(page.get_by_text('No invoices match this view.', exact=True)).to_be_visible()
+        term.fill(invoice['number'])
+        button('Search invoices').click()
         button(invoice['number']).click()
         page.get_by_label('Customer name',exact=True).fill('Avery Morgan')
         pad=page.get_by_test_id('signature-surface')
@@ -44,6 +82,17 @@ def main():
         expect(pad.locator('polyline')).to_have_count(1)
         expect(button('Save signed invoice')).to_be_disabled()
         page.get_by_label('I consent to signing',exact=True).check()
+        page.context.set_offline(True)
+        expect(page.get_by_text('Connect to view current invoices or submit a signature.', exact=True)).to_be_visible()
+        expect(button('Save signed invoice')).to_be_disabled()
+        assert not any('signInvoiceOnDevice' in req.get('query', '') for req in queries)
+        with page.expect_response(lambda response: (
+            response.request.method == 'POST' and response.url.endswith('/api/graphql/2026-11-01')
+            and 'financialInvoiceDetail' in (response.request.post_data_json or {}).get('query', '')
+        )):
+            page.context.set_offline(False)
+        expect(button('Save signed invoice')).to_be_enabled()
+        expect(pad.locator('polyline')).to_have_count(1)
         button('Save signed invoice').click()
         expect(page.get_by_text('Signed PDF saved to the invoice notes.',exact=True)).to_be_visible()
         parent={'kind':'invoice','id':invoice['id']}
@@ -57,8 +106,12 @@ def main():
         content=subprocess.run(['pdftotext','-','-'],input=pdf,capture_output=True,check=True).stdout.decode()
         for actual in ['Avery Morgan',invoice['number'],'Customer signature','electronically','97.50']:
             assert actual in content,actual
+        calls = [req['variables']['input'] for req in queries if 'financialInvoicePage' in req.get('query', '')]
+        assert all(c['first'] == 30 and c['status'] == 'signable' for c in calls)
+        assert any(c.get('after') for c in calls) and any(c.get('search') == invoice['number'] for c in calls)
+        assert not any('financialWorkspace' in req.get('query', '') for req in queries)
         browser.close()
-    print('Passed drawn on-site Expo invoice signature, explicit consent and retrieval of the signed PDF from the invoice note.')
+    print('Passed 30-row signable invoice paging, continuation, empty/exact search, offline submission block, scoped reconnect and consent-bound signed PDF retrieval through Expo.')
 
 
 if __name__=='__main__':

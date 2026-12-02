@@ -21,7 +21,10 @@ const context = (
     db: Parameters<typeof importHistory>[0],
     c: Parameters<typeof importHistory>[1]
   ) => Promise<unknown>
-) => withStaffContext(ctx, write, (db, policy) => action(db, { actor: ctx.actor, policy }));
+) => {
+  if (write) ctx.extendCommandTimeout?.();
+  return withStaffContext(ctx, write ? 'invoice-batch' : false, (db, policy) => action(db, { actor: ctx.actor, policy }));
+};
 async function graphql(fn: () => Promise<unknown>) {
   try {
     return await fn();
@@ -66,6 +69,7 @@ export function registerInvoiceImports(
       },
       async (req) => {
         const ctx = await session(req);
+        req.raw.setTimeout(120000);
         let csv: string;
         try {
           csv = new TextDecoder('utf-8', { fatal: true }).decode(req.body);

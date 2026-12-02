@@ -272,6 +272,11 @@ def main():
         page.get_by_label('Visit note').fill('Handoff before dispatch update')
         b('Save note').click()
         expect(page.get_by_text('Saved on this device.',exact=True)).to_be_visible()
+        for note in ['Reviewed valve location', 'Reviewed irrigation pressure']:
+            expect(page.get_by_label('Visit note')).to_have_value('')
+            page.get_by_label('Visit note').fill(note)
+            b('Save note').click()
+        expect(page.get_by_label('Visit note')).to_have_value('')
         desk.evaluate("""async () => {
           async function call(query,variables) {
             const response=await fetch('/mobile-api/api/graphql/2026-11-01',{method:'POST',
@@ -298,7 +303,22 @@ def main():
         b('Discard unsent change').click()
         b('Confirm discard').click()
         expect(page.get_by_text('Discarded',exact=True)).to_be_visible()
+        b('Sync now').click()
+        expect(b('Retry against current visit')).to_be_visible()
+        b('Retry against current visit').click()
+        expect(b('Retry all reviewed notes')).to_be_visible()
+        expect(page.get_by_text('Reviewed valve location',exact=True)).to_be_visible()
+        expect(page.get_by_text('Reviewed irrigation pressure',exact=True)).to_be_visible()
+        b('Cancel').click()
+        expect(b('Retry all reviewed notes')).to_have_count(0)
+        expect(page.get_by_text('2 pending',exact=False)).to_be_visible()
+        b('Retry against current visit').click()
+        b('Retry all reviewed notes').click()
         expect(page.get_by_text('0 pending',exact=False)).to_be_visible()
+        tab('Today').click();b('Open Valve follow-up').click()
+        expect(page.get_by_text('Reviewed valve location',exact=True)).to_be_visible()
+        expect(page.get_by_text('Reviewed irrigation pressure',exact=True)).to_be_visible()
+        expect(page.get_by_text('Handoff before dispatch update',exact=True)).to_have_count(0)
         assert not errors,errors
         ctx.close()
         spanish=browser.new_context(locale='es-ES')

@@ -63,6 +63,15 @@ const assignments = [...tenants].map((tenantId) => {
   // Error messages from transports can contain endpoint or connection details.
   queue.on('error', () => console.error('Outbox Redis connection unavailable', tenantId));
   worker.on('error', () => console.error('Consumer connection unavailable', tenantId));
+  worker.on('stalled', (jobId) => console.info(JSON.stringify({ event: 'outbox.stalled', tenantId, jobId })));
+  worker.on('completed', (job) => {
+    if (job.stalledCounter > 0 && job.finishedOn !== undefined) {
+      console.info(JSON.stringify({
+        event: 'outbox.recovered', tenantId, jobId: job.id,
+        stalledCount: job.stalledCounter, enqueueToCompletionMs: job.finishedOn - job.timestamp,
+      }));
+    }
+  });
   worker.on('failed', (job) => console.error('Event consumption failed', tenantId, job?.id));
   return { tenantId, queue, worker };
 });
@@ -75,10 +84,13 @@ const processing = assignments.map(({ worker }) =>
   })
 );
 const subsystemRetries=new Map<string,{after:number,attempt:number}>();
+let polling: Promise<void>[] = [];
 try {
-  while (!stop.signal.aborted) {
-    await Promise.all(
-      assignments.map(async ({ tenantId, queue }) => {
+  // Each assignment owns its polling cadence. A slow claim or provider call
+  // cannot hold another tenant at a shared end-of-pass barrier.
+  polling = assignments.map(
+    async ({ tenantId, queue }) => {
+      while (!stop.signal.aborted) {
         try {
           await runtime.relay(tenantId, (pointer) => enqueue(queue, pointer));
         } catch {
@@ -242,11 +254,16 @@ try {
             console.error('Wallet detachment reconciliation failed', tenantId);
           }
         }
-      })
-    );
-    await delay(500, undefined, { signal: stop.signal }).catch(() => {});
-  }
+        await delay(500, undefined, { signal: stop.signal }).catch(() => {});
+      }
+    }
+  );
+  await Promise.all(polling);
 } finally {
+  // An unexpected rejection in one tenant must also stop and join its peers
+  // before the transports they share are closed.
+  stop.abort();
+  await Promise.allSettled(polling);
   await Promise.all(assignments.map(({ worker }) => worker.close()));
   await Promise.all(processing);
   await Promise.all(assignments.map(({ queue }) => queue.close()));

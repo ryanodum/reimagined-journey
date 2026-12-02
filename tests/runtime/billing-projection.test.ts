@@ -102,6 +102,100 @@ test('billing returns ordered pages and evaluates scoped invoices against one po
     const home = (ctx: ApiContext) => financialResolvers.Query.financialWorkspace(undefined, undefined, ctx);
     const numbers = (data: Awaited<ReturnType<typeof home>>) =>
       data.invoices.map((i: { number: string }) => i.number);
+    const api = financialResolvers.Query;
+    const page = (ctx: ApiContext, input: Parameters<typeof api.financialInvoicePage>[1]['input']) =>
+      api.financialInvoicePage(undefined, { input }, ctx);
+    const totals = (ctx: ApiContext, input: Parameters<typeof api.financialInvoiceTotals>[1]['input']) =>
+      api.financialInvoiceTotals(undefined, { input }, ctx);
+    const assertList = async (ctx: ApiContext) => {
+      const full = await home(ctx);
+      const expected = new Map(full.invoices.map((row) => [row.id, row]));
+      let after: string | null = null;
+      const seen: string[] = [];
+      do {
+        const result = await page(ctx, { first: 91, after: after ?? undefined });
+        assert(result.items.length <= 91);
+        for (const row of result.items) {
+          const { clientName, ...legacy } = row;
+          assert.deepEqual(legacy, expected.get(row.id));
+          assert.equal(clientName, full.clients.find((c) => c.id === row.clientId)?.name ?? null);
+          seen.push(row.id);
+        }
+        after = result.nextCursor;
+      } while (after);
+      assert.deepEqual(
+        seen,
+        full.invoices.map((x) => x.id),
+      );
+      const sum = await totals(ctx, {});
+      assert.equal(sum.totalCount, seen.length);
+      const open = full.invoices.filter((x) => x.state === 'issued' && !x.pastDue);
+      assert.equal(sum.open.count, open.length);
+      assert.deepEqual(
+        sum.open.amounts,
+        open.length
+          ? [
+              {
+                currency: 'USD',
+                amountMinor: open.reduce((n, x) => n + BigInt(x.outstandingMinor), 0n).toString(),
+              },
+            ]
+          : [],
+      );
+      assert.equal(sum.overdue.count, 0);
+      assert.equal(sum.recent.count, 0);
+    };
+    await assertList(actors[0]);
+    await assertList(actors[1]);
+    const firstPage = await page(actors[0], { first: 3 });
+    assert.deepEqual(
+      firstPage.items.map((x) => x.number),
+      ['0503', '0502', '0501'],
+    );
+    const token = firstPage.nextCursor!;
+    await assert.rejects(() => page(actors[1], { first: 3, after: token }), /cursor/i);
+    await assert.rejects(() => page(actors[0], { first: 3, after: token, status: 'paid' }), /cursor/i);
+    await assert.rejects(() => page(actors[0], { first: 101 }), /page size/i);
+    await admin.query(
+      "INSERT INTO invoices(tenant_id,number,client_id,state,currency,subtotal_minor,issued_on,due_on,created_by) VALUES($1,'NEW',$2,'issued','USD',100,current_date+1,current_date+30,$3)",
+      [tenant, client, owner],
+    );
+    assert.deepEqual(
+      (await page(actors[0], { first: 2, after: token })).items.map((x) => x.number),
+      ['0500', '0499'],
+    );
+    await admin.query("DELETE FROM invoices WHERE tenant_id=$1 AND number='NEW'", [tenant]);
+    assert.deepEqual(
+      (await page(actors[0], { search: '0001 cust' })).items.map((x) => x.number),
+      ['0001'],
+    );
+    assert.deepEqual((await page(actors[0], { search: '%' })).items, []);
+    assert.equal((await totals(actors[0], { search: '0001 cust' })).totalCount, 1);
+    assert.equal(
+      await api.financialInvoiceDetail(undefined, { invoiceId: firstPage.items[1]!.id }, actors[1]),
+      null,
+    );
+    const choice = (input: Parameters<typeof api.financialChoices>[1]['input'], ctx = actors[0]) =>
+      api.financialChoices(undefined, { input }, ctx);
+    assert.deepEqual(
+      (await choice({ kind: 'clients', purpose: 'create' })).items.map((x) => x.id),
+      [client],
+    );
+    const jobPage = await choice({ kind: 'jobs', purpose: 'progress', first: 1 });
+    assert.deepEqual(
+      jobPage.items.map((x) => x.id),
+      [jobs[0]],
+    );
+    assert.deepEqual(
+      (await choice({ kind: 'jobs', purpose: 'progress', first: 1, after: jobPage.nextCursor! })).items.map(
+        (x) => x.id,
+      ),
+      [jobs[1]],
+    );
+    assert.equal((await choice({ kind: 'jobs', purpose: 'ready' })).totalCount, 0);
+    assert.deepEqual((await choice({ kind: 'credits', clientId: client, currency: 'USD' })).items, []);
+    assert.deepEqual((await choice({ kind: 'reminders' })).items, []);
+    assert.deepEqual((await choice({ kind: 'visits', id: randomUUID() })).items, []);
     const ownerHome = await home(actors[0]);
     assert.deepEqual(
       numbers(ownerHome),
@@ -124,6 +218,7 @@ test('billing returns ordered pages and evaluates scoped invoices against one po
       );
     });
     assert.deepEqual(numbers(await home(scoped)), ['0503', '0001']);
+    await assertList(scoped);
     // Visit assignments on a merged client contribute to its surviving client's scope.
     const survivor = randomUUID(),
       originalClient = randomUUID(),
@@ -170,11 +265,13 @@ test('billing returns ordered pages and evaluates scoped invoices against one po
       [tenant, survivor, owner],
     );
     assert(numbers(await home(scoped)).includes('FAMILY'));
+    await assertList(scoped);
     await admin.query('DELETE FROM schedule_assignments WHERE tenant_id=$1 AND schedule_item_id=$2', [
       tenant,
       visitItem,
     ]);
     assert(!numbers(await home(scoped)).includes('FAMILY'));
+    await assertList(scoped);
     await admin.query(
       "UPDATE member_permissions SET scope='crew' WHERE tenant_id=$1 AND member_id=$2 AND capability='invoices' AND action='read'",
       [tenant, manager],
@@ -190,16 +287,118 @@ test('billing returns ordered pages and evaluates scoped invoices against one po
       crew,
     ]);
     assert(numbers(await home(scoped)).includes('FAMILY'));
+    await assertList(scoped);
     await admin.query(
       "UPDATE crew_memberships SET left_at=now()-interval '1 day' WHERE tenant_id=$1 AND crew_id=$2",
       [tenant, crew],
     );
     assert(!numbers(await home(scoped)).includes('FAMILY'));
+    await assertList(scoped);
+    // Ordinary issued and collected documents exercise partial, past-due and
+    // rolling-receipt totals across currencies. A member whose CRM permission
+    // was revoked can still read an assigned invoice but cannot search its
+    // customer name or learn that name from a detail or summary response.
+    await admin.query(
+      `INSERT INTO member_permissions(tenant_id,member_id,capability,action,scope,effect,changed_by)
+      VALUES($1,$2,'clients','read','all','deny',$3)
+      ON CONFLICT(tenant_id,member_id,capability,action) DO UPDATE SET effect='deny'`,
+      [tenant, manager, owner],
+    );
+    await admin.query(
+      "UPDATE member_permissions SET scope='assigned' WHERE tenant_id=$1 AND member_id=$2 AND capability='invoices' AND action='read'",
+      [tenant, manager],
+    );
+    const hidden = await page(scoped, { search: '0503' });
+    assert.equal(hidden.items.length, 1);
+    assert.equal(hidden.items[0]!.clientName, null);
+    assert.deepEqual((await page(scoped, { search: 'customer' })).items, []);
+    assert.equal((await totals(scoped, { search: 'customer' })).totalCount, 0);
+    const dates = (
+      await admin.query(
+        `SELECT current_date::text today,(current_date-10)::text issued,(current_date-1)::text overdue`,
+      )
+    ).rows[0]!;
+    const issue = (currency: string) =>
+      financialResolvers.Mutation.issueFinancialInvoice(
+        undefined,
+        {
+          input: {
+            commandId: randomUUID(),
+            clientId: client,
+            issuedOn: dates.issued,
+            dueOn: dates.overdue,
+            currency,
+            lines: [{ description: 'Meter repair', quantity: '1', unitPriceMinor: '10000', taxable: false }],
+          },
+        },
+        actors[0],
+      );
+    const usd = await issue('USD'),
+      cad = await issue('CAD');
+    const receive = (invoiceId: string, amountMinor: string) =>
+      financialResolvers.Mutation.recordFinancialPayment(
+        undefined,
+        {
+          input: {
+            commandId: randomUUID(),
+            invoiceId,
+            amountMinor,
+            receivedOn: dates.today,
+            method: 'cash',
+          },
+        },
+        actors[0],
+      );
+    await receive(usd.id, '900');
+    await receive(cad.id, '1300');
+    const partial = await page(actors[0], { status: 'partially paid', clientId: client });
+    assert.deepEqual(new Set(partial.items.map((x) => x.id)), new Set([usd.id, cad.id]));
+    const partialTotals = await totals(actors[0], { status: 'partially paid', clientId: client });
+    assert.equal(partialTotals.totalCount, 2);
+    assert.deepEqual(partialTotals.overdue, {
+      count: 2,
+      amounts: [
+        { currency: 'CAD', amountMinor: '8700' },
+        { currency: 'USD', amountMinor: '9100' },
+      ],
+    });
+    assert.deepEqual(partialTotals.recent, {
+      count: 2,
+      amounts: [
+        { currency: 'CAD', amountMinor: '1300' },
+        { currency: 'USD', amountMinor: '900' },
+      ],
+    });
+    assert.equal((await totals(actors[0], { currency: 'CAD', status: 'past due' })).totalCount, 1);
+    await admin.query(
+      "INSERT INTO invoices(tenant_id,number,client_id,state,currency,subtotal_minor,created_by) VALUES($1,'Undated draft',$2,'draft','USD',1900,$3)",
+      [tenant, client, owner],
+    );
+    assert.equal((await page(actors[0], { status: 'delivery', first: 1 })).items[0]!.number, 'Undated draft');
+    assert.deepEqual((await page(actors[0], { search: 'Undated draft' })).items, []);
+    const draft = (await page(actors[0], { status: 'delivery', first: 1 })).items[0]!;
+    assert.equal(await api.financialInvoiceDetail(undefined, { invoiceId: draft.id }, actors[0]), null);
+    assert.equal(
+      (await api.financialInvoiceDetail(undefined, { invoiceId: draft.id, delivery: true }, actors[0]))!
+        .number,
+      'Undated draft',
+    );
+    const reminder = randomUUID();
+    await admin.query(
+      `INSERT INTO billing_reminders(tenant_id,id,job_id,kind,occurrence_key,due_at) VALUES($1,$2,$3,'job_complete',$4,now()-interval '1 minute')`,
+      [tenant, reminder, originalJob, 'completion-' + reminder],
+    );
+    const openReminder = (await choice({ kind: 'reminders', id: reminder })).items[0]!;
+    assert.equal(openReminder.id, reminder);
+    assert.equal(openReminder.moreVisits, false);
+    assert.equal(openReminder.visits.length, 1);
+    assert.deepEqual((await choice({ kind: 'visits', id: reminder, first: 1 })).items, openReminder.visits);
     await admin.query('UPDATE access_sessions SET revoked_at=now() WHERE tenant_id=$1 AND id=$2', [
       tenant,
       scoped.actor.sessionId,
     ]);
     await assert.rejects(() => home(scoped), /session is no longer active/i);
+    await assert.rejects(() => page(scoped, {}), /session is no longer active/i);
   } finally {
     await Promise.all([admin.end(), app.end()]);
   }

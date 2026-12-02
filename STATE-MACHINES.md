@@ -2,6 +2,21 @@
 
 This audit follows commands from staff, portal and mobile clients through PostgreSQL, the offline SQLite store, workers and provider callbacks. The comparison point is commit `b9f27e40669c7905afbfbdabfea4ea1029ea68ac`. Issue IDs below refer to this audit.
 
+## December 2 stress remediation
+
+| Lifecycle | From | Trigger | To and invariant |
+| --- | --- | --- | --- |
+| Staff bulk operation | Absent | Authorized submission with a new command ID | Queued. The submitter can read a receipt immediately and after reopening the office. A matching replay returns that receipt. A different payload or member cannot reuse it. |
+| Staff bulk operation | Queued or running with an expired claim | An available API executor claims the unlocked row | Running with a fresh claim. An executing transaction holds the row lock. Another executor skips the locked row even after its lease expires. |
+| Staff bulk operation | Running | Live session and permissions permit the complete import, reversal or schedule move | Completed. All domain writes and the affected count commit together. The transaction discards the submitted payload. |
+| Staff bulk operation | Running | Business validation fails, including a stale version, changed invoice or revoked session | Failed. All domain effects roll back. The original submitter can see the terminal reason while authorized. A corrected submission receives a new ID. |
+| Staff bulk operation | Running | Executor stops before commit or loses its transaction | The last committed receipt stays running until another executor claims it. The replacement checks the same sponsor and live permissions before applying work. |
+| Historical import | Committed | Reverse after verifying every invoice and the accounting period | Reverted with one compensating entry per invoice. A concurrent delivery, payment or closed period prevents the entire reversal. |
+| Field sync review | Several stale append-only notes on one visit | Staff confirms the displayed group against the current visit revision | Each approved note retains its own command key, content and media. Other operation types and reassignment keep their individual eligibility rules. |
+| Background delivery | Active with a renewable lease | A live worker continues or a stopped worker loses its lease | The live worker renews while waiting. After expiry, a replacement takes the same job and reconciles its durable effect and receipt. Other assigned tenants poll independently. |
+
+The office command, process-restart, invoice-import, dispatch race, field-device and worker regressions exercise these transitions. [Stress verification](audits/STRESS-REMEDIATION.md)
+
 ## December 1 remediation transitions
 
 The follow-up code and user-journey audits used revision `2a9f005`. The original register farther down uses the earlier comparison revision and its own issue numbers. The December findings and their individual executable regressions are indexed separately. [Remediation register](audits/REMEDIATION.md)

@@ -250,6 +250,11 @@ export function unscheduledBacklog(db: PoolClient, p: TrustedPolicyContext, limi
     limit
   );
 }
+export async function dispatchItemsById(db: PoolClient, policy: TrustedPolicyContext, ids: string[]) {
+  const rows = await load(db, policy, 'OPS037', 'id=ANY($4::uuid[])', [ids]);
+  const byId = new Map(rows.map(row => [row.id,row]));
+  return ids.map(key => byId.get(key) ?? missing());
+}
 export async function dispatchItem(db: PoolClient, p: TrustedPolicyContext, id: string) {
   return (await load(db, p, 'OPS037', 'id=$4', [uuid(id)]))[0] ?? missing();
 }

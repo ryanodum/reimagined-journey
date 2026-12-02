@@ -42,6 +42,19 @@ export function analyzeDocument(body: GraphBody, surface: 'staff' | 'developer' 
   function listLimit(arg: ValueNode | undefined, fallback: number, maximum: number) {
     return Math.max(1, Math.min(maximum, argumentInt(arg) ?? fallback));
   }
+  function billingPageSize(input: ValueNode | undefined) {
+    if (input?.kind === Kind.VARIABLE) {
+      const name = input.name.value;
+      if (Object.hasOwn(body.variables ?? {}, name)) {
+        const object = body.variables?.[name];
+        const first = object && typeof object === 'object' && 'first' in object ? object.first : undefined;
+        return typeof first === 'number' && Number.isInteger(first) ? Math.min(100, Math.max(1, first)) : 50;
+      }
+      input = operation?.variableDefinitions?.find(d => d.variable.name.value === name)?.defaultValue;
+    }
+    const first = input?.kind === Kind.OBJECT ? input.fields.find(f => f.name.value === 'first')?.value : undefined;
+    return listLimit(first, 50, 100);
+  }
   const paged = new Set(['teamMembers','clientDirectory','intakeRequests']);
   const boundedLists:Record<string,number> = {bookableServices:100,leadSources:100,duplicateCandidates:25,
     properties:20,contacts:20,methods:5,attributions:10,uploads:10,
@@ -60,6 +73,12 @@ export function analyzeDocument(body: GraphBody, surface: 'staff' | 'developer' 
           if (field === 'records') perItem = exportPage;
         } else {
           perItem = paged.has(field) ? listLimit(limit, 100, 100) : boundedLists[field] ?? 1;
+          if (atRoot && (field === 'financialWorkspace' || field === 'billingBatchWorkspace')) perItem = 64;
+          if (atRoot && field === 'financialInvoiceTotals') perItem = 16;
+          if (atRoot && (field === 'financialInvoicePage' || field === 'financialChoices')) {
+            const input = node.arguments?.find(a => a.name.value === 'input')?.value;
+            perItem = 1 + Math.ceil(billingPageSize(input) / 10);
+          }
         }
         let childHome: HomeSelection | undefined;
         if (surface === 'staff' && atRoot && field === 'staffWorkspaceHome') {

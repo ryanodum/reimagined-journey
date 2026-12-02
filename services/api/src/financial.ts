@@ -1,3 +1,11 @@
+import {
+  financialInvoicePage,
+  financialInvoiceTotals,
+  financialChoices,
+  type InvoicePageInput,
+  type ChoiceInput,
+} from '../../../packages/domains/src/financial-pages.ts';
+import { admitLegacyBilling } from './financial-admission.ts';
 import * as tax from '../../../packages/domains/src/tax-settings.ts';
 import {invoiceReceipts,deliverPaymentReceipt} from '../../../packages/domains/src/receipt-deliveries.ts';
 import { changeInvoiceStatus, invoiceHistory } from '../../../packages/domains/src/financial-lifecycle.ts';
@@ -32,6 +40,9 @@ import {
   trialBalance,
 } from '../../../packages/domains/src/financial-staff.ts';
 export const financialSchema = `
+ input BillingInvoicePageInput{first:Int,after:String,search:String,status:String,clientId:ID,currency:String}
+ input BillingChoiceInput{kind:String!,purpose:String,first:Int,after:String,search:String,clientId:ID,currency:String,id:ID}
+ extend type Query{financialInvoicePage(input:BillingInvoicePageInput!):Answers!,financialInvoiceTotals(input:BillingInvoicePageInput!):Answers!,financialInvoiceDetail(invoiceId:ID!,delivery:Boolean):Answers,financialChoices(input:BillingChoiceInput!):Answers!}
  type StaffReceiptRecipient{id:ID!,name:String!,email:String!}
  type StaffReceipt{id:ID!,label:String!,date:String!,totalMinor:String!,currency:String!,recipients:[StaffReceiptRecipient!]!}
  input ReceiptDeliveryInput{commandId:ID!,receiptId:ID!,contactId:ID!}
@@ -73,6 +84,14 @@ function run<T>(ctx: ApiContext, write: boolean | 'read-snapshot', fn: (db: Pool
     throw e;
   });
 }
+function legacyRead<T>(ctx: ApiContext, fn: (db: PoolClient, c: JobContext) => Promise<T>) {
+  return admitLegacyBilling(ctx, reserve =>
+    run(ctx, 'read-snapshot', async (db, c) => {
+      await reserve(db);
+      return fn(db, c);
+    }),
+  );
+}
 function mutation<I, T>(fn: (db: PoolClient, c: JobContext, i: I) => Promise<T>) {
   return (_: unknown, a: { input: I }, ctx: ApiContext) => run(ctx, true, (db, c) => fn(db, c, a.input));
 }
@@ -83,10 +102,22 @@ export const financialResolvers = {
     invoiceReceipts:(_:unknown,a:{invoiceId:string},c:ApiContext)=>run(c,false,(db,b)=>invoiceReceipts(db,b,a.invoiceId)),
     invoiceHistory: (_: unknown, a: { invoiceId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => invoiceHistory(db, c, a.invoiceId)),
-    billingBatchWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, false, billingBatchWorkspace),
+    billingBatchWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => legacyRead(ctx, billingBatchWorkspace),
     statementRecipients: (_: unknown, a: { clientId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => listStatementRecipients(db, c, a.clientId)),
-    financialWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, 'read-snapshot', staffBillingHome),
+    financialWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => legacyRead(ctx, staffBillingHome),
+    financialInvoicePage: (_: unknown, a: { input: InvoicePageInput }, ctx: ApiContext) =>
+      run(ctx, 'read-snapshot', (db, c) => financialInvoicePage(db, c, a.input)),
+    financialInvoiceTotals: (_: unknown, a: { input: InvoicePageInput }, ctx: ApiContext) =>
+      run(ctx, 'read-snapshot', (db, c) => financialInvoiceTotals(db, c, a.input)),
+    financialInvoiceDetail: (_: unknown, a: { invoiceId: string; delivery?: boolean }, ctx: ApiContext) =>
+      run(ctx, 'read-snapshot', async (db, c) => {
+        const input = { first: 1, status: a.delivery ? 'delivery' : 'all' };
+        const page = await financialInvoicePage(db, c, input, a.invoiceId);
+        return page.items[0] ?? null;
+      }),
+    financialChoices: (_: unknown, a: { input: ChoiceInput }, ctx: ApiContext) =>
+      run(ctx, 'read-snapshot', (db, c) => financialChoices(db, c, a.input)),
     financialProgress: (_: unknown, a: { jobId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => staffProgress(db, c, a.jobId)),
     financialStatement: (_: unknown, a: { clientId: string; currency: string }, ctx: ApiContext) =>

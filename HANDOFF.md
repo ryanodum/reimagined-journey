@@ -1,6 +1,8 @@
 # Field service platform handoff
 
-The December 2 performance revision changes billing and reporting reads, Today refreshes, availability search, mobile sync, media processing and worker scheduling. Deploy the two new database migrations before the revised services. [Measurements, compatibility and rollout](audits/PERFORMANCE-REVISIONS.md)
+The follow-up stress revision adds recoverable office commands, paged billing, faster invoice posting and field capture, independent tenant worker polling, and stable dispatch pagination. For a deployment already on `4facb85`, run the four new SQL migrations in order before starting the revised services. [Stress verification and rollout](audits/STRESS-REMEDIATION.md)
+
+The earlier December 2 performance revision changes billing and reporting reads, Today refreshes, availability search, mobile sync, media processing and worker scheduling. Deploy the two new database migrations before the revised services. [Measurements, compatibility and rollout](audits/PERFORMANCE-REVISIONS.md)
 
 The December 1 code and user-journey findings are tracked by their original IDs in the [audit remediation register](audits/REMEDIATION.md). The corresponding lifecycle changes appear in the [state-machine record](STATE-MACHINES.md#december-1-remediation-transitions).
 

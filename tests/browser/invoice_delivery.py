@@ -48,7 +48,7 @@ with sync_playwright() as p:
     assert invoice["id"]
     expect(owner.get_by_text("Invoice issued.", exact=True)).to_be_visible()
     owner.get_by_role("link", name="Delivery and payment terms").click()
-    picker = owner.locator("section.wf-page > label select")
+    picker = owner.get_by_label("Invoice",exact=True)
     picker.select_option(invoice["id"])
     contacts = owner.get_by_label("Billing recipient")
     expect(contacts.locator('option').filter(has_text=recipient)).to_have_count(1)

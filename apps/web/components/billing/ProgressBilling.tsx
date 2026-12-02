@@ -3,11 +3,12 @@ import { useWebLocale } from '../WebLocale';
 import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert } from '../ui';
-import { amount, minor, mutate, val, type Home, type Progress, type Run, type Stage } from './model';
+import { amount, minor, mutate, val, type Progress, type Run, type Stage } from './model';
+import { BillingPicker, useBillingChoice, type BillingJob, type BillingMeta } from './billing-pages';
 type Draft = { label: string; kind: string; value: string; due: string };
 const initial = (): Draft[] => [
   { label: 'Milestone', kind: 'fixed', value: '', due: '' },
-  { label: 'Completion', kind: 'remainder', value: '', due: '' }
+  { label: 'Completion', kind: 'remainder', value: '', due: '' },
 ];
 const decode = (v: Draft[], c: string) =>
   v.map((x) => ({
@@ -15,12 +16,11 @@ const decode = (v: Draft[], c: string) =>
     kind: x.kind,
     amountMinor: x.kind === 'fixed' ? minor(x.value, c) : undefined,
     basisPoints: x.kind === 'percentage' ? Math.round(Number(x.value) * 100) : undefined,
-    dueOn: x.due || undefined
+    dueOn: x.due || undefined,
   }));
 function editorValue(s: Stage, c: string) {
   const digits =
-      new Intl.NumberFormat('en', { style: 'currency', currency: c }).resolvedOptions()
-        .maximumFractionDigits ?? 2,
+      new Intl.NumberFormat('en', { style: 'currency', currency: c }).resolvedOptions().maximumFractionDigits ?? 2,
     n = BigInt(s.amountMinor),
     k = 10n ** BigInt(digits);
   return {
@@ -32,18 +32,10 @@ function editorValue(s: Stage, c: string) {
         : s.kind === 'percentage'
           ? String((s.basisPoints ?? 0) / 100)
           : '',
-    due: s.dueOn ?? ''
+    due: s.dueOn ?? '',
   };
 }
-function Stages({
-  rows,
-  set,
-  currency
-}: {
-  rows: Draft[];
-  set: (r: Draft[]) => void;
-  currency: string;
-}) {
+function Stages({ rows, set, currency }: { rows: Draft[]; set: (r: Draft[]) => void; currency: string }) {
   const { t, locale } = useWebLocale();
   const change = (n: number, key: keyof Draft, value: string) =>
     set(rows.map((x, k) => (k === n ? { ...x, [key]: value } : x)));
@@ -89,11 +81,7 @@ function Stages({
         type="button"
         onClick={() => {
           const row = { label: '', kind: 'fixed', value: '', due: '' };
-          set(
-            rows.at(-1)?.kind === 'remainder'
-              ? [...rows.slice(0, -1), row, rows.at(-1)!]
-              : [...rows, row]
-          );
+          set(rows.at(-1)?.kind === 'remainder' ? [...rows.slice(0, -1), row, rows.at(-1)!] : [...rows, row]);
         }}
       >
         {t('Add stage')}
@@ -101,11 +89,11 @@ function Stages({
     </>
   );
 }
-export default function ProgressBilling({ h, run, revision }: { h: Home; run: Run; revision: number }) {
+export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; run: Run; revision: number }) {
   const { t, locale, systemValue } = useWebLocale();
-  const jobs = h.jobs.filter((x) => x.kind === 'one_off'),
-    [key, setKey] = useState(jobs[0]?.id ?? ''),
-    job = jobs.find((j) => j.id === key);
+  const jobs = useBillingChoice<BillingJob>({ kind: 'jobs', purpose: 'progress' }, revision);
+  const key = jobs.id,
+    job = jobs.selected;
   const [snap, setSnap] = useState<Progress>(),
     [err, setErr] = useState(''),
     [rows, setRows] = useState<Draft[]>(initial),
@@ -121,7 +109,9 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
             setSnap(v.financialProgress);
             const p = v.financialProgress.schedule;
             setRows(
-              p ? p.stages.filter((s) => s.status === 'scheduled').map((s) => editorValue(s, p.currency)) : initial()
+              p
+                ? p.stages.filter((s) => s.status === 'scheduled').map((s) => editorValue(s, p.currency))
+                : initial()
             );
             setEditStages(false);
           }
@@ -138,17 +128,8 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
     <>
       <section className="wf-card">
         <h2>{t('Project installments')}</h2>
-        <label>
-          {t('One-off job')}
-          <select value={key} onChange={(e) => setKey(e.target.value)}>
-            {jobs.map((j) => (
-              <option key={j.id} value={j.id}>
-                {j.title}
-              </option>
-            ))}
-          </select>
-        </label>
-        {!jobs.length && <p>{t('No one-off jobs are visible.')}</p>}
+        <BillingPicker choice={jobs} label={t('One-off job')} format={(j) => j.title} />
+        {jobs.page.data && !jobs.items.length && <p>{t('No one-off jobs are visible.')}</p>}
         <Alert>{err}</Alert>
         {plan && (
           <>
@@ -185,13 +166,15 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                                   mutate('issueFinancialStage', 'FinancialIssueStage', {
                                     jobId: key,
                                     stageId: s.id,
-                                    issuedOn: h.today
+                                    issuedOn: h.today,
                                   }),
                                 t('Installment issued.')
                               )
                             }
                           >
-                            {s.status === 'replacement ready' ? t('Issue replacement installment') : t('Issue installment')}
+                            {s.status === 'replacement ready'
+                              ? t('Issue replacement installment')
+                              : t('Issue installment')}
                           </button>
                         ) : null}
                       </td>
@@ -227,7 +210,7 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                   receivedOn: val(f, 'received'),
                   amountMinor: minor(val(f, 'amount'), h.currency),
                   method: val(f, 'method'),
-                  reference: val(f, 'reference')
+                  reference: val(f, 'reference'),
                 }),
               t('Deposit recorded.')
             );
@@ -272,7 +255,7 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                   jobId: key,
                   issuedOn: val(f, 'issued'),
                   depositCreditId: val(f, 'credit') || undefined,
-                  stages: decode(rows, h.currency)
+                  stages: decode(rows, h.currency),
                 }),
               t('Progress schedule created.')
             );
@@ -315,7 +298,7 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
                   reason: val(f, 'reason'),
                   taxable: f.has('taxable'),
                   approvedOn: val(f, 'approved'),
-                  futureStages: editStages ? decode(rows, h.currency) : undefined
+                  futureStages: editStages ? decode(rows, h.currency) : undefined,
                 }),
               t('Approved scope revised.')
             );
@@ -342,11 +325,7 @@ export default function ProgressBilling({ h, run, revision }: { h: Home; run: Ru
             {t(' Taxable scope change')}
           </label>
           <label>
-            <input
-              type="checkbox"
-              checked={editStages}
-              onChange={(e) => setEditStages(e.target.checked)}
-            />{' '}
+            <input type="checkbox" checked={editStages} onChange={(e) => setEditStages(e.target.checked)} />{' '}
             {t('Edit upcoming installments')}
           </label>
           {editStages && <Stages rows={rows} set={setRows} currency={h.currency} />}

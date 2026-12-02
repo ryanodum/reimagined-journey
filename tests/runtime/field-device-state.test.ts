@@ -506,3 +506,60 @@ test('history pruning preserves an unsnapshotted completion and microsecond time
   });
   assert.equal((await store.queue()).length, 128);
 });
+
+test('an upgraded offline store indexes eligible visits and keeps cross-visit clock and revocation boundaries', async (t) => {
+  const { db, store, visit, snapshot } = await device(t);
+  const timerId = randomUUID();
+  const second = { ...visit, id: randomUUID(), activeTimerId: timerId };
+  await store.saveSnapshot({ ...snapshot, visits: [visit, second] });
+  const projected = db.prepare('SELECT * FROM field_visit_state ORDER BY id').all();
+  db.exec('DROP TABLE field_visit_state');
+  await store.open();
+  assert.deepEqual(db.prepare('SELECT * FROM field_visit_state ORDER BY id').all(), projected,
+    'a fresh compact projection and migration from a legacy offline snapshot must agree on every field');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM field_visit_state').get()!.n, 2);
+  const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM field_ops WHERE visit_id=?
+    AND status!='superseded' AND json_extract(body,'$.kind')='complete_visit' LIMIT 1`).all(visit.id);
+  assert.ok(plan.some((r) => String(r.detail).includes('field_completion')));
+  for (const [table, index] of [['op_photos', 'field_photo_references'], ['draft_files', 'field_draft_photo_references']]) {
+    const photoPlan = db.prepare('EXPLAIN QUERY PLAN SELECT 1 FROM ' + table + ' WHERE hash=?').all('b'.repeat(64));
+    assert.ok(photoPlan.some((r) => String(r.detail).includes(index)));
+  }
+  const start = { kind: 'timer_event', action: 'start', timerId: randomUUID(), instant: snapshot.asOf } as const;
+  await assert.rejects(store.enqueue(visit.id, start), /Stop the running timer first/);
+  await store.enqueue(second.id, { ...start, action: 'stop', timerId });
+  await store.enqueue(visit.id, start);
+  await store.revokeReadCache();
+  assert.equal(db.prepare('SELECT count(*) AS n FROM field_visit_state').get()!.n, 0);
+  await assert.rejects(store.enqueue(visit.id, { kind: 'add_note', body: 'Old visit', assetIds: [] }), /assigned visit/);
+  assert.equal((await store.queue(true)).length, 2, 'revoking the read cache leaves unsent work intact');
+});
+
+test('grouped review binds the current visit and exact unsent append-only notes while preserving attachments, order and command IDs', async (t) => {
+  const { db, store, visit, snapshot, transport } = await device(t);
+  const note = (body: string) => ({ kind: 'add_note' as const, body, assetIds: [] });
+  const photo = { hash: 'a'.repeat(64), size: 340, name: 'Valve.jpg', mimeType: 'image/jpeg' };
+  const first = await store.enqueue(visit.id, note('First note'), [photo]);
+  const second = await store.enqueue(visit.id, note('Second note'), [photo]);
+  const timer = await store.enqueue(visit.id, {kind:'timer_event', action:'start', instant:snapshot.asOf, timerId:randomUUID()});
+  const later = await store.enqueue(visit.id, note('After the timer'));
+  await store.sync({ ...transport, send: async () => { throw new SyncIssue('CONFLICT','Changed visit'); } }, () => true);
+  await store.saveSnapshot({ ...snapshot, visits: [{ ...visit, version: 2 }] });
+  const review = await store.reviewQueuedNotes(first);
+  assert.deepEqual(review, { visitId:visit.id, version:2, notes:[
+    {id:first, body:'First note', files:[{name:photo.name,hash:photo.hash}]}, {id:second, body:'Second note', files:[{name:photo.name,hash:photo.hash}]}
+  ]});
+  db.prepare("UPDATE field_ops SET attempts=1 WHERE id=?").run(second);
+  await assert.rejects(store.retryReviewedNotes(review!), /Review them again/);
+  db.prepare("UPDATE field_ops SET attempts=0 WHERE id=?").run(second);
+  await store.saveSnapshot({ ...snapshot, visits:[{...visit,version:3,allowNotes:false}] });
+  await assert.rejects(store.retryReviewedNotes(review!), /Review them again/);
+  await store.saveSnapshot({ ...snapshot, visits:[{...visit,version:3}] });
+  await assert.rejects(store.retryReviewedNotes(review!), /Review them again/);
+  await store.retryReviewedNotes((await store.reviewQueuedNotes(first))!);
+  const current = await store.queue(true);
+  assert.deepEqual(current.map((o) => [o.id,o.version,o.status,o.photoHashes]),[
+    [first,3,'pending',[photo.hash]], [second,3,'pending',[photo.hash]], [timer,1,'pending',[]], [later,1,'pending',[]]
+  ]);
+  assert.equal(await store.cacheUsage(), photo.size);
+});
