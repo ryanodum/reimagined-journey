@@ -136,6 +136,12 @@ export class LocalMediaEmbeddings implements MediaEmbeddings {
     return normalize(vector);
   }
 }
+// Only text vectors are reusable. Tenant authorization, media ranking and visibility
+// are always evaluated by the caller for the current request.
+const queryVectors = new Map<string, { expiresAt: number; vector: Promise<number[]> }>();
+const queryTtlMs = 5 * 60_000;
+const maxQueryVectors = 256;
+
 export class GeminiMediaEmbeddings implements MediaEmbeddings {
   readonly revision = 'gemini-embedding-2:768:v1';
   private token(tenant: string) {
@@ -150,14 +156,14 @@ export class GeminiMediaEmbeddings implements MediaEmbeddings {
     return key;
   }
   private async call(
-    t: string,
+    apiKey: string,
     parts: ({ text: string } | { inlineData: { mimeType: string; data: string } })[]
   ) {
     const result = await fetch(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent',
       {
         method: 'POST',
-        headers: { 'x-goog-api-key': this.token(t), 'content-type': 'application/json' },
+        headers: { 'x-goog-api-key': apiKey, 'content-type': 'application/json' },
         redirect: 'error',
         body: JSON.stringify({
           model: 'models/gemini-embedding-2',
@@ -171,11 +177,31 @@ export class GeminiMediaEmbeddings implements MediaEmbeddings {
     const body = (await result.json()) as { embedding?: { values?: number[] } };
     return normalize(body.embedding?.values ?? []);
   }
-  embedPhoto(t: string, image: EmbeddingImage) {
-    return this.call(t, [{ inlineData: { mimeType: 'image/jpeg', data: image.jpeg.toString('base64') } }]);
+  async embedPhoto(t: string, image: EmbeddingImage) {
+    return this.call(this.token(t), [{ inlineData: { mimeType: 'image/jpeg', data: image.jpeg.toString('base64') } }]);
   }
-  embedQuery(t: string, query: string) {
-    return this.call(t, [{ text: 'task: search result | query: ' + query }]);
+  async embedQuery(t: string, query: string) {
+    const apiKey = this.token(t);
+    const text = 'task: search result | query: ' + query;
+    const key = createHash('sha256').update(JSON.stringify([t, apiKey, this.revision, text])).digest('hex');
+    const now = Date.now();
+    let entry = queryVectors.get(key);
+    if (!entry || entry.expiresAt <= now) {
+      const vector = this.call(apiKey, [{ text }]);
+      entry = { expiresAt: now + queryTtlMs, vector };
+      if (!queryVectors.has(key) && queryVectors.size >= maxQueryVectors) {
+        const oldest = queryVectors.keys().next().value;
+        if (oldest !== undefined) queryVectors.delete(oldest);
+      }
+    }
+    queryVectors.delete(key);
+    queryVectors.set(key, entry);
+    try {
+      return [...await entry.vector];
+    } catch (error) {
+      if (queryVectors.get(key) === entry) queryVectors.delete(key);
+      throw error;
+    }
   }
 }
 export function mediaEmbeddings(): MediaEmbeddings {

@@ -252,6 +252,17 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
     const paid = await json(await checkout(full.id, ordinaryHub, '10000', opKey, '700'));
     const retry = await json(await checkout(full.id, ordinaryHub, '10000', opKey, '700'));
     assert.equal(paid.attemptId, retry.attemptId);
+    const financialRows = async () => {
+      const home = (await read('{financialWorkspace}')).financialWorkspace;
+      return new Map<string, { outstandingMinor: string; reservedMinor: string; availableMinor: string; allowPartial: boolean }>(
+        home.invoices.map((row: { id: string }) => [row.id, row]),
+      );
+    };
+    const duringCheckout = await financialRows();
+    assert.equal(duringCheckout.get(full.id)?.reservedMinor, '10000');
+    assert.equal(duringCheckout.get(full.id)?.availableMinor, '30000');
+    assert.equal(duringCheckout.get(milestone.id)?.outstandingMinor, '0');
+    assert.equal(duringCheckout.get(tail.id)?.allowPartial, false);
     await json(await simulate(full.id, ordinaryHub, paid.attemptId));
     await json(await ack(full.id, ordinaryHub, paid.attemptId));
     await graph('recordFinancialPayment', 'FinancialRecordPayment', {
@@ -263,6 +274,10 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
     });
     const ordinaryBalance = await json(await options(full.id, ordinaryHub));
     assert.equal(ordinaryBalance.outstandingMinor, '25000');
+    const settled = (await financialRows()).get(full.id);
+    assert.equal(settled?.outstandingMinor, ordinaryBalance.outstandingMinor);
+    assert.equal(settled?.availableMinor, '25000');
+    assert.equal(settled?.reservedMinor, '0');
     assert.equal(ordinaryBalance.allowPartial, true);
     const statement = (
       await read('query($c:ID!){financialStatement(clientId:$c,currency:"USD")}', { c: project.id })

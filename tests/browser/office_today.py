@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 from staff_transport import staff_graph
+from today_refresh import verify_today_refresh
 
 origin = os.environ["FSM_WEB_ORIGIN"].rstrip("/")
 with sync_playwright() as playwright:
@@ -40,6 +41,7 @@ with sync_playwright() as playwright:
         page.get_by_role("link", name="View today").click()
         page.wait_for_url("**/today?view=work")
         expect(page.get_by_role("heading",name=hello + ", " + identity["memberName"].split()[0])).to_be_visible()
+    assert verify_today_refresh(context, origin) == [5, 2, 2]
     page.get_by_role("button", name="Search workspace").click()
     page.get_by_placeholder("Search pages or clients").fill("Avery Morgan")
     expect(page.get_by_role("dialog").get_by_role("link", name="Avery Morgan")).to_be_visible()

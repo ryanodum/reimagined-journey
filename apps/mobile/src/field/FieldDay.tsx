@@ -11,6 +11,7 @@ import { CachedRecords } from './CachedRecords';
 import { randomUUID } from 'expo-crypto';
 import type {
   FieldSnapshot,
+  ValidatedFieldDay,
   DayVisit,
   FieldCommandBody,
 } from '../../../../packages/contracts/src/field-offline';
@@ -33,9 +34,9 @@ import { describe, type Viewer } from '../transport';
 import { money } from '../quotes';
 
 type Cache = Awaited<ReturnType<typeof fieldStorage>>;
-async function refreshDay(cache: Cache) {
+async function refreshDay(cache: Cache, previous?: ValidatedFieldDay) {
   try {
-    const fresh = await snapshot(await cache.store.installKey());
+    const fresh = await snapshot(await cache.store.installKey(), previous);
     await cache.store.saveSnapshot(fresh);
     return fresh;
   } catch (error) {
@@ -118,6 +119,7 @@ export function FieldDay({
     [notice, setNotice] = useState(''),
     [discardId, setDiscardId] = useState<string | null>(null),
     [selected, setSelected] = useState<string | null>(null);
+  const [firstView, setFirstView] = useState(false);
   const active = useRef(online);
   active.current = online;
   const [syncRound, setSyncRound] = useState(0);
@@ -159,6 +161,7 @@ export function FieldDay({
     setSnap(sn);
     setOps(o);
     setUsed(bytes);
+    return sn;
   }, [cache]);
   const synchronize = useCallback(
     async (force = false) => {
@@ -169,11 +172,17 @@ export function FieldDay({
       }
       running.current = true;
       setBusy(true);
+      let confirmed = false;
       setError('');
       try {
-        await reload();
+        const cached = await reload();
         if (active.current) {
           const fresh = await refreshDay(cache);
+          if (!cached) {
+            // The route can render now. Keep visit writes behind reconciliation on cold entry.
+            setFirstView(true);
+            setSnap(await cache.store.snapshot());
+          }
           const channel = transport(cache.spool);
           await cache.store.sync(
             {
@@ -200,7 +209,10 @@ export function FieldDay({
             () => active.current,
             force,
           );
-          if (active.current) await refreshDay(cache);
+          if (active.current) {
+            await refreshDay(cache, fresh);
+            confirmed = true;
+          }
         }
       } catch (e) {
         setError(describe(e));
@@ -211,6 +223,7 @@ export function FieldDay({
           setError(describe(e));
         }
         running.current = false;
+        if (confirmed) setFirstView(false);
         setBusy(false);
         if (rerun.current) {
           rerun.current = false;
@@ -271,6 +284,19 @@ export function FieldDay({
   const next = visits.find((v) => !completed.has(v.id));
   const day = snap?.localDay ?? dayAt(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone);
   const badge = <SyncBadge online={online} pending={pending} busy={busy} onPress={queuePage} />;
+  if (visit && firstView && online && !showQueue) {
+    return (
+      <View style={[f.canvas, f.body]}>
+        <FieldBack label={t('Back to assigned visits')} title={t('Today')} onPress={() => setSelected(null)} />
+        <Heading>{visit.title}</Heading>
+        <Text style={s.p}>{visit.clientName}</Text>
+        <Text style={s.small}>{visit.address}</Text>
+        {badge}
+        <Notice text={error} error />
+        {!busy && <Button onPress={() => void synchronize(true)}>{t('Try again')}</Button>}
+      </View>
+    );
+  }
   if (visit && cache && snap && !showQueue)
     return (
       <View style={f.canvas}>

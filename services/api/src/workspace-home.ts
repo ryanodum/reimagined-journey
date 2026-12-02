@@ -1,4 +1,6 @@
 import type { PoolClient } from 'pg';
+import { GraphQLError } from 'graphql';
+import { validHomePage, type HomePage } from './workspace-home-page.ts';
 import { dispatchAccess, dispatchResources, schedule } from '../../../packages/domains/src/dispatch.ts';
 import { buildScopedReportSource, type ReportInput } from '../../../packages/domains/src/reporting.ts';
 import { TeamError } from '../../../packages/domains/src/team.ts';
@@ -12,8 +14,8 @@ export const workspaceHomeSchema = `
  type WorkspaceDay {done:Int!,inProgress:Int!,late:Int!,upcoming:Int!,people:Int!,crew:[WorkspaceCrewRow!]!,tomorrow:Int!,unassigned:Int!,showTimers:Boolean!}
  type WorkspaceMoney {currency:String!,invoiced:String!,collected:String!,owed:String!}
  type WorkspaceSetup {account:Boolean!,business:Boolean!,pricebook:Boolean!,clients:Boolean!,crew:Boolean!,payments:Boolean!,quote:Boolean!}
- type WorkspaceToday {day:String!,tomorrowDay:String!,hour:Int!,work:WorkspaceDay,requests:Int,quotes:Int,overdue:Int,timesheets:Int,money:[WorkspaceMoney!],setup:WorkspaceSetup}
- extend type Query {staffWorkspaceIdentity:StaffIdentityCard!,staffWorkspaceHome:WorkspaceToday!}
+ type WorkspaceToday {day:String!,tomorrowDay:String!,hour:Int!,work:WorkspaceDay,requests:Int,quotes:Int,overdue:Int,timesheets:Int,money:[WorkspaceMoney!],moneyCount:Int,setup:WorkspaceSetup}
+ extend type Query {staffWorkspaceIdentity:StaffIdentityCard!,staffWorkspaceHome(crewLimit:Int,crewOffset:Int,moneyLimit:Int,moneyOffset:Int):WorkspaceToday!}
 `;
 async function identity(db: PoolClient, p: TrustedPolicyContext) {
   const row = (
@@ -209,9 +211,35 @@ async function home(db: PoolClient, p: TrustedPolicyContext) {
     setup,
   };
 }
+// GraphQL siblings share one request context. A new refresh always repeats authorization.
+const requestSnapshots = new WeakMap<ApiContext, ReturnType<typeof home>>();
+function homeSnapshot(ctx: ApiContext) {
+  let snapshot = requestSnapshots.get(ctx);
+  if (!snapshot) {
+    snapshot = withStaffContext(ctx, 'read-snapshot', home);
+    requestSnapshots.set(ctx, snapshot);
+  }
+  return snapshot;
+}
+
 export const workspaceHomeResolvers = {
   Query: {
     staffWorkspaceIdentity: (_: unknown, _a: unknown, c: ApiContext) => withStaffContext(c, false, identity),
-    staffWorkspaceHome: (_: unknown, _a: unknown, c: ApiContext) => withStaffContext(c, false, home),
+    staffWorkspaceHome: async (_: unknown, page: HomePage, ctx: ApiContext) => {
+      if (!validHomePage(page))
+        throw new GraphQLError('Choose a page of 1 to 100 rows and a nonnegative offset.', {
+          extensions: { code: 'INVALID_INPUT' },
+        });
+      const result = await homeSnapshot(ctx);
+      const crewOffset = page.crewOffset ?? 0, moneyOffset = page.moneyOffset ?? 0;
+      const work = result.work && page.crewLimit != null
+        ? { ...result.work, crew: result.work.crew.slice(crewOffset, crewOffset + page.crewLimit) }
+        : result.work;
+      const money = result.money && page.moneyLimit != null
+        ? result.money.toSorted((a, b) => a.currency.localeCompare(b.currency))
+            .slice(moneyOffset, moneyOffset + page.moneyLimit)
+        : result.money;
+      return { ...result, work, money, moneyCount: result.money?.length ?? null };
+    },
   },
 };

@@ -65,7 +65,7 @@ export const financialSchema = `
  extend type Query{invoiceHistory(invoiceId:ID!):Answers!,billingBatchWorkspace:Answers!,statementRecipients(clientId:ID!):Answers!,financialWorkspace:Answers!,financialProgress(jobId:ID!):Answers!,financialStatement(clientId:ID!,currency:String!):Answers!,receivablesTrialBalance:Answers!}
  extend type Mutation{changeInvoiceStatus(input:InvoiceStatusInput!):Answers!,allocateInvoicePayment(input:InvoicePaymentBatchInput!):Answers!,prepareInvoiceBatch(input:InvoiceBatchInput!):Answers!,printInvoiceBatch(input:InvoicePrintInput!):Answers!,emailInvoiceBatch(input:InvoiceEmailInput!):Answers!,exportClientStatement(input:StatementExportInput!):Answers!,applyFinancialCredit(input:FinancialCredit!):Answers!,issueFinancialInvoice(input:FinancialIssue!):Answers!,recordFinancialDeposit(input:FinancialDeposit!):Answers!,createFinancialProgress(input:FinancialCreatePlan!):Answers!,reviseFinancialProgress(input:FinancialRevision!):Answers!,issueFinancialStage(input:FinancialIssueStage!):Answers!,recordFinancialPayment(input:FinancialRecordPayment!):Answers!}
 `;
-function run<T>(ctx: ApiContext, write: boolean, fn: (db: PoolClient, c: JobContext) => Promise<T>) {
+function run<T>(ctx: ApiContext, write: boolean | 'read-snapshot', fn: (db: PoolClient, c: JobContext) => Promise<T>) {
   return withStaffContext(ctx, write, async (db, policy) =>
     fn(db, await financialViewer(db, { actor: ctx.actor, policy }))
   ).catch((e) => {
@@ -86,7 +86,7 @@ export const financialResolvers = {
     billingBatchWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, false, billingBatchWorkspace),
     statementRecipients: (_: unknown, a: { clientId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => listStatementRecipients(db, c, a.clientId)),
-    financialWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, false, staffBillingHome),
+    financialWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, 'read-snapshot', staffBillingHome),
     financialProgress: (_: unknown, a: { jobId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => staffProgress(db, c, a.jobId)),
     financialStatement: (_: unknown, a: { clientId: string; currency: string }, ctx: ApiContext) =>

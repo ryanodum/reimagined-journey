@@ -1,0 +1,1106 @@
+{
+  "schemaVersion": 1,
+  "title": "Measured effects of the Fieldwork performance revisions",
+  "environment": {
+    "workload": "Synthetic data on a shared four-CPU host, with real local service processes and restricted PostgreSQL roles where applicable.",
+    "interpretation": "Samples describe local performance. Compare like-for-like rows within each cohort. Shared load, fixture activity, request size and test order affect wall-clock time. CPU, cost units, SQL calls, sockets and elapsed time use separate units."
+  },
+  "workflows": {
+    "staffBilling": {
+      "method": "Authenticated staff transaction through workspace construction. Counts include transaction and policy queries. Baselines ran with the prior workspace implementation. Revised timings use five warm calls after one warm-up. Payload size measures complete serialized JSON before transport compression.",
+      "cohorts": [
+        {
+          "case": "Owner at a smaller location",
+          "visibleInvoices": 120,
+          "visibleClients": 18,
+          "visibleJobs": 3,
+          "responseBytes": 64183,
+          "before": {
+            "samples": 3,
+            "medianMs": 1087.09,
+            "minMs": 769.94,
+            "maxMs": 1324.52,
+            "sqlCalls": 513
+          },
+          "after": {
+            "samples": 5,
+            "medianMs": 104.35,
+            "minMs": 74.2,
+            "maxMs": 163.27,
+            "sqlCalls": 20
+          },
+          "orderedWorkspaceEqual": true
+        },
+        {
+          "case": "Manager with own-invoice access at the same location",
+          "visibleInvoices": 11,
+          "visibleClients": 18,
+          "visibleJobs": 2,
+          "responseBytes": 8617,
+          "before": {
+            "samples": 3,
+            "medianMs": 452.09,
+            "minMs": 326.47,
+            "maxMs": 573.88,
+            "sqlCalls": 404
+          },
+          "after": {
+            "samples": 5,
+            "medianMs": 34.04,
+            "minMs": 25.47,
+            "maxMs": 60.46,
+            "sqlCalls": 20
+          },
+          "orderedWorkspaceEqual": true
+        },
+        {
+          "case": "Owner at the larger location",
+          "visibleInvoices": 4936,
+          "visibleClients": 761,
+          "visibleJobs": 161,
+          "responseBytes": 2712791,
+          "before": {
+            "samples": 2,
+            "medianMs": 74639.91,
+            "minMs": 42123.05,
+            "maxMs": 107156.78,
+            "sqlCalls": 20676
+          },
+          "after": {
+            "samples": 5,
+            "medianMs": 2238.97,
+            "minMs": 1132.08,
+            "maxMs": 4197.14,
+            "sqlCalls": 58
+          },
+          "orderedWorkspaceEqual": true
+        }
+      ]
+    },
+    "centralInvoices": {
+      "method": "The application database role invoked the previous and revised Central functions on the same authorized unit. Query elapsed times and separate PostgreSQL plans were captured in each schema state. Export times cover ordered cursor retrieval. File generation and delivery were excluded.",
+      "cohorts": [
+        {
+          "window": "day",
+          "invoicesInWindow": 7,
+          "operation": "Complete currency totals",
+          "returnedRows": 2,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 11.6,
+            "minMs": 11,
+            "maxMs": 21.8,
+            "planMs": 10.357,
+            "sharedBufferHits": 1056
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 12.6,
+            "minMs": 11.9,
+            "maxMs": 32.4,
+            "planMs": 11.044,
+            "sharedBufferHits": 540
+          }
+        },
+        {
+          "window": "day",
+          "invoicesInWindow": 7,
+          "operation": "First detail page",
+          "returnedRows": 7,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 10.2,
+            "minMs": 9.8,
+            "maxMs": 12.6,
+            "planMs": 9.531,
+            "sharedBufferHits": 1080
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 11.8,
+            "minMs": 9.6,
+            "maxMs": 17.5,
+            "planMs": 8.608,
+            "sharedBufferHits": 563
+          }
+        },
+        {
+          "window": "day",
+          "invoicesInWindow": 7,
+          "operation": "Detail page after a cursor",
+          "returnedRows": 3,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 9,
+            "minMs": 8,
+            "maxMs": 9.1,
+            "planMs": 7.627,
+            "sharedBufferHits": 5420
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 9.3,
+            "minMs": 8.7,
+            "maxMs": 10.1,
+            "planMs": 9.677,
+            "sharedBufferHits": 486
+          }
+        },
+        {
+          "window": "quarter",
+          "invoicesInWindow": 616,
+          "operation": "Complete currency totals",
+          "returnedRows": 2,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 327.1,
+            "minMs": 294.1,
+            "maxMs": 379.1,
+            "planMs": 295.268,
+            "sharedBufferHits": 75330
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 16.6,
+            "minMs": 11.4,
+            "maxMs": 17.8,
+            "planMs": 9.927,
+            "sharedBufferHits": 2360
+          }
+        },
+        {
+          "window": "quarter",
+          "invoicesInWindow": 616,
+          "operation": "First detail page",
+          "returnedRows": 51,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 29.3,
+            "minMs": 29.1,
+            "maxMs": 31.2,
+            "planMs": 27.513,
+            "sharedBufferHits": 6612
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 17.2,
+            "minMs": 14.9,
+            "maxMs": 19.6,
+            "planMs": 15.188,
+            "sharedBufferHits": 4999
+          }
+        },
+        {
+          "window": "quarter",
+          "invoicesInWindow": 616,
+          "operation": "Detail page after a cursor",
+          "returnedRows": 51,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 30,
+            "minMs": 29.4,
+            "maxMs": 30.6,
+            "planMs": 28.874,
+            "sharedBufferHits": 10545
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 22,
+            "minMs": 21,
+            "maxMs": 28.8,
+            "planMs": 23.265,
+            "sharedBufferHits": 4978
+          }
+        },
+        {
+          "window": "year",
+          "invoicesInWindow": 2480,
+          "operation": "Complete currency totals",
+          "returnedRows": 2,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 1154.6,
+            "minMs": 1048.3,
+            "maxMs": 1177.5,
+            "planMs": 1111.8,
+            "sharedBufferHits": 301104
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 21.4,
+            "minMs": 17.9,
+            "maxMs": 31.6,
+            "planMs": 17.862,
+            "sharedBufferHits": 7952
+          }
+        },
+        {
+          "window": "year",
+          "invoicesInWindow": 2480,
+          "operation": "First detail page",
+          "returnedRows": 51,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 33.6,
+            "minMs": 28.7,
+            "maxMs": 33.6,
+            "planMs": 28.238,
+            "sharedBufferHits": 6460
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 15.2,
+            "minMs": 15.2,
+            "maxMs": 16.7,
+            "planMs": 16.268,
+            "sharedBufferHits": 4988
+          }
+        },
+        {
+          "window": "year",
+          "invoicesInWindow": 2480,
+          "operation": "Detail page after a cursor",
+          "returnedRows": 51,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 31.7,
+            "minMs": 30.8,
+            "maxMs": 33.3,
+            "planMs": 31.715,
+            "sharedBufferHits": 10349
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 15.1,
+            "minMs": 14.7,
+            "maxMs": 16,
+            "planMs": 14.558,
+            "sharedBufferHits": 4989
+          }
+        },
+        {
+          "window": "year",
+          "operation": "All annual detail records",
+          "returnedRows": 2480,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 1275.5,
+            "minMs": 1237.4,
+            "maxMs": 1421.3,
+            "planMs": 1248.527,
+            "sharedBufferHits": 301423
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 46.9,
+            "minMs": 43.6,
+            "maxMs": 58.5,
+            "planMs": 31.171,
+            "sharedBufferHits": 694
+          }
+        },
+        {
+          "window": "year",
+          "operation": "Complete annual CSV source cursor",
+          "returnedRows": 2480,
+          "orderedResultEqual": true,
+          "before": {
+            "samples": 3,
+            "medianMs": 1205,
+            "minMs": 1195,
+            "maxMs": 1211,
+            "first250MedianMs": 1183
+          },
+          "after": {
+            "samples": 3,
+            "medianMs": 76,
+            "minMs": 52,
+            "maxMs": 78,
+            "first250MedianMs": 37
+          }
+        }
+      ],
+      "checks": {
+        "unauthorizedUnitRows": 0,
+        "otherReportKindsWithEqualResults": 7
+      }
+    },
+    "staffToday": {
+      "method": "Seven interleaved authenticated HTTP observations per arm, after a warm-up, using the same paged office request. Only historical receivables aggregation changed. Budget cost compares the earlier UI request with the paged request in a separate test.",
+      "invoiceCount": 5000,
+      "before": {
+        "samples": 7,
+        "medianMs": 1731.12,
+        "minMs": 1543.74,
+        "maxMs": 2549.81
+      },
+      "after": {
+        "samples": 7,
+        "medianMs": 69.6,
+        "minMs": 49.09,
+        "maxMs": 196.37
+      },
+      "responseBytes": 480,
+      "responseEqual": true,
+      "historicalCutoffsCompared": 12,
+      "foreignRowsInIsolationControls": 0,
+      "budget": {
+        "previousUiRequestUnits": 925,
+        "revisedUiRequestUnits": 250,
+        "threeVisibleDisplaysUnitsPerMinute": 750,
+        "refillUnitsPerMinute": 2000,
+        "previousSuccessfulRendersBeforeObserved429": 10,
+        "successfulConsecutiveRenders": 15,
+        "observedRetryAfterSeconds": 53,
+        "independentThreeTabJourneys": 3,
+        "paginationFixtureCrew": 27,
+        "paginationFixtureCurrencies": 7
+      }
+    },
+    "publicBooking": {
+      "method": "Warm Fastify requests with PostgreSQL and local driving estimates. Each before/after pair used the same public availability handler and alternated the implementation. External network time and browser rendering were excluded. P95 is the nearest-rank sample percentile.",
+      "technicians": 15,
+      "cohorts": [
+        {
+          "case": "First available date using deterministic routing",
+          "orderedSlots": 349,
+          "responseBytes": 50802,
+          "orderedResponseEqual": true,
+          "before": {
+            "samples": 12,
+            "medianMs": 554.9,
+            "minMs": 501.49,
+            "maxMs": 724.82,
+            "p95Ms": 724.82
+          },
+          "after": {
+            "samples": 12,
+            "medianMs": 28.27,
+            "minMs": 19.62,
+            "maxMs": 60.83,
+            "p95Ms": 60.83
+          }
+        },
+        {
+          "case": "All slots over seven days",
+          "orderedSlots": 2840,
+          "responseBytes": 415114,
+          "orderedResponseEqual": true,
+          "before": {
+            "samples": 7,
+            "medianMs": 726.09,
+            "minMs": 460.05,
+            "maxMs": 1134.39,
+            "p95Ms": 1134.39
+          },
+          "after": {
+            "samples": 7,
+            "medianMs": 106.88,
+            "minMs": 54.64,
+            "maxMs": 161.71,
+            "p95Ms": 161.71
+          }
+        },
+        {
+          "case": "First date using a controlled fallible routing adapter",
+          "orderedSlots": 349,
+          "responseBytes": 50802,
+          "orderedResponseEqual": true,
+          "before": {
+            "samples": 4,
+            "medianMs": 547.6,
+            "minMs": 485.0,
+            "maxMs": 834.96,
+            "p95Ms": 834.96
+          },
+          "after": {
+            "samples": 4,
+            "medianMs": 75.59,
+            "minMs": 46.85,
+            "maxMs": 103.73,
+            "p95Ms": 103.73
+          },
+          "orderedRouteCalls": 23
+        }
+      ],
+      "edgeCasesCompared": 11,
+      "weekWindowSqlPlan": {
+        "rows": 3189,
+        "before": {
+          "queryMs": 502.571,
+          "sharedBufferHits": 191212,
+          "temporaryBlockWrites": 948
+        },
+        "after": {
+          "queryMs": 28.896,
+          "sharedBufferHits": 10949,
+          "temporaryBlockWrites": 0
+        }
+      }
+    },
+    "fieldDay": {
+      "method": "Each server trial used two authorized HTTP field reads. Seven paired trials after warm-up per visit count. Fixtures had four notes per visit and one checklist per two visits. The field list was compared across all public fields except observation time and representation metadata.",
+      "serviceCohorts": [
+        {
+          "visits": 2,
+          "before": {
+            "samples": 7,
+            "medianMs": 383.98,
+            "minMs": 215.81,
+            "maxMs": 496.84,
+            "firstRequestMedianMs": 212.1,
+            "sqlCalls": 46,
+            "totalResponseBytes": 13268,
+            "confirmationResponseBytes": 6634
+          },
+          "after": {
+            "samples": 7,
+            "medianMs": 197.26,
+            "minMs": 112.28,
+            "maxMs": 304.99,
+            "firstRequestMedianMs": 94.1,
+            "sqlCalls": 32,
+            "totalResponseBytes": 6851,
+            "confirmationResponseBytes": 136
+          }
+        },
+        {
+          "visits": 8,
+          "before": {
+            "samples": 7,
+            "medianMs": 612.41,
+            "minMs": 447.8,
+            "maxMs": 752.45,
+            "firstRequestMedianMs": 259.9,
+            "sqlCalls": 106,
+            "totalResponseBytes": 51608,
+            "confirmationResponseBytes": 25804
+          },
+          "after": {
+            "samples": 7,
+            "medianMs": 188.03,
+            "minMs": 59.93,
+            "maxMs": 257.5,
+            "firstRequestMedianMs": 85.7,
+            "sqlCalls": 32,
+            "totalResponseBytes": 26021,
+            "confirmationResponseBytes": 136
+          }
+        },
+        {
+          "visits": 20,
+          "before": {
+            "samples": 7,
+            "medianMs": 2452.31,
+            "minMs": 2027.87,
+            "maxMs": 5353.44,
+            "firstRequestMedianMs": 1237.7,
+            "sqlCalls": 226,
+            "totalResponseBytes": 128288,
+            "confirmationResponseBytes": 64144
+          },
+          "after": {
+            "samples": 7,
+            "medianMs": 416.09,
+            "minMs": 273.6,
+            "maxMs": 819.71,
+            "firstRequestMedianMs": 210.1,
+            "sqlCalls": 32,
+            "totalResponseBytes": 64361,
+            "confirmationResponseBytes": 136
+          }
+        },
+        {
+          "visits": 40,
+          "before": {
+            "samples": 7,
+            "medianMs": 1863.31,
+            "minMs": 1172.32,
+            "maxMs": 2461.43,
+            "firstRequestMedianMs": 863.1,
+            "sqlCalls": 426,
+            "totalResponseBytes": 256088,
+            "confirmationResponseBytes": 128044
+          },
+          "after": {
+            "samples": 7,
+            "medianMs": 179.71,
+            "minMs": 128.03,
+            "maxMs": 875.6,
+            "firstRequestMedianMs": 97.9,
+            "sqlCalls": 32,
+            "totalResponseBytes": 128261,
+            "confirmationResponseBytes": 136
+          }
+        }
+      ],
+      "firstVisibleOnPhone": {
+        "method": "Five fresh phone-width Chromium profiles per arm at 390 by 844 pixels. Timing starts at the first field request after sign-in and ends when the assigned visit appears. Both versions confirm the snapshot with a second request.",
+        "visits": 20,
+        "before": {
+          "samples": 5,
+          "medianMs": 2059.12,
+          "minMs": 998.56,
+          "maxMs": 2982.87,
+          "requestCount": 2,
+          "firstResponseMedianMs": 876.9,
+          "confirmationMedianMs": 1861.7
+        },
+        "after": {
+          "samples": 5,
+          "medianMs": 462.88,
+          "minMs": 238.58,
+          "maxMs": 648.97,
+          "requestCount": 2,
+          "firstResponseMedianMs": 228.4,
+          "confirmationMedianMs": 775.0
+        }
+      }
+    },
+    "signedOutClientHub": {
+      "method": "Visibility of the email sign-in form on cold phone-width Chromium contexts. Emulated network latency was 80 ms, bandwidth 625 KB/s and CPU slowdown fourfold. Legacy samples came from the earlier audit on the shared host. Revised form rendering was also verified with JavaScript disabled.",
+      "before": {
+        "samples": 4,
+        "medianMs": 2654.2,
+        "minMs": 1581.9,
+        "maxMs": 3662.4,
+        "protectedUpstreamChecksPerLoad": 1
+      },
+      "after": {
+        "samples": 5,
+        "medianMs": 1743,
+        "minMs": 1404,
+        "maxMs": 2620,
+        "protectedUpstreamChecksPerLoad": 0,
+        "localCompatibilityChecksPerLoad": 1
+      }
+    },
+    "workers": {
+      "method": "Restricted worker processes used local PostgreSQL and Redis on a shared host. Receipt latencies measure the time from the durable event record to its durable PostgreSQL receipt. Percentiles use nearest rank and are rounded to milliseconds.",
+      "arms": {
+        "baseline": "Earlier scheduler with per-tenant Redis command connections.",
+        "revisedShared": "Revised scheduler with shared Redis command connections and one blocking connection per tenant.",
+        "revisedDedicated": "Revised scheduler with per-tenant Redis command connections and one blocking connection per tenant."
+      },
+      "idle": {
+        "method": "Five warmed passes per cohort. Each event was committed just after the preceding outbox check. The earlier baseline used the same sampler on the same host. CPU counts only the worker database backends.",
+        "cohorts": [
+          {
+            "tenants": 1,
+            "baseline": {
+              "warmedPasses": 5,
+              "events": 8,
+              "receipts": 8,
+              "sqlRoundTripsPerPass": 211,
+              "explicitCommitsPerPass": 45,
+              "redisConnections": 3,
+              "redisBlockedConnections": 1,
+              "postgresWorkerBackendCpuMsPerPass": 66,
+              "receiptP50Ms": 654,
+              "receiptMaxMs": 801
+            },
+            "revisedShared": {
+              "warmedPasses": 5,
+              "events": 8,
+              "receipts": 8,
+              "sqlRoundTripsPerPass": 20,
+              "explicitCommitsPerPass": 3,
+              "redisConnections": 3,
+              "redisBlockedConnections": 1,
+              "postgresWorkerBackendCpuMsPerPass": 28,
+              "receiptP50Ms": 794,
+              "receiptMaxMs": 1058
+            }
+          },
+          {
+            "tenants": 12,
+            "baseline": {
+              "warmedPasses": 5,
+              "events": 8,
+              "receipts": 8,
+              "sqlRoundTripsPerPass": 2532,
+              "explicitCommitsPerPass": 540,
+              "redisConnections": 36,
+              "redisBlockedConnections": 12,
+              "postgresWorkerBackendCpuMsPerPass": 800,
+              "receiptP50Ms": 1086,
+              "receiptMaxMs": 1377
+            },
+            "revisedShared": {
+              "warmedPasses": 5,
+              "events": 8,
+              "receipts": 8,
+              "sqlRoundTripsPerPass": 240,
+              "explicitCommitsPerPass": 36,
+              "redisConnections": 14,
+              "redisBlockedConnections": 12,
+              "postgresWorkerBackendCpuMsPerPass": 450,
+              "receiptP50Ms": 827,
+              "receiptMaxMs": 1127
+            }
+          },
+          {
+            "tenants": 48,
+            "baseline": {
+              "warmedPasses": 5,
+              "events": 8,
+              "receipts": 8,
+              "sqlRoundTripsPerPass": 10128,
+              "explicitCommitsPerPass": 2160,
+              "redisConnections": 144,
+              "redisBlockedConnections": 48,
+              "postgresWorkerBackendCpuMsPerPass": 3294,
+              "receiptP50Ms": 4595,
+              "receiptMaxMs": 6044
+            },
+            "revisedShared": {
+              "warmedPasses": 5,
+              "events": 8,
+              "receipts": 8,
+              "sqlRoundTripsPerPass": 960,
+              "explicitCommitsPerPass": 144,
+              "redisConnections": 50,
+              "redisBlockedConnections": 48,
+              "postgresWorkerBackendCpuMsPerPass": 1346,
+              "receiptP50Ms": 1653,
+              "receiptMaxMs": 2117
+            }
+          }
+        ]
+      },
+      "singleTenantBacklogs": {
+        "preliminary": {
+          "method": "Baseline and revised worker were sampled in separate sessions. The revised run overlapped compilation and testing. Each burst committed distinct events together for one tenant.",
+          "cohorts": [
+            {
+              "events": 8,
+              "baseline": {
+                "receipts": 8,
+                "receiptP50Ms": 661,
+                "receiptP95Ms": 755,
+                "receiptMaxMs": 755
+              },
+              "revisedShared": {
+                "receipts": 8,
+                "receiptP50Ms": 676,
+                "receiptP95Ms": 903,
+                "receiptMaxMs": 903
+              }
+            },
+            {
+              "events": 64,
+              "baseline": {
+                "receipts": 64,
+                "receiptP50Ms": 1483,
+                "receiptP95Ms": 2934,
+                "receiptMaxMs": 3129
+              },
+              "revisedShared": {
+                "receipts": 64,
+                "receiptP50Ms": 2595,
+                "receiptP95Ms": 4727,
+                "receiptMaxMs": 4877
+              }
+            },
+            {
+              "events": 256,
+              "baseline": {
+                "receipts": 256,
+                "receiptP50Ms": 7075,
+                "receiptP95Ms": 13117,
+                "receiptMaxMs": 13856
+              },
+              "revisedShared": {
+                "receipts": 256,
+                "receiptP50Ms": 9853,
+                "receiptP95Ms": 19373,
+                "receiptMaxMs": 20048
+              }
+            }
+          ]
+        },
+        "adjacentSessions": {
+          "method": "Workers were sampled in adjacent sessions on the same host with other local tests stopped. Each single-tenant burst committed its events together after three warmed passes.",
+          "cohorts": [
+            {
+              "events": 8,
+              "baseline": {
+                "receipts": 8,
+                "receiptP50Ms": 1015,
+                "receiptP95Ms": 1113,
+                "receiptMaxMs": 1113
+              },
+              "revisedShared": {
+                "receipts": 8,
+                "receiptP50Ms": 622,
+                "receiptP95Ms": 853,
+                "receiptMaxMs": 853
+              }
+            },
+            {
+              "events": 64,
+              "baseline": {
+                "receipts": 64,
+                "receiptP50Ms": 2741,
+                "receiptP95Ms": 4937,
+                "receiptMaxMs": 5008
+              },
+              "revisedShared": {
+                "receipts": 64,
+                "receiptP50Ms": 2505,
+                "receiptP95Ms": 4635,
+                "receiptMaxMs": 4881
+              }
+            },
+            {
+              "events": 256,
+              "baseline": {
+                "receipts": 256,
+                "receiptP50Ms": 8288,
+                "receiptP95Ms": 15991,
+                "receiptMaxMs": 16293
+              },
+              "revisedShared": {
+                "receipts": 256,
+                "receiptP50Ms": 7401,
+                "receiptP95Ms": 13787,
+                "receiptMaxMs": 14083
+              }
+            }
+          ]
+        }
+      },
+      "simultaneouslyActiveTenants": {
+        "tenantsPerWorker": 12,
+        "eventsPerTenant": 12,
+        "sequentialWorkers": {
+          "method": "Each worker ran independently. Within each trial all tenant bursts committed together after the third warm pass. Trials appear in run order.",
+          "trials": [
+            {
+              "trial": 1,
+              "arm": "baseline",
+              "receipts": 144,
+              "receiptP50Ms": 997,
+              "receiptP95Ms": 1533,
+              "receiptMaxMs": 1584,
+              "perTenantLastReceiptP50Ms": 1534
+            },
+            {
+              "trial": 2,
+              "arm": "revisedShared",
+              "receipts": 144,
+              "receiptP50Ms": 1581,
+              "receiptP95Ms": 2507,
+              "receiptMaxMs": 2599,
+              "perTenantLastReceiptP50Ms": 2507
+            },
+            {
+              "trial": 3,
+              "arm": "revisedDedicated",
+              "receipts": 144,
+              "receiptP50Ms": 1479,
+              "receiptP95Ms": 2504,
+              "receiptMaxMs": 2583,
+              "perTenantLastReceiptP50Ms": 2468
+            },
+            {
+              "trial": 4,
+              "arm": "revisedShared",
+              "receipts": 144,
+              "receiptP50Ms": 1405,
+              "receiptP95Ms": 2421,
+              "receiptMaxMs": 2658,
+              "perTenantLastReceiptP50Ms": 2414
+            },
+            {
+              "trial": 5,
+              "arm": "revisedDedicated",
+              "receipts": 144,
+              "receiptP50Ms": 2865,
+              "receiptP95Ms": 3911,
+              "receiptMaxMs": 3953,
+              "perTenantLastReceiptP50Ms": 3924
+            },
+            {
+              "trial": 6,
+              "arm": "baseline",
+              "receipts": 144,
+              "receiptP50Ms": 1494,
+              "receiptP95Ms": 1906,
+              "receiptMaxMs": 1979,
+              "perTenantLastReceiptP50Ms": 1906
+            }
+          ]
+        },
+        "synchronizedSchedulers": {
+          "method": "Each pair ran on the same host and database. One transaction committed events for both workers, then both resumed normal polling together. Startup order alternated.",
+          "pairs": [
+            {
+              "pair": 1,
+              "firstStarted": "baseline",
+              "baseline": {
+                "receipts": 144,
+                "receiptP10Ms": 921,
+                "receiptP50Ms": 1676,
+                "receiptP95Ms": 3442,
+                "receiptMaxMs": 3603
+              },
+              "revisedShared": {
+                "receipts": 144,
+                "receiptP10Ms": 807,
+                "receiptP50Ms": 1646,
+                "receiptP95Ms": 3078,
+                "receiptMaxMs": 3301
+              }
+            },
+            {
+              "pair": 2,
+              "firstStarted": "revisedShared",
+              "revisedShared": {
+                "receipts": 144,
+                "receiptP10Ms": 808,
+                "receiptP50Ms": 2408,
+                "receiptP95Ms": 3416,
+                "receiptMaxMs": 3656
+              },
+              "baseline": {
+                "receipts": 144,
+                "receiptP10Ms": 802,
+                "receiptP50Ms": 2212,
+                "receiptP95Ms": 3146,
+                "receiptMaxMs": 3354
+              }
+            },
+            {
+              "pair": 3,
+              "firstStarted": "baseline",
+              "baseline": {
+                "receipts": 144,
+                "receiptP10Ms": 859,
+                "receiptP50Ms": 1743,
+                "receiptP95Ms": 2840,
+                "receiptMaxMs": 2983
+              },
+              "revisedShared": {
+                "receipts": 144,
+                "receiptP10Ms": 865,
+                "receiptP50Ms": 1766,
+                "receiptP95Ms": 2882,
+                "receiptMaxMs": 3050
+              }
+            }
+          ]
+        },
+        "synchronizedRedisTransports": {
+          "method": "These four distinct synchronized pairs held the revised scheduler and tenant queues fixed. Only the Redis command connection arrangement changed. Each pair appears once across the synchronized results.",
+          "pairs": [
+            {
+              "pair": 1,
+              "firstStarted": "revisedShared",
+              "revisedShared": {
+                "receipts": 144,
+                "receiptP10Ms": 765,
+                "receiptP50Ms": 2537,
+                "receiptP95Ms": 4202,
+                "receiptMaxMs": 4400
+              },
+              "revisedDedicated": {
+                "receipts": 144,
+                "receiptP10Ms": 755,
+                "receiptP50Ms": 1757,
+                "receiptP95Ms": 3852,
+                "receiptMaxMs": 4113
+              }
+            },
+            {
+              "pair": 2,
+              "firstStarted": "revisedDedicated",
+              "revisedDedicated": {
+                "receipts": 144,
+                "receiptP10Ms": 926,
+                "receiptP50Ms": 3128,
+                "receiptP95Ms": 4465,
+                "receiptMaxMs": 4614
+              },
+              "revisedShared": {
+                "receipts": 144,
+                "receiptP10Ms": 919,
+                "receiptP50Ms": 3061,
+                "receiptP95Ms": 4623,
+                "receiptMaxMs": 5166
+              }
+            },
+            {
+              "pair": 3,
+              "firstStarted": "revisedShared",
+              "revisedShared": {
+                "receipts": 144,
+                "receiptP10Ms": 923,
+                "receiptP50Ms": 2158,
+                "receiptP95Ms": 4045,
+                "receiptMaxMs": 4355
+              },
+              "revisedDedicated": {
+                "receipts": 144,
+                "receiptP10Ms": 1129,
+                "receiptP50Ms": 2392,
+                "receiptP95Ms": 3849,
+                "receiptMaxMs": 4166
+              }
+            },
+            {
+              "pair": 4,
+              "firstStarted": "revisedDedicated",
+              "revisedDedicated": {
+                "receipts": 144,
+                "receiptP10Ms": 1111,
+                "receiptP50Ms": 2502,
+                "receiptP95Ms": 4872,
+                "receiptMaxMs": 5027
+              },
+              "revisedShared": {
+                "receipts": 144,
+                "receiptP10Ms": 1119,
+                "receiptP50Ms": 2583,
+                "receiptP95Ms": 4437,
+                "receiptMaxMs": 4591
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "releaseVerification": {
+    "runtimeDomainTests": 236,
+    "policyTests": 19,
+    "workerTests": 4,
+    "blueprintTests": 474,
+    "postgresBlueprintScripts": [
+      "authorization.sql",
+      "customer-sales.sql",
+      "engagement.sql",
+      "field.sql",
+      "finance.sql",
+      "http-budget.sql",
+      "isolation.sql",
+      "platform.sql",
+      "policy.sql"
+    ],
+    "erdMatched": true,
+    "simulatorSeedReplay": true,
+    "acceptanceScenarios": [
+      "E2E-01",
+      "E2E-02",
+      "E2E-03",
+      "E2E-04",
+      "E2E-05",
+      "E2E-06",
+      "E2E-07",
+      "E2E-08",
+      "E2E-09",
+      "E2E-10",
+      "E2E-11",
+      "E2E-12"
+    ],
+    "featureIds": 448,
+    "functionalAreas": 29,
+    "nextProductionBuilds": [
+      "web",
+      "portal",
+      "sites",
+      "central",
+      "backoffice"
+    ],
+    "expoProductionExports": [
+      "iOS",
+      "Android",
+      "web"
+    ],
+    "desktopBrowserDrivers": [
+      "apps/web/tests/staff-browser.py",
+      "tests/browser/accounting.py",
+      "tests/browser/assistant_access.py",
+      "tests/browser/assistant_insights.py",
+      "tests/browser/automations.py",
+      "tests/browser/billing.py",
+      "tests/browser/bookkeeping.py",
+      "tests/browser/calendar_tools.py",
+      "tests/browser/central.py",
+      "tests/browser/client_hub.py",
+      "tests/browser/custom_reports.py",
+      "tests/browser/customer_bank.py",
+      "tests/browser/customer_partners.py",
+      "tests/browser/developer_console.py",
+      "tests/browser/dispatch.py",
+      "tests/browser/dispatch_backlog.py",
+      "tests/browser/document_settings.py",
+      "tests/browser/field_records.py",
+      "tests/browser/field_terminals.py",
+      "tests/browser/financial_services.py",
+      "tests/browser/form_editor.py",
+      "tests/browser/invoice_attachments.py",
+      "tests/browser/invoice_checkout.py",
+      "tests/browser/invoice_delivery.py",
+      "tests/browser/invoice_imports.py",
+      "tests/browser/jobs.py",
+      "tests/browser/marketing_studio.py",
+      "tests/browser/marketplace_continued.py",
+      "tests/browser/marketplace_providers.py",
+      "tests/browser/media_library.py",
+      "tests/browser/office_design.py",
+      "tests/browser/office_today.py",
+      "tests/browser/operational_layout.py",
+      "tests/browser/partner_marketing.py",
+      "tests/browser/pipeline.py",
+      "tests/browser/pricebook.py",
+      "tests/browser/property_bids.py",
+      "tests/browser/public_booking.py",
+      "tests/browser/quickbooks_migration.py",
+      "tests/browser/quote_approval.py",
+      "tests/browser/quote_editor.py",
+      "tests/browser/quote_editor_recovery.py",
+      "tests/browser/receptionist.py",
+      "tests/browser/receptionist_operations.py",
+      "tests/browser/recurring_billing.py",
+      "tests/browser/report_schedules.py",
+      "tests/browser/reports.py",
+      "tests/browser/request_ai.py",
+      "tests/browser/request_bucket.py",
+      "tests/browser/retention.py",
+      "tests/browser/seller_conversion.py",
+      "tests/browser/service_notices.py",
+      "tests/browser/spanish_operations.py",
+      "tests/browser/supplier_materials.py",
+      "tests/browser/support_security.py",
+      "tests/browser/tax_expenses.py",
+      "tests/browser/team_history.py",
+      "tests/browser/websites.py",
+      "tests/browser/workforce.py"
+    ],
+    "mobileExpoBrowserDrivers": [
+      "apps/mobile/tests/assistant.py",
+      "apps/mobile/tests/expenses.py",
+      "apps/mobile/tests/field-day.py",
+      "apps/mobile/tests/field-day.py",
+      "apps/mobile/tests/invoice-signature.py",
+      "apps/mobile/tests/location-switch.py",
+      "apps/mobile/tests/quote-mobile.py",
+      "apps/mobile/tests/recorded-payments.py",
+      "apps/mobile/tests/request-ai.py",
+      "apps/mobile/tests/staff-invite.py",
+      "apps/mobile/tests/support-voice.py"
+    ],
+    "conditions": "Isolated synthetic accounts, real PostgreSQL and Redis, restricted application roles, local provider simulators. Desktop and phone-width journeys ran on production builds using Chromium. Hardware, live providers and production traffic were outside the test."
+  }
+}

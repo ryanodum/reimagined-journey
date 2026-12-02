@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { reportDatasets } from '../../packages/domains/src/report-datasets.ts';
 import { drainReportExport } from '../../packages/domains/src/report-exports.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -271,6 +272,49 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
   assert.equal((await view({dataset:'cash-taxation',from:'2027-01-01',to:'2027-01-31'})).summary[0].amountMinor,'900');
   const jan=await gql('query($f:ReportFilters!){businessInsights(input:$f)}',{f:{from:'2027-01-01',to:'2027-01-31'}});
   assert.equal(jan.data.businessInsights.cash[0].principalMinor,'9900');assert.equal(jan.data.businessInsights.cash[0].tipMinor,'500');assert.equal(jan.data.businessInsights.financial.length,0);
+  await t.test('historical receivables preserve journal dates, independent allocations and write-off reversals', async () => {
+    const mutation = async (name: string, type: string, input: Record<string, unknown>) => {
+      const response = await gql(`mutation($i:${type}!){${name}(input:$i)}`, { i: { commandId: randomUUID(), ...input } });
+      assert.ok(response.data?.[name], JSON.stringify(response.errors));
+      return response.data[name];
+    };
+    const invoice = await mutation('issueFinancialInvoice', 'FinancialIssue', {
+      clientId: a, currency: 'USD', issuedOn: '2027-02-01', dueOn: '2027-02-02', allowPartial: true,
+      lines: [{description:'Service', quantity:'1', unitPriceMinor:'10000', taxable:false}]
+    });
+    const deposit = await mutation('recordFinancialDeposit', 'FinancialDeposit', {
+      clientId:a, amountMinor:'1000', currency:'USD', receivedOn:'2027-02-02', method:'cash'
+    });
+    await mutation('applyFinancialCredit', 'FinancialCredit', {
+      invoiceId:invoice.id, creditId:deposit.creditId, amountMinor:'1000', appliedOn:'2027-02-03'
+    });
+    for (const amount of ['1500','500']) {
+      await mutation('recordFinancialPayment', 'FinancialRecordPayment', {
+        invoiceId:invoice.id, amountMinor:amount, tipMinor:'100', receivedOn:'2027-02-04', method:'cash'
+      });
+    }
+    for (const [action,date] of [['write_off','2027-02-05'],['reopen','2027-02-07']]) {
+      const revision = (await fixture.query('SELECT revision FROM invoices WHERE tenant_id=$1 AND id=$2',[tenant,invoice.id])).rows[0].revision;
+      await mutation('changeInvoiceStatus','InvoiceStatusInput',{
+        invoiceId:invoice.id, expectedRevision:revision, action, effectiveOn:date, reason:'Balance review'
+      });
+    }
+    const aging = reportDatasets.find(d => d.key === 'aged-receivables')!;
+    const db = await appPool.connect();
+    try {
+      await db.query('BEGIN READ ONLY');
+      await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[tenant]);
+      for (const [day,amount] of [[1,'10000'],[2,'10000'],[3,'9000'],[4,'7000'],[5,null],[6,null],[7,'7000']] as const) {
+        for (const sql of [aging.sql,aging.clientSql!]) {
+          const rows = await db.query(`SELECT amount_minor::text FROM (${sql}) q WHERE id=$2::uuid`,[tenant,invoice.id,'2027-02-0'+day]);
+          assert.deepEqual(rows.rows,amount === null ? [] : [{amount_minor:amount}], 'effective day '+day);
+        }
+      }
+    } finally {
+      await db.query('ROLLBACK');
+      db.release();
+    }
+  });
   const req = await gql('mutation($i:ReportSelection!){exportReportOrDocument(input:$i)}', { i: filter });
   assert.ok(req.data?.exportReportOrDocument, JSON.stringify(req.errors));
   const exported = req.data.exportReportOrDocument;

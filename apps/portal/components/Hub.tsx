@@ -174,14 +174,14 @@ function Docs({
   );
 }
 
-export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
+export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sitesOrigin: string; initialTenant: string; sessionHint: boolean }) {
   const [hub, setHub] = useState<Overview | null>(null),
     [tab, setTab] = useState<Tab>('Overview'),
-    [loading, setLoading] = useState(true);
+    [loading, setLoading] = useState(sessionHint);
   const [menuOpen, setMenuOpen] = useState(false);
   const [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
-    [tenant, setTenant] = useState(''),
+    [tenant, setTenant] = useState(initialTenant),
     [expired, setExpired] = useState(false);
   const [email, setEmail] = useState(''),
     [busy, setBusy] = useState(false),

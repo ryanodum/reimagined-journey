@@ -73,10 +73,33 @@ export interface InvoiceSummary {
   allowPartial: boolean;
   isProgress: boolean;
 }
-const invoiceColumns = `SELECT i.id,i.number,i.revision,to_char(i.due_on,'YYYY-MM-DD') AS "dueOn",(i.state='issued' AND i.due_on < (SELECT (now() AT TIME ZONE timezone)::date FROM tenants WHERE id=i.tenant_id)) AS "pastDue",i.client_id AS "clientId",i.property_id AS "propertyId",i.currency,i.total_minor::text AS "totalMinor",bal.due::text AS "outstandingMinor",hold.reserved::text AS "reservedMinor",greatest(0,bal.due-hold.reserved)::text AS "availableMinor",i.state,i.allow_card AS "allowCard",i.allow_ach AS "allowAch",(i.allow_customer_partial AND i.progress_stage_id IS NULL) AS "allowPartial",(i.progress_stage_id IS NOT NULL) AS "isProgress"
+const invoiceFields = `i.id,i.number,i.revision,to_char(i.due_on,'YYYY-MM-DD') AS "dueOn",(i.state='issued' AND i.due_on < (SELECT (now() AT TIME ZONE timezone)::date FROM tenants WHERE id=i.tenant_id)) AS "pastDue",i.client_id AS "clientId",i.property_id AS "propertyId",i.currency,i.total_minor::text AS "totalMinor",bal.due::text AS "outstandingMinor",hold.reserved::text AS "reservedMinor",greatest(0,bal.due-hold.reserved)::text AS "availableMinor",i.state,i.allow_card AS "allowCard",i.allow_ach AS "allowAch",(i.allow_customer_partial AND i.progress_stage_id IS NULL) AS "allowPartial",(i.progress_stage_id IS NOT NULL) AS "isProgress"`;
+const invoiceColumns = `SELECT ${invoiceFields}
  FROM invoices i CROSS JOIN LATERAL(SELECT CASE WHEN i.state IN('void','written_off','reverted') THEN 0 ELSE invoice_unallocated(i.tenant_id,i.id) END due) bal CROSS JOIN LATERAL(SELECT coalesce(sum(a.principal_minor),0) reserved FROM payment_attempts a WHERE a.tenant_id=i.tenant_id AND a.invoice_id=i.id AND (a.reservation_kind IS NOT NULL OR a.channel IN('tap','reader')) AND a.state IN('created','requires_action','processing')) hold WHERE i.tenant_id=$1 AND i.id=$2`;
 export async function readInvoiceMoney(db: PoolClient, t: string, key: string): Promise<InvoiceSummary> {
   return (await db.query<InvoiceSummary>(invoiceColumns, [t, id(key)])).rows[0] ?? lost('Invoice unavailable.');
+}
+/** The caller supplies only invoice IDs that passed record scope and pricing policy. */
+export async function readInvoiceMoneyBatch(db: PoolClient, tenantId: string, invoiceIds: string[]) {
+  const byId = new Map<string, InvoiceSummary>();
+  if (!invoiceIds.length) return byId;
+  const { rows } = await db.query<InvoiceSummary>(
+    `
+    WITH reservations AS (
+      SELECT invoice_id, sum(principal_minor) AS amount FROM payment_attempts
+      WHERE tenant_id=$1 AND invoice_id=ANY($2::uuid[]) AND state IN ('created','requires_action','processing')
+        AND (reservation_kind IS NOT NULL OR channel IN ('tap','reader')) GROUP BY invoice_id
+    )
+    SELECT ${invoiceFields} FROM fsm.invoice_balance_projection($1,NULL,NULL,NULL,NULL,$2::uuid[]) p
+    JOIN invoices i ON i.tenant_id=$1 AND i.id=p.invoice_id
+    LEFT JOIN reservations r ON r.invoice_id=i.id
+    CROSS JOIN LATERAL (SELECT p.outstanding_minor AS due) bal
+    CROSS JOIN LATERAL (SELECT coalesce(r.amount,0) AS reserved) hold`,
+    [tenantId, invoiceIds],
+  );
+  for (const row of rows) byId.set(row.id, row);
+  if (byId.size !== invoiceIds.length) return lost('Invoice unavailable.');
+  return byId;
 }
 function scaled(raw: string, places: number, positive = false) {
   if (typeof raw !== 'string' || !new RegExp('^\\d{1,18}(?:\\.\\d{1,' + places + '})?$').test(raw))

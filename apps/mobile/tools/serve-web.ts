@@ -70,6 +70,9 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   const query=new URL(req.url??'/',origin).searchParams;
   if(path==='/v1/field/snapshot'||path==='/v1/field/sync'||card||fieldAsset)allowed.set(path,'POST');if(fieldInvoice||fieldRead||libraryRead)allowed.set(path,'GET');
   const forward=new URL(path,target);if(fieldAsset)forward.searchParams.set('purpose',query.get('purpose')??'note');if(fieldInvoice)forward.searchParams.set('deviceId',query.get('deviceId')??'');
+  if (path === '/v1/field/snapshot' && query.has('contentHash')) {
+    forward.searchParams.set('contentHash', query.get('contentHash')!);
+  }
   if(fieldRead && path.endsWith('/preview') && query.get('size')==='offline') forward.searchParams.set('size','offline');
   if(libraryRead){forward.searchParams.set('origin',query.get('origin')??'');forward.searchParams.set('view',query.get('view')??'original');}
   const expenseFile=/^\/v1\/expenses\/uploads\/[a-f0-9-]{36}\/files\/(?:[1-9]|1[0-9]|2[0-5])$/i.test(path);

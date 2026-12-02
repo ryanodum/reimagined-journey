@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
   fieldParent,
+  permitsFieldAction,
+  type Bound,
   fieldDecision,
   tenantDecision,
   fieldCommand,
@@ -167,26 +169,43 @@ export async function assignChecklist(
 }
 async function rows(db: PoolClient, t: string, item: string | null): Promise<FieldChecklist[]> {
   if (!item) return [];
-  const result = await db.query<FieldChecklist>(
-    `SELECT i.id,coalesce(v.name_snapshot,t.name) name,i.revision::int revision,to_char(i.saved_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "savedAt",
+  const grouped = await checklistsByItem(db, t, [item]);
+  return grouped.get(item) ?? [];
+}
+export function listDayChecklists(db: PoolClient, ctx: FieldRecordContext, parents: Bound[]) {
+  const items: string[] = [];
+  for (const parent of parents) {
+    if (parent.itemId && permitsFieldAction(parent, 'OPS073', 'read', 'readFieldChecklists'))
+      items.push(parent.itemId);
+  }
+  return checklistsByItem(db, ctx.actor.tenantId, items);
+}
+async function checklistsByItem(db: PoolClient, tenant: string, items: string[]) {
+  const grouped = new Map<string, FieldChecklist[]>();
+  if (!items.length) return grouped;
+  const result = await db.query<FieldChecklist & { itemId: string }>(
+    `SELECT i.schedule_item_id AS "itemId",i.id,coalesce(v.name_snapshot,t.name) name,i.revision::int revision,to_char(i.saved_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "savedAt",
   (SELECT coalesce(jsonb_agg(jsonb_build_object('id',q.id,'section',q.section_title,'prompt',q.prompt,'kind',q.question_type,
   'required',q.required,'options',q.options,'value',a.value,'assets',coalesce((SELECT jsonb_agg(jsonb_build_object('id',m.id,'name',m.display_name,'byteCount',m.byte_length,'mimeType',m.mime_type) ORDER BY p.position)
   FROM checklist_photos p JOIN media_assets m ON(m.tenant_id,m.id)=(p.tenant_id,p.asset_id) WHERE(p.tenant_id,p.instance_id,p.question_id)=(i.tenant_id,i.id,q.id)),'[]')) ORDER BY q.position),'[]')
   FROM checklist_questions q LEFT JOIN checklist_answers a ON(a.tenant_id,a.question_id,a.instance_id)=(q.tenant_id,q.id,i.id) WHERE(q.tenant_id,q.version_id)=(i.tenant_id,i.version_id)) questions
   FROM checklist_instances i JOIN checklist_versions v ON(v.tenant_id,v.id)=(i.tenant_id,i.version_id) JOIN checklist_templates t ON(t.tenant_id,t.id)=(i.tenant_id,i.template_id)
-  WHERE i.tenant_id=$1 AND i.schedule_item_id=$2 ORDER BY i.assigned_at,i.id`,
-    [t, item]
+  WHERE i.tenant_id=$1 AND i.schedule_item_id=ANY($2::uuid[]) ORDER BY i.schedule_item_id,i.assigned_at,i.id`,
+    [tenant, items]
   );
-  return result.rows.map((row) => ({
-    ...row,
-    missing: row.questions
+  for (const { itemId, ...checklist } of result.rows) {
+    checklist.missing = checklist.questions
       .filter(
         (q) =>
           q.required &&
           (q.value == null || q.value === '' || (Array.isArray(q.value) && q.value.length === 0))
       )
-      .map((q) => q.id)
-  }));
+      .map((q) => q.id);
+    const records = grouped.get(itemId);
+    if (records) records.push(checklist);
+    else grouped.set(itemId, [checklist]);
+  }
+  return grouped;
 }
 export async function listParentChecklists(
   db: PoolClient,

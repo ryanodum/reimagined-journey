@@ -11,7 +11,7 @@ import {
   type FieldRecordContext,
   type FieldScopeContext
 } from './field-records-access.ts';
-import { clientFileDetails, libraryPhotoInput } from './media-library.ts';
+import { clientFileDetails, libraryPhotoPreview } from './media-library.ts';
 import { retentionGuard, serviceMember } from './retention-core.ts';
 import { currentBrand, marketingCopy } from './marketing-brand.ts';
 import { saveSocialPost, scheduleSocial, type PostPhoto } from './marketing-social.ts';
@@ -252,7 +252,7 @@ export async function decideShowcase(
       for (const pic of photos) {
         const img = await clientFileDetails(db, c, { assetId: pic.assetId, originKey: pic.originKey });
         if (i.website) {
-          const photo = (await libraryPhotoInput(db, t, img)).jpeg;
+          const photo = await libraryPhotoPreview(db, t, img);
           await db.query(
             'INSERT INTO showcase_web_photos(tenant_id,showcase_id,source_asset_id,origin_key,position,photo) VALUES($1,$2,$3,$4,$5,$6)',
             [t, i.id, pic.assetId, pic.originKey, pic.position, photo]

@@ -39,15 +39,15 @@ export async function currentPolicy(
 
 export async function withStaffContext<T>(
   ctx: ApiContext,
-  write: boolean,
+  mode: boolean | 'read-snapshot',
   work: (db: PoolClient, policy: TrustedPolicyContext) => Promise<T>,
 ): Promise<T> {
   const db = await ctx.appPool.connect();
   let discard = false;
   try {
-    await db.query('BEGIN');
+    await db.query(mode === 'read-snapshot' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
     await db.query("SELECT set_config('fsm.tenant_id',$1,true),set_config('fsm.audit_session',$2,true)", [ctx.actor.tenantId,ctx.actor.sessionId]);
-    const policy = await currentPolicy(db, ctx, write);
+    const policy = await currentPolicy(db, ctx, mode === true);
     const data = await partnerCredentialContext.run(ctx.appPool, () => work(db, policy));
     await db.query('COMMIT');
     return data;

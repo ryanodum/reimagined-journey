@@ -318,6 +318,7 @@
   "name": "nombre",
   "Session expired. Sign in again.": "Tu sesión caducó. Vuelve a iniciar sesión.",
   "Invalid or expired credentials": "Las credenciales son incorrectas o han caducado.",
+  "The field day could not be verified.": "No se pudo verificar la jornada de campo.",
   "Sign in required.": "Inicia sesión para continuar.",
   "This operation is not awaiting review.": "Esta operación no está pendiente de revisión.",
   "A selected photo is unavailable. Review the checklist before replay.": "Una foto seleccionada no está disponible. Revisa la lista antes de volver a sincronizar.",

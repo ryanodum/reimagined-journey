@@ -1,13 +1,13 @@
 import {resolveInvoiceTerms,type Term} from './invoice-terms.ts';
-import type { PoolClient } from 'pg';
+import type { PoolClient, QueryResultRow } from 'pg';
 import { authorize, authorizeNamed, type Target } from '../../policy/src/index.ts';
 import { grantedScope } from '../../policy/src/facts.ts';
-import { clientPolicyTarget } from './crm.ts';
+import { clientPolicyTarget, clientPolicyTargets } from './crm.ts';
 import { mayPrice, staffQuoteContext } from './quotes-access.ts';
 import { jobTarget } from './jobs-access.ts';
 import { WorkError, deny, type WorkContext } from './workforce-access.ts';
 import { bad, conflict, day, financeTenant, financialCommand, id, lost, note } from './financial-ledger.ts';
-import { issueInvoiceDocument, readInvoiceMoney, type InvoiceLine } from './financial-invoices.ts';
+import { issueInvoiceDocument, readInvoiceMoney, readInvoiceMoneyBatch, type InvoiceLine } from './financial-invoices.ts';
 import {
   issueStage,
   newProgress,
@@ -92,13 +92,23 @@ export async function financialInvoiceTarget(db: PoolClient, c: FinancialTargetC
   }
   const targets: Target[] = [];
   for (const s of sources) targets.push(await jobTarget(db, c.actor.tenantId, s.job_id));
+  return invoiceJobTarget(c, k, row.client_id, row.created_by, targets);
+}
+
+function invoiceJobTarget(
+  c: FinancialTargetContext,
+  id: string,
+  customerId: string,
+  createdBy: string | null,
+  targets: Target[],
+): Target {
   return {
     tenantId: c.actor.tenantId,
-    id: k,
-    customerId: row.client_id,
+    id,
+    customerId,
     ownerId:
       targets.length === 1
-        ? (row.created_by ?? targets[0].ownerId)
+        ? (createdBy ?? targets[0].ownerId)
         : targets.every((x) => x.ownerId === targets[0].ownerId)
           ? targets[0].ownerId
           : undefined,
@@ -111,15 +121,89 @@ export async function financialInvoiceTarget(db: PoolClient, c: FinancialTargetC
           : [],
   };
 }
+interface BillingInvoiceRow {
+  id: string;
+  clientId: string;
+  createdBy: string | null;
+  recentPaidMinor: string;
+}
+interface JobPolicyFacts {
+  ownerId: string | null;
+  memberIds: string[];
+  crewIds: string[];
+}
+
+// One transaction-scoped cursor at a time. Extra policy/amount data is bounded by a page;
+// the response still contains the complete ordered lists required by existing callers.
+async function* billingPages<R extends QueryResultRow>(db: PoolClient, select: string, args: unknown[]) {
+  await db.query('DECLARE billing_workspace_rows NO SCROLL CURSOR FOR ' + select, args);
+  for (;;) {
+    const { rows } = await db.query<R>('FETCH FORWARD 500 FROM billing_workspace_rows');
+    if (!rows.length) break;
+    yield rows;
+    if (rows.length < 500) break;
+  }
+  await db.query('CLOSE billing_workspace_rows');
+}
+
+async function invoicePageTargets(db: PoolClient, c: Viewer, rows: BillingInvoiceRow[]) {
+  const tenantId = c.actor.tenantId;
+  const sources = await db.query<
+    JobPolicyFacts & { invoiceId: string; jobId: string; visibleId: string | null }
+  >(
+    `
+    SELECT s.invoice_id AS "invoiceId",s.job_id AS "jobId",a.id AS "visibleId",
+      a.owner_id AS "ownerId",a.member_ids AS "memberIds",a.crew_ids AS "crewIds"
+    FROM invoice_sources s LEFT JOIN fsm.job_access a ON (a.tenant_id,a.id)=(s.tenant_id,s.job_id)
+    WHERE s.tenant_id=$1 AND s.invoice_id=ANY($2::uuid[])`,
+    [tenantId, rows.map((i) => i.id)],
+  );
+  const jobsByInvoice = new Map<string, Target[]>();
+  for (const row of sources.rows) {
+    if (!row.visibleId) return lost('Job unavailable.');
+    const targets = jobsByInvoice.get(row.invoiceId) ?? [];
+    targets.push({
+      id: row.jobId,
+      tenantId,
+      ownerId: row.ownerId ?? undefined,
+      memberIds: row.memberIds,
+      crewIds: row.crewIds,
+    });
+    jobsByInvoice.set(row.invoiceId, targets);
+  }
+  const clients = await clientPolicyTargets(
+    db,
+    tenantId,
+    rows.filter((row) => !jobsByInvoice.has(row.id)).map((row) => row.clientId),
+  );
+  const targets = new Map<string, Target>();
+  for (const row of rows) {
+    const jobs = jobsByInvoice.get(row.id);
+    if (jobs) targets.set(row.id, invoiceJobTarget(c, row.id, row.clientId, row.createdBy, jobs));
+    else {
+      const facts = clients.get(row.clientId)!;
+      targets.set(row.id, {
+        id: row.id,
+        tenantId,
+        customerId: row.clientId,
+        ownerId: row.createdBy ?? facts.ownerId ?? undefined,
+        memberIds: facts.memberIds,
+        crewIds: facts.crewIds,
+      });
+    }
+  }
+  return targets;
+}
+
 export async function staffBillingHome(db: PoolClient, c: Viewer) {
   const t = c.actor.tenantId,
     clients = [],
     jobs = [],
     invoices = [];
   const cfg = (
-    await db.query(
+    await db.query<{ currency: string; today: string }>(
       "SELECT currency,to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') today FROM tenants WHERE id=$1",
-      [t]
+      [t],
     )
   ).rows[0];
   const preview = {
@@ -132,75 +216,105 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
       },
     },
   };
-  for (const r of (
-    await db.query(
-      'SELECT id,display_name name FROM clients WHERE tenant_id=$1 AND archived_at IS NULL AND merged_into IS NULL ORDER BY display_name,id',
-      [t]
-    )
-  ).rows) {
-    const a = await financialClientTarget(db, c, r.id);
-    if (!can(() => financialPermission(c, 'OPS001', a, false))) continue;
-    const create = can(() => financialPermission(preview, 'FIN-028', a, true)),
-      statement = can(() => financialPermission(c, 'FIN-045', a, false)),
-      deposit = can(() => financialPermission(preview, 'FIN-040', a, true));
-    if (create || statement || deposit)
-      clients.push({ ...r, canCreate: create, canStatement: statement, canDeposit: deposit });
+  const clientQuery = `SELECT c.id,c.display_name name FROM clients c
+    WHERE c.tenant_id=$1 AND c.archived_at IS NULL AND c.merged_into IS NULL ORDER BY c.display_name,c.id`;
+  for await (const page of billingPages<{ id: string; name: string }>(db, clientQuery, [t])) {
+    const clientFacts = await clientPolicyTargets(
+      db,
+      t,
+      page.map((row) => row.id),
+    );
+    for (const row of page) {
+      const facts = clientFacts.get(row.id)!;
+      const a = {
+        id: row.id,
+        tenantId: t,
+        customerId: row.id,
+        ownerId: facts.ownerId ?? undefined,
+        memberIds: facts.memberIds,
+        crewIds: facts.crewIds,
+      };
+      if (!can(() => financialPermission(c, 'OPS001', a, false))) continue;
+      const create = can(() => financialPermission(preview, 'FIN-028', a, true)),
+        statement = can(() => financialPermission(c, 'FIN-045', a, false)),
+        deposit = can(() => financialPermission(preview, 'FIN-040', a, true));
+      if (create || statement || deposit)
+        clients.push({
+          id: row.id,
+          name: row.name,
+          canCreate: create,
+          canStatement: statement,
+          canDeposit: deposit,
+        });
+    }
   }
-  for (const j of (
-    await db.query(
-      'SELECT id,client_id AS "clientId",property_id AS "propertyId",title,kind,status FROM jobs WHERE tenant_id=$1 AND status<>\'archived\' ORDER BY job_number',
-      [t]
-    )
-  ).rows) {
-    const a = await jobTarget(db, t, j.id);
-    if (
-      can(() => financialPermission(c, 'OPS059', a, false)) &&
-      can(() => financialPermission(c, 'FIN-037', a, false))
-    )
-      jobs.push({
-        ...j,
-        canCreate: can(() => financialPermission(preview, 'FIN-028', a, true)),
-        canSchedule: can(() => financialPermission(preview, 'FIN-041', a, true)),
-        canDeposit: can(() => financialPermission(preview, 'FIN-040', a, true)),
+  const jobQuery = `SELECT j.id,j.client_id AS "clientId",j.property_id AS "propertyId",j.title,j.kind,j.status,
+    a.id AS "visibleId",a.owner_id AS "ownerId",a.member_ids AS "memberIds",a.crew_ids AS "crewIds"
+    FROM jobs j LEFT JOIN fsm.job_access a ON (a.tenant_id,a.id)=(j.tenant_id,j.id)
+    WHERE j.tenant_id=$1 AND j.status<>'archived' ORDER BY j.job_number`;
+  type JobRow = JobPolicyFacts & {
+    id: string;
+    clientId: string;
+    propertyId: string;
+    title: string;
+    kind: string;
+    status: string;
+    visibleId: string | null;
+  };
+  for await (const page of billingPages<JobRow>(db, jobQuery, [t])) {
+    for (const { ownerId, memberIds, crewIds, visibleId, ...j } of page) {
+      if (!visibleId) return lost('Job unavailable.');
+      const a = { id: j.id, tenantId: t, ownerId: ownerId ?? undefined, memberIds, crewIds };
+      if (
+        can(() => financialPermission(c, 'OPS059', a, false)) &&
+        can(() => financialPermission(c, 'FIN-037', a, false))
+      )
+        jobs.push({
+          ...j,
+          canCreate: can(() => financialPermission(preview, 'FIN-028', a, true)),
+          canSchedule: can(() => financialPermission(preview, 'FIN-041', a, true)),
+          canDeposit: can(() => financialPermission(preview, 'FIN-040', a, true)),
+        });
+    }
+  }
+  const invoiceQuery = `SELECT i.id,i.client_id AS "clientId",i.created_by AS "createdBy",coalesce(recent.amount,0)::text AS "recentPaidMinor"
+    FROM invoices i LEFT JOIN (
+      SELECT a.invoice_id,sum(a.amount_minor) amount FROM payment_allocations a
+      JOIN payments p ON (p.tenant_id,p.id)=(a.tenant_id,a.payment_id)
+      JOIN tenants t ON t.id=a.tenant_id
+      WHERE a.tenant_id=$1 AND p.received_at>=(($2::date-29)::timestamp AT TIME ZONE t.timezone)
+        AND p.received_at<(($2::date+1)::timestamp AT TIME ZONE t.timezone) GROUP BY a.invoice_id
+    ) recent ON recent.invoice_id=i.id WHERE i.tenant_id=$1 AND i.state IN('issued','paid','written_off','void')
+    ORDER BY i.issued_on DESC,i.number DESC`;
+  const canReadPrices = Boolean(grantedScope(c.policy.grants, 'pricing', 'read'));
+  for await (const page of billingPages<BillingInvoiceRow>(db, invoiceQuery, [t, cfg.today])) {
+    const targets = await invoicePageTargets(db, c, page);
+    const authorized = page.filter(
+      (row) => canReadPrices && can(() => financialPermission(c, 'FIN-037', targets.get(row.id)!, false)),
+    );
+    const amounts = await readInvoiceMoneyBatch(
+      db,
+      t,
+      authorized.map((row) => row.id),
+    );
+    for (const row of authorized) {
+      const a = targets.get(row.id)!;
+      invoices.push({
+        ...amounts.get(row.id)!,
+        recentPaidMinor: row.recentPaidMinor,
+        canRecord: can(() => financialPermission(preview, 'FIN-066', a, true)),
+        canCredit: can(() => financialPermission(preview, 'FIN-047', a, true)),
+        canVoid: can(() => financialPermission(preview, 'FIN-038', a, true)),
+        canWriteOff: can(() => financialPermission(preview, 'FIN-039', a, true)),
       });
-  }
-  for (const r of (
-    await db.query(
-      `SELECT i.id,coalesce(recent.amount,0)::text AS "recentPaidMinor"
-         FROM invoices i
-         LEFT JOIN (
-           SELECT a.invoice_id,sum(a.amount_minor) amount
-           FROM payment_allocations a JOIN payments p ON (p.tenant_id,p.id)=(a.tenant_id,a.payment_id)
-           JOIN tenants t ON t.id=a.tenant_id
-           WHERE a.tenant_id=$1 AND p.received_at>=(($2::date-29)::timestamp AT TIME ZONE t.timezone)
-             AND p.received_at<(($2::date+1)::timestamp AT TIME ZONE t.timezone)
-           GROUP BY a.invoice_id
-         ) recent ON recent.invoice_id=i.id
-         WHERE i.tenant_id=$1 AND i.state IN('issued','paid','written_off','void') ORDER BY i.issued_on DESC,i.number DESC`,
-      [t,cfg.today]
-    )
-  ).rows) {
-    const a = await financialInvoiceTarget(db, c, r.id);
-    if (
-      !can(() => financialPermission(c, 'FIN-037', a, false)) ||
-      !grantedScope(c.policy.grants, 'pricing', 'read')
-    )
-      continue;
-    invoices.push({
-      ...(await readInvoiceMoney(db, t, r.id)),
-      recentPaidMinor: r.recentPaidMinor,
-      canRecord: can(() => financialPermission(preview, 'FIN-066', a, true)),
-      canCredit: can(() => financialPermission(preview, 'FIN-047', a, true)),
-      canVoid: can(() => financialPermission(preview, 'FIN-038', a, true)),
-      canWriteOff: can(() => financialPermission(preview, 'FIN-039', a, true)),
-    });
+    }
   }
   const eligible = clients.filter((client) => client.canStatement || client.canDeposit).map((c) => c.id);
   const credits = (
     await db.query(
       `SELECT c.id,c.client_id AS "clientId",c.currency,c.kind, (c.original_minor-coalesce((SELECT sum(a.amount_minor) FROM credit_applications a WHERE a.tenant_id=c.tenant_id AND a.credit_id=c.id AND a.release_entry_id IS NULL),0)-coalesce((SELECT sum(r.principal_minor) FROM refunds r WHERE r.tenant_id=c.tenant_id AND r.credit_id=c.id AND r.state NOT IN('paused','failed')),0))::text AS "availableMinor"
  FROM client_credits c WHERE c.tenant_id=$1 AND c.client_id=ANY($2::uuid[]) ORDER BY c.client_id,c.id`,
-      [t, eligible]
+      [t, eligible],
     )
   ).rows.filter((x) => BigInt(x.availableMinor) > 0n);
   return { ...cfg, clients, jobs, invoices, credits };

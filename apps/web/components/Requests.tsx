@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { requestHref, type RequestBucket } from '../lib/request-inbox';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 import { requestFields, type RequestRow } from '../lib/models';
 import { graph, message, titleCase } from '../lib/staff';
 import { useWorkspace } from './WorkspaceContext';
@@ -12,6 +12,8 @@ import { useWebLocale } from './WebLocale';
 export function Requests({ selectedId, bucket }: { selectedId?: string; bucket: RequestBucket }) {
   const { t, locale } = useWebLocale();
   const router = useRouter();
+  const [opening, startOpening] = useTransition();
+  const navigate = (href: string) => startOpening(() => router.push(href));
   const { role } = useWorkspace();
   const [rows, setRows] = useState<RequestRow[]>([]),
     [cursor, setCursor] = useState<string | null>(null),
@@ -74,7 +76,7 @@ export function Requests({ selectedId, bucket }: { selectedId?: string; bucket: 
             type="button"
             key={key}
             aria-pressed={bucket === key}
-            onClick={() => router.push(requestHref(key))}
+            onClick={() => navigate(requestHref(key))}
             disabled={bucket === key}
           >
             {t(label)}
@@ -91,7 +93,15 @@ export function Requests({ selectedId, bucket }: { selectedId?: string; bucket: 
         <div className="request-stack" aria-busy={busy}>
           <nav className="request-queue" aria-label={t('Request inbox')}>
             {rows.map((r) => (
-              <Link href={requestHref(bucket, r.id)} key={r.id} aria-current={r.id === openId ? 'true' : undefined}>
+              <Link
+                href={requestHref(bucket, r.id)}
+                key={r.id}
+                aria-current={r.id === openId ? 'true' : undefined}
+                onNavigate={(event) => {
+                  event.preventDefault();
+                  navigate(requestHref(bucket, r.id));
+                }}
+              >
                 <strong>{r.summary}</strong>
                 <small>
                   {t(titleCase(r.status))} ·{' '}
@@ -119,7 +129,7 @@ export function Requests({ selectedId, bucket }: { selectedId?: string; bucket: 
           )}
         </div>
         {openId && (
-          <article className="request-reader fw-card">
+          <article className="request-reader fw-card" inert={opening} aria-busy={opening}>
             <Link className="request-back" href={requestHref(bucket)}>
               <Icon name="back" />
               {t('Request inbox')}

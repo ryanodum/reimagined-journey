@@ -141,6 +141,14 @@ async function serve(req: NextRequest, route: Route) {
   if (action === 'overview')
     target.searchParams.set('pastOffset', req.nextUrl.searchParams.get('pastOffset') ?? '0');
   let token = req.cookies.get(cookieName)?.value;
+  if (action === 'overview' && !token) {
+    const out = NextResponse.json(
+      { error: { code: 'UNAUTHORIZED', message: 'Open a current Client Hub sign-in link.' } },
+      { status: 401, headers: { 'cache-control': 'private, no-store' } }
+    );
+    if (req.cookies.has('fsm_hub_present')) out.cookies.delete('fsm_hub_present');
+    return out;
+  }
   let body: string | ReadableStream | null = null;
   if (action === 'preview') {
     const data = await req.json().catch(() => null);
@@ -241,7 +249,16 @@ async function serve(req: NextRequest, route: Route) {
       maxAge: action === 'preview' ? 900 : 60 * 60 * 24 * 28
     });
   }
-  if (action === 'logout') out.cookies.set(cookieName, '', { path: '/api/hub', maxAge: 0 });
+  if (setSession || (action === 'overview' && result.ok && !req.cookies.has('fsm_hub_present'))) {
+    out.cookies.set('fsm_hub_present', '1', {
+      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict',
+      path: '/', maxAge: action === 'preview' ? 900 : 60 * 60 * 24 * 28
+    });
+  }
+  if (action === 'logout') {
+    out.cookies.set(cookieName, '', { path: '/api/hub', maxAge: 0 });
+    out.cookies.delete('fsm_hub_present');
+  }
   return out;
 }
 export const GET = serve;

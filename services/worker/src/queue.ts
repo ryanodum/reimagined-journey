@@ -1,11 +1,11 @@
 import { Queue, Worker } from 'bullmq';
-import type { ConnectionOptions } from 'bullmq';
+import { Redis, type RedisOptions } from 'ioredis';
 import { jobId, topic } from './delivery.ts';
 import type { EventPointer, OutboxWorker } from './delivery.ts';
 
 const queueName = 'fsm-committed-events-v1';
 
-function connectionOptions(redisUrl: string, blocking: boolean): ConnectionOptions {
+function connectionOptions(redisUrl: string, blocking: boolean): RedisOptions {
   const url = new URL(redisUrl);
   if (!['redis:','rediss:'].includes(url.protocol)) throw new Error('Expected a Redis connection URL');
   const db = url.pathname.replace(/^\//,'') || '0';
@@ -19,11 +19,26 @@ function connectionOptions(redisUrl: string, blocking: boolean): ConnectionOptio
   };
 }
 
+// Share the command transports across this process's tenant queues. BullMQ
+// duplicates the consumer client for each blocking wait. Publishing keeps a
+// separate, finite retry policy, so an offline relay cannot wait indefinitely.
+export function openQueueConnections(redisUrl: string) {
+  const relay = new Redis(connectionOptions(redisUrl, false));
+  const consumer = new Redis(connectionOptions(redisUrl, true));
+  return {
+    relay, consumer,
+    close() {
+      relay.disconnect();
+      consumer.disconnect();
+    },
+  };
+}
+
 // Tenant-specific queues prevent workers on disjoint tenant assignments from
 // stealing and discarding each other's event pointers.
-export function connectRelay(redisUrl: string, tenantId: string) {
+export function connectRelay(connection: string | Redis, tenantId: string) {
   return new Queue<EventPointer>(`${queueName}-${tenantId}`,{
-    connection:connectionOptions(redisUrl,false),
+    connection:typeof connection === 'string' ? connectionOptions(connection,false) : connection,
     defaultJobOptions:{ attempts:1, removeOnComplete:true, removeOnFail:true },
   });
 }
@@ -41,11 +56,11 @@ export async function enqueue(queue: Queue<EventPointer>, pointer: EventPointer)
   } finally { clearTimeout(timeout); }
 }
 
-export function connectConsumer(redisUrl: string, tenantId: string, runtime: OutboxWorker) {
+export function connectConsumer(connection: string | Redis, tenantId: string, runtime: OutboxWorker) {
   return new Worker<EventPointer>(`${queueName}-${tenantId}`,async job => {
     if (job.name!==topic || job.data?.tenantId!==tenantId || job.id!==jobId(job.data)) {
       throw new Error('Mismatched event pointer');
     }
     await runtime.consume(job.data);
-  }, {connection:connectionOptions(redisUrl,true), concurrency:4, autorun:false});
+  }, {connection:typeof connection === 'string' ? connectionOptions(connection,true) : connection, concurrency:4, autorun:false});
 }

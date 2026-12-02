@@ -5,6 +5,7 @@ export interface ReportDataset {
   feature: string;
   resources: string[];
   sql: string;
+  clientSql?: string;
   dateBases: Record<string, string>;
   extras: string[];
   monetary: string[];
@@ -70,18 +71,67 @@ const jobs = (recurring: boolean) =>
 const invoiceBase = `SELECT i.id,i.client_id,i.number label,i.state status,i.issued_on event_date,${tenantDate('i.created_at')} created_date,i.due_on due_date,CASE WHEN i.state='paid' THEN (SELECT ${tenantDate('max(p.received_at)')} FROM payment_allocations a JOIN payments p ON (p.tenant_id,p.id)=(a.tenant_id,a.payment_id) WHERE a.tenant_id=i.tenant_id AND a.invoice_id=i.id) END paid_date,
  i.currency,i.total_minor amount_minor,i.tax_minor::text "taxMinor",i.discount_minor::text "discountMinor",invoice_unallocated(i.tenant_id,i.id)::text "outstandingMinor",
  (SELECT CASE WHEN count(DISTINCT job_id)=1 THEN min(job_id::text)::uuid END FROM invoice_sources WHERE tenant_id=i.tenant_id AND invoice_id=i.id) "jobId",i.issued_on::text "issuedOn",i.due_on::text "dueOn" FROM invoices i WHERE i.tenant_id=$1 AND i.state NOT IN ('draft','reverted')`;
+// Aggregate independent journal streams before combining them. Joining the raw streams
+// would count an allocation more than once when an invoice also has credits or refunds.
+const agingLedger = `latest_state AS (
+  SELECT DISTINCT ON (c.invoice_id) c.invoice_id, c.new_state
+  FROM invoice_changes c JOIN journal_entries e ON (e.tenant_id,e.id)=(c.tenant_id,c.entry_id)
+  WHERE c.tenant_id=$1 AND e.posted AND e.effective_on <= (SELECT day FROM report_date)
+  ORDER BY c.invoice_id, c.revision DESC
+), movements AS (
+  SELECT a.invoice_id, -sum(a.amount_minor) AS delta
+  FROM payment_allocations a JOIN journal_entries e ON (e.tenant_id,e.id)=(a.tenant_id,a.entry_id)
+  WHERE a.tenant_id=$1 AND e.posted AND e.effective_on <= (SELECT day FROM report_date)
+  GROUP BY a.invoice_id
+  UNION ALL
+  SELECT a.invoice_id, -sum(a.amount_minor)
+  FROM credit_applications a JOIN journal_entries e ON (e.tenant_id,e.id)=(a.tenant_id,a.entry_id)
+  LEFT JOIN journal_entries released ON (released.tenant_id,released.id)=(a.tenant_id,a.release_entry_id)
+  WHERE a.tenant_id=$1 AND e.posted AND e.effective_on <= (SELECT day FROM report_date)
+    AND (released.effective_on IS NULL OR released.effective_on > (SELECT day FROM report_date))
+  GROUP BY a.invoice_id
+  UNION ALL
+  SELECT a.invoice_id, sum(r.principal_minor)
+  FROM refunds r JOIN payment_allocations a ON (a.tenant_id,a.id)=(r.tenant_id,r.allocation_id)
+  JOIN journal_entries e ON (e.tenant_id,e.id)=(r.tenant_id,r.entry_id)
+  WHERE r.tenant_id=$1 AND e.posted AND e.effective_on <= (SELECT day FROM report_date)
+  GROUP BY a.invoice_id
+  UNION ALL
+  SELECT r.invoice_id, -sum(r.amount_minor)
+  FROM referral_redemptions r JOIN journal_entries e ON (e.tenant_id,e.id)=(r.tenant_id,r.journal_id)
+  LEFT JOIN journal_entries reversed ON (reversed.tenant_id,reversed.id)=(r.tenant_id,r.reversal_journal_id)
+  WHERE r.tenant_id=$1 AND e.posted AND e.effective_on <= (SELECT day FROM report_date)
+    AND (reversed.effective_on IS NULL OR reversed.effective_on > (SELECT day FROM report_date))
+  GROUP BY r.invoice_id
+), balances AS (
+  SELECT invoice_id, sum(delta) AS delta FROM movements GROUP BY invoice_id
+)`;
+
+function agingRows(singleClient: boolean): string {
+  const amount = singleClient ? 'b.amount' : 'i.total_minor + coalesce(b.delta, 0)';
+  const joins = singleClient
+    ? 'CROSS JOIN LATERAL (SELECT fsm.report_invoice_balance(i.tenant_id, i.id, d.day) AS amount) b'
+    : 'LEFT JOIN latest_state s ON s.invoice_id=i.id LEFT JOIN balances b ON b.invoice_id=i.id';
+  const state = singleClient ? '' : "AND coalesce(s.new_state,'issued') NOT IN ('void','written_off','reverted')";
+  return `WITH report_date AS (SELECT ${cutoff} AS day)${singleClient ? '' : ', ' + agingLedger}
+    SELECT i.id, i.client_id, i.number AS label,
+      CASE WHEN i.due_on >= d.day THEN 'current' WHEN d.day-i.due_on <= 30 THEN '1-30'
+        WHEN d.day-i.due_on <= 60 THEN '31-60' WHEN d.day-i.due_on <= 90 THEN '61-90' ELSE '91+' END AS status,
+      d.day AS event_date, i.currency, ${amount} AS amount_minor, i.due_on::text AS "dueOn", d.day-i.due_on AS "daysOverdue"
+    FROM invoices i CROSS JOIN report_date d ${joins}
+    WHERE i.tenant_id=$1 AND $1=fsm.tenant_id() AND i.issued_on <= d.day ${state} AND (${amount}) > 0`;
+}
+
 const aging = (forecast: boolean) => ({
   ...pieces(
     forecast ? 'projected-income' : 'aged-receivables',
-    `SELECT i.id,i.client_id,i.number label,
- CASE WHEN i.due_on>=${cutoff} THEN 'current' WHEN ${cutoff}-i.due_on<=30 THEN '1-30' WHEN ${cutoff}-i.due_on<=60 THEN '31-60' WHEN ${cutoff}-i.due_on<=90 THEN '61-90' ELSE '91+' END status,
- ${cutoff} event_date,i.currency,b.amount amount_minor,i.due_on::text "dueOn",(${cutoff}-i.due_on)::int "daysOverdue" FROM invoices i
- CROSS JOIN LATERAL (SELECT fsm.report_invoice_balance(i.tenant_id,i.id,${cutoff}) amount) b
- WHERE i.tenant_id=$1 AND i.issued_on<=${cutoff} AND b.amount>0`,
+    agingRows(false),
     'OPS-SUP05',
     ['invoices', 'clients', 'ledger'],
     ['dueOn', 'daysOverdue']
   ),
+  // Selective reads can use the invoice index without aggregating the entire account.
+  clientSql: agingRows(true),
   aggregate: 'aging' as const
 });
 export const reportDatasets: ReportDataset[] = [

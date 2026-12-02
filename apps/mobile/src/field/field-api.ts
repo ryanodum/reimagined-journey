@@ -1,19 +1,29 @@
 import {t,currentLanguage} from '../locale';
 import { Platform } from 'react-native';
 import { request, url, fieldUploadHeaders } from '../transport';
-import type { FieldSnapshot, FieldAck } from '../../../../packages/contracts/src/field-offline';
+import type { FieldAck, UnchangedFieldDay, ValidatedFieldDay } from '../../../../packages/contracts/src/field-offline';
 import {
   SyncIssue,
   onlineOnly,
   type OfflineTransport,
 } from '../../../../packages/domains/src/field-sync-store';
 import type { DeviceSpool } from './spool.types';
-export function snapshot(installKey: string) {
-  return request<FieldSnapshot>('/v1/field/snapshot', 'POST', {
+export async function snapshot(installKey: string, previous?: ValidatedFieldDay): Promise<ValidatedFieldDay> {
+  // Older APIs and same-origin proxies ignore this representation preference and
+  // return the full day using the original request body.
+  const preference = previous?.contentHash ?? 'include';
+  const path = '/v1/field/snapshot?contentHash=' + encodeURIComponent(preference);
+  const response = await request<ValidatedFieldDay | UnchangedFieldDay>(path, 'POST', {
     installKey,
     platform: Platform.OS === 'web' ? 'web' : Platform.OS === 'ios' ? 'ios' : 'android',
     locale: currentLanguage(),
   });
+  if ('unchanged' in response) {
+    if (!previous || response.contentHash !== previous.contentHash)
+      throw new SyncIssue('CONFLICT', 'The field day could not be verified.');
+    return { ...previous, asOf: response.asOf };
+  }
+  return response;
 }
 export function transport(spool: DeviceSpool): OfflineTransport {
   return {

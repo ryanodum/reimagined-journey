@@ -204,6 +204,35 @@ async function scopedClient(db: Db, actor: Actor, scope: Scope, clientId: string
   return result.rows[0]!;
 }
 
+/** Batch the same client-family assignment facts used by clientPolicyTarget. */
+export async function clientPolicyTargets(db: Db, tenantId: string, clientIds: string[]) {
+  type Facts = { id: string; ownerId: string | null; memberIds: string[]; crewIds: string[] };
+  const ids = [...new Set(clientIds)];
+  const facts = new Map<string, Facts>();
+  if (ids.length) {
+    const { rows } = await db.query<Facts>(
+      `
+      WITH work AS MATERIALIZED (
+        SELECT family.canonical_id, v.schedule_item_id ${assignmentJoins}
+        WHERE j.tenant_id=$1 AND family.canonical_id=ANY($2::uuid[])
+      ), assigned AS (
+        SELECT w.canonical_id, array_agg(DISTINCT a.member_id) members FROM work w
+        JOIN schedule_assignments a ON a.tenant_id=$1 AND a.schedule_item_id=w.schedule_item_id GROUP BY w.canonical_id
+      ), crews AS (
+        SELECT w.canonical_id, array_agg(DISTINCT c.crew_id) crews FROM work w
+        JOIN schedule_crews c ON c.tenant_id=$1 AND c.schedule_item_id=w.schedule_item_id GROUP BY w.canonical_id
+      )
+      SELECT c.id,c.created_by AS "ownerId", coalesce(a.members,'{}'::uuid[]) AS "memberIds",
+        coalesce(sc.crews,'{}'::uuid[]) AS "crewIds" FROM clients c
+      LEFT JOIN assigned a ON a.canonical_id=c.id LEFT JOIN crews sc ON sc.canonical_id=c.id
+      WHERE c.tenant_id=$1 AND c.tenant_id=fsm.tenant_id() AND c.id=ANY($2::uuid[]) AND c.merged_into IS NULL`,
+      [tenantId, ids],
+    );
+    for (const row of rows) facts.set(row.id, row);
+    if (facts.size !== ids.length) throw missing();
+  }
+  return facts;
+}
 /** Server-only facts for a policy decision. Never return this metadata directly to a public client. */
 export async function clientPolicyTarget(
   db: Db,

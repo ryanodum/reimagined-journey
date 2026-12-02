@@ -42,7 +42,7 @@ export const kinds: FieldParentKind[] = [
   'invoice',
   'assessment'
 ];
-type Bound = {
+export type Bound = {
   target: Target;
   policy: TrustedPolicyContext;
   parent: FieldParent;
@@ -52,6 +52,8 @@ type Bound = {
   jobId: string | null;
   proof: PolicyDecision;
 };
+const visitSource =
+  'SELECT v.id parent_id,j.client_id,j.property_id,(SELECT a.owner_id FROM fsm.job_access a WHERE (a.tenant_id,a.id)=(j.tenant_id,j.id)) owner_id,v.schedule_item_id item_id,j.id job_id,ARRAY[v.schedule_item_id] items FROM visits v JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) WHERE v.tenant_id=$1';
 const parents = {
   client:
     'SELECT c.id client_id,NULL::uuid property_id,c.created_by owner_id,NULL::uuid item_id,NULL::uuid job_id,ARRAY(SELECT v.schedule_item_id FROM jobs j JOIN visits v ON(v.tenant_id,v.job_id)=(j.tenant_id,j.id) WHERE j.tenant_id=c.tenant_id AND j.client_id=c.id) items FROM clients c WHERE c.tenant_id=$1 AND c.id=$2 AND c.merged_into IS NULL',
@@ -60,39 +62,57 @@ const parents = {
   quote:
     'SELECT q.client_id,q.property_id,coalesce(q.salesperson_id,q.created_by) owner_id,NULL::uuid item_id,NULL::uuid job_id,ARRAY(SELECT v.schedule_item_id FROM jobs j JOIN visits v ON(v.tenant_id,v.job_id)=(j.tenant_id,j.id) WHERE j.tenant_id=q.tenant_id AND j.quote_id=q.id) items FROM quotes q WHERE q.tenant_id=$1 AND q.id=$2 AND q.reverted_at IS NULL',
   job: 'SELECT j.client_id,j.property_id,(SELECT a.owner_id FROM fsm.job_access a WHERE (a.tenant_id,a.id)=(j.tenant_id,j.id)) owner_id,NULL::uuid item_id,j.id AS job_id,ARRAY(SELECT v.schedule_item_id FROM visits v WHERE(v.tenant_id,v.job_id)=(j.tenant_id,j.id)) items FROM jobs j WHERE j.tenant_id=$1 AND j.id=$2',
-  visit:
-    'SELECT j.client_id,j.property_id,(SELECT a.owner_id FROM fsm.job_access a WHERE (a.tenant_id,a.id)=(j.tenant_id,j.id)) owner_id,v.schedule_item_id item_id,j.id job_id,ARRAY[v.schedule_item_id] items FROM visits v JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) WHERE v.tenant_id=$1 AND v.id=$2',
+  visit: visitSource + ' AND v.id=$2',
   assessment:
     'SELECT r.client_id,r.property_id,a.assigned_to owner_id,a.schedule_item_id item_id,NULL::uuid job_id,ARRAY[a.schedule_item_id] items FROM assessments a JOIN requests r ON(r.tenant_id,r.id)=(a.tenant_id,a.request_id) WHERE a.tenant_id=$1 AND a.id=$2',
   invoice:
     'SELECT i.client_id,i.property_id,i.salesperson_id owner_id,NULL::uuid item_id,NULL::uuid job_id,ARRAY(SELECT v.schedule_item_id FROM invoice_sources s JOIN visits v ON(v.tenant_id,v.job_id)=(s.tenant_id,s.job_id) WHERE s.tenant_id=i.tenant_id AND s.invoice_id=i.id) items FROM invoices i WHERE i.tenant_id=$1 AND i.id=$2'
 };
-export async function fieldParent(
+type ScopeRow = {
+  parent_id?: string;
+  client_id: string;
+  property_id: string | null;
+  owner_id: string | null;
+  item_id: string | null;
+  job_id: string | null;
+  assigned: string[];
+  crews: string[];
+  own_crews: string[];
+};
+async function loadScopeRows(
   db: PoolClient,
   ctx: FieldScopeContext,
-  parent: FieldParent
-): Promise<Bound> {
-  if (!Object.hasOwn(parents, parent.kind)) fail('INVALID_INPUT', 'Choose a supported work record.');
-  const t = ctx.actor.tenantId;
-  const r = (
-    await db.query<{
-      client_id: string;
-      property_id: string | null;
-      owner_id: string | null;
-      item_id: string | null;
-      job_id: string | null;
-      assigned: string[];
-      crews: string[];
-      own_crews: string[];
-    }>(
-      `WITH record AS (${parents[parent.kind]})
+  kind: FieldParentKind,
+  source: string,
+  ids: string | string[]
+) {
+  const result = await db.query<ScopeRow>(
+    `WITH record AS (${source})
   SELECT r.*,ARRAY(SELECT DISTINCT a.member_id FROM schedule_assignments a WHERE a.tenant_id=$1 AND a.schedule_item_id=ANY(r.items) AND a.source_crew_id IS NULL UNION SELECT j.member_id FROM job_team_members j WHERE j.tenant_id=$1 AND j.job_id=r.job_id AND $4='job') assigned,
   ARRAY(SELECT DISTINCT c.crew_id FROM schedule_crews c WHERE c.tenant_id=$1 AND c.schedule_item_id=ANY(r.items)) crews,
   ARRAY(SELECT c.crew_id FROM fsm.current_crew_memberships c WHERE c.tenant_id=$1 AND c.member_id=$3) own_crews FROM record r`,
-      [t, uuid(parent.id), ctx.actor.memberId, parent.kind]
-    )
-  ).rows[0];
+    [ctx.actor.tenantId, ids, ctx.actor.memberId, kind]
+  );
+  return result.rows;
+}
+export async function fieldParent(db: PoolClient, ctx: FieldScopeContext, parent: FieldParent): Promise<Bound> {
+  if (!Object.hasOwn(parents, parent.kind)) fail('INVALID_INPUT', 'Choose a supported work record.');
+  const id = uuid(parent.id);
+  const [row] = await loadScopeRows(db, ctx, parent.kind, parents[parent.kind], id);
+  return bindParent(ctx, { kind: parent.kind, id }, row);
+}
+export async function fieldVisitParents(db: PoolClient, ctx: FieldScopeContext, visitIds: string[]) {
+  const result = new Map<string, Bound>();
+  if (!visitIds.length) return result;
+  const ids = visitIds.map(uuid);
+  const rows = await loadScopeRows(db, ctx, 'visit', visitSource + ' AND v.id=ANY($2::uuid[])', ids);
+  const byId = new Map(rows.map((row) => [row.parent_id, row]));
+  for (const id of ids) result.set(id, bindParent(ctx, { kind: 'visit', id }, byId.get(id)));
+  return result;
+}
+function bindParent(ctx: FieldScopeContext, parent: FieldParent, r: ScopeRow | undefined): Bound {
   if (!r) fail('NOT_FOUND', 'Work record unavailable.');
+  const t = ctx.actor.tenantId;
   const target: Target = {
     id: parent.id,
     tenantId: t,
@@ -123,6 +143,19 @@ export async function fieldParent(
     itemId: r.item_id,
     jobId: r.job_id
   };
+}
+export function permitsFieldAction(
+  parent: Bound,
+  feature: string,
+  operation: 'read' | 'write',
+  action?: string
+) {
+  try {
+    return fieldDecision(parent, feature, operation, action).allowed;
+  } catch (error) {
+    if ((error as { code?: string }).code === 'FORBIDDEN') return false;
+    throw error;
+  }
 }
 export function fieldDecision(
   b: Bound,

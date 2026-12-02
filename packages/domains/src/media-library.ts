@@ -338,22 +338,11 @@ export async function libraryChunk(db: PoolClient, t: string, r: LibraryItem, pa
     ).rows[0]?.content;
   return getFieldChunk(db, t, r.id, part);
 }
-export async function libraryPhotoInput(db: PoolClient, t: string, r: LibraryItem): Promise<EmbeddingImage> {
+async function withLibraryPhoto<T>(db: PoolClient, t: string, r: LibraryItem, transform: (source: ReturnType<typeof sharp>) => Promise<T>) {
   if (!imageTypes.has(r.mimeType)) fail('INVALID_INPUT', 'Only images can be indexed.');
-  const transform = async (input: string | Buffer) => {
-    const source = sharp(input, { limitInputPixels: 64000000, failOn: 'warning' })
-      .rotate()
-      .removeAlpha()
-      .toColourspace('srgb');
-    const jpeg = await source
-      .clone()
-      .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 83 })
-      .toBuffer();
-    const rgb227 = await source.resize(227, 227, { fit: 'cover' }).raw().toBuffer();
-    if (rgb227.length !== 227 * 227 * 3) fail('INVALID_INPUT', 'Unexpected photo channels.');
-    return { jpeg, rgb227 };
-  };
+  const read = (input: string | Buffer) => transform(
+    sharp(input, { limitInputPixels: 64000000, failOn: 'warning' }).rotate().removeAlpha().toColourspace('srgb')
+  );
   if (r.quoteBinary) {
     const data = (
       await db.query<{ preview: Buffer | null }>(
@@ -362,10 +351,28 @@ export async function libraryPhotoInput(db: PoolClient, t: string, r: LibraryIte
       )
     ).rows[0];
     if (!data?.preview) fail('NOT_FOUND', 'Quote image preview unavailable.');
-    return transform(data.preview);
+    return read(data.preview);
   }
-  return withFieldImage(db, t, r, transform);
+  return withFieldImage(db, t, r, read);
 }
+
+function previewJpeg(source: ReturnType<typeof sharp>) {
+  return source.resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 83 }).toBuffer();
+}
+
+export function libraryPhotoPreview(db: PoolClient, t: string, r: LibraryItem) {
+  return withLibraryPhoto(db, t, r, previewJpeg);
+}
+
+export function libraryPhotoInput(db: PoolClient, t: string, r: LibraryItem): Promise<EmbeddingImage> {
+  return withLibraryPhoto(db, t, r, async source => {
+    const jpeg = await previewJpeg(source.clone());
+    const rgb227 = await source.resize(227, 227, { fit: 'cover' }).raw().toBuffer();
+    if (rgb227.length !== 227 * 227 * 3) fail('INVALID_INPUT', 'Unexpected photo channels.');
+    return { jpeg, rgb227 };
+  });
+}
+
 type Upload = { clientId: string; propertyId?: string; commandId: string; name: string; mimeType: string };
 async function uploadInto(
   db: PoolClient,

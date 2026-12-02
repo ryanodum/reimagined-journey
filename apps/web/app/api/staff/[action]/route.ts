@@ -116,6 +116,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
     status: result.status,
     headers: { ...cacheHeaders, 'content-type': 'application/json' },
   });
+  const retryAfter = result.headers.get('retry-after');
+  if (retryAfter && result.status === 429) response.headers.set('retry-after', retryAfter);
   if (
     (action === 'logout' && (result.ok || result.status === 401)) ||
     (action === 'graphql' && result.status === 401)

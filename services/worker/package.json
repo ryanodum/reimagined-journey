@@ -10,6 +10,7 @@
     "@fsm/domains": "workspace:*",
     "@fsm/connectors": "workspace:*",
     "bullmq": "^5",
+    "ioredis": "^5.11.1",
     "pg": "^8"
   },
   "scripts": {

@@ -11,6 +11,23 @@ def main():
         browser=pw.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
         ctx=browser.new_context(viewport={'width':390,'height':844},service_workers='allow',geolocation={'latitude':44.479,'longitude':-73.212,'accuracy':5},permissions=['geolocation'])
         page=ctx.new_page()
+        # Hold only the second authoritative read so a real dispatcher can edit the
+        # selected visit after the first snapshot has become visible.
+        page.add_init_script("""const fieldFetch=window.fetch;
+          window.fetch=async function(url,init) {
+            if(window.holdFieldConfirmation && String(url).includes('/v1/field/snapshot')
+                && /[?&]contentHash=[a-f0-9]{64}/.test(String(url))) {
+              window.holdFieldConfirmation=false;
+              await new Promise(resolve=>window.releaseFieldConfirmation=resolve);
+              const response=await fieldFetch.apply(this,arguments);
+              window.fieldConfirmation=await response.clone().json();
+              // Simulate losing the response after the server authorized the edited
+              // route. Online writes stay locked until a successful retry.
+              return new Response(JSON.stringify({error:{code:'503',message:'Confirmation interrupted'}}),
+                {status:503,headers:{'Content-Type':'application/json'}});
+            }
+            return fieldFetch.apply(this,arguments);
+          };""")
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
         card_calls=[]
@@ -28,6 +45,8 @@ def main():
                 page.screenshot(path=str(Path(shot_dir)/(name+'.png')))
         def phone():
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        if os.environ.get('FSM_SEED_LEGACY_VISIT_TIMER')!='true':
+            page.evaluate("window.holdFieldConfirmation=true")
         b('Sign in').click()
         expect(page.get_by_role('heading',name='Your day')).to_be_visible()
         expect(b('Open Irrigation field inspection')).to_be_visible()
@@ -54,6 +73,34 @@ def main():
             browser.close()
             print('Passed completed visit offline clock-out, reconnect and personal Timesheet confirmation.')
             return
+        page.wait_for_function("typeof window.releaseFieldConfirmation==='function'")
+        b('Open Irrigation field inspection').click()
+        expect(page.get_by_role('heading',name='Irrigation field inspection')).to_be_visible()
+        expect(b('Start timer')).to_have_count(0)
+        expect(b('Finish visit')).to_have_count(0)
+        expect(page.get_by_label('Visit note')).to_have_count(0)
+        changed=page.evaluate("""async () => {
+          const post=async (query,variables)=>{
+            const response=await fetch('/mobile-api/api/graphql/2026-11-01',{method:'POST',
+              headers:{'content-type':'application/json'},body:JSON.stringify({query,variables})});
+            const data=await response.json();if(data.errors)throw Error(data.errors[0].message);return data.data;
+          };
+          const from=new Date(Date.now()-86400000).toISOString().slice(0,10);
+          const to=new Date(Date.now()+86400000).toISOString().slice(0,10);
+          const {schedule}=await post('query($from:String!,$to:String!){schedule(fromDay:$from,toDay:$to){id version durationMinutes title}}',{from,to});
+          const row=schedule.find(x=>x.title==='Irrigation field inspection');
+          return (await post('mutation($i:DispatchMoveInput!){moveScheduleItem(input:$i){version}}',
+            {i:{commandId:crypto.randomUUID(),itemId:row.id,expectedVersion:row.version,durationMinutes:row.durationMinutes+1}})).moveScheduleItem.version;
+        }""")
+        page.evaluate("window.releaseFieldConfirmation()")
+        expect(b('Try again')).to_be_visible()
+        expect(b('Start timer')).to_have_count(0)
+        expect(b('Finish visit')).to_have_count(0)
+        expect(page.get_by_label('Visit note')).to_have_count(0)
+        b('Try again').click()
+        expect(b('Start timer')).to_be_visible()
+        assert page.evaluate("window.fieldConfirmation.visits.find(v=>v.title==='Irrigation field inspection').version")==changed
+        b('Back to assigned visits').click()
         phone();shot('field-today')
         tab('Clients').click()
         page.get_by_label('Client, job or property').fill('Valve')

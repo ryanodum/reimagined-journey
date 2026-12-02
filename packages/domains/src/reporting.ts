@@ -225,7 +225,8 @@ export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyCo
   }
   // Typed placeholders remain present even when the current member has account-wide grants.
   const recordAccess = rowscope(d, p, reportScope);
-  const filtered = `SELECT raw.id,raw.client_id AS "clientId",c.display_name AS "clientName",raw.label,raw.${date}::text date,raw.status,raw.currency,raw.amount_minor::text AS "amountMinor"${extra.length ? ', ' + extra.join(', ') : ''} FROM (${d.sql}) raw LEFT JOIN clients c ON c.tenant_id=$1 AND c.id=raw.client_id
+  const sourceSql = input.clientId && d.clientSql ? d.clientSql : d.sql;
+  const filtered = `SELECT raw.id,raw.client_id AS "clientId",c.display_name AS "clientName",raw.label,raw.${date}::text date,raw.status,raw.currency,raw.amount_minor::text AS "amountMinor"${extra.length ? ', ' + extra.join(', ') : ''} FROM (${sourceSql}) raw LEFT JOIN clients c ON c.tenant_id=$1 AND c.id=raw.client_id
  WHERE ($2::date IS NULL OR raw.${date}>=$2) AND ($3::date IS NULL OR raw.${date}<=$3) AND ($4::uuid IS NULL OR raw.client_id=$4) AND ($5::text IS NULL OR lower(raw.status::text)=lower($5)) AND $6::text IS NULL AND $7::uuid IS NOT NULL ${recordAccess}${expensePredicates.join('')} ${input.checklistId?'AND raw."templateId"=$8::uuid':''}`;
   let relation = filtered;
   if (d.aggregate) {
