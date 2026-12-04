@@ -347,7 +347,7 @@ export async function reserveCycle(
   const c =
     (
       await db.query(
-        'SELECT c.job_id,c.invoice_id,i.client_id FROM recurring_invoice_cycles c JOIN invoices i ON(i.tenant_id,i.id)=(c.tenant_id,c.invoice_id) WHERE c.tenant_id=$1 AND c.id=$2',
+        'SELECT c.job_id,c.invoice_id,i.client_id FROM recurring_invoice_cycles c JOIN invoices i ON(i.tenant_id,i.id)=(c.tenant_id,c.invoice_id) WHERE c.tenant_id=$1 AND c.id=$2 AND NOT c.manual',
         [t, cycleId],
       )
     ).rows[0] ?? missing();

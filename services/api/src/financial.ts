@@ -1,3 +1,11 @@
+import {
+  financialInvoicePage,
+  financialInvoiceTotals,
+  financialChoices,
+  type InvoicePageInput,
+  type ChoiceInput,
+} from '../../../packages/domains/src/financial-pages.ts';
+import { admitLegacyBilling } from './financial-admission.ts';
 import * as tax from '../../../packages/domains/src/tax-settings.ts';
 import {invoiceReceipts,deliverPaymentReceipt} from '../../../packages/domains/src/receipt-deliveries.ts';
 import { changeInvoiceStatus, invoiceHistory } from '../../../packages/domains/src/financial-lifecycle.ts';
@@ -32,6 +40,9 @@ import {
   trialBalance,
 } from '../../../packages/domains/src/financial-staff.ts';
 export const financialSchema = `
+ input BillingInvoicePageInput{first:Int,after:String,search:String,status:String,clientId:ID,currency:String}
+ input BillingChoiceInput{kind:String!,purpose:String,first:Int,after:String,search:String,clientId:ID,currency:String,id:ID}
+ extend type Query{financialInvoicePage(input:BillingInvoicePageInput!):Answers!,financialInvoiceTotals(input:BillingInvoicePageInput!):Answers!,financialInvoiceDetail(invoiceId:ID!,delivery:Boolean):Answers,financialChoices(input:BillingChoiceInput!):Answers!}
  type StaffReceiptRecipient{id:ID!,name:String!,email:String!}
  type StaffReceipt{id:ID!,label:String!,date:String!,totalMinor:String!,currency:String!,recipients:[StaffReceiptRecipient!]!}
  input ReceiptDeliveryInput{commandId:ID!,receiptId:ID!,contactId:ID!}
@@ -52,9 +63,9 @@ export const financialSchema = `
  input InvoiceAllocation{invoiceId:ID!,amountMinor:String!}
  input InvoicePaymentBatchInput{commandId:ID!,clientId:ID!,currency:String!,principalMinor:String!,tipMinor:String,method:String!,receivedOn:String!,reference:String,allocations:[InvoiceAllocation!]!}
  input StatementExportInput{commandId:ID!,clientId:ID!,currency:String!,from:String!,to:String!,contactId:ID}
- input FinancialLine{description:String!,quantity:String!,unitPriceMinor:String!,unitCostMinor:String,taxable:Boolean!,taxRateBps:Int,discountMinor:String}
+ input FinancialLine{description:String!,quantity:String!,unitPriceMinor:String!,unitCostMinor:String,taxable:Boolean!,taxRateBps:Int,discountMinor:String,discountBps:Int}
  input InvoiceTerm{mode:String!,days:Int}
- input FinancialIssue{commandId:ID!,clientId:ID!,jobId:ID,propertyId:ID,issuedOn:String!,dueOn:String,term:InvoiceTerm,currency:String!,lines:[FinancialLine!],taxProfileId:ID,discountMinor:String,allowPartial:Boolean,allowCard:Boolean,allowAch:Boolean}
+ input FinancialIssue{commandId:ID!,clientId:ID!,jobId:ID,propertyId:ID,issuedOn:String!,dueOn:String,term:InvoiceTerm,currency:String!,lines:[FinancialLine!],taxProfileId:ID,discountMinor:String,discountBps:Int,allowPartial:Boolean,allowCard:Boolean,allowAch:Boolean}
  input FinancialDeposit{commandId:ID!,clientId:ID!,jobId:ID,quoteId:ID,amountMinor:String!,currency:String!,receivedOn:String!,method:String!,reference:String}
  input FinancialStageSpec{label:String!,kind:String!,amountMinor:String,basisPoints:Int,dueOn:String}
  input FinancialCreatePlan{commandId:ID!,jobId:ID!,issuedOn:String!,depositCreditId:ID,depositMinor:String,stages:[FinancialStageSpec!]!}
@@ -65,13 +76,21 @@ export const financialSchema = `
  extend type Query{invoiceHistory(invoiceId:ID!):Answers!,billingBatchWorkspace:Answers!,statementRecipients(clientId:ID!):Answers!,financialWorkspace:Answers!,financialProgress(jobId:ID!):Answers!,financialStatement(clientId:ID!,currency:String!):Answers!,receivablesTrialBalance:Answers!}
  extend type Mutation{changeInvoiceStatus(input:InvoiceStatusInput!):Answers!,allocateInvoicePayment(input:InvoicePaymentBatchInput!):Answers!,prepareInvoiceBatch(input:InvoiceBatchInput!):Answers!,printInvoiceBatch(input:InvoicePrintInput!):Answers!,emailInvoiceBatch(input:InvoiceEmailInput!):Answers!,exportClientStatement(input:StatementExportInput!):Answers!,applyFinancialCredit(input:FinancialCredit!):Answers!,issueFinancialInvoice(input:FinancialIssue!):Answers!,recordFinancialDeposit(input:FinancialDeposit!):Answers!,createFinancialProgress(input:FinancialCreatePlan!):Answers!,reviseFinancialProgress(input:FinancialRevision!):Answers!,issueFinancialStage(input:FinancialIssueStage!):Answers!,recordFinancialPayment(input:FinancialRecordPayment!):Answers!}
 `;
-function run<T>(ctx: ApiContext, write: boolean, fn: (db: PoolClient, c: JobContext) => Promise<T>) {
+function run<T>(ctx: ApiContext, write: boolean | 'read-snapshot', fn: (db: PoolClient, c: JobContext) => Promise<T>) {
   return withStaffContext(ctx, write, async (db, policy) =>
     fn(db, await financialViewer(db, { actor: ctx.actor, policy }))
   ).catch((e) => {
     if (e instanceof WorkError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
     throw e;
   });
+}
+function legacyRead<T>(ctx: ApiContext, fn: (db: PoolClient, c: JobContext) => Promise<T>) {
+  return admitLegacyBilling(ctx, reserve =>
+    run(ctx, 'read-snapshot', async (db, c) => {
+      await reserve(db);
+      return fn(db, c);
+    }),
+  );
 }
 function mutation<I, T>(fn: (db: PoolClient, c: JobContext, i: I) => Promise<T>) {
   return (_: unknown, a: { input: I }, ctx: ApiContext) => run(ctx, true, (db, c) => fn(db, c, a.input));
@@ -83,10 +102,22 @@ export const financialResolvers = {
     invoiceReceipts:(_:unknown,a:{invoiceId:string},c:ApiContext)=>run(c,false,(db,b)=>invoiceReceipts(db,b,a.invoiceId)),
     invoiceHistory: (_: unknown, a: { invoiceId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => invoiceHistory(db, c, a.invoiceId)),
-    billingBatchWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, false, billingBatchWorkspace),
+    billingBatchWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => legacyRead(ctx, billingBatchWorkspace),
     statementRecipients: (_: unknown, a: { clientId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => listStatementRecipients(db, c, a.clientId)),
-    financialWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, false, staffBillingHome),
+    financialWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => legacyRead(ctx, staffBillingHome),
+    financialInvoicePage: (_: unknown, a: { input: InvoicePageInput }, ctx: ApiContext) =>
+      run(ctx, 'read-snapshot', (db, c) => financialInvoicePage(db, c, a.input)),
+    financialInvoiceTotals: (_: unknown, a: { input: InvoicePageInput }, ctx: ApiContext) =>
+      run(ctx, 'read-snapshot', (db, c) => financialInvoiceTotals(db, c, a.input)),
+    financialInvoiceDetail: (_: unknown, a: { invoiceId: string; delivery?: boolean }, ctx: ApiContext) =>
+      run(ctx, 'read-snapshot', async (db, c) => {
+        const input = { first: 1, status: a.delivery ? 'delivery' : 'all' };
+        const page = await financialInvoicePage(db, c, input, a.invoiceId);
+        return page.items[0] ?? null;
+      }),
+    financialChoices: (_: unknown, a: { input: ChoiceInput }, ctx: ApiContext) =>
+      run(ctx, 'read-snapshot', (db, c) => financialChoices(db, c, a.input)),
     financialProgress: (_: unknown, a: { jobId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => staffProgress(db, c, a.jobId)),
     financialStatement: (_: unknown, a: { clientId: string; currency: string }, ctx: ApiContext) =>

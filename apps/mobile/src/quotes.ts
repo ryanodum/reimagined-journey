@@ -17,9 +17,9 @@ export type Review = { id: string; author: string; rating: number; text: string 
 export const summary =
   'id number status revision clientId propertyId salespersonId currency clientName createdAt';
 const publicFields =
-  'label terms clientMessage signatureRequired depositMode depositAmountMinor depositBps globalDiscountBps brand{businessName publicContact logoAssetId headerColor layout footer standardTerms terminology} showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
+  'label terms clientMessage signatureRequired installmentTerms{label kind amountMinor basisPoints dueOn} depositAllowCard depositAllowAch depositMode depositAmountMinor depositBps globalDiscountBps globalDiscountFixedMinor discountOrder brand{businessName publicContact logoAssetId headerColor layout footer standardTerms terminology} showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
 const lineFields =
-  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps';
+  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps discountFixedMinor';
 const sections =
   'sections{id kind title body headerImageId assetIds} reviews{id author rating text publishedAt}';
 const staffFields =
@@ -164,7 +164,8 @@ export function minorText(minor: string | null, currency = 'USD') {
   const unsigned = minor.replace(/^-/, '').padStart(digits + 1, '0');
   return sign + (digits ? unsigned.slice(0, -digits) + '.' + unsigned.slice(-digits) : unsigned);
 }
-export function fromMoney(value: string, currency = 'USD') {
+export function fromMoney(value: string, currency = 'USD', signed=false):string {
+  if(signed && value.trim().startsWith('-')) return '-'+fromMoney(value.trim().slice(1),currency);
   const digits = fractionDigits(currency),
     text = currentLanguage() === 'es' ? value.trim().replace(',', '.') : value.trim();
   const [int, frac = ''] = text.split('.');

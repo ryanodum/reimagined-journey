@@ -1,0 +1,2057 @@
+{
+  "verification": {
+    "manifestFeatures": 448,
+    "functionalAreas": 29,
+    "blueprintChecks": 474,
+    "policyTests": 19,
+    "blueprintSqlSuites": 9,
+    "runtimeAndDomainSweep": 253,
+    "sweepAttachmentRetriesPassed": 2,
+    "benchmarkAcceptanceScenarios": 12,
+    "workerTests": 7,
+    "registeredOfficeWebWorkflows": 60,
+    "mobileJourneys": 11,
+    "nextProductionApps": 5,
+    "expoPlatforms": [
+      "web",
+      "ios",
+      "android"
+    ],
+    "finalSqliteChecks": 16,
+    "finalFieldBackendChecks": 11,
+    "isolatedOfficeCrashCheck": "passed"
+  },
+  "comparisonRevision": "4facb8507e6d2e4ac39455c31d54ce826b3db886",
+  "environment": {
+    "database": "PostgreSQL with restricted application roles",
+    "queue": "Redis and BullMQ",
+    "transport": "Authenticated local HTTP and production web bundles",
+    "processorQuota": 4,
+    "memoryLimitGiB": 16,
+    "network": "loopback",
+    "participants": "synthetic",
+    "rails": "local simulators",
+    "timing": "milliseconds unless stated otherwise"
+  },
+  "officeImport": [
+    {
+      "tag": "wide",
+      "documents": 50,
+      "lines": 5000,
+      "submit": {
+        "status": 202,
+        "ms": 458,
+        "error": null
+      },
+      "receipt": {
+        "state": "completed",
+        "affected": 50,
+        "errorCode": null
+      },
+      "finishedMs": 6233,
+      "persisted": {
+        "documents": 50,
+        "lines": 5000,
+        "total": "5000000",
+        "postedIssues": 50,
+        "unbalanced": 0,
+        "state": "committed"
+      },
+      "undoSubmit": {
+        "status": 202,
+        "ms": 179,
+        "error": null
+      },
+      "undoReceipt": {
+        "state": "completed",
+        "affected": 50,
+        "errorCode": null
+      },
+      "undoFinishedMs": 2704,
+      "reversed": {
+        "documents": 50,
+        "reversals": 50,
+        "reverted": 50,
+        "netAR": "0"
+      },
+      "concurrent": {
+        "sameAccountCustomerCreate": {
+          "status": 200,
+          "ms": 801,
+          "error": null
+        },
+        "otherAccountCustomerCreate": {
+          "status": 200,
+          "ms": 852,
+          "error": null
+        },
+        "sameAccountHistoryRead": {
+          "status": 200,
+          "ms": 780,
+          "error": null
+        }
+      }
+    },
+    {
+      "tag": "late-error",
+      "documents": 500,
+      "lines": 1500,
+      "submit": {
+        "status": 202,
+        "ms": 84,
+        "error": null
+      },
+      "receipt": {
+        "state": "failed",
+        "affected": null,
+        "errorCode": "INVALID_INPUT"
+      },
+      "finishedMs": 484,
+      "persisted": {
+        "documents": 0,
+        "lines": 0,
+        "total": "0",
+        "postedIssues": 0,
+        "unbalanced": 0,
+        "state": null
+      }
+    },
+    {
+      "tag": "distinct",
+      "documents": 5000,
+      "lines": 5000,
+      "submit": {
+        "status": 202,
+        "ms": 167,
+        "error": null
+      },
+      "receipt": {
+        "state": "completed",
+        "affected": 5000,
+        "errorCode": null
+      },
+      "finishedMs": 32372,
+      "persisted": {
+        "documents": 5000,
+        "lines": 5000,
+        "total": "5000000",
+        "postedIssues": 5000,
+        "unbalanced": 0,
+        "state": "committed"
+      },
+      "undoSubmit": {
+        "status": 202,
+        "ms": 162,
+        "error": null
+      },
+      "undoReceipt": {
+        "state": "completed",
+        "affected": 5000,
+        "errorCode": null
+      },
+      "undoFinishedMs": 13271,
+      "reversed": {
+        "documents": 5000,
+        "reversals": 5000,
+        "reverted": 5000,
+        "netAR": "0"
+      },
+      "concurrent": {
+        "sameAccountCustomerCreate": {
+          "status": 200,
+          "ms": 350,
+          "error": null
+        },
+        "otherAccountCustomerCreate": {
+          "status": 200,
+          "ms": 356,
+          "error": null
+        },
+        "sameAccountHistoryRead": {
+          "status": 200,
+          "ms": 377,
+          "error": null
+        }
+      }
+    }
+  ],
+  "apiImport": [
+    {
+      "tag": "wide",
+      "documents": 50,
+      "lines": 5000,
+      "submit": {
+        "status": 202,
+        "ms": 558,
+        "error": null
+      },
+      "receipt": {
+        "state": "completed",
+        "affected": 50,
+        "errorCode": null
+      },
+      "finishedMs": 8837,
+      "persisted": {
+        "documents": 50,
+        "lines": 5000,
+        "total": "5000000",
+        "postedIssues": 50,
+        "unbalanced": 0,
+        "state": "committed"
+      },
+      "undoSubmit": {
+        "status": 202,
+        "ms": 89,
+        "error": null
+      },
+      "undoReceipt": {
+        "state": "completed",
+        "affected": 50,
+        "errorCode": null
+      },
+      "undoFinishedMs": 3849,
+      "reversed": {
+        "documents": 50,
+        "reversals": 50,
+        "reverted": 50,
+        "netAR": "0"
+      },
+      "concurrent": {
+        "sameAccountCustomerCreate": {
+          "status": 200,
+          "ms": 1020,
+          "error": null
+        },
+        "otherAccountCustomerCreate": {
+          "status": 200,
+          "ms": 1014,
+          "error": null
+        },
+        "sameAccountHistoryRead": {
+          "status": 200,
+          "ms": 1013,
+          "error": null
+        }
+      }
+    },
+    {
+      "tag": "late-error",
+      "documents": 500,
+      "lines": 1500,
+      "submit": {
+        "status": 202,
+        "ms": 91,
+        "error": null
+      },
+      "receipt": {
+        "state": "failed",
+        "affected": null,
+        "errorCode": "INVALID_INPUT"
+      },
+      "finishedMs": 522,
+      "persisted": {
+        "documents": 0,
+        "lines": 0,
+        "total": "0",
+        "postedIssues": 0,
+        "unbalanced": 0,
+        "state": null
+      }
+    },
+    {
+      "tag": "distinct",
+      "documents": 5000,
+      "lines": 5000,
+      "submit": {
+        "status": 202,
+        "ms": 94,
+        "error": null
+      },
+      "receipt": {
+        "state": "completed",
+        "affected": 5000,
+        "errorCode": null
+      },
+      "finishedMs": 38762,
+      "persisted": {
+        "documents": 5000,
+        "lines": 5000,
+        "total": "5000000",
+        "postedIssues": 5000,
+        "unbalanced": 0,
+        "state": "committed"
+      },
+      "undoSubmit": {
+        "status": 202,
+        "ms": 54,
+        "error": null
+      },
+      "undoReceipt": {
+        "state": "completed",
+        "affected": 5000,
+        "errorCode": null
+      },
+      "undoFinishedMs": 15351,
+      "reversed": {
+        "documents": 5000,
+        "reversals": 5000,
+        "reverted": 5000,
+        "netAR": "0"
+      },
+      "concurrent": {
+        "sameAccountCustomerCreate": {
+          "status": 200,
+          "ms": 2226,
+          "error": null
+        },
+        "otherAccountCustomerCreate": {
+          "status": 200,
+          "ms": 2611,
+          "error": null
+        },
+        "sameAccountHistoryRead": {
+          "status": 200,
+          "ms": 2670,
+          "error": null
+        }
+      }
+    }
+  ],
+  "officeImportAfterAuthorizationOrderingChange": [
+    {
+      "tag": "wide",
+      "documents": 50,
+      "lines": 5000,
+      "submit": {
+        "status": 202,
+        "ms": 891,
+        "error": null
+      },
+      "receipt": {
+        "state": "completed",
+        "affected": 50,
+        "errorCode": null
+      },
+      "finishedMs": 18177,
+      "persisted": {
+        "documents": 50,
+        "lines": 5000,
+        "total": "5000000",
+        "postedIssues": 50,
+        "unbalanced": 0,
+        "state": "committed"
+      },
+      "undoSubmit": {
+        "status": 202,
+        "ms": 295,
+        "error": null
+      },
+      "undoReceipt": {
+        "state": "completed",
+        "affected": 50,
+        "errorCode": null
+      },
+      "undoFinishedMs": 7823,
+      "reversed": {
+        "documents": 50,
+        "reversals": 50,
+        "reverted": 50,
+        "netAR": "0"
+      },
+      "concurrent": {
+        "sameAccountCustomerCreate": {
+          "status": 200,
+          "ms": 2737,
+          "error": null
+        },
+        "otherAccountCustomerCreate": {
+          "status": 200,
+          "ms": 2736,
+          "error": null
+        },
+        "sameAccountHistoryRead": {
+          "status": 200,
+          "ms": 2201,
+          "error": null
+        }
+      }
+    },
+    {
+      "tag": "late-error",
+      "documents": 500,
+      "lines": 1500,
+      "submit": {
+        "status": 202,
+        "ms": 281,
+        "error": null
+      },
+      "receipt": {
+        "state": "failed",
+        "affected": null,
+        "errorCode": "INVALID_INPUT"
+      },
+      "finishedMs": 2260,
+      "persisted": {
+        "documents": 0,
+        "lines": 0,
+        "total": "0",
+        "postedIssues": 0,
+        "unbalanced": 0,
+        "state": null
+      }
+    },
+    {
+      "tag": "distinct",
+      "documents": 5000,
+      "lines": 5000,
+      "submit": {
+        "status": 202,
+        "ms": 791,
+        "error": null
+      },
+      "receipt": {
+        "state": "completed",
+        "affected": 5000,
+        "errorCode": null
+      },
+      "finishedMs": 102271,
+      "persisted": {
+        "documents": 5000,
+        "lines": 5000,
+        "total": "5000000",
+        "postedIssues": 5000,
+        "unbalanced": 0,
+        "state": "committed"
+      },
+      "undoSubmit": {
+        "status": 202,
+        "ms": 82,
+        "error": null
+      },
+      "undoReceipt": {
+        "state": "completed",
+        "affected": 5000,
+        "errorCode": null
+      },
+      "undoFinishedMs": 25412,
+      "reversed": {
+        "documents": 5000,
+        "reversals": 5000,
+        "reverted": 5000,
+        "netAR": "0"
+      },
+      "concurrent": {
+        "sameAccountCustomerCreate": {
+          "status": 200,
+          "ms": 1423,
+          "error": null
+        },
+        "otherAccountCustomerCreate": {
+          "status": 200,
+          "ms": 1238,
+          "error": null
+        },
+        "sameAccountHistoryRead": {
+          "status": 200,
+          "ms": 1422,
+          "error": null
+        }
+      }
+    }
+  ],
+  "deploymentUpgrade": {
+    "historyHashesVerified": 146,
+    "applied": [
+      "217-billing-pages.sql",
+      "220-dispatch-backlog-cursors.sql",
+      "221-invoice-import-posting.sql",
+      "222-office-operations.sql"
+    ],
+    "repeatApplied": 0
+  },
+  "otherWebBuilds": [
+    {
+      "app": "portal",
+      "status": "passed",
+      "routeBundles": 11,
+      "requiredRuntimeFiles": 20
+    },
+    {
+      "app": "central",
+      "status": "passed",
+      "routeBundles": 5,
+      "requiredRuntimeFiles": 20
+    },
+    {
+      "app": "backoffice",
+      "status": "passed",
+      "routeBundles": 6,
+      "requiredRuntimeFiles": 20
+    },
+    {
+      "app": "sites",
+      "status": "passed",
+      "routeBundles": 14,
+      "requiredRuntimeFiles": 20
+    }
+  ],
+  "legacyImport": [
+    {
+      "tag": "distinct",
+      "documents": 5000,
+      "lines": 5000,
+      "submit": {
+        "status": 200,
+        "ms": 35201,
+        "error": null
+      },
+      "finishedMs": 35202,
+      "persisted": {
+        "documents": 5000,
+        "lines": 5000,
+        "total": "5000000",
+        "postedIssues": 5000,
+        "unbalanced": 0,
+        "state": "committed"
+      },
+      "undoSubmit": {
+        "status": 200,
+        "ms": 12658,
+        "error": null
+      },
+      "undoFinishedMs": 12658,
+      "reversed": {
+        "documents": 5000,
+        "reversals": 5000,
+        "reverted": 5000,
+        "netAR": "0"
+      },
+      "concurrent": {
+        "sameAccountCustomerCreate": {
+          "status": 200,
+          "ms": 3212,
+          "error": null
+        },
+        "otherAccountCustomerCreate": {
+          "status": 200,
+          "ms": 3188,
+          "error": null
+        },
+        "sameAccountHistoryRead": {
+          "status": 200,
+          "ms": 3210,
+          "error": null
+        }
+      }
+    }
+  ],
+  "bulkDispatch": {
+    "anchor": {
+      "initialCount": 6000,
+      "movedCount": 6000,
+      "removedCount": 5999,
+      "reorderedAndRemovedOriginalAnchor": true,
+      "exactNextTwelveAfterBoth": true
+    },
+    "sync": {
+      "items": 1000,
+      "initial": {
+        "status": 200,
+        "ms": 2944,
+        "error": null
+      },
+      "errorCode": null,
+      "commitObservedByMs": 2953,
+      "durable": {
+        "total": 1000,
+        "min_version": 2,
+        "max_version": 2,
+        "correct_day": 1000,
+        "unscheduled": 0
+      },
+      "replay": {
+        "status": 200,
+        "ms": 1112,
+        "error": null
+      },
+      "distinctCommandReceipts": 1,
+      "changedPayloadCode": "CONFLICT",
+      "replayIdsAndVersionsVerified": 1000,
+      "initialIdsAndVersionsVerified": 1000
+    },
+    "queued": {
+      "items": 1000,
+      "accept": {
+        "status": 202,
+        "ms": 71,
+        "error": null
+      },
+      "replayStartedDuringExecution": {
+        "status": 202,
+        "ms": 319,
+        "error": null
+      },
+      "terminal": {
+        "state": "completed",
+        "polls": [
+          {
+            "state": "running",
+            "observedMs": 298
+          },
+          {
+            "state": "completed",
+            "observedMs": 1793
+          }
+        ],
+        "requested": 1000,
+        "affected": 1000,
+        "errorCode": null,
+        "ms": 1793
+      },
+      "commit": {
+        "total": 1000,
+        "min_version": 2,
+        "max_version": 2,
+        "correct_day": 1000,
+        "unscheduled": 0
+      },
+      "replay": {
+        "status": 200,
+        "ms": 88,
+        "error": null
+      },
+      "changedInputHttp": 409,
+      "otherStaffGet": 404,
+      "listedAsCompleted": true,
+      "distinctCommandReceipts": 1
+    },
+    "race": {
+      "itemsPerCommand": 1000,
+      "overlap": 950,
+      "winningPath": "synchronous",
+      "sync": {
+        "status": 200,
+        "ms": 972,
+        "error": null
+      },
+      "syncCode": null,
+      "queuedAccepted": {
+        "status": 202,
+        "ms": 128,
+        "error": null
+      },
+      "queuedOutcome": {
+        "state": "failed",
+        "polls": [
+          {
+            "state": "running",
+            "observedMs": 1001
+          },
+          {
+            "state": "failed",
+            "observedMs": 1342
+          }
+        ],
+        "requested": 1000,
+        "affected": null,
+        "errorCode": "CONFLICT",
+        "ms": 1342
+      },
+      "winningState": {
+        "total": 1000,
+        "min_version": 2,
+        "max_version": 2,
+        "correct_day": 1000,
+        "unscheduled": 0
+      },
+      "untouchedLoserOnly": {
+        "total": 50,
+        "min_version": 1,
+        "max_version": 1,
+        "correct_day": 0,
+        "unscheduled": 50
+      },
+      "commandReceipts": {
+        "sync": 1,
+        "queued": 0
+      }
+    },
+    "durableIntegrityVerified": true,
+    "synchronousResponseVerified": true
+  },
+  "closeAndReopen": {
+    "closedTabWhileRunning": true,
+    "reopenedSameReceipt": true,
+    "completedInBrowser": true,
+    "reversedInBrowser": true,
+    "documents": 2,
+    "reversals": 2,
+    "netAR": 0
+  },
+  "finalInstalledOfficeSmoke": {
+    "closedTabWhileRunning": true,
+    "reopenedSameReceipt": true,
+    "completedInBrowser": true,
+    "reversedInBrowser": true,
+    "documents": 2,
+    "reversals": 2,
+    "netAR": 0
+  },
+  "unexpectedErrorDiagnosticRegression": "passed",
+  "officeCrash": {
+    "terminatedAfterStagingPostedInvoices": 2,
+    "externallyVisibleBeforeRecovery": 0,
+    "postedAfterRecovery": 2,
+    "balancedFinalLedgerLines": 4,
+    "independentTenantInvoices": 1,
+    "deactivatedSponsorAdditionalPostings": 0
+  },
+  "billingApi": {
+    "method": "Fresh local two-tenant HTTP test on shipped source. New logins plus real tenant, member and pricing authorization. Render issues a bounded page and independent filtered-total request concurrently. 120 ms delayed cross-tenant canary. Same 12 application / 6 identity pools and 5 s checkout timeout as control. Successful page and currency totals were verified against the full authorized legacy workspace; full responses were compared byte for byte. Shared host, finite closed bursts.",
+    "fixtures": {
+      "small": {
+        "visibleInvoices": 120,
+        "fullBytes": 56778,
+        "pageRows": 30,
+        "currencyCount": 1,
+        "pageBytes": 15331,
+        "totalsBytes": 199
+      },
+      "large": {
+        "visibleInvoices": 4936,
+        "fullBytes": 2712823,
+        "pageRows": 30,
+        "currencyCount": 2,
+        "pageBytes": 17408,
+        "totalsBytes": 246
+      }
+    },
+    "samples": [
+      {
+        "mode": "full",
+        "n": 1,
+        "neighbor": "full",
+        "successful": 1,
+        "statuses": {
+          "200 OK": 1
+        },
+        "failedHaveRetryAfter": true,
+        "wallMs": 4983,
+        "large": {
+          "p50Ms": 4983,
+          "p95Ms": 4983,
+          "maxMs": 4983
+        },
+        "successfulLarge": {
+          "p50Ms": 4983,
+          "p95Ms": 4983,
+          "maxMs": 4983
+        },
+        "neighborMs": 2628,
+        "neighborComplete": true,
+        "neighborStatuses": [
+          200
+        ],
+        "peakAppWaiting": 0,
+        "appCheckoutErrors": 0,
+        "peakApplicationRssMiB": 316
+      },
+      {
+        "mode": "full",
+        "n": 18,
+        "neighbor": "full",
+        "successful": 2,
+        "statuses": {
+          "200 OK": 2,
+          "429 BILLING_BUSY": 16
+        },
+        "failedHaveRetryAfter": true,
+        "wallMs": 7034,
+        "large": {
+          "p50Ms": 1180.7,
+          "p95Ms": 6898.6,
+          "maxMs": 6898.6
+        },
+        "successfulLarge": {
+          "p50Ms": 6871.7,
+          "p95Ms": 6898.6,
+          "maxMs": 6898.6
+        },
+        "neighborMs": 2819,
+        "neighborComplete": true,
+        "neighborStatuses": [
+          200
+        ],
+        "peakAppWaiting": 2,
+        "appCheckoutErrors": 0,
+        "peakApplicationRssMiB": 320
+      },
+      {
+        "mode": "full",
+        "n": 24,
+        "neighbor": "full",
+        "successful": 2,
+        "statuses": {
+          "200 OK": 2,
+          "429 BILLING_BUSY": 22
+        },
+        "failedHaveRetryAfter": true,
+        "wallMs": 6842,
+        "large": {
+          "p50Ms": 860.5,
+          "p95Ms": 6568.1,
+          "maxMs": 6841.5
+        },
+        "successfulLarge": {
+          "p50Ms": 6568.1,
+          "p95Ms": 6841.5,
+          "maxMs": 6841.5
+        },
+        "neighborMs": 2214,
+        "neighborComplete": true,
+        "neighborStatuses": [
+          200
+        ],
+        "peakAppWaiting": 3,
+        "appCheckoutErrors": 0,
+        "peakApplicationRssMiB": 327
+      },
+      {
+        "mode": "page",
+        "n": 1,
+        "neighbor": "page",
+        "successful": 1,
+        "statuses": {
+          "200 OK": 1
+        },
+        "failedHaveRetryAfter": true,
+        "wallMs": 327,
+        "large": {
+          "p50Ms": 154.1,
+          "p95Ms": 154.1,
+          "maxMs": 154.1
+        },
+        "successfulLarge": {
+          "p50Ms": 154.1,
+          "p95Ms": 154.1,
+          "maxMs": 154.1
+        },
+        "neighborMs": 204,
+        "neighborComplete": true,
+        "neighborStatuses": [
+          200
+        ],
+        "peakAppWaiting": 0,
+        "appCheckoutErrors": 0,
+        "peakApplicationRssMiB": 327
+      },
+      {
+        "mode": "page",
+        "n": 18,
+        "neighbor": "page",
+        "successful": 18,
+        "statuses": {
+          "200 OK": 18
+        },
+        "failedHaveRetryAfter": true,
+        "wallMs": 894,
+        "large": {
+          "p50Ms": 597.9,
+          "p95Ms": 887.3,
+          "maxMs": 887.3
+        },
+        "successfulLarge": {
+          "p50Ms": 597.9,
+          "p95Ms": 887.3,
+          "maxMs": 887.3
+        },
+        "neighborMs": 756,
+        "neighborComplete": true,
+        "neighborStatuses": [
+          200
+        ],
+        "peakAppWaiting": 7,
+        "appCheckoutErrors": 0,
+        "peakApplicationRssMiB": 327
+      },
+      {
+        "mode": "page",
+        "n": 24,
+        "neighbor": "page",
+        "successful": 24,
+        "statuses": {
+          "200 OK": 24
+        },
+        "failedHaveRetryAfter": true,
+        "wallMs": 1114,
+        "large": {
+          "p50Ms": 783.6,
+          "p95Ms": 1099.8,
+          "maxMs": 1101.2
+        },
+        "successfulLarge": {
+          "p50Ms": 783.6,
+          "p95Ms": 1099.8,
+          "maxMs": 1101.2
+        },
+        "neighborMs": 957,
+        "neighborComplete": true,
+        "neighborStatuses": [
+          200
+        ],
+        "peakAppWaiting": 8,
+        "appCheckoutErrors": 0,
+        "peakApplicationRssMiB": 325
+      },
+      {
+        "mode": "render",
+        "n": 1,
+        "neighbor": "render",
+        "successful": 1,
+        "statuses": {
+          "200 OK": 2
+        },
+        "failedHaveRetryAfter": true,
+        "wallMs": 489,
+        "large": {
+          "p50Ms": 488.8,
+          "p95Ms": 488.8,
+          "maxMs": 488.8
+        },
+        "successfulLarge": {
+          "p50Ms": 488.8,
+          "p95Ms": 488.8,
+          "maxMs": 488.8
+        },
+        "neighborMs": 215,
+        "neighborComplete": true,
+        "neighborStatuses": [
+          200,
+          200
+        ],
+        "peakAppWaiting": 0,
+        "appCheckoutErrors": 0,
+        "peakApplicationRssMiB": 325
+      },
+      {
+        "mode": "render",
+        "n": 18,
+        "neighbor": "render",
+        "successful": 18,
+        "statuses": {
+          "200 OK": 36
+        },
+        "failedHaveRetryAfter": true,
+        "wallMs": 2169,
+        "large": {
+          "p50Ms": 1179.5,
+          "p95Ms": 2165,
+          "maxMs": 2165
+        },
+        "successfulLarge": {
+          "p50Ms": 1179.5,
+          "p95Ms": 2165,
+          "maxMs": 2165
+        },
+        "neighborMs": 1650,
+        "neighborComplete": true,
+        "neighborStatuses": [
+          200,
+          200
+        ],
+        "peakAppWaiting": 17,
+        "appCheckoutErrors": 0,
+        "peakApplicationRssMiB": 327
+      },
+      {
+        "mode": "render",
+        "n": 24,
+        "neighbor": "render",
+        "successful": 24,
+        "statuses": {
+          "200 OK": 48
+        },
+        "failedHaveRetryAfter": true,
+        "wallMs": 2587,
+        "large": {
+          "p50Ms": 1511.1,
+          "p95Ms": 2293.5,
+          "maxMs": 2550.7
+        },
+        "successfulLarge": {
+          "p50Ms": 1511.1,
+          "p95Ms": 2293.5,
+          "maxMs": 2550.7
+        },
+        "neighborMs": 2101,
+        "neighborComplete": true,
+        "neighborStatuses": [
+          200,
+          200
+        ],
+        "peakAppWaiting": 26,
+        "appCheckoutErrors": 0,
+        "peakApplicationRssMiB": 331
+      }
+    ]
+  },
+  "staffWeb": {
+    "100": {
+      "trials": 3,
+      "min_median_max": {
+        "navigationToRowPaintMs": [
+          1594,
+          1990,
+          2060
+        ],
+        "responseEndToRowPaintMs": [
+          129,
+          489,
+          609
+        ],
+        "dataFetchMs": [
+          342,
+          522,
+          554
+        ],
+        "dataBodyDecodedBytes": [
+          13835,
+          13835,
+          13835
+        ],
+        "initialCompletedStaffRequests": [
+          12,
+          12,
+          12
+        ],
+        "initialStaffGraphDecodedBytes": [
+          22326,
+          22326,
+          22326
+        ],
+        "initialStaffGraphWireBytes": [
+          9886,
+          9886,
+          9886
+        ],
+        "invoiceOrClientRows": [
+          25,
+          25,
+          25
+        ],
+        "domElements": [
+          685,
+          685,
+          685
+        ],
+        "heapUsedMiB": [
+          5.6,
+          5.9,
+          5.9
+        ],
+        "nativeSelectInvoiceToPaintMs": [
+          246,
+          303,
+          400
+        ],
+        "nextPageToPaintMs": [
+          505,
+          526,
+          717
+        ],
+        "uniqueSearchToPaintMs": [
+          460,
+          619,
+          788
+        ],
+        "clearSearchToPaintMs": [
+          215,
+          449,
+          500
+        ]
+      }
+    },
+    "2500": {
+      "trials": 3,
+      "min_median_max": {
+        "navigationToRowPaintMs": [
+          1515,
+          1907,
+          2116
+        ],
+        "responseEndToRowPaintMs": [
+          349,
+          491,
+          702
+        ],
+        "dataFetchMs": [
+          225,
+          308,
+          434
+        ],
+        "dataBodyDecodedBytes": [
+          13835,
+          13835,
+          13835
+        ],
+        "initialCompletedStaffRequests": [
+          12,
+          12,
+          12
+        ],
+        "initialStaffGraphDecodedBytes": [
+          22333,
+          22333,
+          22333
+        ],
+        "initialStaffGraphWireBytes": [
+          9904,
+          9904,
+          9904
+        ],
+        "invoiceOrClientRows": [
+          25,
+          25,
+          25
+        ],
+        "domElements": [
+          636,
+          685,
+          685
+        ],
+        "heapUsedMiB": [
+          5.6,
+          6.0,
+          6.5
+        ],
+        "nativeSelectInvoiceToPaintMs": [
+          271,
+          274,
+          294
+        ],
+        "nextPageToPaintMs": [
+          378,
+          494,
+          570
+        ],
+        "uniqueSearchToPaintMs": [
+          370,
+          396,
+          658
+        ],
+        "clearSearchToPaintMs": [
+          278,
+          442,
+          478
+        ]
+      }
+    },
+    "10000": {
+      "trials": 3,
+      "min_median_max": {
+        "navigationToRowPaintMs": [
+          1410,
+          2577,
+          2982
+        ],
+        "responseEndToRowPaintMs": [
+          332,
+          473,
+          480
+        ],
+        "dataFetchMs": [
+          188,
+          252,
+          458
+        ],
+        "dataBodyDecodedBytes": [
+          13910,
+          13910,
+          13910
+        ],
+        "initialCompletedStaffRequests": [
+          12,
+          12,
+          12
+        ],
+        "initialStaffGraphDecodedBytes": [
+          22413,
+          22413,
+          22413
+        ],
+        "initialStaffGraphWireBytes": [
+          9914,
+          9914,
+          9914
+        ],
+        "invoiceOrClientRows": [
+          25,
+          25,
+          25
+        ],
+        "domElements": [
+          531,
+          537,
+          537
+        ],
+        "heapUsedMiB": [
+          5.2,
+          5.5,
+          6.1
+        ],
+        "nativeSelectInvoiceToPaintMs": [
+          226,
+          416,
+          629
+        ],
+        "nextPageToPaintMs": [
+          389,
+          744,
+          966
+        ],
+        "uniqueSearchToPaintMs": [
+          541,
+          688,
+          837
+        ],
+        "clearSearchToPaintMs": [
+          351,
+          494,
+          721
+        ]
+      }
+    },
+    "10000_concurrent": {
+      "trials": 2,
+      "min_median_max": {
+        "navigationToRowPaintMs": [
+          2623,
+          3194.0,
+          3765
+        ],
+        "responseEndToRowPaintMs": [
+          759,
+          849.5,
+          940
+        ],
+        "dataFetchMs": [
+          300,
+          582.5,
+          865
+        ],
+        "dataBodyDecodedBytes": [
+          13910,
+          13910.0,
+          13910
+        ],
+        "initialCompletedStaffRequests": [
+          12,
+          12.0,
+          12
+        ],
+        "initialStaffGraphDecodedBytes": [
+          22413,
+          22413.0,
+          22413
+        ],
+        "initialStaffGraphWireBytes": [
+          9914,
+          9914.0,
+          9914
+        ],
+        "invoiceOrClientRows": [
+          25,
+          25.0,
+          25
+        ],
+        "domElements": [
+          666,
+          675.5,
+          685
+        ],
+        "heapUsedMiB": [
+          6.0,
+          6.0,
+          6.0
+        ],
+        "nativeSelectInvoiceToPaintMs": [
+          234,
+          279.0,
+          324
+        ],
+        "nextPageToPaintMs": [
+          723,
+          806.0,
+          889
+        ],
+        "uniqueSearchToPaintMs": [
+          766,
+          790.0,
+          814
+        ],
+        "clearSearchToPaintMs": [
+          443,
+          461.0,
+          479
+        ]
+      },
+      "navigationStartGapMs": 76
+    }
+  },
+  "finalStaffWeb": {
+    "finalCohorts": [
+      {
+        "size": 100,
+        "navigationToRowPaintMs": 3326,
+        "invoiceOrClientRows": 25,
+        "domElements": 685,
+        "dataBodyDecodedBytes": 13835,
+        "initialStaffGraphDecodedBytes": 21957,
+        "initialCompletedStaffRequests": 11,
+        "nativeSelectInvoiceToPaintMs": 385,
+        "uniqueSearchToPaintMs": 401,
+        "clearSearchToPaintMs": 279
+      },
+      {
+        "size": 2500,
+        "navigationToRowPaintMs": 1727,
+        "invoiceOrClientRows": 25,
+        "domElements": 556,
+        "dataBodyDecodedBytes": 13835,
+        "initialStaffGraphDecodedBytes": 21964,
+        "initialCompletedStaffRequests": 11,
+        "nativeSelectInvoiceToPaintMs": 285,
+        "uniqueSearchToPaintMs": 589,
+        "clearSearchToPaintMs": 588
+      },
+      {
+        "size": 10000,
+        "navigationToRowPaintMs": 3503,
+        "invoiceOrClientRows": 25,
+        "domElements": 684,
+        "dataBodyDecodedBytes": 13910,
+        "initialStaffGraphDecodedBytes": 22044,
+        "initialCompletedStaffRequests": 11,
+        "nativeSelectInvoiceToPaintMs": 218,
+        "uniqueSearchToPaintMs": 1289,
+        "clearSearchToPaintMs": 276
+      }
+    ],
+    "paired100": {
+      "pairs": 6,
+      "old": {
+        "firstRowPaintMs": {
+          "min": 1186,
+          "median": 2701.0,
+          "max": 3784
+        },
+        "clickToDomMs": {
+          "min": 59,
+          "median": 113.5,
+          "max": 248
+        },
+        "clickToFrameMs": {
+          "min": 189,
+          "median": 298.0,
+          "max": 471
+        },
+        "staffRequestsBeforeClick": {
+          "min": 3,
+          "median": 6.0,
+          "max": 6
+        },
+        "initialStaffDecodedBytes": {
+          "min": 64424,
+          "median": 64536.0,
+          "max": 64536
+        }
+      },
+      "current": {
+        "firstRowPaintMs": {
+          "min": 991,
+          "median": 1753.5,
+          "max": 4670
+        },
+        "clickToDomMs": {
+          "min": 52,
+          "median": 62.0,
+          "max": 115
+        },
+        "clickToFrameMs": {
+          "min": 106,
+          "median": 186.0,
+          "max": 466
+        },
+        "staffRequestsBeforeClick": {
+          "min": 10,
+          "median": 11.0,
+          "max": 11
+        },
+        "initialStaffDecodedBytes": {
+          "min": 21906,
+          "median": 21957.0,
+          "max": 21957
+        }
+      },
+      "currentMinusOld": {
+        "firstRowPaintMs": {
+          "perPair": [
+            -619,
+            -195,
+            -2255,
+            49,
+            -372,
+            886
+          ],
+          "median": -283.5,
+          "currentSlowerPairs": 2
+        },
+        "clickToDomMs": {
+          "perPair": [
+            0,
+            -52,
+            -2,
+            -181,
+            -124,
+            -58
+          ],
+          "median": -55.0,
+          "currentSlowerPairs": 0
+        },
+        "clickToFrameMs": {
+          "perPair": [
+            -55,
+            -83,
+            -222,
+            -177,
+            -297,
+            202
+          ],
+          "median": -130.0,
+          "currentSlowerPairs": 1
+        }
+      }
+    }
+  },
+  "paymentReconciliation": {
+    "initialUnexpectedResponse": {
+      "status": 500,
+      "phase": "One same-command simulator approval at concurrency 16",
+      "levelsCompletedBeforeInitialFailure": [
+        2,
+        4,
+        8
+      ],
+      "cause": "Initial error handler returned a generic response. A SQL error, queue timeout, or other cause was not confirmed. The restricted level-16 diagnostic and level-24 phases did not reproduce the failure.",
+      "paidInvoicesCheckedImmediately": 9,
+      "originalLedger": {
+        "invoices": 9,
+        "paidInvoices": 9,
+        "nonzeroInvoiceBalances": 0,
+        "zeroProjectedBalances": 9,
+        "attempts": 9,
+        "succeededAttempts": 9,
+        "simulatorIntents": 9,
+        "checkoutSessions": 9,
+        "payments": 9,
+        "principalMinor": 9000,
+        "tipMinor": 207,
+        "allocations": 9,
+        "allocatedMinor": 9000,
+        "matchedAllocations": 9,
+        "postedSettlementJournals": 9,
+        "imbalancedSettlementJournals": 0,
+        "processorClearingDebitMinor": 9207,
+        "receivableCreditMinor": 9000,
+        "tipsPayableCreditMinor": 207,
+        "receiptFiles": 9,
+        "settlementEvents": 9,
+        "overpaymentCredits": 0
+      }
+    },
+    "independentPaymentWaves": {
+      "concurrency": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        24
+      ],
+      "successfulCycles": 165,
+      "waves": 18,
+      "maximumConcurrency": 24
+    },
+    "finalOriginalCohortLedger": {
+      "invoices": 176,
+      "paidInvoices": 176,
+      "nonzeroInvoiceBalances": 0,
+      "zeroProjectedBalances": 176,
+      "attempts": 176,
+      "succeededAttempts": 176,
+      "simulatorIntents": 176,
+      "checkoutSessions": 176,
+      "payments": 176,
+      "principalMinor": 176000,
+      "tipMinor": 4048,
+      "allocations": 176,
+      "allocatedMinor": 176000,
+      "matchedAllocations": 176,
+      "postedSettlementJournals": 176,
+      "imbalancedSettlementJournals": 0,
+      "processorClearingDebitMinor": 180048,
+      "receivableCreditMinor": 176000,
+      "tipsPayableCreditMinor": 4048,
+      "receiptFiles": 176,
+      "settlementEvents": 176,
+      "overpaymentCredits": 0
+    },
+    "mixedAllocation": {
+      "rounds": 3,
+      "simultaneousReaders": 6,
+      "writeSubmissions": 18,
+      "winningIdempotentReplies": 9,
+      "loserConflicts": 9,
+      "beforeSnapshots": 6,
+      "afterSnapshots": 6,
+      "tornSnapshots": 0,
+      "retryableFullWorkspaceReadRejections": 24,
+      "perRoundJournal": {
+        "payments": 1,
+        "principal": 42000,
+        "tip": 500,
+        "allocations": 2,
+        "allocated": 40000,
+        "credits": 1,
+        "credited": 2000,
+        "debits": 42500,
+        "journalcredits": 42500,
+        "receipts": 1,
+        "settlementevents": 1
+      },
+      "perRoundControlBalances": {
+        "accounts_receivable": -40000,
+        "cash_receipts": 42500,
+        "client_credit_liability": -2000,
+        "tips_payable": -500
+      },
+      "sameReceiptOnTerminalRetry": true,
+      "alteredRetriesRejected": true
+    }
+  },
+  "fieldProjectionWasm": {
+    "method": "Expo bundled WA-SQLite WASM, identical 48-visit snapshot with 2016 notes, 25 alternating pairs, memory VFS on shared host. New comparison includes JS packing and SQLite extraction, and equality of every projected column is verified.",
+    "snapshotBytes": 1648541,
+    "trials": [
+      {
+        "key": "current",
+        "ms": 294.61
+      },
+      {
+        "key": "reduced",
+        "ms": 7.09
+      },
+      {
+        "key": "reduced",
+        "ms": 0.96
+      },
+      {
+        "key": "current",
+        "ms": 764.48
+      },
+      {
+        "key": "current",
+        "ms": 212.59
+      },
+      {
+        "key": "reduced",
+        "ms": 1.41
+      },
+      {
+        "key": "reduced",
+        "ms": 1.37
+      },
+      {
+        "key": "current",
+        "ms": 169.49
+      },
+      {
+        "key": "current",
+        "ms": 209.82
+      },
+      {
+        "key": "reduced",
+        "ms": 5.31
+      },
+      {
+        "key": "reduced",
+        "ms": 0.94
+      },
+      {
+        "key": "current",
+        "ms": 169.34
+      },
+      {
+        "key": "current",
+        "ms": 240.67
+      },
+      {
+        "key": "reduced",
+        "ms": 3.62
+      },
+      {
+        "key": "reduced",
+        "ms": 5.27
+      },
+      {
+        "key": "current",
+        "ms": 185.26
+      },
+      {
+        "key": "current",
+        "ms": 207.04
+      },
+      {
+        "key": "reduced",
+        "ms": 0.98
+      },
+      {
+        "key": "reduced",
+        "ms": 0.95
+      },
+      {
+        "key": "current",
+        "ms": 228.42
+      },
+      {
+        "key": "current",
+        "ms": 454.17
+      },
+      {
+        "key": "reduced",
+        "ms": 26.08
+      },
+      {
+        "key": "reduced",
+        "ms": 18.19
+      },
+      {
+        "key": "current",
+        "ms": 504.71
+      },
+      {
+        "key": "current",
+        "ms": 328.76
+      },
+      {
+        "key": "reduced",
+        "ms": 1.26
+      },
+      {
+        "key": "reduced",
+        "ms": 0.93
+      },
+      {
+        "key": "current",
+        "ms": 407.07
+      },
+      {
+        "key": "current",
+        "ms": 235.46
+      },
+      {
+        "key": "reduced",
+        "ms": 3.4
+      },
+      {
+        "key": "reduced",
+        "ms": 3.9
+      },
+      {
+        "key": "current",
+        "ms": 194.77
+      },
+      {
+        "key": "current",
+        "ms": 120.16
+      },
+      {
+        "key": "reduced",
+        "ms": 6.34
+      },
+      {
+        "key": "reduced",
+        "ms": 3.83
+      },
+      {
+        "key": "current",
+        "ms": 519.65
+      },
+      {
+        "key": "current",
+        "ms": 104.32
+      },
+      {
+        "key": "reduced",
+        "ms": 1.07
+      },
+      {
+        "key": "reduced",
+        "ms": 0.79
+      },
+      {
+        "key": "current",
+        "ms": 252.57
+      },
+      {
+        "key": "current",
+        "ms": 86.71
+      },
+      {
+        "key": "reduced",
+        "ms": 2.51
+      },
+      {
+        "key": "reduced",
+        "ms": 2.15
+      },
+      {
+        "key": "current",
+        "ms": 158.78
+      },
+      {
+        "key": "current",
+        "ms": 161.33
+      },
+      {
+        "key": "reduced",
+        "ms": 29.71
+      },
+      {
+        "key": "reduced",
+        "ms": 10.47
+      },
+      {
+        "key": "current",
+        "ms": 291.23
+      },
+      {
+        "key": "current",
+        "ms": 105.3
+      },
+      {
+        "key": "reduced",
+        "ms": 1.01
+      }
+    ],
+    "summaries": {
+      "current": {
+        "n": 25,
+        "p50": 212.59,
+        "p95": 519.65,
+        "max": 764.48
+      },
+      "reduced": {
+        "n": 25,
+        "p50": 2.51,
+        "p95": 26.08,
+        "max": 29.71
+      }
+    }
+  },
+  "fieldSnapshot": {
+    "old/1": {
+      "requests": 5,
+      "p50": 432,
+      "p95": 659,
+      "max": 2351,
+      "medianWaveMs": 432,
+      "throughput": 1.25,
+      "dbObservations": 30,
+      "lockObservations": 0,
+      "maxLockWaiters": 0,
+      "maxWaitingAtTenantRowQuery": 0
+    },
+    "new/1": {
+      "requests": 5,
+      "p50": 509,
+      "p95": 528,
+      "max": 544,
+      "medianWaveMs": 509,
+      "throughput": 2.12,
+      "dbObservations": 16,
+      "lockObservations": 0,
+      "maxLockWaiters": 0,
+      "maxWaitingAtTenantRowQuery": 0
+    },
+    "old/8": {
+      "requests": 40,
+      "p50": 1943,
+      "p95": 4319,
+      "max": 4720,
+      "medianWaveMs": 3999,
+      "throughput": 2.17,
+      "dbObservations": 152,
+      "lockObservations": 129,
+      "maxLockWaiters": 7,
+      "maxWaitingAtTenantRowQuery": 7
+    },
+    "new/8": {
+      "requests": 40,
+      "p50": 1241,
+      "p95": 2441,
+      "max": 2463,
+      "medianWaveMs": 1487,
+      "throughput": 5.42,
+      "dbObservations": 32,
+      "lockObservations": 0,
+      "maxLockWaiters": 0,
+      "maxWaitingAtTenantRowQuery": 0
+    },
+    "old/16": {
+      "requests": 80,
+      "p50": 3448,
+      "p95": 8775,
+      "max": 10800,
+      "medianWaveMs": 6302,
+      "throughput": 2.34,
+      "dbObservations": 274,
+      "lockObservations": 254,
+      "maxLockWaiters": 9,
+      "maxWaitingAtTenantRowQuery": 9
+    },
+    "new/16": {
+      "requests": 80,
+      "p50": 1909,
+      "p95": 3373,
+      "max": 3401,
+      "medianWaveMs": 2704,
+      "throughput": 6.08,
+      "dbObservations": 48,
+      "lockObservations": 0,
+      "maxLockWaiters": 0,
+      "maxWaitingAtTenantRowQuery": 0
+    }
+  },
+  "fieldReconciliation": {
+    "initialIntents": 148,
+    "spoolBytesBefore": 857922,
+    "receiptKinds": {
+      "add_note": 92,
+      "complete_visit": 24,
+      "save_checklist": 25,
+      "timer_event": 2
+    },
+    "uniquePersistedNotes": 92,
+    "orderedAdjacentOps": 96,
+    "completedVisits": 24,
+    "stoppedTimers": 1,
+    "sharedChecklistRevision": 2,
+    "reviewedRebases": 8,
+    "explicitReviewActions": 4,
+    "explicitDiscards": 5,
+    "reassignRebasesDenied": 4,
+    "finalSpoolBytes": 0,
+    "lostAck": 6,
+    "preSendFailure": 6,
+    "racedOperations": 18,
+    "duplicateHttp": 36,
+    "uploadedBytes": 1715844,
+    "uploads": 12
+  },
+  "fieldPhone": {
+    "viewport": [
+      390,
+      844
+    ],
+    "network": "real Chromium context offline/online, same-host loopback while six other devices replay",
+    "signInThroughRouteVisibleMs": 13301,
+    "domNodesAtRoute": 382,
+    "visitButtons": 48,
+    "openLastVisitMs": 489,
+    "offlineNoteFillClickAndSavedMs": {
+      "n": 20,
+      "p50": 1208,
+      "p95": 1957,
+      "max": 2314
+    },
+    "openQueueMs": 412,
+    "domNodesQueue": 228,
+    "offlineRestartToRestoredQueueMs": 4674,
+    "reconnectToZeroPendingMs": 22331,
+    "successfulSyncResponses": 20,
+    "horizontalOverflow": false,
+    "uncaughtErrors": 0,
+    "snapshotRequestsFromBrowser": 4,
+    "serverVerifiedUniqueNotes": 20
+  },
+  "matchedPhoneReconnect": {
+    "method": "Two pairs, using separate fresh clones of identical source database, active signed-in user, 20 unique offline notes, 390px Chromium and production-built previous/updated Expo clients and restricted API. In each pair both browsers wait until both offline queues contain 20 notes, then reconnect together on the same host. CPU load sampled at reconnect.",
+    "rows": [
+      {
+        "pair": 1,
+        "mode": "old",
+        "reconnectMs": 12387,
+        "firstSyncResponseMs": 3031,
+        "postFinalSyncMs": 3207,
+        "sumWriteHttpTtfbMs": 2117,
+        "projectionMs": [],
+        "loadAtReconnect": 16.515625,
+        "snapshotRequests": 4,
+        "syncResponses": 20,
+        "uniqueNotes": 20
+      },
+      {
+        "pair": 1,
+        "mode": "new",
+        "reconnectMs": 12917,
+        "firstSyncResponseMs": 3420,
+        "postFinalSyncMs": 2539,
+        "sumWriteHttpTtfbMs": 2414,
+        "projectionMs": [
+          31.51000002026558,
+          14.24499997496605
+        ],
+        "loadAtReconnect": 16.515625,
+        "snapshotRequests": 4,
+        "syncResponses": 20,
+        "uniqueNotes": 20
+      },
+      {
+        "pair": 2,
+        "mode": "new",
+        "reconnectMs": 10217,
+        "firstSyncResponseMs": 2743,
+        "postFinalSyncMs": 1601,
+        "sumWriteHttpTtfbMs": 1655,
+        "projectionMs": [
+          16.060000002384186,
+          15.2950000166893
+        ],
+        "loadAtReconnect": 18.23876953125,
+        "snapshotRequests": 4,
+        "syncResponses": 20,
+        "uniqueNotes": 20
+      },
+      {
+        "pair": 2,
+        "mode": "old",
+        "reconnectMs": 10243,
+        "firstSyncResponseMs": 2562,
+        "postFinalSyncMs": 2059,
+        "sumWriteHttpTtfbMs": 1554,
+        "projectionMs": [],
+        "loadAtReconnect": 18.23876953125,
+        "snapshotRequests": 4,
+        "syncResponses": 20,
+        "uniqueNotes": 20
+      }
+    ]
+  },
+  "localEnqueue": {
+    "notes": 1000,
+    "cumulativePriorRowsFetchedBefore": 499500,
+    "cumulativePriorRowsFetchedAfter": 0,
+    "last400MedianMsBefore": 10.84,
+    "last400MedianMsAfter": 1.24
+  },
+  "worker": {
+    "receiptReconciliation": {
+      "stock": {
+        "emitted": 2286,
+        "cancelled_late_jobs": 2286,
+        "processed_notices": 572,
+        "delivered_sms": 238,
+        "signed_delivery_receipts": 238,
+        "provider_mailbox_entries": 238
+      },
+      "revised": {
+        "emitted": 2286,
+        "cancelled_late_jobs": 2286,
+        "processed_notices": 572,
+        "delivered_sms": 238,
+        "signed_delivery_receipts": 238,
+        "provider_mailbox_entries": 238
+      }
+    },
+    "quietP95SecondsByPair": [
+      [
+        2.35,
+        0.93
+      ],
+      [
+        20.65,
+        0.88
+      ]
+    ],
+    "hotP95SecondsByPair": [
+      [
+        13.31,
+        18.81
+      ],
+      [
+        57.02,
+        13.1
+      ]
+    ],
+    "recoverySecondsByPair": [
+      [
+        60.69,
+        32.08
+      ],
+      [
+        63.88,
+        30.82
+      ]
+    ]
+  },
+  "booking": {
+    "firstDate": {
+      "previous": {
+        "n": 6,
+        "medianMs": 981.36,
+        "minMs": 631.43,
+        "maxMs": 1248.96
+      },
+      "current": {
+        "n": 6,
+        "medianMs": 545.25,
+        "minMs": 444.38,
+        "maxMs": 815.76
+      },
+      "allBodiesEqual": true
+    },
+    "sevenDays": {
+      "previous": {
+        "n": 6,
+        "medianMs": 1909.32,
+        "minMs": 1472.89,
+        "maxMs": 2961.54
+      },
+      "current": {
+        "n": 6,
+        "medianMs": 1742.64,
+        "minMs": 1220.06,
+        "maxMs": 2073.02
+      },
+      "allBodiesEqual": true
+    },
+    "sparse": {
+      "previous": {
+        "n": 7,
+        "medianMs": 76.44,
+        "minMs": 34.59,
+        "maxMs": 228.09
+      },
+      "current": {
+        "n": 7,
+        "medianMs": 79.79,
+        "minMs": 50.51,
+        "maxMs": 117.85
+      },
+      "medianSpeedup": 0.958
+    },
+    "oneWinner": true,
+    "exactlyOnePersistedBookingPerRace": true
+  }
+}

@@ -17,6 +17,10 @@ export function minor(value: unknown): bigint {
     bad('Enter a nonnegative minor-unit amount that fits the ledger.');
   return BigInt(value);
 }
+export function signedMinor(value: unknown): bigint {
+  if (typeof value === 'string' && value.startsWith('-')) return -minor(value.slice(1));
+  return minor(value);
+}
 export function amount(value: bigint): string {
   if (value > limit || value < -limit) bad('The calculated amount exceeds the ledger range.');
   return value.toString();
@@ -50,6 +54,8 @@ export interface PricingLine {
   taxBps?: number;
   componentRateUnits?: number[];
   discountBps?: number;
+  discountFixedMinor?: string | null;
+  taxExempt?: boolean;
   isOptional?: boolean;
   isPreselected?: boolean;
   isSelected?: boolean;
@@ -60,6 +66,8 @@ export interface QuotePriceOptions {
   depositAmountMinor?: string | null;
   depositBps?: number | null;
   globalDiscountBps?: number;
+  globalDiscountFixedMinor?: string | null;
+  discountOrder?: 'exempt_first' | 'proportional';
 }
 export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}) {
   if (items.length > 100) bad('A quote supports at most 100 line items.');
@@ -82,19 +90,38 @@ export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}
     discount = 0n,
     tax = 0n,
     cost = 0n;
-  const global = bps(options.globalDiscountBps ?? 0);
-  const lines = items.map((item) => {
+  const grossValues = items.map((i) =>
+    round(signedMinor(i.unitPriceMinor) * quantityUnits(i.quantity), scale),
+  );
+  const selections = items.map(
+    (i) => !i.isOptional || (override ? override.has(i.id) : (i.isSelected ?? i.isPreselected ?? false)),
+  );
+  const discounts = commercialDiscounts(
+    items.map((l, i) => ({
+      gross: grossValues[i]!,
+      selected: selections[i]!,
+      lineBps: l.discountBps ?? 0,
+      fixed: minor(l.discountFixedMinor ?? '0'),
+      exempt: l.taxExempt ?? !(l.componentRateUnits?.some((rate) => rate > 0) || l.taxBps),
+    })),
+    {
+      bps: options.globalDiscountBps ?? 0,
+      fixed: minor(options.globalDiscountFixedMinor ?? '0'),
+      order: options.discountOrder ?? 'exempt_first',
+    },
+    bad,
+  );
+  const lines = items.map((item, i) => {
     const q = quantityUnits(item.quantity),
-      gross = round(minor(item.unitPriceMinor) * q, scale),
+      gross = grossValues[i]!,
       lineCost = round(minor(item.unitCostMinor ?? '0') * q, scale);
-    const selected =
-      !item.isOptional ||
-      (override ? override.has(item.id) : (item.isSelected ?? item.isPreselected ?? false));
-    const local = bps(item.discountBps ?? 0);
-    // Sequential percentage discounts share a single rounding boundary for the line.
-    const off = round(gross * (basis * basis - (basis - local) * (basis - global)), basis * basis);
+    const selected = selections[i]!,
+      off = discounts[i]!.line + discounts[i]!.global;
     const lineTax = item.componentRateUnits
-      ? item.componentRateUnits.reduce((sum, rate) => sum + round((gross - off) * BigInt(rate), 10000000n), 0n)
+      ? item.componentRateUnits.reduce(
+          (sum, rate) => sum + round((gross - off) * BigInt(rate), 10000000n),
+          0n,
+        )
       : round((gross - off) * bps(item.taxBps ?? 0), basis);
     if (selected) {
       subtotal += gross;
@@ -109,12 +136,13 @@ export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}
       discountMinor: amount(off),
       taxMinor: amount(lineTax),
       totalMinor: amount(gross - off + lineTax),
-      costMinor: amount(lineCost)
+      costMinor: amount(lineCost),
     };
   });
   const revenue = subtotal - discount,
     total = revenue + tax,
     profit = revenue - cost;
+  if (total < 0n || revenue < 0n) bad('Discounts and credit lines exceed the selected work.');
   let deposit = 0n;
   switch (options.depositMode ?? 'none') {
     case 'none':
@@ -144,7 +172,7 @@ export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}
     profitMinor: amount(profit),
     marginBps: ratio !== null && Number.isSafeInteger(Number(ratio)) ? Number(ratio) : null,
     marginBpsExact: ratio?.toString() ?? null,
-    depositMinor: amount(deposit)
+    depositMinor: amount(deposit),
   };
 }
 export interface AssemblyComponent {
@@ -166,6 +194,72 @@ export function priceAssembly(components: AssemblyComponent[]) {
   }
   return {
     unitCostMinor: amount(round(rawCost, scale)),
-    unitPriceMinor: amount(round(rawPrice, scale * basis))
+    unitPriceMinor: amount(round(rawPrice, scale * basis)),
   };
+}
+
+/** Fixed document discounts use whole minor units. Equal fractions retain line order. */
+export function commercialDiscounts(
+  lines: { gross: bigint; lineBps: number; fixed: bigint; exempt: boolean; selected: boolean }[],
+  document: { bps: number; fixed: bigint; order: 'exempt_first' | 'proportional' },
+  invalid: (reason: string) => never,
+) {
+  const scale = 10000n;
+  const validBps = (n: number) => Number.isInteger(n) && n >= 0 && n <= 10000;
+  if (!validBps(document.bps) || document.fixed < 0n || (document.bps && document.fixed))
+    invalid('Choose one valid document discount.');
+  const discounts = lines.map((l) => {
+    if (
+      !validBps(l.lineBps) ||
+      l.fixed < 0n ||
+      (l.lineBps && l.fixed) ||
+      (l.gross <= 0n && (l.fixed > 0n || l.lineBps > 0)) ||
+      (l.gross >= 0n && l.fixed > l.gross)
+    )
+      invalid('Choose one valid line discount within the line amount.');
+    const line = l.fixed || (l.gross > 0n ? (l.gross * BigInt(l.lineBps) + 5000n) / scale : 0n);
+    // Sequential percentage discounts keep the historical single rounding boundary.
+    const combined =
+      l.gross <= 0n
+        ? 0n
+        : l.fixed > 0n
+          ? l.fixed + ((l.gross - l.fixed) * BigInt(document.bps) + 5000n) / scale
+          : (l.gross * (scale * scale - (scale - BigInt(l.lineBps)) * (scale - BigInt(document.bps))) +
+              (scale * scale) / 2n) /
+            (scale * scale);
+    return { line, global: combined - line };
+  });
+  const candidates = lines
+    .map((l, i) => ({ i, exempt: l.exempt, amount: l.gross - discounts[i]!.line, selected: l.selected }))
+    .filter((l) => l.selected && l.amount > 0n);
+  function distribute(group: typeof candidates, remaining: bigint) {
+    if (!remaining || !group.length) return remaining;
+    const base = group.reduce((sum, l) => sum + l.amount, 0n),
+      amount = remaining < base ? remaining : base;
+    const shares = group.map((l) => ({
+      i: l.i,
+      floor: (amount * l.amount) / base,
+      fraction: (amount * l.amount) % base,
+    }));
+    let extra = amount - shares.reduce((sum, l) => sum + l.floor, 0n);
+    for (const l of shares.sort((a, b) =>
+      a.fraction === b.fraction ? a.i - b.i : a.fraction > b.fraction ? -1 : 1,
+    )) {
+      discounts[l.i]!.global = l.floor + (extra > 0n ? 1n : 0n);
+      if (extra > 0n) extra--;
+    }
+    return remaining - amount;
+  }
+  const remaining =
+    document.order === 'proportional'
+      ? distribute(candidates, document.fixed)
+      : distribute(
+          candidates.filter((l) => !l.exempt),
+          distribute(
+            candidates.filter((l) => l.exempt),
+            document.fixed,
+          ),
+        );
+  if (remaining) invalid('Document discount exceeds the available line values.');
+  return discounts;
 }

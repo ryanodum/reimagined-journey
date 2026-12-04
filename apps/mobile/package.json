@@ -47,6 +47,7 @@
     "typecheck": "tsc --noEmit && tsc -p tools/tsconfig.json",
     "serve:web": "node tools/serve-web.ts",
     "test:browser": "python3 tools/test-workspace.py",
+    "test:messages": "python3 tools/test-workspace.py --messages",
     "test:field": "python3 tools/test-workspace.py --field",
     "test:invitation": "python3 tools/test-workspace.py --invitation",
     "test:invoice-signature": "python3 tools/test-workspace.py --invoice-signature",

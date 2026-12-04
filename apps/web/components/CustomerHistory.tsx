@@ -1,4 +1,5 @@
 'use client';
+import { ClientBalances } from './ClientBalances';
 import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
 import { Alert } from './ui';
@@ -73,6 +74,7 @@ export function CustomerHistory({ clientId }: { clientId: string }) {
               </button>
             ))}
           </div>
+          {mode === 'clientTimeline' && <ClientBalances key={clientId} clientId={clientId} />}
           <Alert>{error}</Alert>
           {loading ? (
             <p role="status">Loading history…</p>

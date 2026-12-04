@@ -154,11 +154,22 @@ it('Campaign copy, verified preview, future referral automation, recipient-speci
     assert.ok(pic);
     const generated = await mut('generateCampaign', 'CampaignGenerationInput', {
       name: 'Spring campaign',
-      prompt: 'Our spring bookings are available',
+      prompt: 'Our spring bookings are available. Installation includes a one-year warranty.',
       tone: 'friendly',
       length: 'long',
       ctaUrl: 'https://example.test/book'
     });
+    const rewritten = await mut('rewriteCampaign','CampaignRewriteInput',{
+      id: generated.id, expectedRevision: 1, tone:'energetic',length:'short'
+    });
+    assert.equal(rewritten.id, generated.id);
+    const rewrittenData = (await fixture.query('SELECT body_blocks,cta_url,revision FROM campaign_drafts WHERE tenant_id=$1 AND id=$2',[t, generated.id])).rows[0];
+    assert.match(rewrittenData.body_blocks[0], /Ready to get started/);
+    assert.match(rewrittenData.body_blocks.join(' '), /spring bookings.*one-year warranty/);
+    assert.doesNotMatch(rewrittenData.body_blocks.join(' '), /Hello from our team/);
+    assert.equal(rewrittenData.cta_url,'https://example.test/book');
+    assert.equal(rewrittenData.revision,2);
+    await assert.rejects(()=>mut('rewriteCampaign','CampaignRewriteInput',{id:generated.id,expectedRevision:1,tone:'friendly',length:'long'}),/Refresh/);
     const template = await mut('duplicateCampaign', 'CampaignCopyInput', {
       id: generated.id,
       name: 'Reusable garden template',
@@ -251,6 +262,10 @@ it('Campaign copy, verified preview, future referral automation, recipient-speci
       delayDays: 0,
       enabled: true
     });
+    const duplicate = await mut('duplicateCampaign','CampaignCopyInput',{id:copied.id,name:'Next referral campaign',template:false});
+    const duplicated = (await fixture.query('SELECT trigger_kind,trigger_delay_days,state FROM campaign_drafts WHERE tenant_id=$1 AND id=$2',[t,duplicate.id])).rows[0];
+    assert.deepEqual(duplicated,{trigger_kind:'referral',trigger_delay_days:0,state:'draft'});
+    assert.equal((await fixture.query('SELECT FROM campaign_triggers WHERE tenant_id=$1 AND campaign_id=$2',[t,duplicate.id])).rowCount,0);
     await drain();
     assert.equal((await fixture.query('SELECT FROM retention_mailbox WHERE tenant_id=$1', [t])).rowCount, 0);
     await advance(2);

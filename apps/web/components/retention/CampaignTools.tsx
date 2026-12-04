@@ -155,6 +155,9 @@ export function CampaignTools({
         </button>
         {id && (
           <div className="actions">
+            <button disabled={busy || state !== 'draft'} onClick={() =>
+              action('rewriteCampaign', 'CampaignRewriteInput', { id, expectedRevision: revision, tone, length },
+                'Campaign rewritten. Review the updated copy before sending.')}>Rewrite this draft</button>
             {[false, true].map((template) => (
               <button
                 key={String(template)}

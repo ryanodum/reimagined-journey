@@ -39,7 +39,6 @@ export interface Address {
 export interface Slot {
   startsAt: string;
   endsAt: string;
-  memberId: string;
   travelSeconds: number | null;
 }
 export type Answer = string | number | boolean | string[] | { value: number; unit: string };

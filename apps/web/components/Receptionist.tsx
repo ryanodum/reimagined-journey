@@ -1,4 +1,5 @@
 'use client';
+import { ReceptionistRules } from './ReceptionistRules';
 import Link from 'next/link';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { graph, message } from '../lib/staff';
@@ -41,6 +42,7 @@ type Activity = {
   endedAt: string | null;
 };
 type Timeline = {
+  summary: string;
   conversation: Activity;
   turns: { sequence: number; speaker: string; text: string; at: string }[];
   callbacks: { id: string; reason: string; state: string }[];
@@ -80,7 +82,7 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
   const load = useCallback(async () => {
     if (id) {
       const r = await graph<{ receptionistConversation: Timeline }>(
-        `query($id:ID!){receptionistConversation(id:$id){conversation{${fields}} turns{sequence speaker text at} callbacks{id reason state} transferState recorded}}`,
+        `query($id:ID!){receptionistConversation(id:$id){summary conversation{${fields}} turns{sequence speaker text at} callbacks{id reason state} transferState recorded}}`,
         { id }
       );
       setTimeline(r.receptionistConversation);
@@ -161,7 +163,7 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
       {settings && !usage && !error ? (
         <p>Loading settings…</p>
       ) : settings ? (
-        <form className="voice-panel voice-settings" onSubmit={save}>
+        <><form className="voice-panel voice-settings" onSubmit={save}>
           <h2>Telephone and booking</h2>
           <label>
             Dedicated number
@@ -250,7 +252,7 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
               Save settings
             </button>
           </div>
-        </form>
+        </form><ReceptionistRules /></>
       ) : id ? (
         timeline && (
           <section className="voice-panel">
@@ -281,6 +283,7 @@ export function Receptionist({ settings = false, id }: { settings?: boolean; id?
                 src={'/api/staff/receptionist/' + id + '/recording'}
               />
             )}
+            <h2>Conversation summary</h2><p>{timeline.summary}</p>
             <h2>Transcript</h2>
             <ol className="voice-turns">
               {timeline.turns.map((r) => (

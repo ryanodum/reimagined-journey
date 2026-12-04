@@ -48,6 +48,7 @@ export function BookingForm({
     [refresh, setRefresh] = useState(0);
   const [receipt, setReceipt] = useState<Receipt | null>(null),
     [busy, setBusy] = useState(false),
+    [resolvingAddress, setResolvingAddress] = useState(false),
     [error, setError] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   const [day, setDay] = useState(() => today(form.timezone));
@@ -87,7 +88,7 @@ export function BookingForm({
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || resolvingAddress) return;
     setError('');
     if (stage.kind === 'service' && serviceRequired && !choices.length) {
       setError('Select a service to continue.');
@@ -160,7 +161,7 @@ export function BookingForm({
         services: choices,
         utm,
         ...(referralCode ? { referralCode } : {}),
-        ...(slot ? { booking: { startsAt: slot.startsAt, memberId: slot.memberId } } : {})
+        ...(slot ? { booking: { startsAt: slot.startsAt } } : {})
       };
       const images = await Promise.all(
         Object.entries(photos).flatMap(([questionId, files]) =>
@@ -399,6 +400,8 @@ export function BookingForm({
                   <AddressFields
                     token={token}
                     address={address}
+                    selecting={resolvingAddress}
+                    setSelecting={setResolvingAddress}
                     onChange={(a) => {
                       setAddress(a);
                       setSlot(null);
@@ -525,11 +528,11 @@ export function BookingForm({
               )}
               <div className="actions">
                 {page > 0 && (
-                  <button className="back fw-button fw-button--secondary" disabled={busy} type="button" onClick={() => move(page - 1)}>
+                  <button className="back fw-button fw-button--secondary" disabled={busy || resolvingAddress} type="button" onClick={() => move(page - 1)}>
                     ← Back
                   </button>
                 )}
-                <button className="primary fw-button fw-button--brand" disabled={busy} type="submit">
+                <button className="primary fw-button fw-button--brand" disabled={busy || resolvingAddress} type="submit">
                   {busy
                     ? 'Please wait…'
                     : final

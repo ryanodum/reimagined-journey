@@ -1,3 +1,4 @@
+import {commercialDiscounts} from './quote-pricing.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
@@ -23,6 +24,7 @@ export interface InvoiceLine {
   taxRateBps?: number;
   unitCostMinor?: string;
   discountMinor?: string;
+  discountBps?: number;
 }
 export interface IssueInput {
   appliedTerm?: {id:string|null;label:string};
@@ -46,6 +48,7 @@ export interface IssueInput {
   taxProfileId?: string | null;
   taxSnapshot?: {id:string|null; discount_order:string; rates:TaxRate[]};
   discountMinor?: string;
+  discountBps?: number;
   allowPartial?: boolean;
   allowCard?: boolean;
   allowAch?: boolean;
@@ -73,10 +76,33 @@ export interface InvoiceSummary {
   allowPartial: boolean;
   isProgress: boolean;
 }
-const invoiceColumns = `SELECT i.id,i.number,i.revision,to_char(i.due_on,'YYYY-MM-DD') AS "dueOn",(i.state='issued' AND i.due_on < (SELECT (now() AT TIME ZONE timezone)::date FROM tenants WHERE id=i.tenant_id)) AS "pastDue",i.client_id AS "clientId",i.property_id AS "propertyId",i.currency,i.total_minor::text AS "totalMinor",bal.due::text AS "outstandingMinor",hold.reserved::text AS "reservedMinor",greatest(0,bal.due-hold.reserved)::text AS "availableMinor",i.state,i.allow_card AS "allowCard",i.allow_ach AS "allowAch",(i.allow_customer_partial AND i.progress_stage_id IS NULL) AS "allowPartial",(i.progress_stage_id IS NOT NULL) AS "isProgress"
+const invoiceFields = `i.id,i.number,i.revision,to_char(i.due_on,'YYYY-MM-DD') AS "dueOn",(i.state='issued' AND i.due_on < (SELECT (now() AT TIME ZONE timezone)::date FROM tenants WHERE id=i.tenant_id)) AS "pastDue",i.client_id AS "clientId",i.property_id AS "propertyId",i.currency,i.total_minor::text AS "totalMinor",bal.due::text AS "outstandingMinor",hold.reserved::text AS "reservedMinor",greatest(0,bal.due-hold.reserved)::text AS "availableMinor",i.state,i.allow_card AS "allowCard",i.allow_ach AS "allowAch",(i.allow_customer_partial AND i.progress_stage_id IS NULL) AS "allowPartial",(i.progress_stage_id IS NOT NULL) AS "isProgress"`;
+const invoiceColumns = `SELECT ${invoiceFields}
  FROM invoices i CROSS JOIN LATERAL(SELECT CASE WHEN i.state IN('void','written_off','reverted') THEN 0 ELSE invoice_unallocated(i.tenant_id,i.id) END due) bal CROSS JOIN LATERAL(SELECT coalesce(sum(a.principal_minor),0) reserved FROM payment_attempts a WHERE a.tenant_id=i.tenant_id AND a.invoice_id=i.id AND (a.reservation_kind IS NOT NULL OR a.channel IN('tap','reader')) AND a.state IN('created','requires_action','processing')) hold WHERE i.tenant_id=$1 AND i.id=$2`;
 export async function readInvoiceMoney(db: PoolClient, t: string, key: string): Promise<InvoiceSummary> {
   return (await db.query<InvoiceSummary>(invoiceColumns, [t, id(key)])).rows[0] ?? lost('Invoice unavailable.');
+}
+/** The caller supplies only invoice IDs that passed record scope and pricing policy. */
+export async function readInvoiceMoneyBatch(db: PoolClient, tenantId: string, invoiceIds: string[]) {
+  const byId = new Map<string, InvoiceSummary>();
+  if (!invoiceIds.length) return byId;
+  const { rows } = await db.query<InvoiceSummary>(
+    `
+    WITH reservations AS (
+      SELECT invoice_id, sum(principal_minor) AS amount FROM payment_attempts
+      WHERE tenant_id=$1 AND invoice_id=ANY($2::uuid[]) AND state IN ('created','requires_action','processing')
+        AND (reservation_kind IS NOT NULL OR channel IN ('tap','reader')) GROUP BY invoice_id
+    )
+    SELECT ${invoiceFields} FROM fsm.invoice_balance_projection($1,NULL,NULL,NULL,NULL,$2::uuid[]) p
+    JOIN invoices i ON i.tenant_id=$1 AND i.id=p.invoice_id
+    LEFT JOIN reservations r ON r.invoice_id=i.id
+    CROSS JOIN LATERAL (SELECT p.outstanding_minor AS due) bal
+    CROSS JOIN LATERAL (SELECT coalesce(r.amount,0) AS reserved) hold`,
+    [tenantId, invoiceIds],
+  );
+  for (const row of rows) byId.set(row.id, row);
+  if (byId.size !== invoiceIds.length) return lost('Invoice unavailable.');
+  return byId;
 }
 function scaled(raw: string, places: number, positive = false) {
   if (typeof raw !== 'string' || !new RegExp('^\\d{1,18}(?:\\.\\d{1,' + places + '})?$').test(raw))
@@ -86,7 +112,7 @@ function scaled(raw: string, places: number, positive = false) {
   if (positive && value <= 0n) return bad('Quantity must be positive.');
   return value;
 }
-const rounded = (n: bigint, d: bigint) => (n + d / 2n) / d;
+const rounded = (n: bigint, d: bigint) => n<0n ? -((-n+d/2n)/d) : (n+d/2n)/d;
 interface TaxRate {
   id: string | null;
   name: string;
@@ -111,7 +137,6 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
     )
   ).rows[0];
   if (i.taxProfileId && !tax) return lost('Tax profile unavailable.');
-  const order = tax?.discount_order ?? 'exempt_first';
   const rates: TaxRate[] = frozen ? frozen.rates : tax
     ? (
         await db.query<TaxRate>(
@@ -120,19 +145,25 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
         )
       ).rows
     : [];
+  return priceInvoiceSnapshot(i, { id: tax?.id ?? null, discount_order: tax?.discount_order ?? 'exempt_first', rates });
+}
+
+/** Price an invoice against the resolved, dated tax configuration in its posting transaction. */
+export function priceInvoiceSnapshot(i: IssueInput, tax: NonNullable<IssueInput['taxSnapshot']>) {
+  const order = tax.discount_order, rates = tax.rates;
   const lines = i.lines.map((l) => {
     const description = note(l.description, 800);
     if (!description || typeof l.taxable !== 'boolean')
       return bad('Each invoice line needs a description and tax treatment.');
     const qty = scaled(l.quantity, 6, true),
-      price = scaled(l.unitPriceMinor, 4);
+      price = l.unitPriceMinor?.startsWith('-') ? -scaled(l.unitPriceMinor.slice(1),4) : scaled(l.unitPriceMinor, 4);
     if (l.unitCostMinor != null) scaled(l.unitCostMinor, 4);
     const gross =
         i.importId && l.importedLineTotalMinor !== undefined
           ? money(l.importedLineTotalMinor)
           : rounded(qty * price, 10000000000n),
       lineDiscount = money(l.discountMinor ?? '0');
-    if (lineDiscount > gross) return bad('Line discount exceeds its gross amount.');
+
     return {
       item: l,
       id: randomUUID(),
@@ -145,38 +176,15 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
       taxes: [] as { rate: TaxRate; amount: bigint }[],
     };
   });
-  const requested = money(i.discountMinor ?? '0'),
-    available = lines.reduce((s, l) => s + l.base, 0n);
-  if (requested > available) return bad('Invoice discount exceeds remaining line values.');
-  function allocate(selected: typeof lines, target: bigint) {
-    const sum = selected.reduce((s, l) => s + l.base, 0n);
-    if (!sum) return 0n;
-    const part = target < sum ? target : sum;
-    const shares = selected.map((l, n) => ({
-      l,
-      n,
-      whole: (part * l.base) / sum,
-      remainder: (part * l.base) % sum,
-    }));
-    let rest = part - shares.reduce((s, x) => s + x.whole, 0n);
-    for (const x of shares.sort((a, b) =>
-      a.remainder === b.remainder ? a.n - b.n : a.remainder > b.remainder ? -1 : 1
-    )) {
-      x.l.global = x.whole + (rest > 0n ? 1n : 0n);
-      if (rest > 0n) rest--;
-    }
-    return part;
+  const documentTaxable = rates.some((r) => scaled(r.rate, 7) > 0n);
+  const discounts=commercialDiscounts(lines.map(l=>({gross:l.gross,selected:true,
+    exempt:!l.item.taxable || (l.item.taxRateBps == null ? !documentTaxable : l.item.taxRateBps === 0),
+    lineBps:l.item.discountBps??0,fixed:l.lineDiscount})),
+    {bps:i.discountBps??0,fixed:money(i.discountMinor??'0'),order:order==='proportional'?'proportional':'exempt_first'},bad);
+  for (const [index,l] of lines.entries()) {
+    l.lineDiscount=discounts[index]!.line; l.global=discounts[index]!.global;
+    l.base=l.gross-l.lineDiscount;
   }
-  if (order === 'exempt_first') {
-    const applied = allocate(
-      lines.filter((l) => !l.item.taxable),
-      requested
-    );
-    allocate(
-      lines.filter((l) => l.item.taxable),
-      requested - applied
-    );
-  } else allocate(lines, requested);
   for (const l of lines)
     if (l.item.taxable) {
       if (
@@ -215,7 +223,7 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
     discount,
     tax: taxes,
     total,
-    taxProfileId: tax?.id as string | undefined,
+    taxProfileId: tax.id ?? undefined,
     taxSnapshot: {id:tax?.id ?? null, discount_order:order, rates},
     order,
     fingerprint: fingerprint({ order, rates }).toString('hex'),
@@ -355,7 +363,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       return conflict('Progress stage does not match the invoice.');
     const l = priced.lines[0];
     l.taxes = (stage.tax_snapshot as { id: string | null; name: string; rate: string; minor: string }[]).map(
-      (x) => ({ rate: { id: x.id, name: x.name, rate: x.rate }, amount: money(x.minor) })
+      (x) => ({ rate: { id: x.id, name: x.name, rate: x.rate }, amount: BigInt(x.minor) })
     );
     l.tax = l.taxes.reduce((s, x) => s + x.amount, 0n);
     priced.tax = l.tax;
@@ -434,11 +442,13 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       ['Line discount', line.lineDiscount],
       ['Invoice discount allocation', line.global],
     ] as const)
-      if (q > 0n)
+      if (q > 0n) {
+        const rate = label === 'Line discount' ? line.item.discountBps : i.discountBps;
         await db.query(
-          'INSERT INTO invoice_discounts(tenant_id,invoice_id,invoice_line_id,description,fixed_minor,applied_minor) VALUES($1,$2,$3,$4,$5,$5)',
-          [t, invoice, line.id, label, q.toString()]
+          'INSERT INTO invoice_discounts(tenant_id,invoice_id,invoice_line_id,description,fixed_minor,basis_points,applied_minor) VALUES($1,$2,$3,$4,$5,$6,$7)',
+          [t,invoice,line.id,label,rate?null:q.toString(),rate||null,q.toString()]
         );
+      }
     for (const x of line.taxes)
       await db.query(
         'INSERT INTO invoice_tax_lines(tenant_id,invoice_id,invoice_line_id,rate_id,label,rate_snapshot,tax_base_minor,tax_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
@@ -456,6 +466,14 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
   }
   if (i.draftOnly) return readInvoiceMoney(db, t, invoice);
   return postInvoiceDraft(db, t, invoice, i.memberId ?? null, i.publish !== false);
+}
+export function invoiceSalePostings(net: bigint, gross: bigint, discounts: bigint[], taxes: bigint[]) {
+  return [
+    { account: 'accounts_receivable' as const, amount: net + taxes.reduce((a, b) => a + b, 0n) },
+    { account: 'sales_revenue' as const, amount: -gross },
+    ...discounts.map(amount => ({ account: 'sales_discounts' as const, amount })),
+    ...taxes.map(amount => ({ account: 'sales_tax_payable' as const, amount: -amount }))
+  ];
 }
 /** Issuance always uses the saved commercial, tax and job snapshots, including a batch-created draft. */
 export async function postInvoiceDraft(
@@ -497,16 +515,8 @@ export async function postInvoiceDraft(
       const dims = { clientId: row.client_id, jobId: l.job_id },
         taxes: bigint[] = l.taxes.map(BigInt),
         discounts: bigint[] = l.discounts.map(BigInt);
-      return [
-        {
-          ...dims,
-          account: 'accounts_receivable' as const,
-          amount: BigInt(l.net) + taxes.reduce((a, b) => a + b, 0n),
-        },
-        { ...dims, account: 'sales_revenue' as const, amount: -BigInt(l.gross) },
-        ...discounts.map((amount) => ({ ...dims, account: 'sales_discounts' as const, amount })),
-        ...taxes.map((amount) => ({ ...dims, account: 'sales_tax_payable' as const, amount: -amount })),
-      ];
+      return invoiceSalePostings(BigInt(l.net), BigInt(l.gross), discounts, taxes)
+        .map(posting => ({ ...dims, ...posting }));
     }),
   });
   await db.query("UPDATE invoices SET state='issued',issue_entry_id=$3 WHERE tenant_id=$1 AND id=$2", [

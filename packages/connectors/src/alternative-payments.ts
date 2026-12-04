@@ -1,3 +1,4 @@
+import { documentId } from './invoice-payments.ts';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { InvoicePaymentRail, InvoiceOrder, ChargeResult, CheckoutResult } from './invoice-payments.ts';
@@ -44,7 +45,9 @@ function safeUrl(v: unknown, hosts: string[]) {
 }
 export const gatewayBack = (origin: string, o: InvoiceOrder) => {
   const u = new URL('/', origin);
-  u.searchParams.set('invoice', o.invoiceId);
+  if (!o.quoteId) u.searchParams.set('invoice', documentId(o));
+  u.searchParams.set('kind', o.quoteId ? 'quote' : 'invoice');
+  u.searchParams.set('document', documentId(o));
   u.searchParams.set('payment', o.attemptId);
   return u.href;
 };
@@ -224,7 +227,7 @@ export class AlternativeHostedPayments implements InvoicePaymentRail {
           location_id: o.merchant.merchantRef,
           line_items: [
             {
-              name: 'Invoice payment',
+              name: o.quoteId ? 'Quote deposit' : 'Invoice payment',
               quantity: '1',
               base_price_money: { amount: Number(total(o)), currency: o.currency },
             },
@@ -283,7 +286,7 @@ export class AlternativeHostedPayments implements InvoicePaymentRail {
           transactionType: 'authCaptureTransaction',
           amount: decimal(total(o)),
           currencyCode: o.currency,
-          order: { invoiceNumber: ref, description: 'Customer invoice' },
+          order: { invoiceNumber: ref, description: o.quoteId ? 'Quote deposit' : 'Customer invoice' },
         },
         hostedPaymentSettings: {
           setting: [
@@ -300,8 +303,8 @@ export class AlternativeHostedPayments implements InvoicePaymentRail {
       });
       hosted = data.token;
       if (!hosted) throw Error('Hosted page token unavailable.');
-      const u = new URL('/api/hub/authorizePayment', origin);
-      u.searchParams.set('id', o.invoiceId);
+      const u = new URL(o.quoteId ? '/api/hub/authorizeQuoteDeposit' : '/api/hub/authorizePayment', origin);
+      u.searchParams.set('id', documentId(o));
       u.searchParams.set('attempt', o.attemptId);
       href = u.href;
       expiry = future(15 * 60000);

@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { authorize, commercialFacts, grantedScope,type Scope,type TrustedPolicyContext } from '../../policy/src/index.ts';
+import {readsProfitFlags} from './workforce-costs.ts';
 import {stop,uuid} from './developer-oauth.ts';
 const subjects={client:'clients',property:'clients',request:'requests',quote:'quotes',invoice:'invoices',timesheet:'timesheets',job:'jobs',schedule:'schedule',member:'team'} as const;
 type Subject=keyof typeof subjects;
@@ -64,10 +65,10 @@ export async function activityFeed(db:PoolClient,p:TrustedPolicyContext,i:{type?
  e.happened_at AS at,e.safe_diff AS diff,v.own,v.assigned,v.crew
  FROM audit_events e JOIN visible v ON(v.tenant_id,v.id,v.object_type)=(e.tenant_id,e.object_id,e.object_type)
  LEFT JOIN members m ON(m.tenant_id,m.id)=(e.tenant_id,e.actor_id)
- WHERE e.tenant_id=$1 AND($5::uuid IS NOT NULL OR NOT EXISTS(SELECT FROM member_notification_preferences n
+ WHERE e.tenant_id=$1 AND (e.event_type<>'job.below_margin' OR $7::boolean) AND($5::uuid IS NOT NULL OR NOT EXISTS(SELECT FROM member_notification_preferences n
    WHERE n.tenant_id=e.tenant_id AND n.member_id=$2 AND NOT n.show_in_feed AND n.event_type IN(e.event_type,'type/'||v.object_type)))
  AND($6::uuid IS NULL OR (e.happened_at,e.id)<(SELECT a.happened_at,a.id FROM audit_events a WHERE a.tenant_id=$1 AND a.id=$6 AND a.object_id=$5 AND a.object_type=$4))
- ORDER BY e.happened_at DESC,e.id DESC LIMIT 100`,[...args,history&&i.after?uuid(i.after):null])).rows;
+ ORDER BY e.happened_at DESC,e.id DESC LIMIT 100`,[...args,history&&i.after?uuid(i.after):null,readsProfitFlags(p)])).rows;
  return rows.map(r=>clean(r,grantedScope(p.grants,'pricing','read')));
 }
 export async function activityPreferences(db:PoolClient,p:TrustedPolicyContext){

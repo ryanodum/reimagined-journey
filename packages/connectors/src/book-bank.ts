@@ -12,6 +12,7 @@ export interface BankChange {
   date: string;
   memo: string;
   amountMinor: string;
+  currency?: string | null;
   category: string;
   pending: boolean;
 }
@@ -47,6 +48,7 @@ type RawChange = {
   date: string;
   name: string;
   amount: number;
+  iso_currency_code?: string | null;
   pending: boolean;
   personal_finance_category?: { primary: string };
 };
@@ -60,6 +62,7 @@ function normalized(x: RawChange): BankChange {
     memo: x.name,
     amountMinor: (-minor(x.amount)).toString(),
     pending: x.pending,
+    currency: x.iso_currency_code ?? null,
     category: x.personal_finance_category?.primary ?? '',
   };
 }

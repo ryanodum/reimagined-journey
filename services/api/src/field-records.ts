@@ -21,6 +21,8 @@ import {
 import { CrmError } from '../../../packages/domains/src/crm.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 import { registerFieldAssets } from './field-records-upload.ts';
+import { fieldPushSettings, setFieldPush } from '../../../packages/domains/src/field-push.ts';
+import {readRecordPhoto,annotateRecordPhoto,previewRecordPhoto,type RecordImage} from '../../../packages/domains/src/record-photo-edits.ts';
 export const fieldRecordsSchema = `
 type WorkRecordOption{id:ID!,name:String!,kind:String!,propertyId:ID}
 type WorkRecordPage{items:[WorkRecordOption!]!,hasMore:Boolean!}
@@ -32,6 +34,8 @@ type WorkChecklist{id:ID!,name:String!,revision:Int!,savedAt:String,missing:[ID!
 type ChecklistBlueprint{id:ID!,name:String!,revision:Int!,autoTargets:[String!]!,questions:[ChecklistPrompt!]!}
 type WorkRecordId{id:ID!,revision:Int,versionId:ID,state:String,pinned:Boolean}
 type WorkAssignResult{templateId:ID!,added:Int!}
+type FieldPushSettings{available:Boolean!,enabled:Boolean!,mode:String!}
+input FieldPushInput{deviceId:ID!,enabled:Boolean!,token:String}
 type WorkMentionsResult{delivered:[ID!]!}
 type WorkNotice{id:ID!,noteId:ID!,body:String!,kind:String!,parentId:ID!,readAt:String}
 type WorkReadReceipt{memberId:ID!,name:String!,readAt:String}
@@ -49,6 +53,8 @@ input WorkAnswerInput{questionId:ID!,text:String,number:Float,date:String,choice
 input WorkChecklistSave{commandId:ID!,instanceId:ID!,expectedRevision:Int!,answers:[WorkAnswerInput!]!}
 input WorkMarkInput{kind:String!,color:String!,width:Float!,points:[WorkPointInput!]!,text:String}
 type WorkMark{kind:String!,color:String!,width:Float!,points:[WorkPoint!]!,text:String}
+type RecordPhotoMarkup{originalId:ID!,editable:Boolean!,revision:Int!,renderedId:ID,drawing:[WorkMark!]!}
+input RecordPhotoInput{kind:String!,recordId:ID!,assetId:ID!,mediaKind:String,commandId:ID!,expectedRevision:Int!,drawing:[WorkMarkInput!]!}
 type FieldPhotoMarkup{revision:Int!,renderedId:ID,drawing:[WorkMark!]!}
 input FieldPhotoMarkupInput{commandId:ID!,parent:WorkParent!,purpose:String!,assetId:ID!,expectedRevision:Int!,drawing:[WorkMarkInput!]!}
 input ChemicalProductInput{commandId:ID!,id:ID,name:String!,registrationNumber:String!,ingredient:String!,concentration:String!,unit:String!}
@@ -71,8 +77,8 @@ type MeasurementField{definitionId:ID!,name:String!,fieldType:String!,value:Stri
 type FieldMeasurements{mapUrl:String!,fields:[MeasurementField!]!}
 input FieldShareInput{commandId:ID!,parent:WorkParent!,kind:String!,documentId:ID!,contactId:ID!,message:String!}
 type FieldWorkspaceAccess{mentions:Boolean!,reports:Boolean!,templates:Boolean!,chemicals:Boolean!}
-extend type Query {fieldWorkspaceAccess:FieldWorkspaceAccess!,fieldMentionTargets(parent:WorkParent!):[WorkItemChoice!]!,assignableFieldChecklists(parent:WorkParent!):[WorkItemChoice!]!,workRecordChoices(kind:String!,search:String="",offset:Int=0):WorkRecordPage!,fieldNotes(parent:WorkParent!):[WorkNote!]!,fieldChecklists(parent:WorkParent!):[WorkChecklist!]!,checklistCatalog:[ChecklistBlueprint!]!,fieldMentions:[WorkNotice!]!,noteReaders(parent:WorkParent!,noteId:ID!):[WorkReadReceipt!]!,fieldAnnotation(parent:WorkParent!,assetId:ID!):FieldPhotoMarkup!,fieldRecipients(parent:WorkParent!):[FieldMailRecipient!]!,chemicalCatalog:FieldChemicalCatalog!,treatmentChoices(jobId:ID!):TreatmentChoices!,chemicalReport(filter:TreatmentFilter!):[ChemicalTreatment!]!,propertyMeasurementFields(propertyId:ID!):FieldMeasurements!}
-extend type Mutation {appendFieldNote(input:WorkNoteInput!):WorkRecordId!,linkOrPinNote(input:WorkNoteLink!):WorkRecordId!,mentionTeamMembers(input:WorkMentionInput!):WorkMentionsResult!,markMentionRead(id:ID!):WorkRecordId!,publishChecklistTemplate(input:WorkChecklistInput!):WorkRecordId!,assignChecklist(input:WorkAssignInput!):WorkAssignResult!,saveChecklistAnswers(input:WorkChecklistSave!):WorkChecklist!,annotateFieldPhoto(input:FieldPhotoMarkupInput!):FieldPhotoMarkup!,saveChemicalProduct(input:ChemicalProductInput!):WorkRecordId!,saveApplicatorLicense(input:ApplicatorLicenseInput!):WorkRecordId!,saveChemicalMixture(input:ChemicalMixtureInput!):WorkRecordId!,logChemicalApplication(input:ChemicalTreatmentInput!):WorkRecordId!,recordMapMeasurement(input:PropertyMeasurementInput!):WorkRecordId!,queueFieldShare(input:FieldShareInput!):WorkRecordId!}
+extend type Query {recordPhoto(kind:String!,recordId:ID!,assetId:ID!,mediaKind:String):RecordPhotoMarkup!,fieldPushSettings(deviceId:ID!):FieldPushSettings!,fieldWorkspaceAccess:FieldWorkspaceAccess!,fieldMentionTargets(parent:WorkParent!):[WorkItemChoice!]!,assignableFieldChecklists(parent:WorkParent!):[WorkItemChoice!]!,workRecordChoices(kind:String!,search:String="",offset:Int=0):WorkRecordPage!,fieldNotes(parent:WorkParent!):[WorkNote!]!,fieldChecklists(parent:WorkParent!):[WorkChecklist!]!,checklistCatalog:[ChecklistBlueprint!]!,fieldMentions:[WorkNotice!]!,noteReaders(parent:WorkParent!,noteId:ID!):[WorkReadReceipt!]!,fieldAnnotation(parent:WorkParent!,assetId:ID!):FieldPhotoMarkup!,fieldRecipients(parent:WorkParent!):[FieldMailRecipient!]!,chemicalCatalog:FieldChemicalCatalog!,treatmentChoices(jobId:ID!):TreatmentChoices!,chemicalReport(filter:TreatmentFilter!):[ChemicalTreatment!]!,propertyMeasurementFields(propertyId:ID!):FieldMeasurements!}
+extend type Mutation {annotateRecordPhoto(input:RecordPhotoInput!):RecordPhotoMarkup!,setFieldPush(input:FieldPushInput!):FieldPushSettings!,appendFieldNote(input:WorkNoteInput!):WorkRecordId!,linkOrPinNote(input:WorkNoteLink!):WorkRecordId!,mentionTeamMembers(input:WorkMentionInput!):WorkMentionsResult!,markMentionRead(id:ID!):WorkRecordId!,publishChecklistTemplate(input:WorkChecklistInput!):WorkRecordId!,assignChecklist(input:WorkAssignInput!):WorkAssignResult!,saveChecklistAnswers(input:WorkChecklistSave!):WorkChecklist!,annotateFieldPhoto(input:FieldPhotoMarkupInput!):FieldPhotoMarkup!,saveChemicalProduct(input:ChemicalProductInput!):WorkRecordId!,saveApplicatorLicense(input:ApplicatorLicenseInput!):WorkRecordId!,saveChemicalMixture(input:ChemicalMixtureInput!):WorkRecordId!,logChemicalApplication(input:ChemicalTreatmentInput!):WorkRecordId!,recordMapMeasurement(input:PropertyMeasurementInput!):WorkRecordId!,queueFieldShare(input:FieldShareInput!):WorkRecordId!}
 `;
 async function tx<T>(
   ctx: ApiContext,
@@ -84,7 +90,12 @@ async function tx<T>(
       f(db, { actor: ctx.actor, policy: { ...p, transaction: db } })
     );
   } catch (e) {
-    if (e instanceof CrmError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
+    if (e instanceof Error && 'code' in e && ['INVALID_INPUT','FORBIDDEN','NOT_FOUND','CONFLICT'].includes(String(e.code)))
+      throw new GraphQLError(e.message, { extensions: { code: e.code } });
+    if(e instanceof Error && 'status' in e){
+      const code=({403:'FORBIDDEN',404:'NOT_FOUND',409:'CONFLICT',413:'INVALID_INPUT',422:'INVALID_INPUT'} as Record<number,string>)[Number(e.status)];
+      if(code)throw new GraphQLError(e.message,{extensions:{code}});
+    }
     if (['23503', '23505', '23514', '22003'].includes((e as { code: string }).code))
       throw new GraphQLError('The field record contains an invalid or conflicting value.', {
         extensions: { code: 'INVALID_INPUT' }
@@ -104,6 +115,8 @@ export const fieldRecordsResolvers = {
     valueJson: (q: FieldChecklist['questions'][number]) => (q.value == null ? null : JSON.stringify(q.value))
   },
   Query: {
+    recordPhoto: query(readRecordPhoto),
+    fieldPushSettings: query(fieldPushSettings),
     fieldWorkspaceAccess: query(F.fieldWorkspaceAccess),
     fieldMentionTargets: query((db, b, a: Target) => F.fieldMentionTargets(db, b, a.parent)),
     assignableFieldChecklists: query((db, b, a: Target) => F.assignableFieldChecklists(db, b, a.parent)),
@@ -129,6 +142,8 @@ export const fieldRecordsResolvers = {
     )
   },
   Mutation: {
+    annotateRecordPhoto: command(annotateRecordPhoto),
+    setFieldPush: command(setFieldPush),
     appendFieldNote: command(F.appendFieldNote),
     linkOrPinNote: command(F.linkOrPinNote),
     mentionTeamMembers: command(F.mentionTeamMembers),
@@ -191,6 +206,11 @@ export function registerFieldRecordRoutes(
       throw error;
     });
     registerFieldAssets(app, session);
+    app.get<{Params:RecordImage}>('/v1/record-photos/:kind/:recordId/:assetId/preview',async(req,reply)=>{
+      const ctx=await session(req);
+      const bytes=await tx(ctx,false,(db,c)=>previewRecordPhoto(db,c,req.params));
+      return reply.type('image/png').header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff').send(bytes);
+    });
     app.get<{ Params: { id: string } }>('/v1/field-records/checklists/:id/pdf', async (req, reply) => {
       const ctx = await session(req),
         bytes = await tx(ctx, false, (db, b) => checklistPdf(db, b, req.params.id));

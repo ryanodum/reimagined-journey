@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import type { FieldCommand } from '../../../packages/contracts/src/field-offline.ts';
+import type { FieldCommand, FieldSnapshot, ValidatedFieldDay, UnchangedFieldDay } from '../../../packages/contracts/src/field-offline.ts';
 import { fieldDaySnapshot, replayFieldCommand } from '../../../packages/domains/src/field-sync.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 const id = { type: 'string', format: 'uuid' },
@@ -48,11 +49,25 @@ async function result(rep: FastifyReply, fn: () => Promise<unknown>) {
     throw e;
   }
 }
+interface SnapshotRequest {
+  installKey: string;
+  platform: 'web' | 'ios' | 'android';
+  locale: string;
+}
+function snapshotResponse(day: FieldSnapshot, preference?: string): ValidatedFieldDay | UnchangedFieldDay {
+  if (!preference) return day;
+  // Only the observation time can differ for an unchanged response. The digest covers
+  // tenant, member, device, local date, ordered visits, all scoped content and permissions.
+  const { asOf, ...content } = day;
+  const contentHash = createHash('sha256').update(JSON.stringify(content)).digest('hex');
+  if (contentHash === preference) return { unchanged: true, asOf, contentHash };
+  return { ...day, contentHash };
+}
 export function registerFieldSync(
   app: FastifyInstance,
   session: (req: FastifyRequest) => Promise<ApiContext>
 ) {
-  app.post<{ Body: { installKey: string; platform: 'web' | 'ios' | 'android'; locale: string } }>(
+  app.post<{ Body: SnapshotRequest; Querystring: { contentHash?: string } }>(
     '/v1/field/snapshot',
     {
       schema: {
@@ -61,14 +76,16 @@ export function registerFieldSync(
           platform: { enum: ['web', 'ios', 'android'] },
           locale: { type: 'string', maxLength: 35, minLength: 2 },
         }),
+        querystring: shape({ contentHash: { type: 'string', pattern: '^(include|[a-f0-9]{64})$' } }, []),
       },
     },
     async (req, rep) =>
       result(rep, async () => {
         const ctx = await session(req);
-        return withStaffContext(ctx, true, (db, policy) =>
+        const day = await withStaffContext(ctx, 'field-snapshot', (db, policy) =>
           fieldDaySnapshot(db, { actor: ctx.actor, policy }, req.body)
         );
+        return snapshotResponse(day, req.query.contentHash);
       })
   );
   app.post<{ Body: FieldCommand }>(

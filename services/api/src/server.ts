@@ -1,3 +1,4 @@
+import {registerOfficeOperations} from './office-operations.ts';
 import {workspaceHomeSchema,workspaceHomeResolvers} from './workspace-home.ts';
 import {webLanguageSchema,webLanguageResolvers} from './web-language.ts';
 import {invoiceContentSchema,invoiceContentResolvers,registerInvoiceContentRoutes} from './invoice-content.ts';
@@ -136,7 +137,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
       return failure(reply,403,'tls_required','Secure transport is required.');
     }
   });
-  app.setErrorHandler((err, _request, reply) => {
+  app.setErrorHandler((err, request, reply) => {
     if(err instanceof WorkError)return failure(reply,{INVALID_INPUT:400,NOT_FOUND:404,FORBIDDEN:403,CONFLICT:409}[err.code],err.code,err.message);
     if(err instanceof InvoiceRailError)return failure(reply,503,'PROCESSOR_UNAVAILABLE',err.message);
     if(err instanceof CollectionError)return failure(reply,err.status,'TERMINAL_COLLECTION',err.message);
@@ -160,6 +161,15 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     if (error.statusCode && [400,413,415].includes(error.statusCode)) {
       return failure(reply,error.statusCode,'invalid_request','The request does not match the accepted format.');
     }
+    // Report operational categories without recording request bodies, credentials or DB error text.
+    const cause = err as { code?: string; message?: string };
+    const recognized = ['40001', '40P01', '53300', '55P03', '57014', '57P01', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT'];
+    const category = cause.message === 'timeout exceeded when trying to connect' ? 'pool_checkout_timeout'
+      : recognized.includes(cause.code ?? '') ? cause.code : 'unexpected';
+    console.warn('api.unexpected_error', {
+      route: request.routeOptions.url, method: request.method, category,
+      applicationPoolWaiting: appPool.waitingCount, identityPoolWaiting: identityPool.waitingCount,
+    });
     return failure(reply,500,'internal_error','The request could not be completed.');
   });
   registerPublicForms(app,appPool);
@@ -199,6 +209,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   registerStaffQuoteLogo(app,staffSession);
   registerQuoteCsvUpload(app,staffSession);
   registerInvoiceImports(app,staffSession);
+  registerOfficeOperations(app,appPool,identityPool,staffSession);
   registerMediaLibraryRoutes(app,staffSession);
   registerStaffAttachmentsAndNotices(app,staffSession);
   type LoginInput = Parameters<typeof login>[1];
@@ -248,7 +259,10 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     if (documentError) throw documentError;
     const result=await yoga.fetch('http://api.local'+GRAPHQL_PATH,{
       method:'POST',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify(request.body)
-    },{actor,appPool,transport:tls(request)?'tls':'authenticated_service'});
+    },{actor,appPool,transport:tls(request)?'tls':'authenticated_service',
+        extendCommandTimeout:()=>request.raw.setTimeout(120000)});
+    const retryAfter=result.headers.get('retry-after');
+    if (retryAfter) reply.header('retry-after',retryAfter);
     return reply.code(result.status).type('application/json').send(await result.text());
   });
   return app;

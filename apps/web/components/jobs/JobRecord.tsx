@@ -310,6 +310,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
         id: l.id,
         description: l.description,
         quantity: l.quantity,
+        rate:String((l.discountBps ?? 0)/100),fixed:major(l.discountFixedMinor,job.currency),
         price: major(l.unitPriceMinor, job.currency),
         cost: major(l.unitCostMinor, job.currency)
       }))
@@ -332,7 +333,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
     };
   }, [job.clientId]);
   const [changed, setChanged] = useState(false);
-  function updateLine(i: number, field: 'description' | 'quantity' | 'price' | 'cost', v: string) {
+  function updateLine(i: number, field: 'description' | 'quantity' | 'price' | 'cost'|'fixed'|'rate', v: string) {
     setChanged(true);
     setLines((rows) => rows.map((l, n) => (n === i ? { ...l, [field]: v } : l)));
   }
@@ -345,6 +346,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
           const f = new FormData(e.currentTarget);
           void save('reviseJob', 'ReviseJobInput', {
             title: f.get('title'),
+            ...(job.canPrice?{globalDiscountBps:Math.round(Number(f.get('globalPercent')||0)*100),globalDiscountFixedMinor:minor(String(f.get('globalFixed')||'0'),job.currency)}:{}),
             instructions: f.get('instructions'),
             jobType: f.get('type'),
             jobNumber: f.get('number'),
@@ -360,7 +362,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
                     id: l.id || undefined,
                     description: l.description,
                     quantity: l.quantity,
-                    ...(job.canPrice ? { unitPriceMinor: minor(l.price || '0', job.currency) } : {}),
+                    ...(job.canPrice ? { unitPriceMinor: minor(l.price || '0', job.currency),discountBps:Math.round(Number(l.rate||'0')*100),discountFixedMinor:minor(l.fixed||'0',job.currency) } : {}),
                     ...(job.canCost ? { unitCostMinor: minor(l.cost || '0', job.currency) } : {})
                   }))
                 }
@@ -369,6 +371,10 @@ function Basics({ job, save }: { job: Job; save: Save }) {
         }}
       >
         <h2>{t('Job details')}</h2>
+        {job.canPrice && <div className="job-fields">
+          <label>{t('Job discount (%)')}<input type="number" min="0" max="100" step=".01" name="globalPercent" defaultValue={(job.globalDiscountBps??0)/100}/></label>
+          <label>{t('Job discount (')}{job.currency})<input type="number" min="0" step="any" name="globalFixed" defaultValue={major(job.globalDiscountFixedMinor,job.currency)}/></label>
+        </div>}
         <div className="job-fields">
           <label>
             {t('Job title')}
@@ -470,6 +476,10 @@ function Basics({ job, save }: { job: Job; save: Save }) {
                   />
                 </label>
               )}
+              {job.canPrice && <>
+                <label>{t('Line discount (%)')}<input type="number" min="0" max="100" step=".01" value={l.rate} onChange={e=>updateLine(i,'rate',e.target.value)}/></label>
+                <label>{t('Line discount (')}{job.currency})<input type="number" min="0" step="any" value={l.fixed} onChange={e=>updateLine(i,'fixed',e.target.value)}/></label>
+              </>}
               {job.canCost && (
                 <label>
                   {t('Internal cost (')}
@@ -497,7 +507,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
             className="secondary"
             type="button"
             onClick={() => {
-              setLines([...lines, { id: '', description: '', quantity: '1', price: '0', cost: '0' }]);
+              setLines([...lines, { id: '', description: '', quantity: '1', price: '0', cost: '0',fixed:'',rate:'' }]);
               setChanged(true);
             }}
           >
@@ -529,6 +539,18 @@ function Basics({ job, save }: { job: Job; save: Save }) {
       <RecordCustomFields entityKind="job" entityId={job.id} />
     </>
   );
+}
+function MarginFlag({id,revision}:{id:string;revision:number}){
+  const { t, locale } = useWebLocale();
+  const [flag,setFlag]=useState<{marginBps:number;thresholdBps:number}|null>(null);
+  useEffect(()=>{let live=true;setFlag(null);
+    graph<{jobProfitFlag:{marginBps:number;thresholdBps:number}|null}>('query($id:ID!){jobProfitFlag(jobId:$id){marginBps thresholdBps}}',{id})
+      .then(d=>{if(live)setFlag(d.jobProfitFlag)}).catch(()=>{});
+    return()=>{live=false}
+  },[id,revision]);
+  if (!flag) return null;
+  const percent = new Intl.NumberFormat(locale, { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return <p className="panel">{t('Below profit threshold')} · {t('Margin')} {percent.format(flag.marginBps / 10000)} · {t('Threshold')} {percent.format(flag.thresholdBps / 10000)}</p>;
 }
 export function JobRecord({ id, section = 'details' }: { id: string; section?: string }) {
   const { t, locale } = useWebLocale();
@@ -617,6 +639,7 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
               </Link>
             </div>
           </header>
+          {job.kind==='one_off' && job.canCost && <MarginFlag id={job.id} revision={job.version}/>}
           <nav aria-label={t('Job sections')} className="job-nav">
             {['details', 'visits', 'schedule', 'billing'].map((s) => (
               <Link

@@ -4,7 +4,7 @@ import type { TeamActor } from './team.ts';
 import { digest } from './intake-validation.ts';
 import { parseTable } from './crm-file-formats.ts';
 import { pricingAdmin, quoteUuid } from './pricebook.ts';
-import { bad, bps, minor, quantityUnits, priceQuote, QuotePricingError } from './quote-pricing.ts';
+import { bad, bps, minor,signedMinor, quantityUnits, priceQuote, QuotePricingError } from './quote-pricing.ts';
 
 const columns = [
   'quoteNumber',
@@ -172,7 +172,7 @@ async function prepare(db: PoolClient, t: string, rows: CsvRow[]) {
       discountBps: percentage(row.discountBps)
     };
     quantityUnits(line.quantity);
-    minor(line.unitPriceMinor);
+    signedMinor(line.unitPriceMinor);
     minor(line.unitCostMinor);
     q.lines.push(line);
     groups.set(number, q);

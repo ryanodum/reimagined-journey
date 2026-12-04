@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {randomBytes, randomUUID} from 'node:crypto';
 import {after, before, describe, it} from 'node:test';
 import {Pool, type PoolClient} from 'pg';
-import {assignTeamRole, deactivateTeamMember, getRegionalSettings, listTeamMembers, reactivateTeamMember,
+import { commercialAccount, changeCommercialAccount } from '../../packages/domains/src/commercial.ts';
+import {memberPermissionOptions,assignTeamRole, deactivateTeamMember, getRegionalSettings, listTeamMembers, reactivateTeamMember,
   setMemberPermission, TeamError, updateRegionalSettings, type TeamActor} from '../../packages/domains/src/team.ts';
 
 describe('PostgreSQL team commands', () => {
@@ -78,6 +79,8 @@ describe('PostgreSQL team commands', () => {
     const base={memberId:tech.memberId,capability:'schedule',action:'read'};
     const scope=await tx(owner,db=>setMemberPermission(db,owner,{...base,effect:'allow',scope:'assigned',requestId:randomUUID()}));
     assert.equal(scope.scope,'assigned');
+    const option=(await tx(owner,db=>memberPermissionOptions(db,owner,{memberId:tech.memberId}))).find(o=>o.capability==='schedule' && o.action==='read');
+    assert.equal(option?.effect,'allow');assert.equal(option?.scope,'assigned');
     const inherited=await tx(owner,db=>setMemberPermission(db,owner,{...base,effect:'inherit',requestId:randomUUID()}));
     assert.equal(inherited.scope,null);
     assert.equal((await fixture.query('SELECT FROM member_permissions WHERE tenant_id=$1 AND member_id=$2',[tenantId,tech.memberId])).rowCount,0);
@@ -110,4 +113,46 @@ describe('PostgreSQL team commands', () => {
     await assert.rejects(tx(owner,db=>updateRegionalSettings(db,owner,{timezone:'Mars/Base',requestId:randomUUID()})),denied('INVALID_INPUT'));
     assert.deepEqual(await tx(owner,db=>getRegionalSettings(db,owner)),british);
   });
+  it('confirms one owner contract change, preserves prior intervals, and ends a standalone add-on on upgrade to Plus',async()=>{
+    const current=()=>tx(owner,db=>commercialAccount(db,owner));
+    const old=await current();
+    await assert.rejects(tx(admin,db=>commercialAccount(db,admin)),denied('FORBIDDEN'));
+    const buy={requestId:randomUUID(),expectedVersion:old.version,addon:'sales_pipeline',enabled:true};
+    const receipts=await Promise.all([1,2].map(()=>tx(owner,db=>changeCommercialAccount(db,owner,buy))));
+    assert.deepEqual(receipts[0],receipts[1]);
+    assert.equal((await current()).addons.find((a:{addon:string})=>a.addon==='sales_pipeline').amount,4900);
+    const change={requestId:randomUUID(),expectedVersion:receipts[0].version,plan:'Plus',includedSeats:5,extraSeats:2,commitment:'annual_prepaid'};
+    await tx(owner,db=>changeCommercialAccount(db,owner,change));
+    const next=await current();assert.equal(next.plan,'Plus');assert.equal(next.extraSeats,2);assert.equal(next.baseAmount,39900);
+    assert(!next.addons.some((v:{addon:string})=>v.addon==='sales_pipeline'));
+    assert.equal((await fixture.query("SELECT FROM subscriptions WHERE tenant_id=$1 AND id=$2 AND NOT upper_inf(valid_during)",[tenantId,old.id])).rowCount,1);
+    await assert.rejects(tx(owner,db=>changeCommercialAccount(db,owner,{...change,requestId:randomUUID()})),denied('CONFLICT'));
+    await assert.rejects(tx(owner,db=>changeCommercialAccount(db,owner,{...change,requestId:randomUUID(),expectedVersion:next.version,plan:'Core',includedSeats:1,extraSeats:0})),denied('INVALID_INPUT'));
+  });
+
+  it('binds negotiated rates to the account, product and term, and preserves a scheduled successor', async () => {
+    const current = () => tx(owner, db => commercialAccount(db, owner));
+    const tailor = randomUUID(), books = randomUUID(), expired = randomUUID();
+    await fixture.query(`INSERT INTO commercial_offers(tenant_id,id,product,signed_ref,monthly_amount,base_plan,included_seats,commitment,expires_at)
+      VALUES($1,$2,'Custom','custom-agreement',85000,'Plus',20,'monthly_12m_term',now()+interval '1 day'),
+      ($1,$3,'bookkeeping','book-agreement',22000,NULL,NULL,NULL,now()+interval '1 day'),
+      ($1,$4,'bookkeeping','expired-agreement',12000,NULL,NULL,NULL,now()-interval '1 day')`,[tenantId,tailor,books,expired]);
+    const a = await current();
+    const activate = {requestId:randomUUID(),expectedVersion:a.version,addon:'bookkeeping',enabled:true,offerId:books};
+    await assert.rejects(tx(owner,db=>changeCommercialAccount(db,owner,activate)),denied('INVALID_INPUT'));
+    await tx(owner,db=>updateRegionalSettings(db,owner,{country:'US',requestId:randomUUID()}));
+    for(const offerId of [expired,tailor,randomUUID()])
+      await assert.rejects(tx(owner,db=>changeCommercialAccount(db,owner,{...activate,offerId})),denied('INVALID_INPUT'));
+    await tx(owner,db=>changeCommercialAccount(db,owner,activate));
+    const plan = {requestId:randomUUID(),expectedVersion:(await current()).version,plan:'Custom',includedSeats:20,extraSeats:0,commitment:'monthly_12m_term',offerId:tailor};
+    await assert.rejects(tx(owner,db=>changeCommercialAccount(db,owner,{...plan,includedSeats:16})),denied('INVALID_INPUT'));
+    const end = (await fixture.query("UPDATE subscriptions SET valid_during=tstzrange(lower(valid_during),now()+interval '30 days','[)') WHERE tenant_id=$1 AND id=$2 RETURNING upper(valid_during)::text AS at",[tenantId,a.id])).rows[0].at;
+    await fixture.query(`INSERT INTO subscriptions(tenant_id,plan,included_seats,extra_seats,commitment,state,regular_monthly_equivalent,valid_during)
+      VALUES($1,'Grow',5,0,'month_to_month','paid',19900,tstzrange($2,NULL,'[)'))`,[tenantId,end]);
+    await tx(owner,db=>changeCommercialAccount(db,owner,plan));
+    const after = await current();
+    assert.equal(after.plan,'Custom'); assert.equal(after.basePlan,'Plus'); assert.equal(after.baseAmount,85000);
+    assert.equal(after.scheduledEnd,end); assert.equal(after.addons.find((item:{addon:string})=>item.addon==='bookkeeping').amount,22000);
+  });
+
 });

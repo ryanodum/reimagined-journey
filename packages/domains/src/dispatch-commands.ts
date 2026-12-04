@@ -12,6 +12,7 @@ import {
   grant,
   target,
   dispatchItem,
+  dispatchItemsById,
   dispatchResources,
   withCurrentCrews,
   type DispatchItem
@@ -225,15 +226,18 @@ function decideNewScope(p: TrustedPolicyContext, row: DispatchItem) {
     return false;
   }
 }
-export async function pruneRouteStops(db: PoolClient, t: string, itemIds: string[]) {
+export async function pruneRouteStops(db: PoolClient, t: string, itemIds: string[], oncePerItem=false) {
   await db.query(
     `WITH removed AS (DELETE FROM dispatch_stops d USING dispatch_routes r, visits v,schedule_items s
     WHERE d.tenant_id=$1 AND (d.tenant_id,d.route_id)=(r.tenant_id,r.id) AND (d.tenant_id,d.visit_id)=(v.tenant_id,v.id)
       AND (v.tenant_id,v.schedule_item_id)=(s.tenant_id,s.id) AND s.id=ANY($2) AND
       (s.state<>'open' OR s.local_day IS DISTINCT FROM r.route_day OR NOT EXISTS
-       (SELECT FROM schedule_assignments a WHERE (a.tenant_id,a.schedule_item_id,a.member_id)=(s.tenant_id,s.id,r.member_id))) RETURNING d.route_id)
-    UPDATE dispatch_routes SET calculated_at=NULL,driving_meters=NULL, version=version+1 WHERE tenant_id=$1 AND id IN(SELECT route_id FROM removed)`,
-    [t, itemIds]
+       (SELECT FROM schedule_assignments a WHERE (a.tenant_id,a.schedule_item_id,a.member_id)=(s.tenant_id,s.id,r.member_id))) RETURNING d.route_id,v.schedule_item_id),
+    changes AS (SELECT route_id, count(DISTINCT schedule_item_id) AS items FROM removed GROUP BY route_id)
+    UPDATE dispatch_routes r SET calculated_at=NULL,driving_meters=NULL,
+      version=r.version+CASE WHEN $3 THEN changes.items ELSE 1 END FROM changes
+    WHERE r.tenant_id=$1 AND r.id=changes.route_id`,
+    [t, itemIds, oncePerItem]
   );
 }
 export async function changeSchedule(
@@ -242,21 +246,43 @@ export async function changeSchedule(
   feature: 'OPS038' | 'OPS042' | 'OPS043' | 'OPS050',
   input: WithCommand & { changes: Change[] }
 ) {
-  if (
-    !Array.isArray(input.changes) ||
-    !input.changes.length ||
-    input.changes.length > 1000 ||
-    new Set(input.changes.map((c) => c.itemId)).size !== input.changes.length
-  )
+  if (!Array.isArray(input.changes) || !input.changes.length || input.changes.length > 1000)
     invalid('Choose between 1 and 1,000 distinct work items.');
+  const itemIds=input.changes.map(c=>uuid(c.itemId));
+  if (new Set(itemIds).size!==itemIds.length) invalid('Choose between 1 and 1,000 distinct work items.');
   const bound = await withCurrentCrews(db, p);
   grant(bound, feature, true);
-  // A retry is visible only while the caller can still read all requested records.
-  for (const c of input.changes) {
-    const row = await dispatchItem(db, bound, c.itemId);
-    grant(bound, feature, true, target(bound, row));
-  }
+  // Replayed receipts are available only after checking current access to every item.
+  const before=await dispatchItemsById(db,bound,itemIds);
+  for (const row of before) grant(bound,feature,true,target(bound,row));
   return executeDispatch(db, bound, feature, input, async () => {
+    // Anytime moves need no per-worker reassignment or local-time conversion.
+    // Validate the complete set first. The row triggers and deferred reservation check
+    // still run and the version predicate catches a concurrent field update.
+    const anytime = input.changes.length>1 && input.changes.every((c,i)=>
+      c.memberIds==null && c.crewIds==null && c.startsAt==null && before[i].startsAt===null);
+    if (anytime) {
+      const days:(string|null)[]=[],minutes:number[]=[];
+      for (const [i,c] of input.changes.entries()) {
+        const row=before[i];
+        if (row.version!==c.expectedVersion) conflict('The schedule changed. Refresh before editing.');
+        if (row.state!=='open') conflict('This work is closed.');
+        if (c.day===undefined && c.startsAt===undefined && c.durationMinutes===undefined)
+          invalid('Choose a time or assignment to change.');
+        grant(bound,'OPS038',true,target(bound,row));
+        const day=c.day===undefined?row.day:c.day;
+        days.push(day===null?null:dayValue(day));
+        minutes.push(duration(c.durationMinutes??row.durationMinutes));
+      }
+      const changed=await db.query(`UPDATE schedule_items s SET local_day=u.day,starts_at=NULL,ends_at=NULL,
+        duration_minutes=u.minutes,version=s.version+1
+        FROM unnest($2::uuid[],$3::bigint[],$4::date[],$5::int[]) AS u(id,revision,day,minutes)
+        WHERE s.tenant_id=$1 AND s.id=u.id AND s.version=u.revision AND s.state='open'`,
+        [p.account.id,itemIds,before.map(r=>r.version),days,minutes]);
+      if (changed.rowCount!==itemIds.length) conflict('The schedule changed. Refresh before editing.');
+      await pruneRouteStops(db,p.account.id,itemIds,true);
+      return dispatchItemsById(db,bound,itemIds);
+    }
     const rows: DispatchItem[] = [];
     for (const c of input.changes) rows.push(await change(db, bound, c));
     return rows;

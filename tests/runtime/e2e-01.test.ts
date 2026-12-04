@@ -387,10 +387,12 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     assert(!slots.slots.some((s) => s.startsAt === time('09:00') || s.startsAt === time('09:30')));
     assert(
       slots.slots.some(
-        (s) => s.memberId === worker && s.startsAt === time('10:00') && s.endsAt === time('10:30')
+        (s) => s.startsAt === time('10:00') && s.endsAt === time('10:30')
       )
     );
     assert(!slots.slots.some((s) => s.startsAt === time('11:00')));
+    assert.equal(new Set(slots.slots.map(s => s.startsAt)).size, slots.slots.length);
+    assert(slots.slots.every(s => !('memberId' in s)));
     const directInput = (submissionKey: string) => ({
       submissionKey,
       version: direct.version,
@@ -699,6 +701,21 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     }, accessToken);
     assert.equal((await second.json()).errors?.[0]?.extensions?.code, 'CONFLICT');
     assert.equal((await fixture.query('SELECT FROM jobs WHERE tenant_id=$1 AND request_id=$2',[tenant,inquiry.id])).rowCount, 1);
+    // Two workers can serve this time. Old clients pin the same worker in every submission.
+    // Both bookings must succeed, with one assignment each, and a third must lose only after capacity is full.
+    await fixture.query("INSERT INTO booking_work_windows(tenant_id,form_id,member_id,iso_weekday,local_start,local_end) VALUES($1,$2,$3,1,'09:00','13:00')",[tenant,direct.formId,owner]);
+    const raceTime='2027-02-15T10:00:00.000Z';
+    const offered=await body<{slots:{startsAt:string}[]}>(await post(page(direct)+'/slots',{fromDay:'2027-02-15',days:1,latitude:0.5,longitude:0.5,services}),200);
+    assert.equal(offered.slots.filter(s=>s.startsAt===raceTime).length,1);
+    const racers=Array.from({length:3},()=>({...directInput(randomUUID()),booking:{startsAt:raceTime,memberId:worker}}));
+    const raceResponses=await Promise.all(racers.map(input=>post(page(direct)+'/requests',input)));
+    assert.deepEqual(raceResponses.map(r=>r.status).sort(),[201,201,409]);
+    const assignedItems:string[]=[];
+    for(const [index,res] of raceResponses.entries()) if(res.status===201){
+      const record=await res.json();assignedItems.push(record.booking.scheduleItemId);
+      assert.deepEqual(await body(await post(page(direct)+'/requests',racers[index]),201),record);
+    }
+    assert.deepEqual((await fixture.query('SELECT member_id FROM schedule_assignments WHERE tenant_id=$1 AND schedule_item_id=ANY($2::uuid[])',[tenant,assignedItems])).rows.map(r=>r.member_id).sort(),[worker,owner].sort());
     // A cached slot loses eligibility when its service is withdrawn, even without a new form revision.
     const scan={fromDay:'2027-02-02',days:30,firstAvailableDay:true,latitude:0.5,longitude:0.5,services};
     const next=await body<{slots:{startsAt:string;memberId:string}[]}>(await post(page(direct)+'/slots',scan),200);

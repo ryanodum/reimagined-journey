@@ -11,10 +11,11 @@ import { CachedRecords } from './CachedRecords';
 import { randomUUID } from 'expo-crypto';
 import type {
   FieldSnapshot,
+  ValidatedFieldDay,
   DayVisit,
   FieldCommandBody,
 } from '../../../../packages/contracts/src/field-offline';
-import type { QueueEntry, StoredPhoto } from '../../../../packages/domains/src/field-sync-store';
+import type { QueueEntry, QueuedNoteReview, StoredPhoto } from '../../../../packages/domains/src/field-sync-store';
 import { dayAt, currentVisitTimer } from '../../../../packages/domains/src/field-sync-store';
 import { fieldStorage } from './local';
 import { snapshot, transport, collectible, collect, type CollectibleInvoice } from './field-api';
@@ -26,6 +27,8 @@ import { CrewClock } from './CrewClock';
 import { VehicleControls } from '../vehicle/VehicleControls';
 import { NoticeControls } from './NoticeControls';
 import { LocationControls } from './LocationControls';
+import {onMentionOpened} from "./mention-permission";
+import { MentionAlerts } from "./MentionAlerts";
 import { actionWaypoint } from './location-driver';
 import { TapPresentation } from '../terminal/TapPresentation';
 import { Button, Check, Heading, Input, Loading, Notice, colors, s } from '../ui';
@@ -33,9 +36,9 @@ import { describe, type Viewer } from '../transport';
 import { money } from '../quotes';
 
 type Cache = Awaited<ReturnType<typeof fieldStorage>>;
-async function refreshDay(cache: Cache) {
+async function refreshDay(cache: Cache, previous?: ValidatedFieldDay) {
   try {
-    const fresh = await snapshot(await cache.store.installKey());
+    const fresh = await snapshot(await cache.store.installKey(), previous);
     await cache.store.saveSnapshot(fresh);
     return fresh;
   } catch (error) {
@@ -87,6 +90,7 @@ export function FieldDay({
   const choseTab = useRef<FieldTab | null>(null), typedSearch = useRef<string | null>(null);
   const [search, setSearch] = useState(() => quickRead('search') ?? '');
   const choose = (v: FieldTab) => {
+    setNoteReview(null);
     choseTab.current = v;
     quickWrite('tab', v);
     void cache?.store.setPreference('tab', v).catch((e) => setError(describe(e)));
@@ -96,6 +100,11 @@ export function FieldDay({
     setNotice('');
     scroll.current?.scrollTo({ y: 0, animated: false });
   };
+  const [mentionOpen,setMentionOpen]=useState(0);
+  useEffect(()=>onMentionOpened(()=>{
+    choose('More');
+    setMentionOpen(n=>n+1);
+  }),[viewer.tenantId,viewer.memberId]);
   const openVisit = (id: string, notice = false) => {
     setSelected(id);
     setNotify(notice);
@@ -117,7 +126,9 @@ export function FieldDay({
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [discardId, setDiscardId] = useState<string | null>(null),
+    [noteReview, setNoteReview] = useState<QueuedNoteReview | null>(null),
     [selected, setSelected] = useState<string | null>(null);
+  const [firstView, setFirstView] = useState(false);
   const active = useRef(online);
   active.current = online;
   const [syncRound, setSyncRound] = useState(0);
@@ -159,6 +170,7 @@ export function FieldDay({
     setSnap(sn);
     setOps(o);
     setUsed(bytes);
+    return sn;
   }, [cache]);
   const synchronize = useCallback(
     async (force = false) => {
@@ -169,11 +181,17 @@ export function FieldDay({
       }
       running.current = true;
       setBusy(true);
+      let confirmed = false;
       setError('');
       try {
-        await reload();
+        const cached = await reload();
         if (active.current) {
           const fresh = await refreshDay(cache);
+          if (!cached) {
+            // The route can render now. Keep visit writes behind reconciliation on cold entry.
+            setFirstView(true);
+            setSnap(await cache.store.snapshot());
+          }
           const channel = transport(cache.spool);
           await cache.store.sync(
             {
@@ -200,7 +218,10 @@ export function FieldDay({
             () => active.current,
             force,
           );
-          if (active.current) await refreshDay(cache);
+          if (active.current) {
+            await refreshDay(cache, fresh);
+            confirmed = true;
+          }
         }
       } catch (e) {
         setError(describe(e));
@@ -211,6 +232,7 @@ export function FieldDay({
           setError(describe(e));
         }
         running.current = false;
+        if (confirmed) setFirstView(false);
         setBusy(false);
         if (rerun.current) {
           rerun.current = false;
@@ -244,6 +266,8 @@ export function FieldDay({
   }
   const visits = (snap?.visits ?? []).filter((v) => v.localDay === dayAt(new Date(), v.timezone));
   const visit = visits.find((v) => v.id === selected) ?? null;
+  const reviewedVisit = visits.find((v) => v.id === noteReview?.visitId);
+  const review = reviewedVisit?.allowNotes && !reviewedVisit.completed && reviewedVisit.version === noteReview?.version ? noteReview : null;
   const completed = new Set(
     visits
       .filter(
@@ -271,6 +295,19 @@ export function FieldDay({
   const next = visits.find((v) => !completed.has(v.id));
   const day = snap?.localDay ?? dayAt(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone);
   const badge = <SyncBadge online={online} pending={pending} busy={busy} onPress={queuePage} />;
+  if (visit && firstView && online && !showQueue) {
+    return (
+      <View style={[f.canvas, f.body]}>
+        <FieldBack label={t('Back to assigned visits')} title={t('Today')} onPress={() => setSelected(null)} />
+        <Heading>{visit.title}</Heading>
+        <Text style={s.p}>{visit.clientName}</Text>
+        <Text style={s.small}>{visit.address}</Text>
+        {badge}
+        <Notice text={error} error />
+        {!busy && <Button onPress={() => void synchronize(true)}>{t('Try again')}</Button>}
+      </View>
+    );
+  }
   if (visit && cache && snap && !showQueue)
     return (
       <View style={f.canvas}>
@@ -373,6 +410,15 @@ export function FieldDay({
                             try {
                               if (!cache) return;
                               await refreshDay(cache);
+                              if (o.kind === 'add_note' && review?.notes[0].id !== o.id) {
+                                const notes = await cache.store.reviewQueuedNotes(o.id);
+                                if (notes) {
+                                  setNoteReview(notes);
+                                  await reload();
+                                  return;
+                                }
+                              }
+                              setNoteReview(null);
                               await cache.store.rebase(o.id);
                               await synchronize(true);
                             } catch (e) {
@@ -380,8 +426,33 @@ export function FieldDay({
                             }
                           }}
                         >
-                          {t('Retry against current visit')}
+                          {review?.notes[0].id === o.id ? t('Retry this note only') : t('Retry against current visit')}
                         </Button>
+                        {review?.notes[0].id === o.id && (
+                          <View style={s.stack}>
+                            <Text style={s.strong}>{t('Review queued notes for this visit')}</Text>
+                            {review.notes.map((note) => (
+                              <View key={note.id}>
+                                {!!note.body && <Text style={s.p}>{note.body}</Text>}
+                                {!!note.files.length && <Text style={s.small}>{note.files.map((file) => file.name).join(', ')}</Text>}
+                              </View>
+                            ))}
+                            <Button disabled={!online || busy} onPress={async () => {
+                              try {
+                                if (!cache) return;
+                                await refreshDay(cache);
+                                await cache.store.retryReviewedNotes(review);
+                                setNoteReview(null);
+                                await synchronize(true);
+                              } catch (e) {
+                                setNoteReview(null);
+                                await reload();
+                                setError(describe(e));
+                              }
+                            }}>{t('Retry all reviewed notes')}</Button>
+                            <Button onPress={() => setNoteReview(null)}>{t('Cancel')}</Button>
+                          </View>
+                        )}
                         {discardId === o.id ? (
                           <>
                             <Text style={s.small}>
@@ -476,6 +547,7 @@ export function FieldDay({
               {snap && (
                 <>
                   <LocationControls viewer={viewer} deviceId={snap.deviceId} online={online} />
+                  <MentionAlerts deviceId={snap.deviceId} online={online} openSignal={mentionOpen}/>
                   <VehicleControls snapshot={snap} online={online} />
                 </>
               )}
@@ -593,8 +665,8 @@ function Visit({
       setBusy(false);
     }
   }
-  async function pick(camera = false) {
-    const src = await photo(camera);
+  async function pick(camera = false, purpose: 'note'|'checklist'='note') {
+    const src = await photo(camera,purpose);
     return src ? cache.spool.prepare(src) : null;
   }
   const readableStatus = completed
@@ -642,7 +714,7 @@ function Visit({
                 key={form.id + '-' + form.revision}
                 form={form}
                 ops={ops}
-                pick={pick}
+                pick={()=>pick(false,'checklist')}
                 disabled={completed}
                 drawing={drawing}
                 save={(answers, photos) =>

@@ -7,7 +7,7 @@ import { receiptServices,requireIntakeReceipt,submitIntake,withPublishedIntake }
 import { IntakeError } from '../../../packages/domains/src/intake-validation.ts';
 import type { PublishedIntake } from '../../../packages/domains/src/intake.ts';
 import type { SubmissionInput } from '../../../packages/domains/src/intake-validation.ts';
-import { bookingSlots,bookingAreaEligibility,bookingConfirmation,BookingError } from '../../../packages/domains/src/booking.ts';
+import { customerBookingSlots,bookingAreaEligibility,bookingConfirmation,BookingError } from '../../../packages/domains/src/booking.ts';
 import type { SlotInput } from '../../../packages/domains/src/booking.ts';
 import { currentReferralForm } from '../../../packages/domains/src/referrals.ts';
 import { readBrandLogo } from '../../../packages/domains/src/brand-logo.ts';
@@ -121,7 +121,7 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
   app.post<{Params:Token;Body:Omit<SlotInput,'formId'>}>('/public/forms/:token/slots',{schema:{params,body:slotsBody}},async req=>{
     await checkBudget(requestSource(req));
     return published(req.params.token,'OPS030',Object.keys(req.body),async(db,form)=>({
-      slots:await bookingSlots(db,form.tenantId,{...req.body,formId:form.id})
+      slots:await customerBookingSlots(db,form.tenantId,{...req.body,formId:form.id})
     }));
   });
   app.post<{Params:Token;Body:{requestId:string;receiptToken:string}}>('/public/forms/:token/receipt',{

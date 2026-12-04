@@ -10,9 +10,11 @@
     "@fsm/domains": "workspace:*",
     "@fsm/connectors": "workspace:*",
     "bullmq": "^5",
+    "ioredis": "^5.11.1",
     "pg": "^8"
   },
   "scripts": {
-    "start": "node src/main.ts"
+    "start": "node src/main.ts",
+    "queue:status": "node src/queue-status.ts"
   }
 }

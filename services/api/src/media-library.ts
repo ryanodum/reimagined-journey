@@ -115,9 +115,9 @@ export function registerMediaLibraryRoutes(
         reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');
         if (view === 'preview') {
           const image = await tx(ctx, false, async (db, c) =>
-            M.libraryPhotoInput(db, c.actor.tenantId, await M.clientFileDetails(db, c, i))
+            M.libraryPhotoPreview(db, c.actor.tenantId, await M.clientFileDetails(db, c, i))
           );
-          return reply.type('image/jpeg').send(image.jpeg);
+          return reply.type('image/jpeg').send(image);
         }
         if (view !== 'original') fail('INVALID_INPUT', 'Choose a file view.');
         const meta = await tx(ctx, false, (db, c) => M.clientFileDetails(db, c, i));

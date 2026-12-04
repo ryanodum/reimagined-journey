@@ -52,9 +52,21 @@ export interface PublicLine {
   useDocumentTax?: boolean;
   componentRateUnits?: number[];
   discountBps: number;
+  discountFixedMinor?: string|null;
+}
+
+export interface QuoteInstallment {
+  label: string;
+  kind: 'fixed' | 'percentage' | 'remainder';
+  amountMinor?: string;
+  basisPoints?: number;
+  dueOn?: string | null;
 }
 
 export interface PublicQuote {
+  installmentTerms?: QuoteInstallment[];
+  depositAllowCard?: boolean;
+  depositAllowAch?: boolean;
   id: string;
   number: string;
   label: string;
@@ -68,6 +80,8 @@ export interface PublicQuote {
   depositAmountMinor: string | null;
   depositBps: number | null;
   globalDiscountBps: number;
+  globalDiscountFixedMinor?: string|null;
+  discountOrder?: 'exempt_first'|'proportional';
   showQuantity: boolean;
   showUnitPrice: boolean;
   showLineTotal: boolean;

@@ -188,58 +188,129 @@ async function serviceDuration(
 }
 
 const candidateSql = `
- WITH form AS (
-   SELECT booking_forms.*,coalesce(nullif(current_setting('fsm.booking_as_of',true),'')::timestamptz,statement_timestamp()) AS as_of
-   FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND status='published'
- ),
- days AS (SELECT ($3::date+n)::date AS d FROM generate_series(0,$4::int-1) n),
- ticks AS MATERIALIZED (
-   SELECT d, f.timezone, f.slot_interval_minutes, tick, (tick AT TIME ZONE f.timezone)::time AS local_time
-   FROM form f CROSS JOIN days
-   CROSS JOIN LATERAL generate_series(d::timestamp AT TIME ZONE f.timezone,
-     ((d+1)::timestamp AT TIME ZONE f.timezone)-interval '1 minute',interval '1 minute') tick
- ),
- available_minutes AS (
-   SELECT t.d,w.member_id,t.tick,bool_or(mod(extract(epoch FROM (t.local_time-w.local_start))::bigint,
-     t.slot_interval_minutes*60::bigint)=0) AS on_grid
-   FROM ticks t JOIN booking_work_windows w ON w.tenant_id=$1 AND w.form_id=$2
-    AND w.iso_weekday=extract(isodow FROM t.d) AND t.local_time>=w.local_start AND t.local_time<w.local_end
-   JOIN members m ON (m.tenant_id,m.id)=(w.tenant_id,w.member_id) AND m.state='active'
-   WHERE ($6::uuid IS NULL OR m.id=$6) GROUP BY t.d,w.member_id,t.tick
- ),
- islands AS (
-   SELECT *,tick-row_number() OVER (PARTITION BY d,member_id ORDER BY tick)*interval '1 minute' AS island FROM available_minutes
- ),
- windows AS (
-   SELECT *,max(tick) OVER (PARTITION BY d,member_id,island)+interval '1 minute' AS last_end FROM islands
- ),
- slots AS (
-   SELECT w.member_id AS member,w.tick AS starts,w.tick+make_interval(mins=>$5) AS ends,w.d
-   FROM windows w CROSS JOIN form f WHERE w.on_grid AND w.tick+make_interval(mins=>$5)<=w.last_end
-     AND w.tick>=f.as_of+make_interval(mins=>f.lead_minutes) AND ($7::timestamptz IS NULL OR w.tick=$7)
-     AND NOT EXISTS(SELECT FROM worker_reservations r WHERE r.tenant_id=$1 AND r.member_id=w.member_id
-                    AND r.reserved && tstzrange(w.tick,w.tick+make_interval(mins=>$5),'[)'))
- )
- SELECT s.starts,s.ends,s.member,
- prev.point AS "beforePoint",foll.point AS "afterPoint",
- extract(epoch FROM s.starts-prev.bound)::float8 AS "beforeGap",
- extract(epoch FROM foll.bound-s.ends)::float8 AS "afterGap" FROM slots s
- LEFT JOIN LATERAL (
-   SELECT upper(r.reserved) AS bound,CASE WHEN p.location IS NOT NULL THEN
-     json_build_object('latitude',ST_Y(p.location::geometry),'longitude',ST_X(p.location::geometry)) END AS point
-   FROM worker_reservations r JOIN schedule_items i ON (i.tenant_id,i.id)=(r.tenant_id,r.schedule_item_id)
-   LEFT JOIN properties p ON (p.tenant_id,p.id)=(i.tenant_id,i.property_id)
-   WHERE r.tenant_id=$1 AND r.member_id=s.member AND i.local_day=s.d AND upper(r.reserved)<=s.starts
-   ORDER BY upper(r.reserved) DESC LIMIT 1
- ) prev ON true
- LEFT JOIN LATERAL (
-   SELECT lower(r.reserved) AS bound,CASE WHEN p.location IS NOT NULL THEN
-     json_build_object('latitude',ST_Y(p.location::geometry),'longitude',ST_X(p.location::geometry)) END AS point
-   FROM worker_reservations r JOIN schedule_items i ON (i.tenant_id,i.id)=(r.tenant_id,r.schedule_item_id)
-   LEFT JOIN properties p ON (p.tenant_id,p.id)=(i.tenant_id,i.property_id)
-   WHERE r.tenant_id=$1 AND r.member_id=s.member AND i.local_day=s.d AND lower(r.reserved)>=s.ends
-   ORDER BY lower(r.reserved) LIMIT 1
- ) foll ON true ORDER BY s.starts,s.member`;
+WITH form AS (
+  SELECT timezone, slot_interval_minutes, lead_minutes,
+    coalesce(nullif(current_setting('fsm.booking_as_of',true),'')::timestamptz, statement_timestamp()) AS as_of
+  FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND status='published'
+),
+work AS MATERIALIZED (
+  SELECT ($3::date + offset_day) AS d, w.member_id, w.local_start, w.local_end,
+    bool_and(extract(second FROM w.local_start)=0 AND extract(second FROM w.local_end)=0)
+      OVER (PARTITION BY offset_day,w.member_id) AS whole_minutes
+  FROM generate_series(0,$4::int-1) offset_day
+  JOIN booking_work_windows w ON w.tenant_id=$1 AND w.form_id=$2
+    AND w.iso_weekday=extract(isodow FROM ($3::date + offset_day))
+  JOIN members m ON (m.tenant_id,m.id)=(w.tenant_id,w.member_id)
+  WHERE m.state='active' AND ($6::uuid IS NULL OR m.id=$6)
+),
+days AS (
+  SELECT d, d::timestamp AT TIME ZONE f.timezone AS midnight,
+    (d+1)::timestamp AT TIME ZONE f.timezone AS next_midnight
+  FROM (SELECT DISTINCT d FROM work) dates CROSS JOIN form f
+),
+ticks AS MATERIALIZED (
+  SELECT days.d, days.midnight, tick, (tick AT TIME ZONE f.timezone)::time AS local_time
+  FROM days CROSS JOIN form f
+  CROSS JOIN LATERAL generate_series(midnight,next_midnight-interval '1 minute',interval '1 minute') tick
+),
+clocks AS (
+  -- Every real minute must correspond to the same elapsed wall minute. Folds,
+  -- gaps and midnight transitions keep the original minute-based calculation.
+  SELECT d, midnight, count(*)=1440 AND
+    bool_and(local_time = time '00:00' + (tick-midnight)) AS regular
+  FROM ticks GROUP BY d,midnight
+),
+work_ranges AS MATERIALIZED (
+  SELECT w.member_id,w.d,tstzrange(c.midnight+(w.local_start-time '00:00'),
+    c.midnight+(w.local_end-time '00:00'),'[)') AS span
+  FROM work w JOIN clocks c USING(d) WHERE c.regular AND w.whole_minutes
+),
+working_time AS (
+  SELECT member_id,d,range_agg(span) AS coverage FROM work_ranges GROUP BY member_id,d
+),
+on_grid AS (
+  SELECT DISTINCT w.member_id,w.d,tick FROM work_ranges w CROSS JOIN form f
+  CROSS JOIN LATERAL generate_series(lower(span),upper(span)-interval '1 minute',
+    make_interval(mins=>f.slot_interval_minutes)) tick
+  WHERE $7::timestamptz IS NULL OR tick=$7
+),
+available_minutes AS (
+  SELECT w.d,w.member_id,t.tick,bool_or(mod(extract(epoch FROM (t.local_time-w.local_start))::bigint,
+    f.slot_interval_minutes*60::bigint)=0) AS on_grid
+  FROM work w JOIN clocks c USING(d) JOIN ticks t ON t.d=w.d CROSS JOIN form f
+  WHERE NOT (c.regular AND w.whole_minutes) AND t.local_time>=w.local_start AND t.local_time<w.local_end
+  GROUP BY w.d,w.member_id,t.tick
+),
+islands AS (
+  SELECT *,tick-row_number() OVER (PARTITION BY d,member_id ORDER BY tick)*interval '1 minute' AS island
+  FROM available_minutes
+),
+windows AS (
+  SELECT *,max(tick) OVER (PARTITION BY d,member_id,island)+interval '1 minute' AS last_end FROM islands
+),
+available AS (
+  -- Adjacent/overlapping shifts may cover a single visit. Each original window
+  -- retains its own slot grid, and duplicate starts are returned only once.
+  SELECT g.member_id,g.d,g.tick FROM on_grid g JOIN working_time w USING(member_id,d)
+  WHERE coverage @> tstzrange(g.tick,g.tick+make_interval(mins=>$5),'[)')
+  UNION ALL
+  SELECT member_id,d,tick FROM windows WHERE on_grid AND tick+make_interval(mins=>$5)<=last_end
+),
+reserved_time AS MATERIALIZED (
+  -- A reservation on an adjacent dispatch day can still overlap a candidate.
+  -- Select by actual instants, independently of the local-day route grouping.
+  SELECT r.member_id,range_agg(r.reserved) AS occupied
+  FROM worker_reservations r
+  JOIN (SELECT DISTINCT member_id FROM work) m USING(member_id)
+  CROSS JOIN (SELECT tstzrange(min(midnight),max(next_midnight),'[)') AS horizon
+              FROM days HAVING count(*)>0) h
+  WHERE r.tenant_id=$1 AND r.reserved && h.horizon
+  GROUP BY r.member_id
+),
+slots AS (
+  SELECT w.member_id AS member,w.tick AS starts,w.tick+make_interval(mins=>$5) AS ends,w.d
+  FROM available w CROSS JOIN form f LEFT JOIN reserved_time busy ON busy.member_id=w.member_id
+  WHERE w.tick>=f.as_of+make_interval(mins=>f.lead_minutes) AND ($7::timestamptz IS NULL OR w.tick=$7)
+    AND (busy.occupied IS NULL OR NOT busy.occupied && tstzrange(w.tick,w.tick+make_interval(mins=>$5),'[)'))
+),
+stops AS (
+  SELECT i.local_day AS d,r.member_id,lower(r.reserved) AS starts,upper(r.reserved) AS ends,
+    CASE WHEN p.location IS NOT NULL THEN
+      json_build_object('latitude',ST_Y(p.location::geometry),'longitude',ST_X(p.location::geometry)) END AS point
+  FROM schedule_items i
+  -- Each dated item is looked up once, regardless of how many workers are offered.
+  -- The correlated lookup uses the reservation index by tenant/item. Its boundary
+  -- avoids scanning historical reservations when a small form has sparse openings.
+  JOIN LATERAL (
+    SELECT member_id,reserved FROM worker_reservations r
+    WHERE (r.tenant_id,r.schedule_item_id)=(i.tenant_id,i.id)
+      AND ($6::uuid IS NULL OR r.member_id=$6)
+      AND r.member_id=ANY(ARRAY(SELECT DISTINCT member_id FROM work))
+    OFFSET 0
+  ) r ON true
+  LEFT JOIN properties p ON (p.tenant_id,p.id)=(i.tenant_id,i.property_id)
+  WHERE i.tenant_id=$1 AND i.local_day >= $3::date AND i.local_day < $3::date+$4::int
+    AND i.local_day IN (SELECT d FROM days)
+),
+ordered_stops AS (
+  SELECT *,row_number() OVER route AS position,
+    lead(starts) OVER route AS next_start, lead(point) OVER route AS next_point
+  FROM stops WINDOW route AS (PARTITION BY d,member_id ORDER BY starts)
+),
+gaps AS (
+  -- The reservation exclusion constraint makes these gaps disjoint per worker.
+  -- A day without stops produces null neighbors through the final left join.
+  SELECT d,member_id,ends AS before_end,point AS before_point,next_start AS after_start,next_point AS after_point
+  FROM ordered_stops
+  UNION ALL
+  SELECT d,member_id,NULL,NULL,starts,point FROM ordered_stops WHERE position=1
+)
+SELECT s.starts,s.ends,s.member,g.before_point AS "beforePoint",g.after_point AS "afterPoint",
+  extract(epoch FROM s.starts-g.before_end)::float8 AS "beforeGap",
+  extract(epoch FROM g.after_start-s.ends)::float8 AS "afterGap"
+FROM slots s LEFT JOIN gaps g ON (g.d,g.member_id)=(s.d,s.member)
+  AND (g.before_end IS NULL OR g.before_end<=s.starts) AND (g.after_start IS NULL OR g.after_start>=s.ends)
+ORDER BY s.starts,s.member`;
 
 async function candidates(
   db: PoolClient,
@@ -310,6 +381,17 @@ async function candidates(
       a.memberId.localeCompare(b.memberId)
   );
 }
+/** Customers choose an appointment time. Only the transaction that books it assigns a worker. */
+export async function customerBookingSlots(db: PoolClient, tenant: string, input: SlotInput) {
+  const candidates = await bookingSlots(db, tenant, { ...input, memberId: undefined });
+  const seen = new Set<string>();
+  return candidates.flatMap(({ startsAt, endsAt, travelSeconds }) => {
+    if (seen.has(startsAt)) return [];
+    seen.add(startsAt);
+    return [{ startsAt, endsAt, travelSeconds }];
+  });
+}
+
 export async function bookingSlots(
   db: PoolClient,
   tenant: string,
@@ -319,17 +401,40 @@ export async function bookingSlots(
   const form = await formAt(db, tenant, input.formId, input);
   const duration = await serviceDuration(db, tenant, form, input.services);
   if (input.firstAvailableDay) {
-    if (!Number.isInteger(input.days) || input.days < 1 || input.days > 31) invalid('Search one to 31 local days per page');
+    if (!Number.isInteger(input.days) || input.days < 1 || input.days > 31)
+      invalid('Search one to 31 local days per page');
     const cursor = new Date(day(input.fromDay) + 'T00:00:00Z');
-    const localDate = new Intl.DateTimeFormat('en-CA', {timeZone:form.timezone,year:'numeric',month:'2-digit',day:'2-digit'});
-    for (let offset = 0; offset < input.days; offset += 7) {
-      const options = await candidates(db,tenant,form,input,cursor.toISOString().slice(0,10),Math.min(7,input.days-offset),duration,input.memberId,null,routes);
+    const localDate = new Intl.DateTimeFormat('en-CA', {
+      timeZone: form.timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    });
+    for (let offset = 0; offset < input.days;) {
+      // A fallible/live provider must still see all the legs in each original batch.
+      const batch = routes.infallibleCoordinateEstimate && offset === 0 ? 1 : 7 - (offset % 7);
+      const days = Math.min(batch, input.days - offset);
+      const options = await candidates(
+        db,
+        tenant,
+        form,
+        input,
+        cursor.toISOString().slice(0, 10),
+        days,
+        duration,
+        input.memberId,
+        null,
+        routes
+      );
       if (options.length) {
-        const earliest = options.reduce((first, option) => first.startsAt < option.startsAt ? first : option);
+        const earliest = options.reduce((first, option) =>
+          first.startsAt < option.startsAt ? first : option
+        );
         const firstDay = localDate.format(new Date(earliest.startsAt));
-        return options.filter(option => localDate.format(new Date(option.startsAt)) === firstDay);
+        return options.filter((option) => localDate.format(new Date(option.startsAt)) === firstDay);
       }
-      cursor.setUTCDate(cursor.getUTCDate()+7);
+      offset += days;
+      cursor.setUTCDate(cursor.getUTCDate() + days);
     }
     return [];
   }

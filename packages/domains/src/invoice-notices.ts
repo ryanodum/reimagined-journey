@@ -1,3 +1,4 @@
+import {billingTermRows} from './financial-pages.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { quoteSenderAvailable } from '../../connectors/src/quote-messenger.ts';
@@ -129,14 +130,7 @@ export async function invoiceWorkspace(db: PoolClient, c: WorkContext, invoiceId
   const mayRemind = can(() =>
     financialPermission(withDeliveryProof(c, sampleConsent), 'FIN-049', tenant, true)
   );
-  const settings = administrative
-    ? (
-        await db.query(
-          'SELECT audience,client_id AS "clientId",name,mode,net_days AS days FROM billing_terms WHERE tenant_id=$1 AND active ORDER BY audience,name',
-          [t]
-        )
-      ).rows
-    : [];
+  const settings = administrative ? await billingTermRows(db,c) : [];
   const rule = mayRemind
     ? ((
         await db.query(

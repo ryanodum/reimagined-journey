@@ -12,7 +12,7 @@ import {
   serviceMember,
   workerPermission
 } from '../../../packages/domains/src/retention-core.ts';
-import { clientFileDetails, libraryPhotoInput } from '../../../packages/domains/src/media-library.ts';
+import { clientFileDetails, libraryPhotoPreview } from '../../../packages/domains/src/media-library.ts';
 import { lockSocialDestination, readSocialGrant } from '../../../packages/domains/src/marketing-social.ts';
 import { addressPermission } from '../../../packages/domains/src/retention-campaigns.ts';
 import {
@@ -88,7 +88,7 @@ export async function drainMarketing(pool: Pool, t: string, provider: SocialProv
       if (row.channel === 'instagram' && !images.length) throw new Error();
       for (const p of images) {
         const source = await clientFileDetails(db, member, { assetId: p.asset_id, originKey: p.origin_key });
-        const bytes = (await libraryPhotoInput(db, t, source)).jpeg,
+        const bytes = await libraryPhotoPreview(db, t, source),
           token = randomBytes(32).toString('base64url');
         const base =
             process.env.FSM_SOCIAL_MEDIA_ORIGIN ?? process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000',

@@ -177,15 +177,15 @@ async function bump(db: PoolClient, t: string, id: string) {
 export async function generateSite(
   db: PoolClient,
   p: TrustedPolicyContext,
-  i: { commandId: string; subdomain: string; story: string; serviceNames: string[] }
+  i: { commandId: string; subdomain: string; story: string; serviceNames?: string[] | null }
 ) {
   const t = p.account.id;
   siteDecision(p, t, 'AP-001', true);
   const name = pageSlug(i.subdomain),
     story = plain(i.story, 1000);
-  if (name.length > 55 || !Array.isArray(i.serviceNames) || i.serviceNames.length > 25)
+  if (name.length > 55 || (i.serviceNames != null && (!Array.isArray(i.serviceNames) || i.serviceNames.length > 25)))
     rejectSite('INVALID_INPUT', 'Use up to 25 service pages.');
-  const services = Array.from(new Set(i.serviceNames.map((s) => plain(s, 72))));
+  const overrides = Array.from(new Set((i.serviceNames ?? []).map((s) => plain(s, 72))));
   return siteCommand(db, p, i.commandId, 'generate', i, async () => {
     const brand = (await db.query('SELECT display_name FROM tenants WHERE id=$1', [t])).rows[0].display_name,
       theme = { businessName: brand, accent: '#225349', font: 'sans' };
@@ -204,6 +204,33 @@ export async function generateSite(
       provider = (process.env.FSM_SITE_TEXT_PROVIDER ??
         (process.env.NODE_ENV === 'production' ? 'openai' : 'simulator')) as AssistantProvider,
       rail = assistantTextRail(provider);
+    let services = overrides;
+    if (!services.length) {
+      let candidates: unknown;
+      if (provider === 'simulator') {
+        // Extract explicit lists from the business's own prose. Keep ambiguous descriptions on the home page.
+        candidates = [...story.matchAll(/\b(?:we (?:also )?(?:offer|provide|perform|speciali[sz]e in|handle)|(?:our )?services? (?:include|includes|are)|services\s*:|including)\s+([^.!?;]+)/gi)]
+          .flatMap(match => match[1].split(/,\s*(?:and\s+)?|\s+and\s+/i))
+          .map(name => name.replace(/\s+(?:for (?:our |local )?(?:homeowners|businesses|customers)|throughout|across)\b.*$/i, '').trim())
+          .filter(name => name.length > 0 && name.length <= 72);
+      } else {
+        const list = await rail.complete({ tenantId: t, requestId: i.commandId, purpose: 'marketing',
+          prompt: 'Identify the services explicitly offered in this business description.',
+          instructions: 'Return only a JSON array of up to 25 service names. Copy each name verbatim from the description. Use an empty array if no services are specified.',
+          evidence: [{ label: 'Business description', value: story }] });
+        try { candidates = JSON.parse(list.text.replace(/^```(?:json)?\s*|\s*```$/g, '')); }
+        catch { rejectSite('PROVIDER_ERROR', 'The service list could not be generated. Try again or specify the service names.'); }
+      }
+      if (!Array.isArray(candidates)) rejectSite('PROVIDER_ERROR', 'The generator returned an invalid service list.');
+      const distinct = new Map<string,string>();
+      for (const item of candidates) {
+        if (typeof item !== 'string' || !item.trim() || item.length > 72 || !story.toLowerCase().includes(item.trim().toLowerCase())) continue;
+        const name = plain(item, 72);
+        distinct.set(name.toLowerCase(), name.charAt(0).toUpperCase() + name.slice(1));
+        if (distinct.size === 25) break;
+      }
+      services = [...distinct.values()];
+    }
     const used = new Set(['home']);
     for (let pos = 0; pos < services.length + 1; pos++) {
       const service = services[pos - 1],
@@ -218,7 +245,9 @@ export async function generateSite(
             .replace(/[^a-z0-9]+/g, '-')
             .replace(/^-|-$/g, '')
             .slice(0, 60) || 'service';
-        if (used.has(slug) || ['api', 'site', 'book', 'refer'].includes(slug)) slug += '-' + pos;
+        const base = slug;
+        let suffix = pos;
+        while (used.has(slug) || ['api', 'site', 'book', 'refer'].includes(slug)) slug = base + '-' + suffix++;
         used.add(slug);
       }
       const copy = await rail.complete({

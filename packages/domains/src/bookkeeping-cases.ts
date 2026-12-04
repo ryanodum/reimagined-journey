@@ -68,7 +68,7 @@ async function closedBookDate(db: PoolClient, tenant: string, date: string) {
 }
 async function entry(
   db: PoolClient,
-  c: BookContext,
+  c: Pick<BookContext, 'tenant' | 'member' | 'operator'>,
   args: {
     key: string;
     event: string;
@@ -122,6 +122,93 @@ async function entry(
   await db.query('UPDATE journal_entries SET posted=true WHERE tenant_id=$1 AND id=$2', [t, eid]);
   return eid;
 }
+// Called after the complete feed page sequence, under the same tenant lock used by
+// manual review and month close. A transient change removed in a later page never posts.
+export async function finalizeBankCategories(
+  db: PoolClient,
+  tenant: string,
+  itemId: string,
+  engagement: string
+) {
+  const pending = await db.query(
+    `SELECT b.id,b.memo,b.amount_minor,b.state,b.suggested_category_id,b.approved_category_id,
+       b.confidence,to_char(b.effective_on,'YYYY-MM-DD') AS bank_day,f.account_id bank_account,f.currency,
+       category.kind,bank.active bank_active,p.id period_id,p.state period_state,
+       (f.currency=t.currency AND CASE WHEN b.source_snapshot ? 'currency'
+          THEN b.source_snapshot->>'currency'=f.currency ELSE bi.mode='simulator' END) currency_verified,
+       EXISTS(SELECT FROM journal_lines l JOIN journal_entries j ON (j.tenant_id,j.id)=(l.tenant_id,l.entry_id)
+         WHERE l.tenant_id=b.tenant_id AND l.account_id=f.account_id AND l.debit_minor-l.credit_minor=b.amount_minor
+         AND j.effective_on=b.effective_on AND j.currency=f.currency AND j.posted
+         AND NOT EXISTS(SELECT FROM journal_entries undo WHERE undo.tenant_id=j.tenant_id AND undo.reversal_of=j.id AND undo.posted)
+         AND NOT EXISTS(SELECT FROM bank_transactions booked WHERE booked.tenant_id=b.tenant_id AND booked.feed_id=f.id
+                        AND booked.entry_id=j.id AND booked.state IN ('posted','matched'))) possible_match
+     FROM bank_transactions b JOIN bank_feeds f ON (f.tenant_id,f.id)=(b.tenant_id,b.feed_id)
+     JOIN book_bank_items bi ON (bi.tenant_id,bi.id)=(f.tenant_id,f.bank_item_id)
+     JOIN tenants t ON t.id=b.tenant_id
+     JOIN chart_accounts bank ON (bank.tenant_id,bank.id)=(f.tenant_id,f.account_id)
+     LEFT JOIN chart_accounts category ON (category.tenant_id,category.id)=(b.tenant_id,b.suggested_category_id) AND category.active
+     LEFT JOIN book_periods p ON p.tenant_id=b.tenant_id AND b.effective_on BETWEEN p.starts_on AND p.ends_on
+     WHERE b.tenant_id=$1 AND f.bank_item_id=$2 AND f.engagement_id=$3 AND f.disconnected_at IS NULL
+       AND b.removed_at IS NULL AND b.state IN ('suggested','imported')
+       AND (b.state='suggested' OR NOT EXISTS(SELECT FROM book_tasks task WHERE task.tenant_id=b.tenant_id
+         AND task.transaction_id=b.id AND task.audience='bookkeeper' AND task.state<>'resolved'))
+     ORDER BY b.id FOR UPDATE OF b`,
+    [tenant, itemId, engagement]
+  );
+  for (const row of pending.rows) {
+    const amount = BigInt(row.amount_minor);
+    const directionFits = (amount > 0n && row.kind === 'income') || (amount < 0n && row.kind === 'expense');
+    if (
+      row.state === 'suggested' &&
+      Number(row.confidence) >= 0.85 &&
+      directionFits &&
+      row.bank_active &&
+      row.currency_verified &&
+      row.period_state !== 'closed' &&
+      !row.approved_category_id &&
+      !row.possible_match
+    ) {
+      const posted = await entry(
+        db,
+        { tenant, member: null, operator: null },
+        {
+          key: 'bank-auto/' + row.id,
+          ref: 'bank/' + row.id,
+          event: 'bank.auto_categorized',
+          date: row.bank_day,
+          currency: row.currency,
+          memo: row.memo,
+          accounts: [
+            { id: row.bank_account, amount },
+            { id: row.suggested_category_id, amount: -amount },
+          ],
+        }
+      );
+      await db.query(
+        "UPDATE bank_transactions SET state='posted',approved_category_id=suggested_category_id,entry_id=$3,reviewed_bank_date=effective_on,auto_source_category=source_snapshot->>'category' WHERE tenant_id=$1 AND id=$2",
+        [tenant, row.id, posted]
+      );
+      await db.query(
+        "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='The updated bank record was categorized automatically.' WHERE tenant_id=$1 AND transaction_id=$2 AND audience='bookkeeper' AND state<>'resolved'",
+        [tenant, row.id]
+      );
+    } else {
+      const reason = !row.currency_verified
+        ? 'Verify the bank transaction currency before posting.'
+        : row.period_state === 'closed'
+          ? 'Review the bank transaction and choose an open adjustment date.'
+          : row.possible_match
+            ? 'Review the bank transaction for a possible match to an existing journal.'
+            : 'Review the bank transaction category.';
+      await db.query(
+        `INSERT INTO book_tasks(tenant_id,engagement_id,period_id,transaction_id,audience,description,state)
+         SELECT $1,$2,$3,$4,'bookkeeper',$5,'open' WHERE NOT EXISTS (
+           SELECT FROM book_tasks WHERE tenant_id=$1 AND transaction_id=$4 AND audience='bookkeeper' AND state<>'resolved')`,
+        [tenant, engagement, row.period_id, row.id, reason]
+      );
+    }
+  }
+}
 export async function categorizeBankTransaction(
   db: PoolClient,
   c: BookContext,
@@ -144,6 +231,8 @@ export async function categorizeBankTransaction(
           id(i.accountId),
         ])
       ).rows[0];
+    if (!v.removed_at && 'currency' in v.source_snapshot && v.source_snapshot.currency !== v.currency)
+      return conflict('The institution transaction currency does not match the linked bank account.');
     if (!acc || acc.id === v.bank_account) return bad('Choose an active counter-account.');
     if ((v.state === 'posted' || v.state === 'matched') && !v.needs_amendment)
       return conflict('This transaction is already posted.');
@@ -183,8 +272,9 @@ export async function categorizeBankTransaction(
           v.state !== 'posted' ||
           !(
             await db.query(
-              'SELECT FROM journal_entries WHERE tenant_id=$1 AND id=$2 AND posted AND book_operator IS NOT NULL',
-              [c.tenant, v.entry_id]
+              `SELECT FROM journal_entries WHERE tenant_id=$1 AND id=$2 AND posted AND currency=$4
+               AND document_key='bank/'||$3::text AND event_type IN ('bank.categorized','bank.auto_categorized')`,
+              [c.tenant, v.entry_id, v.id, v.currency]
             )
           ).rowCount
         )
@@ -302,6 +392,10 @@ export async function escalateBankTransaction(
         [c.tenant, c.engagement, v.id, question, i.dueOn ? day(i.dueOn) : null, v.effective_on]
       )
     ).rows[0];
+    await db.query(
+      "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='The specialist asked the customer for clarification.' WHERE tenant_id=$1 AND transaction_id=$2 AND audience='bookkeeper' AND state<>'resolved'",
+      [c.tenant, v.id]
+    );
     await db.query("UPDATE bank_transactions SET state='escalated' WHERE tenant_id=$1 AND id=$2", [
       c.tenant,
       v.id,

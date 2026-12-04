@@ -4,6 +4,8 @@ import { authorize, authorizeNamed } from '../../policy/src/index.ts';
 import type { FieldNote, FieldParent, FieldRecords } from '../../contracts/src/field-records.ts';
 import {
   fieldParent,
+  permitsFieldAction,
+  type Bound,
   fieldDecision,
   fieldCommand,
   uuid,
@@ -34,20 +36,39 @@ export async function listFieldNotes(
 ): Promise<FieldNote[]> {
   const b = await fieldParent(db, ctx, parent);
   fieldDecision(b, 'OPS068', 'read', 'readFieldNotes');
-  return (
-    await db.query<FieldNote>(
-      `SELECT * FROM(SELECT n.id,n.body,n.version::int revision,n.author_id AS "authorId",(l.pinned_at IS NOT NULL) pinned,
+  const grouped = await notesByParent(db, b.target.tenantId, b.parent.kind, [b.parent.id]);
+  return grouped.get(b.parent.id) ?? [];
+}
+
+export function listDayNotes(db: PoolClient, ctx: FieldRecordContext, parents: Bound[]) {
+  const allowed = parents.filter((b) => permitsFieldAction(b, 'OPS068', 'read', 'readFieldNotes'));
+  return notesByParent(db, ctx.actor.tenantId, 'visit', allowed.map((b) => b.parent.id));
+}
+
+async function notesByParent(db: PoolClient, tenant: string, kind: FieldParent['kind'], ids: string[]) {
+  const grouped = new Map<string, FieldNote[]>();
+  if (!ids.length) return grouped;
+  const { rows } = await db.query<FieldNote & { parentId: string }>(
+    `SELECT request.id AS "parentId",note.*
+     FROM unnest($3::uuid[]) request(id)
+     CROSS JOIN LATERAL (SELECT * FROM(SELECT n.id,n.body,n.version::int revision,n.author_id AS "authorId",(l.pinned_at IS NOT NULL) pinned,
   to_char(n.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
   coalesce((SELECT jsonb_agg(jsonb_build_object('id',m.id,'name',m.display_name,'mimeType',m.mime_type,'byteCount',m.byte_length) ORDER BY a.linked_at,m.id)
   FROM field_attachments a JOIN media_assets m ON(m.tenant_id,m.id)=(a.tenant_id,a.asset_id) WHERE a.record_kind='note' AND a.tenant_id=n.tenant_id AND a.record_id=n.id AND m.scan_state='ready'),'[]') assets
-  FROM note_links l JOIN field_notes n ON(n.tenant_id,n.id)=(l.tenant_id,l.note_id) WHERE l.tenant_id=$1 AND l.record_kind=$2 AND l.record_id=$3
+  FROM note_links l JOIN field_notes n ON(n.tenant_id,n.id)=(l.tenant_id,l.note_id) WHERE l.tenant_id=$1 AND l.record_kind=$2 AND l.record_id=request.id
   UNION ALL SELECT rc.id,rc.note body,1 revision,rc.conversation_id AS "authorId",false pinned,
     to_char(rc.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",'[]'::jsonb assets
-    FROM receptionist_visit_changes rc WHERE rc.tenant_id=$1 AND (($2='job' AND rc.job_id=$3) OR ($2='visit' AND rc.visit_id=$3))
-  ORDER BY "createdAt" DESC,id LIMIT 100) recent ORDER BY pinned DESC,"createdAt" DESC,id`,
-      [b.target.tenantId, parent.kind, parent.id]
-    )
-  ).rows;
+    FROM receptionist_visit_changes rc WHERE rc.tenant_id=$1 AND (($2='job' AND rc.job_id=request.id) OR ($2='visit' AND rc.visit_id=request.id))
+  ORDER BY "createdAt" DESC,id LIMIT 100) recent) note
+     ORDER BY request.id,note.pinned DESC,note."createdAt" DESC,note.id`,
+    [tenant, kind, ids]
+  );
+  for (const { parentId, ...note } of rows) {
+    const records = grouped.get(parentId);
+    if (records) records.push(note);
+    else grouped.set(parentId, [note]);
+  }
+  return grouped;
 }
 export async function listVisitRecords(
   db: PoolClient,
@@ -188,6 +209,9 @@ export async function mentionTeamMembers(
       ).rows[0];
       if (notice) {
         delivered.push(m);
+        await db.query(`INSERT INTO field_mention_pushes(tenant_id,mention_id,device_id,subscription_revision)
+          SELECT s.tenant_id,$2,s.device_id,s.revision FROM field_push_subscriptions s
+          WHERE s.tenant_id=$1 AND s.member_id=$3 AND s.enabled ON CONFLICT DO NOTHING`,[t,notice.id,m]);
         await db.query(
           `INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,payload,correlation_id)
      VALUES($1,'note.mentioned','mention',$2,1,$3,$4)`,

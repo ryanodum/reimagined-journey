@@ -1,4 +1,5 @@
 'use client';
+import { BillingAddress, readBillingAddress } from './BillingAddress';
 import { useState } from 'react';
 import {
   clientFields,
@@ -20,13 +21,14 @@ export function ClientEditor({ client, ...done }: Done<ClientRow> & { client: Cl
       submitLabel="Save client"
       operation="editClient"
       inputType="EditClientInput"
-      fields={'{' + clientFields + '}'}
+      fields={'{' + clientFields + ' billingAddress {addressLine line2 city region postalCode countryCode}}'}
       prepare={(d) => ({
         clientId: client.id,
         expectedRevision: client.revision,
         displayName: value(d, 'name'),
         kind: value(d, 'kind'),
         leadSourceId: client.leadSourceId,
+        billingAddress: readBillingAddress(d),
       })}
       {...done}
     >
@@ -41,6 +43,7 @@ export function ClientEditor({ client, ...done }: Done<ClientRow> & { client: Cl
           <option value="company">Company</option>
         </select>
       </label>
+      <BillingAddress address={client.billingAddress} />
     </RecordForm>
   );
 }

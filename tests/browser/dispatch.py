@@ -67,7 +67,22 @@ def main():
         page.get_by_role('button',name='Close '+names[0]).click()
         for name in names:
             page.get_by_role('checkbox',name='Select '+name).check()
-        page.get_by_role('button',name='Edit selected work').click()
+        edit_selected = page.get_by_role('button',name='Edit selected work')
+        edit_selected.click()
+        page.get_by_label('Timing',exact=True).select_option('anytime')
+        # A second session touches one row while this editor holds the old version.
+        rows = gql('query($d:String!){schedule(fromDay:$d,toDay:$d){id title version durationMinutes}}', {'d': day})['schedule']
+        raced = next(row for row in rows if row['title'] == names[0])
+        gql('mutation($i:DispatchBulkInput!){bulkChangeSchedule(input:$i){id version}}', {
+            'i': {'commandId': str(uuid4()), 'changes': [{'itemId': raced['id'],
+                  'expectedVersion': raced['version'], 'durationMinutes': raced['durationMinutes']}]},
+        })
+        page.get_by_role('button',name='Apply changes').click()
+        expect(page.get_by_role('region',name='Recent operations')).to_contain_text('Failed')
+        expect(first).to_have_attribute('data-version', str(raced['version'] + 1))
+        for name in names:
+            expect(page.get_by_role('checkbox',name='Select '+name)).to_be_checked()
+        edit_selected.click()
         page.get_by_label('Timing',exact=True).select_option('anytime')
         page.get_by_role('button',name='Apply changes').click()
         for name in names:
@@ -87,6 +102,11 @@ def main():
         page.get_by_label('Days to optimize').select_option('7')
         page.get_by_role('button',name='Optimize route').click()
         expect(page.get_by_text('Route order saved.')).to_be_visible()
+        page.get_by_label('Route worker').select_option(label='Entire team')
+        with page.expect_response(lambda r: r.request.method=='POST' and 'optimizeAnytimeRoutes' in (r.request.post_data or '')) as entire:
+            page.get_by_role('button',name='Optimize team routes',exact=True).click()
+        assert entire.value.request.post_data_json['variables']['input']['memberId'] is None
+        assert not entire.value.json().get('errors')
         page.get_by_role('button',name='Close Route planning').click()
         page.get_by_role('button',name='Crews',exact=True).click()
         page.get_by_label('Crew name').fill('North '+suffix)

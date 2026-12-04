@@ -174,14 +174,14 @@ function Docs({
   );
 }
 
-export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
+export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sitesOrigin: string; initialTenant: string; sessionHint: boolean }) {
   const [hub, setHub] = useState<Overview | null>(null),
     [tab, setTab] = useState<Tab>('Overview'),
-    [loading, setLoading] = useState(true);
+    [loading, setLoading] = useState(sessionHint);
   const [menuOpen, setMenuOpen] = useState(false);
   const [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
-    [tenant, setTenant] = useState(''),
+    [tenant, setTenant] = useState(initialTenant),
     [expired, setExpired] = useState(false);
   const [email, setEmail] = useState(''),
     [busy, setBusy] = useState(false),
@@ -237,6 +237,9 @@ export default function Hub({ sitesOrigin }: { sitesOrigin: string }) {
             setTab('Documents');
             const id = current.sharedQuoteId;
             const query = new URLSearchParams({ kind: 'quote', document: id });
+            const returningPayment=url.searchParams.get('payment');
+            if (url.searchParams.get('kind')==='quote' && url.searchParams.get('document')===id &&
+                returningPayment && validInvoice.test(returningPayment)) query.set('payment',returningPayment);
             const tenantId = url.searchParams.get('tenant');
             if (tenantId) query.set('tenant', tenantId);
             history.replaceState(null, '', url.pathname + '?' + query);

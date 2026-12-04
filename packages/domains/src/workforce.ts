@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { fieldParent } from './field-records-access.ts';
 import { authorize } from '../../policy/src/index.ts';
 import {
   access,
@@ -24,6 +25,7 @@ interface TimerInput {
   commandId: string;
   timerId: string;
   visitId?: string;
+  assessmentId?: string;
   memberId: string;
   instant?: string;
   action: 'start' | 'stop';
@@ -99,11 +101,60 @@ async function category(db: PoolClient, c: WorkContext, code: string, m: string)
   }
   return r;
 }
+const assignedAssessment = `FROM assessments a JOIN schedule_items s
+ ON (s.tenant_id,s.id)=(a.tenant_id,a.schedule_item_id)
+ WHERE a.tenant_id=$1 AND s.state='open' AND a.status NOT IN ('cancelled','declined','complete')
+ AND (EXISTS(SELECT FROM schedule_assignments sa WHERE sa.tenant_id=a.tenant_id
+ AND sa.schedule_item_id=s.id AND sa.member_id=$2 AND sa.source_crew_id IS NULL)
+ OR EXISTS(SELECT FROM schedule_crews sc JOIN fsm.current_crew_memberships cm USING(tenant_id,crew_id)
+ WHERE sc.tenant_id=a.tenant_id AND sc.schedule_item_id=s.id AND cm.member_id=$2))`;
+
+function assessmentContext(c: WorkContext) {
+  const roleKey = c.policy.principal.role;
+  if (!roleKey) return deny();
+  return { actor: { ...c.actor, roleKey }, policy: c.policy };
+}
+
+export async function phoneClockOptions(db: PoolClient, c: WorkContext, date: string) {
+  const {tenantId, memberId} = c.actor;
+  const own = await memberTarget(db, c, memberId);
+  access(own.ctx, 'OPS082', own.target, 'read', 'workforceTime');
+  const choices = await db.query<{code:string; label:string; enabled:boolean}>(`
+    WITH defaults(code,label) AS (VALUES ('driving','Driving'),('office','Office'),('supplies','Supplies'))
+    SELECT d.code,coalesce(c.label,d.label) label,coalesce(c.enabled,true) enabled FROM defaults d
+    LEFT JOIN time_categories c ON c.tenant_id=$1 AND c.code=d.code UNION ALL
+    SELECT code,label,enabled FROM time_categories WHERE tenant_id=$1 AND custom_slot IS NOT NULL ORDER BY label`, [tenantId]);
+  const activities = choices.rows.filter((choice) => {
+    if (!choice.enabled) return false;
+    try { authorizeActivityCategory(own, choice.code, true); return true; }
+    catch (e) { if (e instanceof Error && 'code' in e && e.code === 'FORBIDDEN') return false; throw e; }
+  });
+  const candidates = await db.query<{id:string;title:string}>(
+    'SELECT a.id,s.title '+assignedAssessment+' AND s.local_day=$3 ORDER BY s.starts_at NULLS LAST,s.id',
+    [tenantId,memberId,day(date)]);
+  const assessments=[];
+  for (const item of candidates.rows) {
+    try { await fieldParent(db, assessmentContext(c), {kind:'assessment',id:item.id}); assessments.push(item); }
+    catch (e) { if (e instanceof Error && 'code' in e && e.code === 'FORBIDDEN') continue; throw e; }
+  }
+  return {activities,assessments};
+}
+
 async function visitScope(
   db: PoolClient,
   c: WorkContext,
-  input: { memberId: string; visitId?: string; jobId?: string }
+  input: { memberId: string; visitId?: string; jobId?: string; assessmentId?: string }
 ) {
+  if (input.assessmentId) {
+    if (input.visitId || input.jobId) return bad('Select either an assessment or a visit.');
+    const assessmentId=id(input.assessmentId);
+    const row=(await db.query<{slot:string;state:string}>(
+      'SELECT s.id slot,s.state '+assignedAssessment+' AND a.id=$3 FOR SHARE OF a,s',
+      [c.actor.tenantId,id(input.memberId),assessmentId])).rows[0];
+    if (!row) return deny();
+    await fieldParent(db,assessmentContext(c),{kind:'assessment',id:assessmentId});
+    return {jobId:null,slot:row.slot,state:row.state};
+  }
   if (!input.visitId) {
     if (input.jobId) await workJob(db, c, input.jobId);
     return { jobId: input.jobId ?? null, slot: null, state: null };
@@ -211,6 +262,8 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
     m = id(i.memberId),
     key = id(i.timerId),
     at = i.instant ? instant(i.instant) : new Date().toISOString();
+  if (i.assessmentId && i.visitId) return bad('Select either an assessment or a visit.');
+  if (i.assessmentId && i.category && i.category !== 'visit') return bad('Assessment time uses the visit category.');
   if (i.action !== 'start' && i.action !== 'stop') return bad('Choose start or stop.');
   if (m !== c.actor.memberId && source !== 'crew') return deny();
   const b = await memberTarget(db, c, m, key);
@@ -246,9 +299,10 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
       // A reassignment can end access to the visit while the member is clocked in.
       // Personal clock-out changes only the existing entry and returns no job data.
       if (source === 'timer' && m === c.actor.memberId) {
-        if (i.visitId) {
-          const linked = await db.query('SELECT FROM visits WHERE tenant_id=$1 AND id=$2 AND schedule_item_id=$3', [
-            t, id(i.visitId), old.schedule_item_id,
+        if (i.visitId || i.assessmentId) {
+          const table = i.assessmentId ? 'assessments' : 'visits';
+          const linked = await db.query('SELECT FROM '+table+' WHERE tenant_id=$1 AND id=$2 AND schedule_item_id=$3', [
+            t, id(i.visitId ?? i.assessmentId), old.schedule_item_id,
           ]);
           if (!linked.rowCount) return lost('Timer unavailable.');
         }
@@ -262,9 +316,9 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
     if (target.state && target.state !== 'open') return conflict('A visit timer requires an open visit.');
     if (old) return conflict('Timer ID is already in use.');
     await checkRange(db, t, m, at, null);
-    const cat = await category(db, c, i.category ?? (i.visitId ? 'visit' : 'general'), m),
+    const cat = await category(db, c, i.category ?? (i.visitId || i.assessmentId ? 'visit' : 'general'), m),
       currency = (await config(db, t)).currency;
-    if (cat.code === 'visit' && !i.visitId) return bad('Select an assigned visit for this timer.');
+    if (cat.code === 'visit' && !i.visitId && !i.assessmentId) return bad('Select an assigned visit for this timer.');
     const e = (
       await db.query<Entry>(
         `INSERT INTO time_entries(tenant_id,id,member_id,job_id,schedule_item_id,category_id,label_snapshot,is_payable,source,started_at,currency,note)
@@ -276,7 +330,7 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
           target.jobId,
           target.slot,
           cat.id,
-          cat.label,
+          i.assessmentId ? 'Assessment' : cat.label,
           cat.is_payable,
           source,
           at,
@@ -451,7 +505,7 @@ export async function listWorkTime(db: PoolClient, c: WorkContext, member: strin
   const tz = (await config(db, c.actor.tenantId)).timezone;
   return (
     await db.query(
-      `SELECT e.id,e.member_id AS "memberId",e.job_id AS "jobId",(SELECT v.id FROM visits v WHERE(v.tenant_id,v.schedule_item_id)=(e.tenant_id,e.schedule_item_id)) AS "visitId",e.label_snapshot AS category,e.source,e.is_payable AS payable,
+      `SELECT e.id,e.member_id AS "memberId",e.job_id AS "jobId",(SELECT v.id FROM visits v WHERE(v.tenant_id,v.schedule_item_id)=(e.tenant_id,e.schedule_item_id)) AS "visitId",(SELECT a.id FROM assessments a WHERE(a.tenant_id,a.schedule_item_id)=(e.tenant_id,e.schedule_item_id)) AS "assessmentId",e.label_snapshot AS category,e.source,e.is_payable AS payable,
  e.started_at AS "startedAt",e.ended_at AS "endedAt",e.approved_at AS "approvedAt",e.paid_at AS "paidAt",e.version::int AS version,e.note
  FROM time_entries e WHERE e.tenant_id=$1 AND e.member_id=$2 AND (e.started_at AT TIME ZONE $5)::date BETWEEN $3 AND $4 ORDER BY e.started_at,e.id`,
       [c.actor.tenantId, member, day(start), day(end), tz]

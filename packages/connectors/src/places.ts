@@ -13,6 +13,14 @@ export interface AddressPort extends Pick<MapsPort, 'autocomplete'> {
   place(ctx: Context, args: { placeId: string; session: string }): Promise<Result<Place>>;
 }
 
+export function configuredPlaces(): AddressPort {
+  const mode =
+    process.env.FSM_PLACES_MODE ?? (process.env.NODE_ENV === 'production' ? 'production' : 'simulator');
+  if (mode === 'simulator') return localPlaces();
+  if (mode === 'production') return googlePlaces(process.env.GOOGLE_PLACES_API_KEY ?? '');
+  throw new Error('Invalid FSM_PLACES_MODE');
+}
+
 const burlington = { city: 'Burlington', region: 'VT', country: 'US', postalCode: '05401' };
 const catalog: Record<string, Place> = Object.fromEntries(
   [

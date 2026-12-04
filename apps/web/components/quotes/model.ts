@@ -11,9 +11,9 @@ export const reviewFields = 'id author rating text publishedAt';
 export const brandFields =
   'businessName publicContact logoAssetId headerColor layout footer standardTerms terminology';
 const displayFields =
-  'id number status revision currency label terms clientMessage signatureRequired depositMode depositAmountMinor depositBps globalDiscountBps showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
+  'id number status revision currency label terms clientMessage signatureRequired installmentTerms{label kind amountMinor basisPoints dueOn} depositAllowCard depositAllowAch depositMode depositAmountMinor depositBps globalDiscountBps globalDiscountFixedMinor discountOrder showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
 const lineFields =
-  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps';
+  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps discountFixedMinor';
 export const publicFields = `${displayFields} brand{${brandFields}} sections{${sectionFields}} reviews{${reviewFields}} lines{${lineFields}}`;
 export const staffFields = (
   cost: boolean
@@ -46,15 +46,15 @@ export function major(minor: string | null | undefined, currency: string) {
   const digits =
     new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ??
     2;
-  const s = minor.padStart(digits + 1, '0');
-  return digits ? s.slice(0, -digits) + '.' + s.slice(-digits) : s;
+  const s = minor.replace(/^-/, '').padStart(digits + 1, '0');
+  return (minor.startsWith('-') ? '-' : '') + (digits ? s.slice(0,-digits)+'.'+s.slice(-digits) : s);
 }
 export function minor(input: string, currency: string) {
   const digits =
     new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ??
     2;
   const value = input.trim();
-  if (!/^\d+(\.\d*)?$/.test(value)) throw new Error('Enter a positive amount or zero.');
+  if (!/^-?\d+(\.\d*)?$/.test(value)) throw new Error('Enter a monetary amount.');
   const [whole, frac = ''] = value.split('.');
   if (frac.length > digits) throw new Error('The amount has too many decimal places for ' + currency + '.');
   return BigInt(whole + frac.padEnd(digits, '0')).toString();

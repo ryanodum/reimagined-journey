@@ -20,20 +20,11 @@ const cycleSource = `FROM billing_schedules b JOIN jobs j ON(j.tenant_id,j.id)=(
  AND ((b.mode='periodic' AND b.next_bill_at<=$2::timestamptz AND (j.ends_on IS NULL OR (b.next_bill_at AT TIME ZONE b.tzid)::date<=j.ends_on)) OR v.id IS NOT NULL)`;
 const dispatchSource = `FROM recurring_charge_dispatch d JOIN payment_attempts a ON(a.tenant_id,a.id)=(d.tenant_id,d.id)
  WHERE d.tenant_id=$1 AND a.state IN('created','processing','requires_action') AND d.retry_at<=statement_timestamp()`;
-async function nextBillingDay(db: PoolClient, anchor: string, due: string, rrule: string, timezone: string) {
-  const freq = /^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(?:;INTERVAL=([1-9][0-9]*))?$/.exec(rrule);
-  if (!freq) throw new Error('Unsupported billing cadence.');
-  const period = Number(freq[2] ?? 1);
-  const unit = freq[1];
-  const result = (
-    await db.query<{ next: Date }>(
-      `SELECT (CASE $3::text WHEN 'DAILY' THEN $2::date+$4::int WHEN 'WEEKLY' THEN $2::date+7*$4::int
- ELSE least((date_trunc('month',target)+interval '1 month - 1 day')::date,date_trunc('month',target)::date + (extract(day FROM $1::date)::int-1)) END)::timestamp AT TIME ZONE $5 AS next
- FROM(SELECT $2::date+make_interval(months=>CASE WHEN $3='YEARLY' THEN $4::int*12 ELSE $4::int END) target)x`,
-      [anchor, due, unit, period, timezone],
-    )
-  ).rows[0];
-  return result.next;
+export async function nextBillingDay(db: PoolClient, anchor: string, due: string, rrule: string, timezone: string) {
+  const row=(await db.query<{next:Date}>(
+    'SELECT fsm.next_billing_date($1::date,$2::date,$3)::timestamp AT TIME ZONE $4 AS next',
+    [anchor,due,rrule,timezone])).rows[0];
+  return row.next;
 }
 async function issueDue(db: PoolClient, t: string, asOf: string): Promise<Status> {
   if (!(await db.query('SELECT 1 ' + cycleSource + ' LIMIT 1', [t, asOf])).rowCount) return 'idle';

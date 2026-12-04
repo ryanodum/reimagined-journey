@@ -1,7 +1,7 @@
 'use client';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { graph, message } from '../../lib/staff';
-type Invoice = { id: string; number: string; clientId: string; revision: number };
+import { BillingPicker, useInvoiceChoice } from './billing-pages';
 type Candidate = { id: string; originKey: string; name: string; source?: string };
 type Editor = {
   published: { id: string; caption: string; filename: string }[];
@@ -10,9 +10,10 @@ type Editor = {
   suggestions: Candidate[];
 };
 export default function InvoiceContent() {
-  const [docs, setDocs] = useState<Invoice[]>([]),
-    [choice, setChoice] = useState(''),
-    [editor, setEditor] = useState<Editor>(),
+  const docs = useInvoiceChoice({ status: 'all' });
+  const choice = docs.id,
+    selected = docs.selected;
+  const [editor, setEditor] = useState<Editor>(),
     [library, setLibrary] = useState<Candidate[]>([]),
     [approved, setApproved] = useState(''),
     [failure, setFailure] = useState(''),
@@ -23,12 +24,6 @@ export default function InvoiceContent() {
     [showLibrary, setShowLibrary] = useState(false);
   const editorRequest = useRef(0);
   const selectionCommand = useRef<{ key: string; id: string } | null>(null);
-  const selected = docs.find((i) => i.id === choice);
-  useEffect(() => {
-    graph<{ financialWorkspace: { invoices: Invoice[] } }>('{financialWorkspace}')
-      .then((x) => setDocs(x.financialWorkspace.invoices))
-      .catch((e) => setFailure(message(e)));
-  }, []);
   async function load(key: string) {
     const request = ++editorRequest.current;
     setFailure('');
@@ -89,10 +84,7 @@ export default function InvoiceContent() {
     if (!file.size || !choice) return;
     await work(async () => {
       const res = await fetch(
-        '/api/invoice-files/' +
-          choice +
-          '/files?caption=' +
-          encodeURIComponent(String(f.get('caption') ?? '')),
+        '/api/invoice-files/' + choice + '/files?caption=' + encodeURIComponent(String(f.get('caption') ?? '')),
         {
           method: 'POST',
           headers: {
@@ -145,27 +137,21 @@ export default function InvoiceContent() {
       </header>
       {failure && <p role="alert">{failure}</p>}
       {approved && <p role="status">{approved}</p>}
-      <label>
-        Invoice
-        <select
-          aria-label="Invoice"
-          value={choice}
-          disabled={busy}
-          onChange={(e) => {
-            const k = e.target.value;
-            setChoice(k);
-            setApproved('');
-            void load(k);
+      <fieldset disabled={busy} className="wf-body">
+        <BillingPicker
+          choice={{
+            ...docs,
+            select: (k) => {
+              docs.select(k);
+              setApproved('');
+              void load(k);
+            },
           }}
-        >
-          <option value="">Choose an invoice</option>
-          {docs.map((x) => (
-            <option key={x.id} value={x.id}>
-              {x.number}
-            </option>
-          ))}
-        </select>
-      </label>
+          label="Invoice"
+          blank="Choose an invoice"
+          format={(x) => x.number}
+        />
+      </fieldset>
       {editor && (
         <section className="book-card">
           <h2>Customer-visible attachments</h2>

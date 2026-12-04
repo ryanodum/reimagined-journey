@@ -106,6 +106,85 @@ test('Office Today uses the active tenant, local day, invoice balance and curren
   assert.equal(field.money, null);
   assert.equal(field.requests, null);
   assert.equal(field.overdue, null);
+  // Insert rows in a different order from their alphabetical page order.
+  await fixture.query(
+    `INSERT INTO invoices(tenant_id,number,client_id,state,currency,issued_on,due_on,subtotal_minor)
+      SELECT $1,'currency-'||cc,$2,'issued',cc,$3,$3,900
+      FROM unnest(ARRAY['GBP','JPY','CAD','AUD','EUR','CHF']) AS cc`,
+    [tenant, client, today]
+  );
+  const item = randomUUID();
+  await fixture.query(
+    "INSERT INTO schedule_items(tenant_id,id,kind,title,local_day,duration_minutes,tzid,state) VALUES($1,$2,'visit','Team visit',$3,30,'Pacific/Honolulu','open')",
+    [tenant, item, today]
+  );
+  await fixture.query(
+    'INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES($1,$2,$3),($1,$2,$4)',
+    [tenant, item, crew.member, owner.member]
+  );
+  async function page(token: string, crewOffset: number, moneyOffset: number, crewLimit = 1) {
+    return app.inject({
+      method: 'POST', url: '/api/graphql/2026-11-01',
+      headers: { authorization: 'Bearer ' + token },
+      payload: {
+        query: `query($crewOffset:Int!,$moneyOffset:Int!,$crewLimit:Int!){
+          staffWorkspaceHome(crewOffset:$crewOffset,crewLimit:$crewLimit,moneyOffset:$moneyOffset,moneyLimit:5){
+            work{people crew{id name}} moneyCount money{currency}
+          }
+        }`,
+        variables: { crewOffset, moneyOffset, crewLimit },
+      },
+    });
+  }
+  const firstPage = await page(owner.token, 0, 0);
+  const nextPage = await page(owner.token, 1, 5);
+  const reread = await page(owner.token, 1, 5);
+  assert.equal(firstPage.statusCode, 200);
+  assert.equal(firstPage.headers['x-query-cost'], nextPage.headers['x-query-cost']);
+  assert.ok(Number(firstPage.headers['x-query-cost']) > 0);
+  const firstHome = firstPage.json().data.staffWorkspaceHome;
+  assert.equal(firstHome.moneyCount, 7);
+  assert.deepEqual(firstHome.money.map((x: {currency:string}) => x.currency), ['AUD','CAD','CHF','EUR','GBP']);
+  assert.equal(firstHome.work.people, 2);
+  assert.equal(firstHome.work.crew[0].id, owner.member);
+  const nextHome = nextPage.json().data.staffWorkspaceHome;
+  assert.equal(nextHome.moneyCount, 7);
+  assert.deepEqual(nextHome.money.map((x: {currency:string}) => x.currency), ['JPY','USD']);
+  assert.deepEqual(nextHome.work.crew.map((x: {id:string}) => x.id), [crew.member]);
+  assert.deepEqual(nextHome, reread.json().data.staffWorkspaceHome);
+  // Aliased pages neither rerun the entire report nor mutate each other's projection.
+  const connectionSpy = t.mock.method(appPool, 'connect');
+  const aliased = await app.inject({
+    method: 'POST', url: '/api/graphql/2026-11-01', headers: {authorization: 'Bearer ' + owner.token},
+    payload: {query: `{
+      a:staffWorkspaceHome(crewLimit:1,moneyLimit:1){work{crew{id}} money{currency}}
+      b:staffWorkspaceHome(crewLimit:1,crewOffset:1,moneyLimit:1,moneyOffset:6){work{crew{id}} money{currency}}
+      legacy:staffWorkspaceHome{work{crew{id}} money{currency}}
+    }`},
+  });
+  const aliasConnections = connectionSpy.mock.callCount();
+  connectionSpy.mock.resetCalls();
+  await page(owner.token, 0, 0);
+  assert.ok(aliasConnections > 0);
+  assert.equal(aliasConnections, connectionSpy.mock.callCount());
+  connectionSpy.mock.restore();
+  const aliases = aliased.json().data;
+  assert.deepEqual(aliases.a, { work: {crew:[{id:owner.member}]}, money:[{currency:'AUD'}] });
+  assert.deepEqual(aliases.b, { work: {crew:[{id:crew.member}]}, money:[{currency:'USD'}] });
+  assert.deepEqual(aliases.legacy.work.crew, [{id:owner.member},{id:crew.member}]);
+  assert.deepEqual(aliases.legacy.money.map((row:{currency:string}) => row.currency).sort(),
+    ['AUD','CAD','CHF','EUR','GBP','JPY','USD']);
+  const emptyPage = (await page(owner.token, 5, 10)).json().data.staffWorkspaceHome;
+  assert.deepEqual(emptyPage.work.crew, []);
+  assert.deepEqual(emptyPage.money, []);
+  assert.equal(emptyPage.moneyCount, 7);
+  const fieldPage = (await page(crew.token, 0, 0)).json().data.staffWorkspaceHome;
+  assert.equal(fieldPage.money, null);
+  assert.equal(fieldPage.moneyCount, null);
+  for (const [offset,limit] of [[-1, 1], [0, 101]]) {
+    const badPage = await page(owner.token, offset, 0, limit);
+    assert.equal(badPage.json().errors[0].extensions.code, 'INVALID_INPUT');
+  }
   await fixture.query(
     "INSERT INTO member_permissions(tenant_id,member_id,capability,action,effect,changed_by) VALUES($1,$2,'pricing','read','deny',$2)",
     [tenant, owner.member]

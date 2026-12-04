@@ -1,3 +1,4 @@
+export const checklistPhotoMimeTypes: string[] = ['image/jpeg', 'image/png', 'image/heic', 'image/heif'];
 export type FieldParentKind = 'client' | 'request' | 'quote' | 'job' | 'visit' | 'invoice' | 'assessment';
 export interface FieldParent {
   kind: FieldParentKind;

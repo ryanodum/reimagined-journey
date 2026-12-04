@@ -18,6 +18,7 @@ type Item = {
   crewIds: string[];
 };
 type Route = {
+  memberId: string;
   day: string;
   stops: {
     itemId: string;
@@ -28,7 +29,7 @@ type Route = {
   }[];
 };
 const fields = 'id version day title startsAt endsAt memberIds crewIds';
-const routeFields = 'day stops{itemId visitId pin distanceMeters position}';
+const routeFields = 'memberId day stops{itemId visitId pin distanceMeters position}';
 const day = (base: string, offset: number) =>
   new Date(Date.parse(base) + offset * 86400000).toISOString().slice(0, 10);
 function pool(name: string) {
@@ -483,6 +484,12 @@ test('E2E-05 • Disruption, route pins, historical crew assignments and printed
       );
       assert(r.stops.slice(1).every((s) => Number(s.distanceMeters) > 0));
     }
+    const wholeTeam={commandId:randomUUID(),memberId:null,fromDay:start,days:7};
+    const optimizedTeam=await call<Route[]>('optimizeAnytimeRoutes','DispatchOptimizeInput',wholeTeam,routeFields);
+    assert.deepEqual(optimizedTeam.filter(route=>route.memberId===routeWorker),optimized);
+    assert(optimizedTeam.some(route=>route.memberId===jo && route.stops.some(stop=>stop.visitId===solo.visitId)));
+    assert(optimizedTeam.some(route=>route.memberId===lee && route.stops.some(stop=>stop.visitId===independent.visitId)));
+    assert.deepEqual(await call<Route[]>('optimizeAnytimeRoutes','DispatchOptimizeInput',wholeTeam,routeFields),optimizedTeam);
     assert.deepEqual((await routes())[7], before[7]);
     assert.equal((await get(routeFixed, start)).startsAt, at('12:00'));
     assert.equal(

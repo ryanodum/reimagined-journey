@@ -1,4 +1,6 @@
+import type { ClientAddress } from '../components/BillingAddress';
 export interface ClientRow {
+  billingAddress?: ClientAddress | null;
   id: string;
   displayName: string;
   kind: 'person' | 'company';
@@ -66,7 +68,7 @@ export const propertyFields =
   'id revision label addressLine city region postalCode countryCode latitude longitude contactIds';
 export const detailFields =
   clientFields +
-  ' contacts { ' +
+  ' billingAddress { addressLine line2 city region postalCode countryCode } contacts { ' +
   contactFields +
   ' } properties { ' +
   propertyFields +

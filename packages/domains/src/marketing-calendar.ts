@@ -11,6 +11,8 @@ import {
 } from './field-records-access.ts';
 import { currentBrand, marketingCopy, type ContentChannel } from './marketing-brand.ts';
 import { socialAccounts, saveSocialPost, scheduleSocial, type PostPhoto } from './marketing-social.ts';
+import { calendarShowcase } from './marketing-showcases.ts';
+import { configureCampaignCopy } from './marketing-campaign-content.ts';
 import { saveCampaign, decideCampaign } from './retention-campaigns.ts';
 const frequencies = ['reduced', 'steady', 'increased'] as const;
 type Frequency = (typeof frequencies)[number];
@@ -232,7 +234,7 @@ export async function activities(db: PoolClient, c: FieldRecordContext, quarter:
   quarterRange(quarter);
   return (
     await db.query(
-      `SELECT a.id,a.plan_id AS "planId",l.name AS "line",l.id AS "lineId",a.channel,a.idea AS body,a.version AS revision,a.status,a.post_id AS "postId",a.campaign_id AS "campaignId",
+      `SELECT a.id,a.plan_id AS "planId",l.name AS "line",l.id AS "lineId",a.channel,a.idea AS body,a.version AS revision,a.status,a.showcase_id AS "showcaseId",a.post_id AS "postId",a.campaign_id AS "campaignId",
  to_char(a.due_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "dueAt" FROM marketing_activities a JOIN marketing_plans p ON(p.tenant_id,p.id)=(a.tenant_id,a.plan_id) JOIN marketing_focus_lines l ON(l.tenant_id,l.id)=(p.tenant_id,p.line_id)
  WHERE p.tenant_id=$1 AND p.quarter_start=$2 AND a.status<>'cancelled' ORDER BY a.due_at,a.id`,
       [c.actor.tenantId, quarter]
@@ -256,10 +258,11 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
   return fieldCommand(db, c, i.commandId, 'marketing.activity', i, async () => {
     const initial = (
       await db.query(
-        'SELECT status,post_id,campaign_id FROM marketing_activities WHERE tenant_id=$1 AND id=$2',
+        'SELECT status,post_id,campaign_id,showcase_id FROM marketing_activities WHERE tenant_id=$1 AND id=$2',
         [t, uuid(i.id)]
       )
     ).rows[0];
+    const showcase = initial?.showcase_id && i.action === 'approve' ? await calendarShowcase(db,c,initial.showcase_id) : null;
     const linked = initial?.post_id
       ? (
           await db.query<{ id: string; revision: number; account_id: string; status: string }>(
@@ -365,8 +368,8 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
         expectedRevision: linked?.revision ?? 0,
         accountId,
         body,
-        photos: i.photos ?? priorPhotos,
-        approvePhotoUsage: i.approvePhotoUsage ?? priorPhotos.length > 0
+        photos: i.photos ?? showcase?.photos ?? priorPhotos,
+        approvePhotoUsage: i.approvePhotoUsage ?? ((showcase?.photos?.length ?? 0) > 0 || priorPhotos.length > 0)
       });
     }
     if (linked && i.action === 'update' && (i.body || i.photos)) await savePost(linked.account_id);
@@ -393,10 +396,14 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
           excludeIds: []
         });
         campaign = d.id;
+        const prepared = showcase?.photos.length ? await configureCampaignCopy(db,c,{
+          id:d.id,commandId:randomUUID(),expectedRevision:d.revision,format:'paragraphs',
+          photos:showcase.photos,confirmRights:true,referral:false
+        }) : d;
         await decideCampaign(db, c, {
           commandId: randomUUID(),
           campaignId: d.id,
-          expectedRevision: 1,
+          expectedRevision: prepared.revision,
           approve: true,
           scheduledAt: due.toISOString()
         });
@@ -407,6 +414,7 @@ export async function changeActivity(db: PoolClient, c: FieldRecordContext, i: A
         if (!dest) fail('INVALID_INPUT', 'Choose a connected account for this channel.');
         const d = await savePost(dest.id);
         post = d.id;
+        if (showcase) await db.query('UPDATE social_posts SET showcase_id=$3 WHERE tenant_id=$1 AND id=$2',[t,post,initial.showcase_id]);
         await scheduleSocial(db, c, {
           commandId: randomUUID(),
           id: post,
@@ -442,15 +450,15 @@ export async function addActivity(
     lineId: string;
     quarter: string;
     channel: ContentChannel;
-    body: string;
+    body?: string;
+    showcaseId?: string;
     dueAt: string;
   }
 ) {
   retentionGuard(c, 'AP-044', 'write');
   const t = c.actor.tenantId,
     { start, end } = quarterRange(i.quarter),
-    due = new Date(i.dueAt),
-    body = label(i.body, 2500);
+    due = new Date(i.dueAt);
   if (
     !Number.isFinite(due.getTime()) ||
     due < start ||
@@ -462,6 +470,7 @@ export async function addActivity(
   const line = (await focusLines(db, c)).find((v) => v.id === uuid(i.lineId));
   if (!line) fail('NOT_FOUND', 'Business line unavailable.');
   return fieldCommand(db, c, i.commandId, 'marketing.activity.add', i, async () => {
+    const body = i.showcaseId ? (await calendarShowcase(db,c,i.showcaseId)).summary : label(i.body, 2500);
     const plan = (
       await db.query(
         'INSERT INTO marketing_plans(tenant_id,quarter_start,line_id,revision,generation_context) VALUES($1,$2,$3,1,$4) ON CONFLICT(tenant_id,line_id,quarter_start,revision) DO UPDATE SET quarter_start=excluded.quarter_start RETURNING id',
@@ -470,8 +479,8 @@ export async function addActivity(
     ).rows[0].id;
     const created = (
       await db.query(
-        "INSERT INTO marketing_activities(tenant_id,plan_id,channel,idea,due_at,status) VALUES($1,$2,$3,$4,$5,'draft') RETURNING id",
-        [t, plan, i.channel, body, due]
+        "INSERT INTO marketing_activities(tenant_id,plan_id,channel,idea,due_at,status,showcase_id) VALUES($1,$2,$3,$4,$5,'draft',$6) RETURNING id",
+        [t, plan, i.channel, body, due,i.showcaseId ?? null]
       )
     ).rows[0];
     return { id: created.id, revision: 1 };

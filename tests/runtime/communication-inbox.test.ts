@@ -196,7 +196,16 @@ test('Shared staff messaging binds MMS to its thread, serves scoped assets, shar
       i: { threadId: thread, commandId: randomUUID(), body: 'An additional update.' }
     });
     assert(plain.sendStaffText.id);
+    const deviceResp=await fetch(host+'/v1/field/snapshot',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({installKey:randomUUID(),platform:'ios',locale:'en'})});
+    const deviceId=(await deviceResp.json()).deviceId;
+    assert.ok(deviceId);
+    const previewText=()=>gql('mutation($i:VoiceProposal!){previewMobileVoiceCommand(input:$i)}',{i:{deviceId,operation:'sendStaffText',arguments:{threadId:thread,body:'I will arrive at noon.'}}});
+    const sendPreview=(previewId:string)=>gql('mutation($i:VoiceConfirmation!){executeMobileVoiceCommand(input:$i)}',{i:{deviceId,previewId,confirm:true}});
+    const firstPreview=(await previewText()).previewMobileVoiceCommand;
+    assert.deepEqual(await sendPreview(firstPreview.previewId),await sendPreview(firstPreview.previewId));
+    const blocked=(await previewText()).previewMobileVoiceCommand;
     assert.equal((await incoming(inboundSid(), 'STOP')).status, 200);
+    await gql('mutation($i:VoiceConfirmation!){executeMobileVoiceCommand(input:$i)}',{i:{deviceId,previewId:blocked.previewId,confirm:true}},'FORBIDDEN');
     await drainCommunicationTexts(worker, t);
     assert.equal(
       (

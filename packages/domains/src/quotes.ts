@@ -1,3 +1,6 @@
+import { newProgress, type StageSpec } from './financial-progress.ts';
+import { jobTarget } from './jobs-access.ts';
+import { financialViewer, financialPermission } from './financial-staff.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { authorize, authorizeNamed, grantedScope } from '../../policy/src/index.ts';
@@ -188,16 +191,16 @@ export async function convertQuoteToJob(
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [t + '/job-number']);
     const job = randomUUID();
     await db.query(
-      `INSERT INTO jobs(tenant_id,id,client_id,property_id,quote_id,job_number,kind,title,status,currency,salesperson_id,quote_discount_bps,request_id)
-      SELECT $1,$2,client_id,$4,id,(SELECT coalesce(max(job_number),0)+1 FROM jobs WHERE tenant_id=$1),'one_off',$5,'active',currency,salesperson_id,global_discount_bps,request_id FROM quotes WHERE tenant_id=$1 AND id=$3`,
+      `INSERT INTO jobs(tenant_id,id,client_id,property_id,quote_id,job_number,kind,title,status,currency,salesperson_id,quote_discount_bps,discount_fixed_minor,request_id)
+      SELECT $1,$2,client_id,$4,id,(SELECT coalesce(max(job_number),0)+1 FROM jobs WHERE tenant_id=$1),'one_off',$5,'active',currency,salesperson_id,global_discount_bps,discount_fixed_minor,request_id FROM quotes WHERE tenant_id=$1 AND id=$3`,
       [t, job, q, prop, input.title ? str(input.title) : quote.number],
     );
     let pos = 0;
     async function addLines(sectionId: string | null) {
       for (const l of lines.filter((l) => l.sectionId === sectionId && l.selected))
         await db.query(
-          `INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,source_quote_line_id,quote_line_tax_bps,quote_line_discount_bps,tax_code)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+          `INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,source_quote_line_id,quote_line_tax_bps,quote_line_discount_bps,tax_code,discount_fixed_minor)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
           [
             t,
             job,
@@ -210,6 +213,7 @@ export async function convertQuoteToJob(
             l.useDocumentTax ? null : l.taxBps,
             l.discountBps,
             l.useDocumentTax ? 'taxable' : null,
+            l.discountFixedMinor ?? '0',
           ],
         );
     }
@@ -221,6 +225,28 @@ export async function convertQuoteToJob(
           [t, job, pos++, [s.title, s.body].filter(Boolean).join('\n')],
         );
       await addLines(s.id);
+    }
+    const signed = (await db.query<{ total: string; deposit: string; date: string; stages: StageSpec[] }>(
+      `SELECT a.total_minor::text total, a.deposit_minor::text deposit, (now() AT TIME ZONE n.timezone)::date::text date,
+        coalesce(r.render_input->'installmentTerms','[]'::jsonb) stages
+       FROM quote_acceptances a JOIN tenants n ON n.id=a.tenant_id
+       JOIN quote_revisions r ON (r.tenant_id,r.quote_id,r.revision)=(a.tenant_id,a.quote_id,a.revision)
+       WHERE a.tenant_id=$1 AND a.quote_id=$2 AND a.revision=$3`,
+      [t, q, quote.revision]
+    )).rows[0];
+    if (!signed && quote.installmentTerms?.length) conflict('Accepted installment agreement unavailable.');
+    if (signed?.stages.length) {
+      const viewer = await financialViewer(db, ctx);
+      const target = await jobTarget(db, t, job);
+      financialPermission(viewer, 'FIN-041', target, true);
+      financialPermission(viewer, 'FIN-028', target, true);
+      const stages = [...signed.stages];
+      // The upfront stage can receive a quote credit settled before or after conversion.
+      if (BigInt(signed.deposit) > 0n)
+        stages.unshift({ label: 'Upfront deposit', kind: 'fixed', amountMinor: signed.deposit });
+      await newProgress(db, t, ctx.actor.memberId, {
+        jobId: job, issuedOn: signed.date, expectedTotalMinor: signed.total, stages
+      });
     }
     await db.query("UPDATE quotes SET status='converted',converted_at=now() WHERE tenant_id=$1 AND id=$2", [
       t,
@@ -303,6 +329,7 @@ export async function saveQuoteTemplate(
           terms,
           clientMessage,
           signatureRequired,
+          globalDiscountFixedMinor:quote.globalDiscountFixedMinor, installmentTerms: quote.installmentTerms, depositAllowCard: quote.depositAllowCard, depositAllowAch: quote.depositAllowAch,
           depositMode,
           depositAmountMinor,
           depositBps,

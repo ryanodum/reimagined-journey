@@ -1,5 +1,11 @@
 # Field service platform handoff
 
+The functional parity revision addresses the 39 workflow findings from `cb525a1` and adds equipment service-history and membership-renewal operations. Apply the 14 additional migrations before starting the revised API and workers. All 12 benchmark scenarios, 60 desktop journeys and 12 phone browser workflows passed. [Functional parity repair register](audits/FUNCTIONAL-PARITY-REMEDIATION.md) · [Verification evidence](audits/evidence/functional-parity-revisions.json)
+
+The follow-up stress revision adds recoverable office commands, paged billing, faster invoice posting and field capture, independent tenant worker polling, and stable dispatch pagination. For a deployment already on `4facb85`, run the four new SQL migrations in order before starting the revised services. [Stress verification and rollout](audits/STRESS-REMEDIATION.md)
+
+The earlier December 2 performance revision changes billing and reporting reads, Today refreshes, availability search, mobile sync, media processing and worker scheduling. Deploy the two new database migrations before the revised services. [Measurements, compatibility and rollout](audits/PERFORMANCE-REVISIONS.md)
+
 The December 1 code and user-journey findings are tracked by their original IDs in the [audit remediation register](audits/REMEDIATION.md). The corresponding lifecycle changes appear in the [state-machine record](STATE-MACHINES.md#december-1-remediation-transitions).
 
 The platform maps **448 feature IDs in 29 functional areas** to the supplied workbook and Markdown inventory. Every ID now includes a runtime behavior, its implementation and test evidence. The previous checkpoint, `298edad`, had 407 such IDs. The 41 additions are listed below. All 53 documented source discrepancies have recorded design decisions.

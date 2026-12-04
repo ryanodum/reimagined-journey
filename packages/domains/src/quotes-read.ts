@@ -1,3 +1,4 @@
+import { validateQuoteInstallments } from './financial-progress.ts';
 import type { PoolClient } from 'pg';
 import { authorize } from '../../policy/src/index.ts';
 import { quoteBrandSnapshot,quotePostalRecipient } from './quote-brand.ts';
@@ -27,7 +28,7 @@ import type {
 
 export const quoteColumns = `q.id,(SELECT display_name FROM clients c_name WHERE c_name.tenant_id=q.tenant_id AND c_name.id=q.client_id) AS "clientName",to_char(q.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",q.quote_number AS number,q.status,q.revision,q.client_id AS "clientId",q.property_id AS "propertyId",q.salesperson_id AS "salespersonId",q.currency`;
 const contentColumns = `q.terms,q.client_message AS "clientMessage",q.signature_required AS "signatureRequired",q.deposit_mode AS "depositMode",
-    q.deposit_amount_minor::text AS "depositAmountMinor",q.deposit_bps AS "depositBps",q.global_discount_bps AS "globalDiscountBps",
+    q.installment_terms AS "installmentTerms",q.deposit_allow_card AS "depositAllowCard",q.deposit_allow_ach AS "depositAllowAch",q.deposit_amount_minor::text AS "depositAmountMinor",q.deposit_bps AS "depositBps",q.discount_fixed_minor::text AS "globalDiscountFixedMinor",coalesce((SELECT discount_order FROM document_tax_overrides d WHERE d.tenant_id=q.tenant_id AND d.quote_id=q.id),'exempt_first') AS "discountOrder",q.global_discount_bps AS "globalDiscountBps",
     q.show_quantity AS "showQuantity",q.show_unit_price AS "showUnitPrice",q.show_line_total AS "showLineTotal",q.show_total AS "showTotal"`;
 export async function quoteRows(db: PoolClient, t: string, id: string) {
   const quote =
@@ -39,10 +40,11 @@ export async function quoteRows(db: PoolClient, t: string, id: string) {
             | 'terms'
             | 'clientMessage'
             | 'signatureRequired'
+            | 'installmentTerms' | 'depositAllowCard' | 'depositAllowAch'
             | 'depositMode'
             | 'depositAmountMinor'
             | 'depositBps'
-            | 'globalDiscountBps'
+            | 'globalDiscountBps' | 'globalDiscountFixedMinor' | 'discountOrder'
             | 'showQuantity'
             | 'showUnitPrice'
             | 'showLineTotal'
@@ -61,7 +63,7 @@ export async function quoteRows(db: PoolClient, t: string, id: string) {
     markup_rate::text AS "markupRate",is_optional AS optional,is_preselected AS preselected,is_selected AS selected,image_asset_id AS "imageId",catalog_item_id AS "catalogItemId",tax_bps AS "taxBps",uses_document_tax AS "useDocumentTax",
     CASE WHEN uses_document_tax THEN ARRAY(SELECT ((part->>'rate')::numeric * 10000000)::int
       FROM document_tax_overrides d CROSS JOIN LATERAL jsonb_array_elements(d.effective_rates) part
-      WHERE d.tenant_id=$1 AND d.quote_id=$2) END AS "componentRateUnits",discount_bps AS "discountBps"
+      WHERE d.tenant_id=$1 AND d.quote_id=$2) END AS "componentRateUnits",discount_bps AS "discountBps",discount_fixed_minor::text AS "discountFixedMinor"
     FROM quote_lines WHERE tenant_id=$1 AND quote_id=$2 ORDER BY position`,
       [t, id],
     )
@@ -140,6 +142,7 @@ export async function sealQuoteRevision(db: PoolClient, t: string, id: string): 
     return previous.render_input;
   }
   const snapshot = await draftSnapshot(db, t, id);
+  validateQuoteInstallments(snapshot.totalMinor, snapshot.depositMinor, snapshot.installmentTerms ?? []);
   if (!snapshot.lines.length) invalid('Add at least one line before issuing a quote.');
   await db.query(
     'INSERT INTO quote_revisions(tenant_id,quote_id,revision,render_input,grand_total_minor,currency) VALUES($1,$2,$3,$4,$5,$6)',
@@ -161,13 +164,18 @@ export function presentSnapshot(
   const showTotal = staffCanSeePrice && snapshot.showTotal;
   return {
     ...publicData,
+    installmentTerms: showTotal ? snapshot.installmentTerms ?? [] : [],
+    discountOrder: snapshot.discountOrder ?? 'exempt_first',
+    depositAllowCard: snapshot.depositAllowCard ?? true, depositAllowAch: snapshot.depositAllowAch ?? false,
     depositAmountMinor: showTotal ? snapshot.depositAmountMinor : null,
     depositBps: showTotal ? snapshot.depositBps : null,
+    globalDiscountFixedMinor: showTotal ? snapshot.globalDiscountFixedMinor ?? '0' : null,
     globalDiscountBps: showTotal ? snapshot.globalDiscountBps : 0,
     totalMinor: showTotal ? price.totalMinor : null,
     depositMinor: showTotal ? price.depositMinor : null,
     lines: snapshot.lines.map((l, i) => ({
       ...l,
+      discountFixedMinor: staffCanSeePrice && snapshot.showLineTotal ? l.discountFixedMinor ?? '0' : null,
       selected: price.lines[i].selected,
       quantity: snapshot.showQuantity ? l.quantity : null,
       unitPriceMinor: staffCanSeePrice && snapshot.showUnitPrice ? l.unitPriceMinor : null,
@@ -241,6 +249,7 @@ export async function staffQuote(
   ).rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
   return {
     ...quote,
+    installmentTerms: withPrice ? quote.installmentTerms : [], globalDiscountFixedMinor: withPrice ? quote.globalDiscountFixedMinor : null,
     changeRequests,
     documentRateUnits: withPrice ? quote.documentRateUnits : [],
     availableFeatures,
@@ -262,6 +271,7 @@ export async function staffQuote(
     lines: lines.map((l, i) => ({
       ...l,
       totalMinor: withPrice ? price.lines[i].totalMinor : null,
+      discountFixedMinor: withPrice ? l.discountFixedMinor : null,
       unitPriceMinor: withPrice ? l.unitPriceMinor : null,
       unitCostMinor: withCost ? l.unitCostMinor : null,
       markupRate: withCost ? l.markupRate : null,

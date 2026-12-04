@@ -4,6 +4,7 @@ import {
   changeCallerAppointment,
   replacementOptions
 } from './receptionist-changes.ts';
+import { message } from './communications.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { bookingAreaEligibility, bookingSlots, submitBooking, listBookableServices } from './booking.ts';
@@ -39,6 +40,7 @@ export type AgentCommand =
   | 'replacement_options';
 export interface IntakeArgs {
   summary: string;
+  media?: { questionId: string; assetId: string }[];
   addressLine: string;
   postalCode: string;
   answers?: Record<string, unknown>;
@@ -50,7 +52,7 @@ export interface IntakeArgs {
   latitude?: number;
   longitude?: number;
 }
-async function loadForm(db: PoolClient, t: string, c: Binding) {
+export async function loadAgentForm(db: PoolClient, t: string, c: Binding) {
   const s = await configuration(db, t);
   const f = (
     await db.query<{ id: string; version: number; kind: string; pages: IntakePage[]; timezone: string }>(
@@ -64,7 +66,7 @@ async function loadForm(db: PoolClient, t: string, c: Binding) {
 async function intake(db: PoolClient, t: string, c: Binding, i: IntakeArgs) {
   await agentPolicy(db, t, c.id, 'AP-073', c.state);
   if (c.intake_request_id) return { requestId: c.intake_request_id };
-  const f = await loadForm(db, t, c);
+  const f = await loadAgentForm(db, t, c);
   const name = i.name?.trim(),
     email = i.email?.toLowerCase().trim();
   let client = c.client_id,
@@ -137,7 +139,27 @@ async function intake(db: PoolClient, t: string, c: Binding, i: IntakeArgs) {
     },
     answers
   };
-  validateSubmission(input, f.pages);
+  const media = i.media ?? [];
+  if (media.length > 10 || (media.length > 0 && c.channel !== 'sms'))
+    fail('INVALID_INPUT', 'Use up to ten incoming text photos.');
+  const photos: NonNullable<SubmissionInput['photos']> = [];
+  for (const image of media) {
+    const row = (
+      await db.query(
+        `SELECT b.bytes,a.mime_type,a.display_name FROM message_media mm JOIN communication_messages m ON(m.tenant_id,m.id)=(mm.tenant_id,mm.message_id) JOIN communication_threads th ON(th.tenant_id,th.id)=(m.tenant_id,m.thread_id) JOIN receptionist_turns rt ON(rt.tenant_id,rt.event_key)=(m.tenant_id,m.provider_message_id) JOIN comms_image_bytes b ON(b.tenant_id,b.id)=(mm.tenant_id,mm.asset_id) JOIN media_assets a ON(a.tenant_id,a.id)=(mm.tenant_id,mm.asset_id) WHERE mm.tenant_id=$1 AND mm.asset_id=$2 AND rt.conversation_id=$3 AND th.local_number_id=$4 AND th.remote_address=$5 AND m.direction='inbound' AND a.scan_state='ready'`,
+        [t, image.assetId, c.id, c.number_id, c.remote_address]
+      )
+    ).rows[0];
+    if (!row || !['image/png', 'image/jpeg'].includes(row.mime_type))
+      fail('INVALID_INPUT', 'Attach a JPEG or PNG photo to this text conversation.');
+    photos.push({
+      questionId: image.questionId,
+      name: row.display_name,
+      mimeType: row.mime_type,
+      base64: row.bytes.toString('base64')
+    });
+  }
+  const attachments = validateSubmission({ ...input, photos }, f.pages);
   if (
     !(await bookingAreaEligibility(db, t, {
       formId: f.id,
@@ -148,9 +170,7 @@ async function intake(db: PoolClient, t: string, c: Binding, i: IntakeArgs) {
     fail('INVALID_INPUT', 'This address is outside the service area.');
   const services = await listBookableServices(db, t, f.id);
   const service = i.service
-    ? services.find(
-        (s) => s.name.toLowerCase() === i.service!.trim().toLowerCase() || s.id === i.service
-      )
+    ? services.find((s) => s.name.toLowerCase() === i.service!.trim().toLowerCase() || s.id === i.service)
     : services.length === 1
       ? services[0]
       : null;
@@ -180,6 +200,22 @@ async function intake(db: PoolClient, t: string, c: Binding, i: IntakeArgs) {
     `INSERT INTO requests(tenant_id,id,client_id,property_id,form_id,form_version,origin,status,summary,answers,submission_key,submitted_contact_id) VALUES($1,$2,$3,$4,$5,$6,'receptionist','new',$7,$8,$9,$10)`,
     [t, requestId, client, prop.id, f.id, f.version, i.summary, answers, 'agent:' + c.id, contact]
   );
+  for (const [position, image] of attachments.entries()) {
+    const asset = randomUUID();
+    await db.query(
+      "INSERT INTO media_assets(tenant_id,id,storage_key,byte_length,mime_type,display_name,sha256,scan_state) VALUES($1,$2,$3,$4,$5,$6,$7,'ready')",
+      [t, asset, 'intake/' + asset, image.bytes.length, image.mimeType, image.name, image.sha256]
+    );
+    await db.query('INSERT INTO intake_image_content(tenant_id,id,content) VALUES($1,$2,$3)', [
+      t,
+      asset,
+      image.bytes
+    ]);
+    await db.query(
+      'INSERT INTO request_uploads(tenant_id,request_id,asset_id,slot,mime_type,byte_count,question_id) VALUES($1,$2,$3,$4,$5,$6,$7)',
+      [t, requestId, asset, position + 1, image.mimeType, image.bytes.length, image.questionId]
+    );
+  }
   if (service)
     await db.query(
       'INSERT INTO requested_services(tenant_id,request_id,service_id,quantity,unit_duration_minutes,unit_price_minor,currency,service_name) VALUES($1,$2,$3,1,$4,$5,$6,$7)',
@@ -205,9 +241,8 @@ async function intake(db: PoolClient, t: string, c: Binding, i: IntakeArgs) {
 }
 async function slot(db: PoolClient, t: string, c: Binding) {
   await agentPolicy(db, t, c.id, 'AP-074', c.state);
-  if (!c.caller_verified || !c.intake_request_id)
-    fail('FORBIDDEN', 'Complete the service request first.');
-  const f = await loadForm(db, t, c);
+  if (!c.caller_verified || !c.intake_request_id) fail('FORBIDDEN', 'Complete the service request first.');
+  const f = await loadAgentForm(db, t, c);
   const info = (
     await db.query<{ latitude: number; longitude: number; day: string }>(
       `SELECT ST_Y(p.location::geometry) latitude,ST_X(p.location::geometry) longitude,to_char(now() AT TIME ZONE $3,'YYYY-MM-DD') AS day FROM requests r JOIN properties p ON(p.tenant_id,p.id)=(r.tenant_id,r.property_id) WHERE r.tenant_id=$1 AND r.id=$2`,
@@ -234,14 +269,11 @@ async function slot(db: PoolClient, t: string, c: Binding) {
     c.id,
     next ?? null
   ]);
-  return next
-    ? { available: true, startsAt: next.startsAt, timezone: f.timezone }
-    : { available: false };
+  return next ? { available: true, startsAt: next.startsAt, timezone: f.timezone } : { available: false };
 }
 async function book(db: PoolClient, t: string, c: Binding) {
   await agentPolicy(db, t, c.id, 'AP-074', c.state);
-  if (!c.caller_verified || !c.intake_request_id)
-    fail('FORBIDDEN', 'Complete the service request first.');
+  if (!c.caller_verified || !c.intake_request_id) fail('FORBIDDEN', 'Complete the service request first.');
   if (c.booking_visit_id) return { visitId: c.booking_visit_id };
   const row = (
     await db.query<{ offered_slot: { startsAt: string; memberId: string } | null }>(
@@ -268,10 +300,11 @@ async function book(db: PoolClient, t: string, c: Binding) {
     ...row.offered_slot,
     commandId: c.id
   });
-  await db.query(
-    'UPDATE receptionist_conversations SET booking_visit_id=$3 WHERE tenant_id=$1 AND id=$2',
-    [t, c.id, booked.visitId]
-  );
+  await db.query('UPDATE receptionist_conversations SET booking_visit_id=$3 WHERE tenant_id=$1 AND id=$2', [
+    t,
+    c.id,
+    booked.visitId
+  ]);
   return {
     visitId: booked.visitId,
     assessmentId: booked.assessmentId,
@@ -279,22 +312,47 @@ async function book(db: PoolClient, t: string, c: Binding) {
     startsAt: booked.startsAt
   };
 }
-export async function callback(db: PoolClient, t: string, c: Binding, reason: string) {
+export async function callback(
+  db: PoolClient,
+  t: string,
+  c: Binding,
+  reason: string,
+  recipient?: string,
+  ruleId?: string
+) {
   await agentPolicy(db, t, c.id, 'AP-077', c.state);
   const s = await configuration(db, t);
   const member = (
     await db.query<{ id: string }>(
       "SELECT id FROM members WHERE tenant_id=$1 AND state='active' AND (id=$2 OR role_key IN('owner','admin')) ORDER BY (id=$2) DESC NULLS LAST,id LIMIT 1",
-      [t, s.callback_owner]
+      [t, recipient ?? s.callback_owner]
     )
   ).rows[0];
   if (!member) fail('CONFLICT', 'No active callback recipient.');
   const task = (
-    await db.query<{ id: string }>(
-      "INSERT INTO receptionist_callbacks(tenant_id,conversation_id,member_id,reason,state,due_at) VALUES($1,$2,$3,$4,'open',now()+interval '1 hour') ON CONFLICT(tenant_id,conversation_id) DO UPDATE SET reason=receptionist_callbacks.reason RETURNING id",
-      [t, c.id, member.id, reason]
+    await db.query<{ id: string; member_id: string }>(
+      "INSERT INTO receptionist_callbacks(tenant_id,conversation_id,member_id,reason,state,due_at) VALUES($1,$2,$3,$4,'open',now()+interval '1 hour') ON CONFLICT(tenant_id,conversation_id) DO UPDATE SET member_id=CASE WHEN $5 THEN excluded.member_id ELSE receptionist_callbacks.member_id END,reason=CASE WHEN $5 THEN excluded.reason ELSE receptionist_callbacks.reason END,state=CASE WHEN $5 THEN 'open' ELSE receptionist_callbacks.state END,completed_at=CASE WHEN $5 THEN NULL ELSE receptionist_callbacks.completed_at END,due_at=CASE WHEN $5 THEN excluded.due_at ELSE receptionist_callbacks.due_at END RETURNING id,member_id",
+      [t, c.id, member.id, reason, !!recipient]
     )
   ).rows[0];
+  const staffPhone = (
+    await db.query<{ callback_e164: string }>(
+      'SELECT callback_e164 FROM notice_staff_phones WHERE tenant_id=$1 AND member_id=$2',
+      [t, task.member_id]
+    )
+  ).rows[0];
+  if (staffPhone)
+    await message(db, t, {
+      number: c.number_id,
+      remote: staffPhone.callback_e164,
+      source: 'receptionist',
+      direction: 'outbound',
+      alertMemberId: task.member_id,
+      key: 'agent-staff:' + task.id + ':' + (ruleId ?? 'callback') + ':' + task.member_id,
+      body: ruleId
+        ? 'An urgent Receptionist conversation needs your attention. Open your assigned callbacks in Customer communications.'
+        : 'The Receptionist assigned you a callback. Open your assigned callbacks in Customer communications.'
+    });
   return { callbackId: task.id };
 }
 export async function transferResult(db: PoolClient, t: string, id: string, answered: boolean) {
@@ -378,15 +436,24 @@ export async function agentTool(
     }
     case 'escalate': {
       await agentPolicy(db, t, id, 'AP-076', c.state);
-      const words = text(input.reason, 400, 'escalation reason');
+      const words = text(input.reason, c.channel === 'sms' ? 1600 : 400, 'escalation reason');
       const rule = (
-        await db.query<{ id: string; action: string; destination: string }>(
-          `SELECT id,action,forward_to_e164 destination FROM receptionist_rules WHERE tenant_id=$1 AND position(lower(keyword) in lower($2))>0 ORDER BY length(keyword) DESC,id LIMIT 1`,
+        await db.query<{ id: string; action: string; destination: string; member_id: string }>(
+          `SELECT id,action,member_id,forward_to_e164 destination FROM receptionist_rules WHERE tenant_id=$1 AND position(lower(keyword) in lower($2))>0 ORDER BY length(keyword) DESC,id LIMIT 1`,
           [t, words]
         )
       ).rows[0];
       if (!rule || rule.action !== 'transfer_call' || c.channel !== 'voice') {
-        result = await callback(db, t, c, words);
+        result = await callback(
+          db,
+          t,
+          c,
+          c.channel === 'sms' && input.callbackContext
+            ? text(input.callbackContext, 400, 'callback details')
+            : words.slice(0, 400),
+          rule?.member_id,
+          rule?.action === 'alert_staff' ? rule.id + ':' + key : undefined
+        );
         break;
       }
       phone(rule.destination);

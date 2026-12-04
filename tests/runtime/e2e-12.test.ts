@@ -892,7 +892,20 @@ assert not any(outsider.encode() in z.read(n) for n in z.namelist())`,
         },
         'id',
       );
+    const findAnalyst=async () => {
+      const page=(await graph(group,'{centralMemberDirectory(search:"network analyst")}')).centralMemberDirectory;
+      assert.equal(page.members.length,1);assert.equal(page.members[0].id,ident);assert.equal(page.next,null);
+      assert.ok(Number.isFinite(Date.parse(page.members[0].lastLogin)));
+      return page.members[0];
+    };
+    assert.equal((await findAnalyst()).state,'eligible');
     await assign(true);
+    const activeMember=await findAnalyst();
+    assert.equal(activeMember.state,'active');
+    assert.deepEqual(activeMember.unitIds,[unitId]);
+    assert.equal(activeMember.canManage,false);
+    assert.equal(activeMember.canViewFinances,true);
+    assert.ok((await graph(analyst,'{centralMemberDirectory}',{},true)).errors);
     const analystView = await report(
       'networkInvoices',
       'totalMinor',
@@ -914,7 +927,12 @@ assert not any(outsider.encode() in z.read(n) for n in z.namelist())`,
       ).errors,
     );
     await assign(false);
+    assert.equal((await findAnalyst()).state,'deactivated');
     assert((await graph(analyst, '{headOfficeWorkspace{tenantId}}', {}, true)).errors);
+    await assign(true);
+    assert.equal((await findAnalyst()).state,'active');
+    assert.equal((await graph(analyst,'{headOfficeWorkspace{tenantId}}')).headOfficeWorkspace.tenantId,hq);
+    await assign(false);
     await mutation(
       group,
       'disconnectOperatingUnit',

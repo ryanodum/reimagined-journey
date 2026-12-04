@@ -27,7 +27,7 @@ test('Hosted invoice checkout and off-session payments verify connected merchant
     tipMinor: '150',
     currency: 'USD'
   };
-  const metadata = {
+  const metadata:Record<string,string> = {
     fsm_tenant: 'tenant',
     fsm_invoice: 'invoice',
     fsm_client: 'client',
@@ -106,6 +106,20 @@ test('Hosted invoice checkout and off-session payments verify connected merchant
   await assert.rejects(rail.retrieveIntent(db,{...o,channel:'ach'},'pi_test'), /approved bank payment method/);
   receiptMethod='us_bank_account';
   assert.equal((await rail.retrieveIntent(db,{...o,channel:'ach'},'pi_test')).status,'succeeded');
+  const deposit:InvoiceOrder={...o,invoiceId:null,quoteId:'quote',tipMinor:'0'};
+  delete metadata.fsm_invoice;
+  metadata.fsm_quote='quote';metadata.fsm_tip='0';amount=4000;
+  await rail.startCheckout(db,deposit,'https://portal.example.test');
+  const requested=captured.at(-1)!.body;
+  assert.equal(requested.get('metadata[fsm_quote]'),'quote');
+  assert.equal(requested.get('payment_intent_data[metadata][fsm_quote]'),'quote');
+  assert.equal(requested.has('metadata[fsm_invoice]'),false);
+  assert.equal(new URL(requested.get('success_url')!).searchParams.get('kind'),'quote');
+  assert.equal((await rail.retrieveIntent(db,deposit,'pi_test')).status,'succeeded');
+  metadata.fsm_quote='other';
+  await assert.rejects(rail.retrieveIntent(db,deposit,'pi_test'),/could not be verified/);
+  delete metadata.fsm_quote;
+  metadata.fsm_invoice='invoice';metadata.fsm_tip='150';
   amount = 4000;
   await assert.rejects(rail.retrieveIntent(db, o, 'pi_test'), /could not be verified/);
   amount = 4150;

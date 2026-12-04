@@ -210,10 +210,10 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
           <article key={x.id} id={'book-transaction-' + x.id} tabIndex={-1}>
             <strong>{x.memo}</strong> · {money(x.amountMinor)} · {x.date}
             <p>
-              {x.state}
-              {x.suggestedAccount
-                ? ' · Suggested ' + w.accounts.find((a) => a.id === x.suggestedAccount)?.name
-                : ''}
+              {x.automaticallyCategorized ? 'Posted automatically' : x.state}
+              {x.approvedAccount && (x.state === 'posted' || x.state === 'matched')
+                ? ' · ' + w.accounts.find((a) => a.id === x.approvedAccount)?.name
+                : x.suggestedAccount && ' · Suggested ' + w.accounts.find((a) => a.id === x.suggestedAccount)?.name}
               {x.needsAmendment &&
                 (x.removed
                   ? ' · Removed by the institution'

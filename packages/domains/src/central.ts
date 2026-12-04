@@ -225,6 +225,23 @@ export async function acceptUnit(
   if (!u) deny();
   return { id: u.id, state: 'accepted' };
 }
+export async function centralMemberDirectory(db:PoolClient,c:CentralContext,search:string,after:string|null,limit:number) {
+  const h=await head(db,c);
+  h.permit('JC-03',h.t);
+  if(search.length>150 || !Number.isInteger(limit) || limit<1 || limit>100) bad('Invalid member search.');
+  const locations=h.locations.filter(u=>u.state==='accepted').map(u=>u.id);
+  const members=(await db.query(`SELECT m.id,m.display_name AS name,coalesce(cm.state,'eligible') state,
+    coalesce(cm.can_manage_units,false) AS "canManage",coalesce(cm.can_view_finances,false) AS "canViewFinances",
+    (SELECT max(s.authenticated_at)::text FROM access_sessions s WHERE s.tenant_id=m.tenant_id AND s.member_id=m.id) AS "lastLogin",
+    ARRAY(SELECT u.unit_id FROM central_member_units u WHERE u.tenant_id=m.tenant_id AND u.membership_id=cm.id AND u.unit_id=ANY($5::uuid[]) ORDER BY u.unit_id) AS "unitIds", m.id=$6 AS self
+    FROM members m LEFT JOIN central_memberships cm ON(cm.tenant_id,cm.member_id)=(m.tenant_id,m.id)
+    WHERE m.tenant_id=$1 AND m.state='active' AND strpos(lower(m.display_name),lower($2))>0
+    AND NOT EXISTS(SELECT FROM central_member_units u JOIN central_units l ON(l.tenant_id,l.id)=(u.tenant_id,u.unit_id)
+      WHERE u.tenant_id=m.tenant_id AND u.membership_id=cm.id AND l.revoked_at IS NULL AND l.accepted_at IS NOT NULL AND NOT u.unit_id=ANY($5))
+    AND ($3::uuid IS NULL OR (lower(m.display_name),m.id)>(SELECT lower(x.display_name),x.id FROM members x WHERE x.tenant_id=$1 AND x.id=$3))
+    ORDER BY lower(m.display_name),m.id LIMIT $4`,[h.t,search.trim(),after?id(after):null,limit+1,locations,c.actor.memberId])).rows;
+  return {members:members.slice(0,limit),next:members.length>limit?members[limit-1].id:null};
+}
 export async function changeCentralAccess(
   db: PoolClient,
   c: CentralContext,
@@ -249,6 +266,10 @@ export async function changeCentralAccess(
           id(i.memberId),
         ])
       ).rows[0] ?? deny();
+    const hidden=await db.query(`SELECT FROM central_memberships cm JOIN central_member_units a ON(a.tenant_id,a.membership_id)=(cm.tenant_id,cm.id)
+      JOIN central_units u ON(u.tenant_id,u.id)=(a.tenant_id,a.unit_id) WHERE cm.tenant_id=$1 AND cm.member_id=$2 AND u.accepted_at IS NOT NULL AND u.revoked_at IS NULL
+      AND NOT u.id=ANY($3::uuid[]) LIMIT 1`, [h.t,member.id,h.locations.filter(u=>u.state==='accepted').map(u=>u.id)]);
+    if (hidden.rowCount) deny();
     if (member.id === c.actor.memberId && (!i.canManage || !i.active))
       bad('Another active manager must change your own management access.');
     const m = (
@@ -264,7 +285,7 @@ export async function changeCentralAccess(
         ],
       )
     ).rows[0];
-    await db.query('DELETE FROM central_member_units WHERE tenant_id=$1 AND membership_id=$2', [h.t, m.id]);
+    await db.query('DELETE FROM central_member_units a USING central_units u WHERE (a.tenant_id,a.unit_id)=(u.tenant_id,u.id) AND a.tenant_id=$1 AND a.membership_id=$2 AND u.accepted_at IS NOT NULL AND u.revoked_at IS NULL', [h.t,m.id]);
     await db.query(
       'INSERT INTO central_member_units(tenant_id,membership_id,unit_id) SELECT $1,$2,unnest($3::uuid[])',
       [h.t, m.id, units],

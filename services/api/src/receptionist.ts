@@ -11,6 +11,8 @@ import {
   publishDraft,
   importFaq
 } from '../../../packages/domains/src/receptionist-operations.ts';
+import { authorizeNamed } from '@fsm/policy';
+import { clientPolicyTarget } from '../../../packages/domains/src/crm.ts';
 import { simCallback, providerPath } from '../../../packages/connectors/src/telephony.ts';
 import { randomBytes, createHash } from 'node:crypto';
 import { offerVoice, streamSandbox } from '../../../packages/connectors/src/voice-sandbox.ts';
@@ -31,6 +33,7 @@ import {
   staffThreads,
   staffMessages,
   humanNumber,
+  consentForThread,
   startCustomerThread,
   threadTarget,
   sendStaff
@@ -44,13 +47,14 @@ export const receptionistSchema = `
  type AgentActivity { id:ID!, channel:String!, remote:String!, state:String!, outcome:String, recognized:Boolean!, requestId:ID, visitId:ID, greeting:String!, startedAt:String!, endedAt:String }
  type AgentTurn { speaker:String!, text:String!, sequence:Int!, at:String! }
  type AgentCallback { id:ID!, assignee:ID!, reason:String!, state:String! }
- type AgentTimeline { conversation:AgentActivity!, turns:[AgentTurn!]!, callbacks:[AgentCallback!]!, transferState:String,recorded:Boolean! }
+ type AgentTimeline { summary:String!,conversation:AgentActivity!, turns:[AgentTurn!]!, callbacks:[AgentCallback!]!, transferState:String,recorded:Boolean! }
  type AgentConfig { ambient:String!,delaySeconds:Int!, number:String!, formId:ID, timezone:String!, pauseAtCap:Boolean!, fallback:String!, voice:String!, voiceEnabled:Boolean!, smsEnabled:Boolean!, recoveryEnabled:Boolean!, allowCancel:Boolean!,allowReschedule:Boolean!,recordCalls:Boolean! }
  input AgentConfigInput { number:String!, formId:ID, timezone:String!, pauseAtCap:Boolean!, fallback:String!, voice:String!, voiceEnabled:Boolean!, smsEnabled:Boolean!, recoveryEnabled:Boolean!, delaySeconds:Int, ambient:String, callbackOwner:ID,allowCancel:Boolean,allowReschedule:Boolean,recordCalls:Boolean }
  input AgentMenuInput { priority:Int!, audience:String!, days:[Int!]!, start:String!, end:String!, greeting:String!, digit:String, action:String }
  input AgentRuleInput {keyword:String!,action:String!,destination:String,memberId:ID}
  type TextThread {id:ID!,name:String,remote:String!,unread:Boolean!,archived:Boolean!}
- type TextMessage {id:ID!,staffId:ID,author:String,body:String!,images:[ID!]!,direction:String!,channel:String!,source:String!}
+ type MessageWork {kind:String!,path:String!,href:String}
+ type TextMessage {at:String!,delivery:String,openCount:Int!,lastOpenedAt:String,bouncedAt:String,work:[MessageWork!]!,id:ID!,staffId:ID,author:String,body:String!,images:[ID!]!,direction:String!,channel:String!,source:String!}
  type SentStaffText {id:ID!,threadId:ID!}
  input StaffTextInput {threadId:ID!,commandId:ID!,body:String!,mediaIds:[ID!]}
  type KnowledgeEntry {id:ID!,familyId:ID!,kind:String!,body:String!,revision:Int!,active:Boolean!,approved:Boolean!,sourceUrl:String}
@@ -59,10 +63,39 @@ export const receptionistSchema = `
  type PhoneRoutingLine {id:ID!,number:String!,route:String!,forward:String,destinations:[PhoneDestination!]!}
  extend type Query {telephoneRoutingAvailable:Boolean!,receptionistKnowledge:[KnowledgeEntry!]!,telephoneRoutingLines(purpose:String!):[PhoneRoutingLine!]!,receptionistSimulator:Boolean!}
  extend type Mutation {configureAgentVoice(voice:String!,ambient:String!,delaySeconds:Int!):VoicePreset!,beginLineVerification(lineId:ID!,number:String!,purpose:String!):ID!,verifyForwardedLine(id:ID!,code:String!):Boolean!,saveReceptionistKnowledge(kind:String!,body:String!,revisesId:ID):ID!,setReceptionistKnowledgePublished(id:ID!,active:Boolean!):ID!,importReceptionistWebsiteFAQ(url:String!):[ID!]!,receiveReceptionistText(commandId:ID!,body:String!):ID!}
- type CommunicationAccess { receptionist:Boolean!, human:Boolean!, history:Boolean! }
- extend type Query {communicationAccess:CommunicationAccess!,receptionistUsage:PhoneUsage!,receptionistConfiguration:AgentConfig,receptionistActivity(limit:Int=30,after:ID):[AgentActivity!]!,receptionistConversation(id:ID!):AgentTimeline!,searchMessageThreads(search:String,unread:Boolean,archived:Boolean,after:ID,limit:Int):[TextThread!]!,communicationInbox(search:String,after:ID,limit:Int):[TextThread!]!,visibleThreadMessages(id:ID!,human:Boolean=true):[TextMessage!]!}
+ type AssignedCallback {id:ID!,reason:String!,remote:String!,state:String!}
+ type ReceptionistRule {keyword:String!,action:String!,memberId:ID,destination:String}
+ type AlertMember {id:ID!,name:String!,canText:Boolean!}
+ extend type Query {myReceptionistCallbacks:[AssignedCallback!]!,receptionistRules:[ReceptionistRule!]!,receptionistAlertMembers(search:String):[AlertMember!]!}
+ extend type Mutation {removeCustomerThread(id:ID!):Boolean!,finishMyReceptionistCallback(id:ID!):Boolean!,setMyReceptionistAlertPhone(number:String!):Boolean!}
+ type CommunicationAccess { manageCustomer:Boolean!,receptionist:Boolean!, human:Boolean!, history:Boolean! }
+ extend type Query {communicationAccess:CommunicationAccess!,receptionistUsage:PhoneUsage!,receptionistConfiguration:AgentConfig,receptionistActivity(limit:Int=30,after:ID):[AgentActivity!]!,receptionistConversation(id:ID!):AgentTimeline!,searchMessageThreads(search:String,unread:Boolean,archived:Boolean,after:ID,limit:Int):[TextThread!]!,communicationInbox(search:String,after:ID,limit:Int):[TextThread!]!,visibleThreadMessages(id:ID!,human:Boolean=true,before:ID,limit:Int):[TextMessage!]!}
  extend type Mutation {startCustomerThread(clientId:ID!,contactId:ID!):ID!,testReceptionist:ID!,beginReceptionistTestNumber(number:String!):ReceptionistTestChallenge!,configureInboundCallRoute(numberId:ID!,route:String!,forward:String):ID!,configureReceptionistLine(input:AgentConfigInput!):AgentConfig!, configureGreetingMenu(input:AgentMenuInput!):ID!,setReceptionistRule(input:AgentRuleInput!):ID!,publishReceptionistKnowledge(kind:String!,body:String!):ID!, assignReceptionistCallback(id:ID!,memberId:ID!,state:String!):ID!,sendStaffText(input:StaffTextInput!):SentStaffText!,registerStaffNumber(number:String!):ID!,updateThreadIdentity(id:ID!,clientId:ID,unread:Boolean,archived:Boolean):ID!}
 `;
+// A supervisor delegates a single callback to its recipient. The caller must establish
+// assignment from a live tenant-scoped row before deriving this record-only grant.
+function assignedCallbackAccess(p: TrustedPolicyContext, id: string, state: string, write: boolean) {
+  const ctx: TrustedPolicyContext = {
+    ...p,
+    grants: [...p.grants, { resource: 'receptionist', action: 'callback', effect: 'allow', scope: 'own' }],
+    evidence: {
+      ...p.evidence,
+      transition: { expected: state, current: state, permitted: ['open', 'acknowledged'].includes(state) }
+    }
+  };
+  const target = { tenantId: p.account.id, id, ownerId: p.principal.id, memberIds: [p.principal.id] };
+  if (write) {
+    permission(ctx, 'AP-077', 'write', target);
+    return;
+  }
+  const decision = authorizeNamed(ctx, 'myReceptionistCallback', {
+    featureId: 'AP-077',
+    surface: 'api',
+    operation: 'read',
+    target
+  });
+  if (!decision.allowed) fail('FORBIDDEN', 'This callback is unavailable.');
+}
 async function staff<T>(
   ctx: ApiContext,
   write: boolean,
@@ -160,6 +193,44 @@ export const receptionistResolvers = {
         guard(p, 'AP-080');
         return telephonyMode() === 'simulator';
       }),
+    myReceptionistCallbacks: (_: unknown, _a: unknown, ctx: ApiContext) =>
+      staff(ctx, false, async (db, p) => {
+        const rows = (
+          await db.query(
+            "SELECT cb.id,cb.reason,cb.state,c.remote_address remote FROM receptionist_callbacks cb JOIN receptionist_conversations c ON(c.tenant_id,c.id)=(cb.tenant_id,cb.conversation_id) WHERE cb.tenant_id=$1 AND cb.member_id=$2 AND cb.state IN('open','acknowledged') AND c.remote_address IS NOT NULL ORDER BY cb.due_at,cb.id LIMIT 50",
+            [p.account.id, p.principal.id]
+          )
+        ).rows;
+        return rows.filter((row) => {
+          try {
+            assignedCallbackAccess(p, row.id, row.state, false);
+            return true;
+          } catch (e) {
+            if (e instanceof VoiceError && e.code === 'FORBIDDEN') return false;
+            throw e;
+          }
+        });
+      }),
+    receptionistRules: (_: unknown, _a: unknown, ctx: ApiContext) =>
+      staff(ctx, true, async (db, p) => {
+        permission(p, 'AP-069', 'write', target(p));
+        return (
+          await db.query(
+            'SELECT keyword,action,member_id AS "memberId",forward_to_e164 destination FROM receptionist_rules WHERE tenant_id=$1 ORDER BY keyword',
+            [p.account.id]
+          )
+        ).rows;
+      }),
+    receptionistAlertMembers: (_: unknown, a: { search?: string }, ctx: ApiContext) =>
+      staff(ctx, true, async (db, p) => {
+        permission(p, 'AP-069', 'write', target(p));
+        return (
+          await db.query(
+            `SELECT m.id,m.display_name name,n.member_id IS NOT NULL AS "canText" FROM members m LEFT JOIN notice_staff_phones n ON (n.tenant_id,n.member_id)=(m.tenant_id,m.id) WHERE m.tenant_id=$1 AND m.state='active' AND position(lower($2) IN lower(m.display_name))>0 ORDER BY m.display_name,m.id LIMIT 100`,
+            [p.account.id, a.search ?? '']
+          )
+        ).rows;
+      }),
     communicationAccess: (_: unknown, _args: unknown, ctx: ApiContext) =>
       staff(ctx, false, async (db, p) => {
         const number = await humanNumber(db, p.account.id);
@@ -178,7 +249,12 @@ export const receptionistResolvers = {
             throw e;
           }
         };
-        return { receptionist: allowed('AP-079'), human: allowed('AP-100'), history: allowed('CC-017') };
+        return {
+          manageCustomer: ['owner', 'admin'].includes(p.principal.role ?? '') && allowed('AP-100'),
+          receptionist: allowed('AP-079'),
+          human: allowed('AP-100'),
+          history: allowed('CC-017')
+        };
       }),
     receptionistUsage: (_: unknown, _a: unknown, ctx: ApiContext) =>
       staff(ctx, false, async (db, p) => {
@@ -237,20 +313,64 @@ export const receptionistResolvers = {
               [t, id]
             )
           ).rows;
+        const transcript = await (async () => {
+          const list = [];
+          for (const r of turns)
+            list.push({
+              speaker: r.speaker,
+              sequence: r.sequence,
+              at: r.recorded_at.toISOString(),
+              text: await reveal(db, t, id, r.transcript_ciphertext)
+            });
+          return list;
+        })();
+        const reasons = transcript
+          .filter(
+            (x) =>
+              x.speaker === 'caller' &&
+              !/^CALL [0-9A-F]{10}$/i.test(x.text) &&
+              !/^(yes|confirm|[0-9]+)$/i.test(x.text)
+          )
+          .slice(0, 1);
+        const outcomes = (
+          await db.query(
+            "SELECT DISTINCT kind,result FROM receptionist_tool_results WHERE tenant_id=$1 AND conversation_id=$2 AND kind IN ('book_appointment','change_appointment','create_request') ORDER BY kind,result",
+            [t, id]
+          )
+        ).rows;
+        const facts = new Set<string>();
+        for (const row of outcomes) {
+          if (row.kind === 'book_appointment')
+            facts.add(
+              row.result.status === 'pending_assessment'
+                ? 'Appointment requested for approval.'
+                : 'Appointment booked.'
+            );
+          if (row.kind === 'create_request') facts.add('Service request recorded.');
+          if (row.kind === 'change_appointment')
+            facts.add(row.result.action === 'cancel' ? 'Appointment cancelled.' : 'Appointment rescheduled.');
+        }
+        if (callbacks.length) facts.add('Callback assigned.');
+        const requestSummary = conversation.requestId
+          ? (
+              await db.query('SELECT summary FROM requests WHERE tenant_id=$1 AND id=$2', [
+                t,
+                conversation.requestId
+              ])
+            ).rows[0]?.summary
+          : null;
+        const context = requestSummary
+          ? ['Requested work: ' + String(requestSummary).slice(0, 250)]
+          : reasons.map((r) => 'Customer: ' + r.text.slice(0, 220));
+        if (callbacks.length && callbacks[0].reason)
+          context.push('Follow-up: ' + String(callbacks[0].reason).slice(0, 180));
+        const summary =
+          [...context, ...facts].join(' ') || 'No customer request or completed action was recorded.';
         return {
+          summary,
           conversation,
           callbacks,
-          turns: await (async () => {
-            const list = [];
-            for (const r of turns)
-              list.push({
-                speaker: r.speaker,
-                sequence: r.sequence,
-                at: r.recorded_at.toISOString(),
-                text: await reveal(db, t, id, r.transcript_ciphertext)
-              });
-            return list;
-          })(),
+          turns: transcript,
           recorded: !!(
             await db.query(
               'SELECT FROM receptionist_audio_segments WHERE tenant_id=$1 AND conversation_id=$2 LIMIT 1',
@@ -270,8 +390,11 @@ export const receptionistResolvers = {
       staff(ctx, false, (db, p) => staffThreads(db, p, a, true)),
     communicationInbox: (_: unknown, a: Parameters<typeof staffThreads>[2], ctx: ApiContext) =>
       staff(ctx, false, (db, p) => staffThreads(db, p, a, false)),
-    visibleThreadMessages: (_: unknown, a: { id: string; human: boolean }, ctx: ApiContext) =>
-      staff(ctx, false, (db, p) => staffMessages(db, p, a.id, a.human))
+    visibleThreadMessages: (
+      _: unknown,
+      a: { id: string; human: boolean; before?: string; limit?: number },
+      ctx: ApiContext
+    ) => staff(ctx, false, (db, p) => staffMessages(db, p, a.id, a.human, a))
   },
   Mutation: {
     configureAgentVoice: (
@@ -295,11 +418,7 @@ export const receptionistResolvers = {
       staff(c, true, (db, p) => publishDraft(db, p, a.id, a.active)),
     importReceptionistWebsiteFAQ: (_: unknown, a: { url: string }, c: ApiContext) =>
       staff(c, true, (db, p) => importFaq(db, p, a.url)),
-    receiveReceptionistText: async (
-      _: unknown,
-      a: { commandId: string; body: string },
-      c: ApiContext
-    ) => {
+    receiveReceptionistText: async (_: unknown, a: { commandId: string; body: string }, c: ApiContext) => {
       const from = '+12025550119',
         sid = 'SM' + a.commandId.replaceAll('-', '');
       const auth = await staff(c, true, async (db, p) => {
@@ -473,10 +592,10 @@ export const receptionistResolvers = {
         if (
           i.formId &&
           !(
-            await db.query(
-              "SELECT FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND status='published'",
-              [t, i.formId]
-            )
+            await db.query("SELECT FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND status='published'", [
+              t,
+              i.formId
+            ])
           ).rowCount
         )
           fail('INVALID_INPUT', 'Select a published intake form.');
@@ -565,9 +684,7 @@ export const receptionistResolvers = {
       }),
     setReceptionistRule: (
       _: unknown,
-      {
-        input: i
-      }: { input: { keyword: string; action: string; destination?: string; memberId?: string } },
+      { input: i }: { input: { keyword: string; action: string; destination?: string; memberId?: string } },
       ctx: ApiContext
     ) =>
       staff(ctx, true, async (db, p) => {
@@ -578,6 +695,17 @@ export const receptionistResolvers = {
           !['transfer_call', 'alert_staff', 'callback'].includes(i.action)
         )
           fail('INVALID_INPUT', 'Invalid escalation rule.');
+        if (i.action !== 'transfer_call') {
+          const targetMember = (
+            await db.query(
+              "SELECT m.id,p.callback_e164 FROM members m LEFT JOIN notice_staff_phones p ON (p.tenant_id,p.member_id)=(m.tenant_id,m.id) WHERE m.tenant_id=$1 AND m.id=$2 AND m.state='active'",
+              [p.account.id, i.memberId ?? null]
+            )
+          ).rows[0];
+          if (!targetMember) fail('INVALID_INPUT', 'Select an active callback recipient.');
+          if (i.action === 'alert_staff' && !targetMember.callback_e164)
+            fail('INVALID_INPUT', 'The staff recipient must set their callback phone first.');
+        }
         if (i.action === 'transfer_call') {
           phone(i.destination ?? '');
           if (
@@ -635,6 +763,36 @@ export const receptionistResolvers = {
         if (!r.rowCount) fail('NOT_FOUND', 'Callback unavailable.');
         return a.id;
       }),
+    finishMyReceptionistCallback: (_: unknown, a: { id: string }, ctx: ApiContext) =>
+      staff(ctx, true, async (db, p) => {
+        const row = (
+          await db.query(
+            "SELECT id,state FROM receptionist_callbacks WHERE tenant_id=$1 AND member_id=$2 AND id=$3 AND state IN('open','acknowledged') FOR UPDATE",
+            [p.account.id, p.principal.id, a.id]
+          )
+        ).rows[0];
+        if (!row) return false;
+        assignedCallbackAccess(p, row.id, row.state, true);
+        await db.query(
+          "UPDATE receptionist_callbacks SET state='complete',completed_at=now() WHERE tenant_id=$1 AND member_id=$2 AND id=$3",
+          [p.account.id, p.principal.id, a.id]
+        );
+        return true;
+      }),
+    setMyReceptionistAlertPhone: (_: unknown, a: { number: string }, ctx: ApiContext) =>
+      staff(ctx, true, async (db, p) => {
+        const n = phone(a.number);
+        if (
+          (await db.query('SELECT FROM phone_numbers WHERE tenant_id=$1 AND e164=$2', [p.account.id, n]))
+            .rowCount
+        )
+          fail('INVALID_INPUT', 'Choose your own phone, outside the business messaging lines.');
+        await db.query(
+          'INSERT INTO notice_staff_phones(tenant_id,member_id,callback_e164) VALUES($1,$2,$3) ON CONFLICT(tenant_id,member_id) DO UPDATE SET callback_e164=excluded.callback_e164',
+          [p.account.id, p.principal.id, n]
+        );
+        return true;
+      }),
     startCustomerThread: (
       _: unknown,
       { clientId, contactId }: { clientId: string; contactId: string },
@@ -645,23 +803,62 @@ export const receptionistResolvers = {
         permission(p, 'AP-104', 'write', target(p));
         return bindNumber(db, p, a.number, 'human');
       }),
-    sendStaffText: (
-      _: unknown,
-      { input }: { input: Parameters<typeof sendStaff>[2] },
-      ctx: ApiContext
-    ) => staff(ctx, true, (db, p) => sendStaff(db, p, input)),
+    sendStaffText: (_: unknown, { input }: { input: Parameters<typeof sendStaff>[2] }, ctx: ApiContext) =>
+      staff(ctx, true, (db, p) => sendStaff(db, p, input)),
+    removeCustomerThread: (_: unknown, a: { id: string }, ctx: ApiContext) =>
+      staff(ctx, true, async (db, p) => {
+        const { r, target } = await threadTarget(db, p, a.id),
+          hn = await humanNumber(db, p.account.id, r.local_number_id);
+        permission(p, 'AP-101', 'write', target, { humanBoundNumber: !!hn });
+        await db.query(
+          'UPDATE communication_threads SET hidden_through=clock_timestamp(),removed=true,archived_at=NULL,unread=false WHERE tenant_id=$1 AND id=$2',
+          [p.account.id, a.id]
+        );
+        await db.query(
+          "INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,request_id) VALUES($1,$2,'member','communication_thread.deleted','communication_thread',$3,gen_random_uuid())",
+          [p.account.id, p.principal.id, a.id]
+        );
+        return true;
+      }),
     updateThreadIdentity: (
       _: unknown,
       a: { id: string; clientId?: string; unread?: boolean; archived?: boolean },
       ctx: ApiContext
     ) =>
       staff(ctx, true, async (db, p) => {
-        await staffMessages(db, p, a.id, true);
+        await staffMessages(db, p, a.id, true, { limit: 1 });
         permission(p, 'AP-101', 'write', (await threadTarget(db, p, a.id)).target, {
           humanBoundNumber: true
         });
         if (a.clientId && !['admin', 'owner'].includes(p.principal.role ?? ''))
           fail('FORBIDDEN', 'Assigning a different customer requires administrator access.');
+        if (a.clientId) {
+          const facts = await clientPolicyTarget(db, { tenantId: p.account.id }, a.clientId);
+          permission(p, 'OPS001', 'read', { tenantId: p.account.id, id: a.clientId, ...facts });
+          const { r: prior } = await threadTarget(db, p, a.id);
+          const live = await consentForThread(
+            db,
+            p.account.id,
+            prior.remote_address,
+            prior.local_number_id,
+            a.clientId
+          );
+          if (prior.client_id !== a.clientId) {
+            await db.query(
+              "UPDATE comms_sms_queue q SET state='suppressed' FROM communication_messages m WHERE m.tenant_id=$1 AND m.thread_id=$2 AND (q.tenant_id,q.message_id)=(m.tenant_id,m.id) AND m.source='manual' AND q.state='queued'",
+              [p.account.id, a.id]
+            );
+            await db.query(
+              "INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,request_id,safe_diff) VALUES($1,$2,'member','communication_thread.reassigned','communication_thread',$3,gen_random_uuid(),$4)",
+              [
+                p.account.id,
+                p.principal.id,
+                a.id,
+                { from: prior.client_id, to: a.clientId, textConsent: live.purposeAllowed && !live.optedOut }
+              ]
+            );
+          }
+        }
         await db.query(
           'UPDATE communication_threads SET client_id=coalesce($3,client_id),unread=coalesce($4,unread),archived_at=CASE WHEN $5::boolean THEN now() WHEN $5=false THEN NULL ELSE archived_at END WHERE tenant_id=$1 AND id=$2',
           [p.account.id, a.id, a.clientId ?? null, a.unread ?? null, a.archived ?? null]

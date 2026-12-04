@@ -193,7 +193,9 @@ describe('Client Files & Media Library', () => {
           headers: { authorization }
         });
         assert.equal(preview.headers['content-type'], 'image/jpeg');
-        assert.equal(preview.rawPayload[0], 255);
+        const indexInput = await run(owner, false, db => M.libraryPhotoInput(db, t, item));
+        assert.deepEqual(preview.rawPayload, indexInput.jpeg);
+        assert.equal(indexInput.rgb227.length, 227 * 227 * 3);
         await fixture.query('DELETE FROM addon_subscriptions WHERE tenant_id=$1', [t]);
         assert.equal(
           (await server.inject({ method: 'GET', url: original, headers: { authorization } })).statusCode,

@@ -3,6 +3,7 @@ import os
 from urllib.parse import urlparse
 from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
+from staff_transport import staff_graph
 
 web = os.environ['FSM_WEB_ORIGIN'].rstrip('/')
 assert urlparse(web).hostname in ('localhost', '127.0.0.1', '::1')
@@ -36,9 +37,39 @@ with sync_playwright() as pw:
     expect(page.get_by_role('heading', name='Transcript')).to_be_visible()
     expect(page.locator('.voice-turns')).to_contain_text('Hello, how can you help me?')
     expect(page.locator('.voice-turns')).to_contain_text('Conversation completed.')
+    expect(page.get_by_role('heading', name='Conversation summary')).to_be_visible()
     page.goto(web + '/communications')
     expect(page.get_by_role('heading', name='Communication history')).to_be_visible()
     expect(page.get_by_label('Search conversations')).to_be_visible()
+    page.get_by_text('My Receptionist callbacks', exact=True).click()
+    page.get_by_label('My staff alert phone').fill(number[:-3] + '819')
+    page.get_by_role('button', name='Save callback phone').click()
+    expect(page.get_by_role('status')).to_contain_text('saved')
+    page.goto(web + '/receptionist/settings')
+    page.get_by_label('Keyword', exact=True).fill('urgent repair')
+    page.get_by_label('Recipient').select_option(index=1)
+    page.get_by_role('button', name='Save escalation rule').click()
+    expect(page.get_by_role('button', name='urgent repair · alert staff')).to_be_visible()
+    staff_graph(page,'mutation($n:String!){registerStaffNumber(number:$n)}',{'n':number})
+    staff_graph(page,'mutation($id:ID!){receiveReceptionistText(commandId:$id,body:"Can I request office hours?")}',{'id':str(uuid4())})
+    client='Messaging reassignment '+str(uuid4())[:8]
+    staff_graph(page,'mutation($c:CreateClientInput!){createClient(input:$c){id}}',{'c':{'requestId':str(uuid4()),'displayName':client,'kind':'person'}})
+    page.goto(web+'/communications')
+    expect(page.get_by_role('heading',name='Message center')).to_be_visible()
+    page.get_by_label('Unread only').check()
+    thread=page.get_by_role('button',name='+12025550119',exact=False)
+    thread.click()
+    page.get_by_role('button',name='Assign customer',exact=True).click()
+    page.get_by_label('Find a customer').fill(client);page.get_by_role('button',name='Find customer',exact=True).click()
+    page.get_by_role('button',name=client,exact=True).click()
+    expect(page.get_by_role('heading',name=client,exact=True)).to_be_visible()
+    page.get_by_role('button',name='Remove conversation',exact=True).click()
+    page.get_by_role('button',name='Keep conversation',exact=True).click()
+    expect(page.locator('.voice-turns li').filter(has_text='Can I request office hours?')).to_be_visible()
+    page.get_by_role('button',name='Remove conversation',exact=True).click()
+    page.get_by_role('button',name='Confirm removal',exact=True).click()
+    expect(page.get_by_text('Select a conversation to view its history.',exact=True)).to_be_visible()
+    expect(thread).to_have_count(0)
     assert not errors, errors
     browser.close()
-print('Verified staff line setup, local audio call, transcript and communication history.')
+print('Verified local voice call and summary, callback configuration, shared unread inbox, customer assignment and confirmed removal.')

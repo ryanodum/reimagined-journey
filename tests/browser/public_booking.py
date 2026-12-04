@@ -58,9 +58,23 @@ class BookingBrowser(unittest.IsolatedAsyncioTestCase):
                 await page.get_by_role("button",name="Continue").click()
                 await page.get_by_label("Full name").fill("Next opening customer")
                 await page.get_by_label("Email",exact=True).fill(f"garden-{uuid4().hex}@example.test")
+                resolving, release_resolution = asyncio.Event(), asyncio.Event()
+                async def hold_resolution(route):
+                    resolving.set()
+                    await release_resolution.wait()
+                    await route.continue_()
+                await page.route("**/addresses/resolve", hold_resolution)
                 await page.get_by_label("Search for your address").fill("1 Main")
                 await page.get_by_role("button",name="1 Main Street",exact=False).click()
-                await page.get_by_role("button",name="Continue").click()
+                await asyncio.wait_for(resolving.wait(), timeout=20)
+                advance = page.get_by_role("button", name="Continue")
+                try:
+                    await expect(advance).to_be_disabled()
+                finally:
+                    release_resolution.set()
+                async with page.expect_response(lambda r: r.url.endswith("/eligibility")) as pending:
+                    await advance.click()
+                self.assertEqual((await pending.value).status, 200)
                 date_field = page.get_by_label("Appointment date")
                 await date_field.fill((opening_day-timedelta(days=1)).isoformat())
                 await page.get_by_role("button",name="Find next available day").click()
@@ -111,7 +125,9 @@ class BookingBrowser(unittest.IsolatedAsyncioTestCase):
                     await expect(page.get_by_role("alert").filter(has_text="outside our service area")).to_be_visible()
                     await page.get_by_role("button", name="Search again").click()
                 await choose_address("1 Main", "1 Main Street")
-                await page.get_by_role("button", name="Continue").click()
+                async with page.expect_response(lambda r: r.url.endswith("/eligibility")) as eligibility:
+                    await page.get_by_role("button", name="Continue").click()
+                self.assertEqual((await eligibility.value).status, 200)
                 await expect(page.get_by_role("heading", name="Choose an appointment")).to_be_visible()
 
             await asyncio.gather(property_step(desktop, True), property_step(mobile))

@@ -45,22 +45,37 @@ const split = (amount: bigint, weights: bigint[]) => {
   return shares.map((w) => w.value);
 };
 function allocateStageTax(stages: Stage[], parts: TaxPart[]) {
-  const total = parts.reduce((s, p) => s + money(p.minor), 0n);
+  const total = parts.reduce((sum, part) => sum + BigInt(part.minor), 0n);
   if (!stages.length) {
-    if (total !== 0n) return conflict('Previously issued tax exceeds the revised scope.');
+    if (parts.some((part) => BigInt(part.minor) !== 0n)) return conflict('Previously issued tax exceeds the revised scope.');
     return;
   }
-  if (total > stages.reduce((s, p) => s + p.amount, 0n))
+  const weights = stages.map((stage) => stage.amount);
+  if (total > weights.reduce((sum, amount) => sum + amount, 0n))
     return conflict('Unissued tax exceeds the remaining scope.');
-  const capacity = split(
-    total,
-    stages.map((s) => s.amount)
-  );
-  for (const part of parts) {
-    const amounts = split(money(part.minor), capacity);
+  const creditGroups = parts.filter((part) => BigInt(part.minor) < 0n);
+  const chargeGroups = parts.filter((part) => BigInt(part.minor) >= 0n);
+  // Spread offsetting jurisdictions across gross stage amounts. The larger side
+  // then fills the remaining signed capacity, reconciling both sets to the cent.
+  const larger = total >= 0n ? chargeGroups : creditGroups;
+  const offsets = total >= 0n ? creditGroups : chargeGroups;
+  const capacity = split(total >= 0n ? total : -total, weights);
+  for (const part of offsets) {
+    const signed = BigInt(part.minor);
+    const shares = split(signed < 0n ? -signed : signed, weights);
     for (const [index, stage] of stages.entries()) {
-      capacity[index] -= amounts[index];
-      stage.taxes.push({ ...part, minor: amounts[index].toString() });
+      const share = shares[index]!;
+      capacity[index] += share;
+      stage.taxes.push({ ...part, minor: (signed < 0n ? -share : share).toString() });
+    }
+  }
+  for (const part of larger) {
+    const signed = BigInt(part.minor);
+    const shares = split(signed < 0n ? -signed : signed, capacity);
+    for (const [index, stage] of stages.entries()) {
+      const share = shares[index]!;
+      capacity[index] -= share;
+      stage.taxes.push({ ...part, minor: (signed < 0n ? -share : share).toString() });
     }
   }
 }
@@ -104,6 +119,9 @@ function plan(total: bigint, locked: bigint, specs: StageSpec[], offset: number)
   if (staged.some((s) => s.amount <= 0n)) return bad('Every installment must have a positive amount.');
   return staged;
 }
+export function validateQuoteInstallments(total: string, deposit: string, terms: StageSpec[]) {
+  if (terms.length) plan(BigInt(total), BigInt(deposit), terms, 0);
+}
 async function saveStages(db: PoolClient, t: string, contract: string, version: number, stages: Stage[]) {
   for (const s of stages)
     await db.query(
@@ -130,8 +148,8 @@ export async function projectLines(db: PoolClient, t: string, job: string): Prom
     await db.query(
       `SELECT l.description,l.quantity::text quantity,l.unit_price_minor::text price,l.unit_cost_minor::text cost,l.quote_line_tax_bps rate,
  (l.tax_code IS NOT NULL AND lower(l.tax_code) NOT IN('exempt','nontaxable','none')) taxable,
- round(round(l.quantity*l.unit_price_minor)*(100000000-(10000-coalesce(l.quote_line_discount_bps,0))::numeric*(10000-coalesce(j.quote_discount_bps,0)))/100000000)::bigint::text discount
- FROM job_lines l JOIN jobs j ON(j.tenant_id,j.id)=(l.tenant_id,l.job_id) WHERE l.tenant_id=$1 AND l.job_id=$2 ORDER BY l.position`,
+ v.discount::text discount
+ FROM job_lines l JOIN fsm.job_pricing_lines($1,$2) v ON v.id=l.id WHERE l.tenant_id=$1 AND l.job_id=$2 ORDER BY l.position`,
       [t, job]
     )
   ).rows;
@@ -225,7 +243,7 @@ export async function issueStage(
     ).rowCount
   )
     return conflict('Issue preceding installments first.');
-  const tax = (s.tax_snapshot as TaxPart[]).reduce((a, x) => a + money(x.minor), 0n),
+  const tax = (s.tax_snapshot as TaxPart[]).reduce((a, x) => a + BigInt(x.minor), 0n),
     net = money(s.amount_minor) - tax;
   const d = day(when),
     due = s.due_on ? new Date(s.due_on).toISOString().slice(0, 10) : d;
@@ -243,7 +261,7 @@ export async function issueStage(
     progressStageId: s.id,
     taxProfileId: r.tax_profile_id,
     allowPartial: false,
-    lines: [{ description: s.label, quantity: '1', unitPriceMinor: net.toString(), taxable: tax > 0n }],
+    lines: [{ description: s.label, quantity: '1', unitPriceMinor: net.toString(), taxable: tax !== 0n }],
   });
   if (s.target_credit_id) await applyDeposit(db, t, inv, s.target_credit_id, job, actor, d);
   if (!s.issued_at) await db.query('UPDATE progress_stages SET issued_at=now() WHERE tenant_id=$1 AND id=$2', [t, s.id]);
@@ -253,7 +271,7 @@ export async function newProgress(
   db: PoolClient,
   t: string,
   actor: string,
-  i: { jobId: string; issuedOn: string; depositCreditId?: string; depositMinor?: string; stages: StageSpec[] }
+  i: { jobId: string; issuedOn: string; depositCreditId?: string; depositMinor?: string; stages: StageSpec[]; expectedTotalMinor?: string }
 ) {
   const j = await project(db, t, i.jobId),
     d = day(i.issuedOn);
@@ -270,6 +288,8 @@ export async function newProgress(
     currency: j.currency,
     lines: await projectLines(db, t, j.id),
   });
+  if (i.expectedTotalMinor !== undefined && valuation.total !== BigInt(i.expectedTotalMinor))
+    return conflict('Project pricing differs from the accepted installment agreement. Review the approved pricing before conversion.');
   const taxa = new Map<string, TaxPart>();
   for (const l of valuation.lines)
     for (const part of l.taxes) {
@@ -395,8 +415,7 @@ export async function reviseProgress(
     }
   }
   const revised = money(r.scope_total_minor) + gross + taxChange;
-  if (revised <= 0n || taxes.some((x) => BigInt(x.minor) < 0n))
-    return conflict('Revised project and tax totals must remain nonnegative.');
+  if (revised <= 0n) return conflict('Revised project total must remain positive.');
   const previous = locked.reduce((s, x) => s + money(x.amount_minor), 0n);
   const projected = plan(
     revised,
@@ -423,7 +442,10 @@ export async function reviseProgress(
       )
     ).toString(),
   }));
-  if (remaining.some((x) => BigInt(x.minor) < 0n))
+  if (remaining.some((part, index) => {
+    const unissued = BigInt(part.minor), issued = BigInt(taxes[index]!.minor) - unissued;
+    return (issued > 0n && unissued < 0n) || (issued < 0n && unissued > 0n);
+  }))
     return conflict('Revised tax cannot be less than amounts already issued.');
   allocateStageTax(projected, remaining);
   if (gross !== 0n)

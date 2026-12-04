@@ -63,7 +63,12 @@ export async function drainManagedBooks(pool: Pool, tenant: string) {
     let worked = await deliver(db, tenant);
     const item = (
       await db.query(
-        `SELECT b.id FROM book_bank_items b JOIN bookkeeping_engagements e ON(e.tenant_id,e.id)=(b.tenant_id,b.engagement_id) AND e.setup_state<>'ended' WHERE b.tenant_id=$1 AND b.due_at<=now() AND b.disconnected_at IS NULL AND ${eligible}
+        `WITH ready AS MATERIALIZED (
+        SELECT t.id FROM tenants t WHERE t.id=$1 AND ${eligible}
+        AND EXISTS(SELECT FROM book_bank_items i WHERE i.tenant_id=t.id AND i.due_at<=now() AND i.disconnected_at IS NULL)
+        FOR UPDATE OF t SKIP LOCKED
+      )
+      SELECT b.id FROM ready JOIN book_bank_items b ON b.tenant_id=ready.id JOIN bookkeeping_engagements e ON(e.tenant_id,e.id)=(b.tenant_id,b.engagement_id) AND e.setup_state<>'ended' WHERE b.tenant_id=$1 AND b.due_at<=now() AND b.disconnected_at IS NULL
  ORDER BY b.due_at,b.id LIMIT 1 FOR UPDATE OF b SKIP LOCKED`,
         [tenant]
       )

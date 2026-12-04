@@ -97,6 +97,11 @@ test('deactivation delivery survives a lost relay and Redis loss, scopes effects
   // Exercise the asynchronous fence against a delayed writer holding the old connection.
   expected.set(await connectorJob(tenantId,revoked,'ready'),{ status:'dead', last_error_class:'grant_revoked' });
   await assert.rejects(runtime.claim(otherTenant),/outside worker assignment/);
+  await assert.rejects(runtime.status(otherTenant),/outside worker assignment/);
+  const pending = await runtime.status(tenantId);
+  assert.equal(pending.outstanding,1);
+  assert.equal(pending.claimable,1);
+  assert.ok(pending.oldestClaimableOverdueMs !== null && pending.oldestClaimableOverdueMs>=0);
 
   // Loss of transport for longer than the poison-message budget cannot retire a valid event.
   for (let i=0; i<9; i++) {
@@ -110,6 +115,10 @@ test('deactivation delivery survives a lost relay and Redis loss, scopes effects
   }
   const first=await runtime.claim(tenantId);
   assert.ok(first);
+  const claimed = await runtime.status(tenantId);
+  assert.equal(claimed.leased,1);
+  assert.equal(claimed.claimable,0);
+  assert.equal(claimed.oldestClaimableOverdueMs,null);
   const pointer={tenantId,eventId:first.eventId};
   await enqueue(queue,pointer); // relay crashes before its PostgreSQL acknowledgement
   assert.equal(await runtime.claim(tenantId),undefined,'A second relay must respect a live lease');
@@ -117,6 +126,7 @@ test('deactivation delivery survives a lost relay and Redis loss, scopes effects
   const second=await runtime.claim(tenantId);
   assert.ok(second && second.generation!==first.generation);
   await runtime.publish(second,p => enqueue(queue,p));
+  assert.equal((await runtime.status(tenantId)).publishedAwaitingReceipt,1);
   assert.equal(await queue.getWaitingCount(),1,'Reclaimed lease must reuse stable BullMQ identity');
   await queue.remove(jobId(pointer)); // simulate loss of published queue state
   await fixture.query("UPDATE outbox_events SET next_attempt_at=now()-interval '1 second' WHERE tenant_id=$1 AND id=$2",[tenantId,first.eventId]);
@@ -155,5 +165,9 @@ test('deactivation delivery survives a lost relay and Redis loss, scopes effects
   assert.deepEqual((await fixture.query(`SELECT dead_at IS NOT NULL AS dead,attempt_count,last_error_code
     FROM outbox_events WHERE tenant_id=$1 AND id=$2`,[tenantId,poison.id])).rows,
     [{dead:true,attempt_count:8,last_error_code:'unsupported_event'}]);
+  assert.deepEqual(await runtime.status(tenantId),{
+    outstanding:0,claimable:0,leased:0,publishedAwaitingReceipt:0,
+    deadLetters:1,oldestOutstandingMs:null,oldestClaimableOverdueMs:null
+  });
   assert.equal(await runtime.claim(tenantId),undefined);
 });

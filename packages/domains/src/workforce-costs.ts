@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { authorize } from '../../policy/src/index.ts';
+import { authorize, grantedScope } from '../../policy/src/index.ts';
 import type { TrustedPolicyContext } from '../../policy/src/types.ts';
 import type { PoolClient } from 'pg';
 import { ProductionQuoteMessenger } from '../../connectors/src/quote-messenger.ts';
@@ -275,10 +275,11 @@ async function calculate(
   const tz = (await config(db, t)).timezone,
     end = dateShift(day(asOf), 1),
     start = kind === 'one_off' ? '0001-01-01' : dateShift(asOf, -29);
-  const r = (
+  const r = kind==='one_off' ? (await db.query(
+    'SELECT revenue::text,material::text,labor::text,expenses::text,threshold_bps,threshold_id FROM fsm.one_off_profit($1,$2,$3)',
+    [t,jobId,asOf])).rows[0] : (
     await db.query(
-      `WITH line AS(SELECT coalesce(sum(round(l.quantity*l.unit_price_minor)-round(round(l.quantity*l.unit_price_minor)*(100000000-(10000-coalesce(l.quote_line_discount_bps,0))::numeric*(10000-coalesce(j.quote_discount_bps,0)))/100000000)),0)::bigint revenue,coalesce(sum(round(l.quantity*l.unit_cost_minor)),0)::bigint cost FROM job_lines l JOIN jobs j ON(j.tenant_id,j.id)=(l.tenant_id,l.job_id) WHERE l.tenant_id=$1 AND l.job_id=$2),
- visit AS(SELECT coalesce(sum(revenue_minor),0)::bigint revenue,coalesce(sum(line_cost_minor),0)::bigint cost FROM job_visit_earnings WHERE tenant_id=$1 AND job_id=$2 AND completed_at>=$3::date::timestamp AT TIME ZONE $5 AND completed_at<$4::date::timestamp AT TIME ZONE $5),
+      `WITH visit AS(SELECT coalesce(sum(revenue_minor),0)::bigint revenue,coalesce(sum(line_cost_minor),0)::bigint cost FROM job_visit_earnings WHERE tenant_id=$1 AND job_id=$2 AND completed_at>=$3::date::timestamp AT TIME ZONE $5 AND completed_at<$4::date::timestamp AT TIME ZONE $5),
  periodic AS(SELECT coalesce(sum(l.net_minor),0)::bigint revenue FROM invoice_lines l JOIN invoices i ON(i.tenant_id,i.id)=(l.tenant_id,l.invoice_id)
   WHERE l.tenant_id=$1 AND l.job_id=$2 AND i.state IN('issued','paid','written_off') AND i.issued_on>=$3 AND i.issued_on<$4
   AND ((i.billing_schedule_id IS NOT NULL AND i.billing_cycle_on IS NOT NULL)
@@ -286,15 +287,15 @@ async function calculate(
  labor AS(SELECT coalesce(round(sum(extract(epoch from least(e.ended_at,$4::date::timestamp AT TIME ZONE $5)-greatest(e.started_at,$3::date::timestamp AT TIME ZONE $5))*e.frozen_hourly_minor/3600)),0)::bigint cost FROM time_entries e
  WHERE e.tenant_id=$1 AND e.job_id=$2 AND e.ended_at IS NOT NULL AND e.is_payable AND e.started_at<$4::date::timestamp AT TIME ZONE $5 AND e.ended_at>$3::date::timestamp AT TIME ZONE $5),
  expense AS(SELECT coalesce(sum(amount_minor),0)::bigint cost FROM expenses WHERE tenant_id=$1 AND job_id=$2 AND expense_on>=$3 AND expense_on<$4)
- SELECT (CASE WHEN $6='one_off' THEN line.revenue ELSE visit.revenue+periodic.revenue END)::text revenue,
- (CASE WHEN $6='one_off' THEN line.cost ELSE visit.cost END)::text material,labor.cost::text labor,expense.cost::text expenses FROM line,visit,periodic,labor,expense`,
-      [t, jobId, start, end, tz, kind]
+ SELECT (visit.revenue+periodic.revenue)::text revenue,
+ visit.cost::text material,labor.cost::text labor,expense.cost::text expenses FROM visit,periodic,labor,expense`,
+      [t, jobId, start, end, tz]
     )
   ).rows[0];
   const revenue = BigInt(r.revenue),
     cost = BigInt(r.material) + BigInt(r.labor) + BigInt(r.expenses),
     profit = revenue - cost;
-  const threshold = (
+  const threshold = kind==='one_off' ? (r.threshold_id ? {id:r.threshold_id,bps:r.threshold_bps} : null) : (
     await db.query(
       `SELECT id,scope,margin_basis_points AS bps FROM profit_thresholds WHERE tenant_id=$1 AND enabled AND
  (scope='account' OR scope='job_type' AND job_type=$2 OR scope='job' AND job_id=$3) ORDER BY CASE scope WHEN 'job' THEN 1 WHEN 'job_type' THEN 2 ELSE 3 END LIMIT 1`,
@@ -348,6 +349,60 @@ function visible(policy: TrustedPolicyContext, j: DigestJob) {
   return ['OPS059', 'OPS104'].every(
     (featureId) => authorize(policy, { featureId, target, surface: 'api', operation: 'read' }).allowed
   );
+}
+export function readsProfitFlags(p:TrustedPolicyContext) {
+  const decision=authorize(p,{featureId:'OPS104',operation:'read',surface:'api',target:{id:p.account.id,tenantId:p.account.id,collection:true}});
+  return decision.allowed && grantedScope(p.grants,'pricing','read')==='all' && grantedScope(p.grants,'margin','read')==='all';
+}
+// PostgreSQL inlines the pricing function, so exclude inaccessible and unconfigured
+// records before allowing the planner to join to any line, time or expense history.
+export function liveProfitFlagQuery(singleJob: boolean) {
+  const jobScope = `SELECT j.id,j.title,j.created_at,a.owner_id,a.member_ids,a.crew_ids
+    FROM jobs j JOIN fsm.job_access a ON(a.tenant_id,a.id)=(j.tenant_id,j.id)
+    WHERE j.tenant_id=$1 AND j.kind='one_off' AND j.status<>'archived'
+      AND ($4='all' OR a.owner_id=$5 OR ($4 IN('assigned','crew') AND $5=ANY(a.member_ids))
+        OR ($4='crew' AND a.crew_ids && $6::uuid[]))`;
+  const scoped = singleJob
+    ? `WITH scoped AS MATERIALIZED (
+        ${jobScope} AND j.id=$3 AND EXISTS (
+          SELECT FROM profit_thresholds pr WHERE pr.tenant_id=j.tenant_id AND pr.enabled
+            AND (pr.scope='account' OR (pr.scope='job' AND pr.job_id=j.id)
+              OR (pr.scope='job_type' AND pr.job_type=j.job_type))
+        )
+      )`
+    : `WITH rules AS MATERIALIZED (
+        SELECT scope,job_type,job_id FROM profit_thresholds WHERE tenant_id=$1 AND enabled AND $3::uuid IS NULL
+      ), matching_ids AS (
+        SELECT job_id id FROM rules WHERE scope='job'
+        UNION
+        SELECT j.id FROM rules r JOIN jobs j ON j.tenant_id=$1 AND j.job_type=r.job_type
+          WHERE r.scope='job_type' AND j.kind='one_off' AND j.status<>'archived'
+        UNION
+        SELECT j.id FROM jobs j WHERE j.tenant_id=$1 AND j.kind='one_off' AND j.status<>'archived'
+          AND EXISTS(SELECT FROM rules WHERE scope='account')
+      ), scoped AS MATERIALIZED (
+        SELECT eligible.* FROM matching_ids m CROSS JOIN LATERAL (
+          ${jobScope} AND j.id=m.id
+          -- Keep the access-view lookup parameterized by the matching candidate.
+          OFFSET 0
+        ) eligible
+      )`;
+  return `${scoped}
+    SELECT s.id,s.title,s.owner_id,s.member_ids,s.crew_ids,v.threshold_bps AS "thresholdBps",
+      round((v.revenue::numeric-v.material-v.labor-v.expenses)*10000/nullif(v.revenue,0))::double precision AS "marginBps"
+    FROM scoped s JOIN tenants t ON t.id=$1
+    CROSS JOIN LATERAL fsm.one_off_profit(t.id,s.id,coalesce($2::date,(now() AT TIME ZONE t.timezone)::date)) v
+    WHERE v.below ORDER BY s.created_at DESC,s.id DESC LIMIT 5`;
+}
+
+export async function liveProfitFlags(db:PoolClient,p:TrustedPolicyContext,asOf?:string,jobId?:string){
+  if (!readsProfitFlags(p)) return [];
+  const scope=grantedScope(p.grants,'jobs','read');
+  if (!scope) return [];
+  const job=jobId===undefined ? null : id(jobId);
+  const values=[p.account.id,asOf ? day(asOf) : null,job,scope,p.principal.memberId,p.principal.crewIds ?? []];
+  const rows=(await db.query(liveProfitFlagQuery(job!==null),values)).rows;
+  return rows.filter(r=>visible(p,r as DigestJob));
 }
 async function eligibleRecipients(db: PoolClient, t: string) {
   // Resolve each recipient's live grants rather than trusting a mailing list or the scheduling actor.

@@ -55,7 +55,7 @@ if [[ "$mode" == browser-run ]]; then
     sales) suites=(tests/browser/quote_editor.py tests/browser/quote_editor_recovery.py tests/browser/quote_approval.py tests/browser/pipeline.py tests/browser/seller_conversion.py tests/browser/pricebook.py) ;;
     dispatch) suites=(tests/browser/dispatch.py tests/browser/dispatch_backlog.py tests/browser/calendar_tools.py tests/browser/operational_layout.py) ;;
     field) suites=(tests/browser/jobs.py tests/browser/workforce.py tests/browser/field_records.py tests/browser/field_terminals.py tests/browser/media_library.py) ;;
-    billing) suites=(tests/browser/billing.py tests/browser/invoice_checkout.py tests/browser/invoice_attachments.py tests/browser/invoice_imports.py) ;;
+    billing) suites=(tests/browser/billing.py tests/browser/invoice_checkout.py tests/browser/invoice_attachments.py tests/browser/invoice_imports.py tests/browser/billing_pagination.py) ;;
     money) suites=(tests/browser/financial_services.py) ;;
     reporting) suites=(tests/browser/reports.py tests/browser/custom_reports.py tests/browser/tax_expenses.py tests/browser/report_schedules.py tests/browser/office_design.py tests/browser/request_bucket.py) ;;
     developer) suites=(tests/browser/assistant_access.py tests/browser/developer_console.py tests/browser/assistant_insights.py) ;;
@@ -182,7 +182,19 @@ elif [[ "$mode" == "test" ]]; then
   else
     cases=(tests/runtime/*.test.ts packages/domains/test/*.test.ts)
   fi
-  FSM_TEST_DATABASE_URL="$admin_url" node --test --test-concurrency="${FSM_TEST_CONCURRENCY:-2}" "${cases[@]}"
+  # This process-death test identifies the actual replacement API executor. A
+  # concurrently running API would legitimately acquire its abandoned lease.
+  concurrent_cases=()
+  for path in "${cases[@]}"; do
+    if [[ "$path" == tests/runtime/office-operation-recovery.test.ts ]]; then
+      FSM_TEST_DATABASE_URL="$admin_url" node --test "$path"
+    else
+      concurrent_cases+=("$path")
+    fi
+  done
+  if (( ${#concurrent_cases[@]} )); then
+    FSM_TEST_DATABASE_URL="$admin_url" node --test --test-concurrency="${FSM_TEST_CONCURRENCY:-2}" "${concurrent_cases[@]}"
+  fi
 else
   if [[ "$local_workspace" == true ]]; then
     export FSM_API_ORIGIN="http://127.0.0.1:${FSM_PORT:-4000}"

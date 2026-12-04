@@ -7,6 +7,15 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface EventPointer { tenantId: string; eventId: string }
 export interface Lease extends EventPointer { generation: string }
+export interface OutboxStatus {
+  outstanding: number;
+  claimable: number;
+  leased: number;
+  publishedAwaitingReceipt: number;
+  deadLetters: number;
+  oldestOutstandingMs: number | null;
+  oldestClaimableOverdueMs: number | null;
+}
 interface StoredEvent {
   aggregate_id: string; aggregate_type: string; event_version: number;
   payload: unknown;
@@ -46,6 +55,33 @@ export class OutboxWorker {
       try { await db.query('ROLLBACK'); } catch { discard = true; }
       throw error;
     } finally { db.release(discard); }
+  }
+
+  // This operator query runs on demand, once per assigned tenant. Work with a
+  // live lease or a future retry is outstanding but cannot yet be reclaimed.
+  async status(tenantId: string): Promise<OutboxStatus> {
+    return this.transaction(tenantId, async db => {
+      const result = await db.query<OutboxStatus>(`
+        WITH unresolved AS (
+          SELECT e.recorded_at,e.published_at,e.dead_at,e.lease_until,e.next_attempt_at,
+            e.dead_at IS NULL AND e.next_attempt_at<=statement_timestamp()
+              AND (e.lease_until IS NULL OR e.lease_until<=statement_timestamp()) AS claimable
+          FROM outbox_events e
+          WHERE e.tenant_id=$1 AND e.topic=$2 AND NOT EXISTS (
+            SELECT FROM consumer_receipts r
+            WHERE r.tenant_id=e.tenant_id AND r.event_id=e.id AND r.consumer=$3
+          )
+        )
+        SELECT count(*) FILTER (WHERE dead_at IS NULL)::float8 AS outstanding,
+          count(*) FILTER (WHERE claimable)::float8 AS claimable,
+          count(*) FILTER (WHERE dead_at IS NULL AND lease_until>statement_timestamp())::float8 AS leased,
+          count(*) FILTER (WHERE dead_at IS NULL AND published_at IS NOT NULL)::float8 AS "publishedAwaitingReceipt",
+          count(*) FILTER (WHERE dead_at IS NOT NULL)::float8 AS "deadLetters",
+          round(extract(epoch FROM (statement_timestamp() - min(recorded_at) FILTER (WHERE dead_at IS NULL)))*1000)::float8 AS "oldestOutstandingMs",
+          round(extract(epoch FROM (statement_timestamp() - min(next_attempt_at) FILTER (WHERE claimable)))*1000)::float8 AS "oldestClaimableOverdueMs"
+        FROM unresolved`, [tenantId, topic, consumer]);
+      return result.rows[0]!;
+    });
   }
 
   // Reconcile published pointers too, until the durable receipt exists. Redis can

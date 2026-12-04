@@ -250,6 +250,11 @@ export function unscheduledBacklog(db: PoolClient, p: TrustedPolicyContext, limi
     limit
   );
 }
+export async function dispatchItemsById(db: PoolClient, policy: TrustedPolicyContext, ids: string[]) {
+  const rows = await load(db, policy, 'OPS037', 'id=ANY($4::uuid[])', [ids]);
+  const byId = new Map(rows.map(row => [row.id,row]));
+  return ids.map(key => byId.get(key) ?? missing());
+}
 export async function dispatchItem(db: PoolClient, p: TrustedPolicyContext, id: string) {
   return (await load(db, p, 'OPS037', 'id=$4', [uuid(id)]))[0] ?? missing();
 }
@@ -269,7 +274,9 @@ export async function dispatchResources(db: PoolClient, p: TrustedPolicyContext)
       [p.account.id, scope, policy.principal.crewIds ?? []]
     )
   ).rows;
+  const region = (await db.query<{timezone:string;weekStart:number}>('SELECT timezone,week_start AS "weekStart" FROM tenants WHERE id=$1',[p.account.id])).rows[0]!;
   return {
+    ...region,
     members: result.rows.map(({ id, name }) => ({ id, name })),
     crews: crews.map((c) => ({
       ...c,

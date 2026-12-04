@@ -1,8 +1,10 @@
 export const customerSchema = `
   scalar GeoJSON
   scalar Answers
-  type ClientSummary { id:ID!,displayName:String!,kind:String!,lifecycle:String!,archived:Boolean!,revision:Int!,leadSourceId:ID }
-  type ClientDetail { id:ID!,displayName:String!,kind:String!,lifecycle:String!,archived:Boolean!,revision:Int!,leadSourceId:ID,
+  type MailingAddress { addressLine:String,line2:String,city:String,region:String,postalCode:String,countryCode:String }
+  input BillingAddressInput { addressLine:String!,line2:String,city:String!,region:String,postalCode:String,countryCode:String! }
+  type ClientSummary { id:ID!,displayName:String!,kind:String!,lifecycle:String!,archived:Boolean!,revision:Int!,leadSourceId:ID,billingAddress:MailingAddress }
+  type ClientDetail { id:ID!,displayName:String!,kind:String!,lifecycle:String!,archived:Boolean!,revision:Int!,leadSourceId:ID,billingAddress:MailingAddress,
     contacts:[ClientContact!]!,properties:[ClientProperty!]!,tags:[String!]!,attributions:[Attribution!]! }
   type ClientContact { id:ID!,revision:Int!,displayName:String!,roleLabel:String,billingContact:Boolean!,hubAccess:Boolean!,
       emailAllowed:Boolean!,smsAllowed:Boolean!,methods:[ContactMethod!]! }
@@ -18,8 +20,8 @@ export const customerSchema = `
   input CreateClientContactInput { clientId:ID!,requestId:ID!,displayName:String!,roleLabel:String,billingContact:Boolean,
     hubAccess:Boolean,emailAllowed:Boolean,smsAllowed:Boolean,methods:[ContactMethodInput!] }
   input CreateClientInput { requestId:ID!,displayName:String!,kind:String!,lifecycle:String,contact:ContactInput,
-    leadSourceId:ID,attribution:AttributionInput }
-  input EditClientInput { requestId:ID!,clientId:ID!,expectedRevision:Int!,displayName:String!,kind:String!,leadSourceId:ID }
+    leadSourceId:ID,billingAddress:BillingAddressInput,attribution:AttributionInput }
+  input EditClientInput { requestId:ID!,clientId:ID!,expectedRevision:Int!,displayName:String!,kind:String!,leadSourceId:ID,billingAddress:BillingAddressInput }
   input SetClientArchivedInput { requestId:ID!,clientId:ID!,expectedRevision:Int!,archived:Boolean! }
   input CreatePropertyInput { requestId:ID!,clientId:ID!,label:String,addressLine:String!,city:String!,region:String,
     postalCode:String,countryCode:String!,latitude:Float,longitude:Float }

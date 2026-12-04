@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { graph, staffPost, message, titleCase } from '../lib/staff';
+import { RosterEditor } from './RosterEditor';
 import { useWorkspace } from './WorkspaceContext';
 
 type Member = {
@@ -22,6 +23,7 @@ export function TeamInvitations() {
     [error, setError] = useState('');
   const [command, setCommand] = useState<{ payload: string; id: string } | null>(null);
   const [roster,setRoster]=useState<{total:number;used:number;invitations:{memberId:string;email:string;expired:boolean}[]}|null>(null);
+  const [editing,setEditing]=useState<string|null>(null);
   const [cancel,setCancel]=useState<string|null>(null);
   async function load() {
     const counts=await staffPost<{total:number;used:number;invitations:{memberId:string;email:string;expired:boolean}[]}>('invitationList',{});
@@ -134,7 +136,7 @@ export function TeamInvitations() {
               <th>Name</th>
               <th>Role</th>
               <th>Status</th>
-              <th>Language</th><th>Invitation</th>
+              <th>Language</th><th>Access</th>
             </tr>
           </thead>
           <tbody>
@@ -144,7 +146,7 @@ export function TeamInvitations() {
                 <td>{titleCase(m.role)}</td>
                 <td>{titleCase(m.state)}</td>
                 <td>{m.preferredLocale === 'es' ? 'Español' : 'English'}</td>
-                <td>{m.state==='invited'&&roster?.invitations.some(x=>x.memberId===m.id)&&<>{roster.invitations.find(x=>x.memberId===m.id)?.expired&&<span>Expired · </span>}
+                <td>{m.role!=='owner' && m.state!=='invited' && <button type="button" onClick={()=>setEditing(m.id)}>Manage {m.displayName}</button>}{m.state==='invited'&&roster?.invitations.some(x=>x.memberId===m.id)&&<>{roster.invitations.find(x=>x.memberId===m.id)?.expired&&<span>Expired · </span>}
                  <button type="button" disabled={pending} onClick={async()=>{
                   const invitation=roster.invitations.find(x=>x.memberId===m.id)!;setPending(true);setError('');
                   try{await staffPost('invite',{commandId:crypto.randomUUID(),name:m.displayName,email:invitation.email,role:m.role,locale:m.preferredLocale});setNotice('Reissued invitation for '+m.displayName+'.');await load();}catch(e){setError(message(e));}finally{setPending(false);}
@@ -157,6 +159,7 @@ export function TeamInvitations() {
           </tbody>
         </table>
       </section>
+      {editing && members.some(m=>m.id===editing) && <RosterEditor key={editing} member={members.find(m=>m.id===editing)!} onClose={()=>setEditing(null)} refresh={load}/>}
     </main>
   );
 }

@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from openpyxl import load_workbook
 
@@ -174,6 +175,19 @@ def assemble():
             "features": list(features.values())}
 
 
+def publish_manifest(destination, serialized):
+    # Cold API and worker imports may open the manifest while a build is running.
+    candidate = NamedTemporaryFile(dir=destination.parent, mode="w", encoding="utf-8", delete=False)
+    temporary = Path(candidate.name)
+    try:
+        with candidate:
+            candidate.write(serialized)
+        temporary.chmod(destination.stat().st_mode & 0o777 if destination.exists() else 0o644)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -183,7 +197,7 @@ def main():
     if args.check:
         require(destination.read_text() == serialized, "Manifest differs. Run npm run blueprint:generate")
     else:
-        destination.write_text(serialized)
+        publish_manifest(destination, serialized)
     print(f"Reconciled {len(EXPECTED)} features in 29 areas against both sources.")
 
 

@@ -273,6 +273,46 @@ describe('Quote editor and inherited job image access', () => {
     );
     await check(false);
   });
+  it('adds an existing authorized client photo on Grow, reuses it on retry and sets the seller through the mobile contract',async()=>{
+    async function gql(member:string,query:string,variables:object) {
+      const response=await send(member,'POST','/api/graphql/2026-11-01',{query,variables},{'content-type':'application/json'});
+      assert.equal(response.statusCode,200,response.body); return response.json();
+    }
+    const source=await send(owner,'POST','/v1/media-library/clients/'+client+'/assets',image,{
+      'content-type':'application/octet-stream','x-command-id':randomUUID(),'x-field-filename':'Inspection.jpg','x-field-mime':'image/jpeg'
+    });
+    assert.equal(source.statusCode,201,source.body);
+    const otherClient=randomUUID(),otherQuote=randomUUID();
+    await admin.query("INSERT INTO clients(tenant_id,id,created_by,kind,display_name) VALUES($1,$2,$3,'person','Other customer')",[t,otherClient,owner]);
+    await admin.query("INSERT INTO quotes(tenant_id,id,client_id,created_by,quote_number,currency,status) VALUES($1,$2,$3,$4,'Q-scope','USD','draft')",[t,otherQuote,otherClient,owner]);
+    await admin.query("UPDATE subscriptions SET plan='Grow' WHERE tenant_id=$1",[t]);
+    try {
+      const created=await gql(owner,'mutation($i:CreateQuoteInput!){createQuote(input:$i){id}}',{i:{requestId:randomUUID(),clientId:client,propertyId:property}});
+      assert.equal(created.errors,undefined,JSON.stringify(created.errors));
+      const target=created.data.createQuote.id;
+      const browse='query($q:ID!){quoteGalleryChoices(quoteId:$q){items{assetId originKey name} nextCursor} quoteSellerChoices(quoteId:$q){id displayName}}';
+      const list=await gql(owner,browse,{q:target});
+      assert.equal(list.errors,undefined,JSON.stringify(list.errors));
+      const origin=list.data.quoteGalleryChoices.items.find((item:{name:string})=>item.name==='Inspection.jpg');
+      assert.ok(origin,JSON.stringify(list.data.quoteGalleryChoices));
+      assert(list.data.quoteSellerChoices.some((item:{id:string})=>item.id===billing));
+      const reuse='mutation($i:ReuseGalleryPhotoInput!){reuseGalleryPhoto(input:$i)}';
+      const i={quoteId:target,assetId:origin.assetId,originKey:origin.originKey};
+      for(let n=0;n<2;n++) assert.equal((await gql(owner,reuse,{i})).data.reuseGalleryPhoto,origin.assetId);
+      assert.equal((await gql(owner,reuse,{i:{...i,quoteId:otherQuote}})).errors[0].extensions.code,'NOT_FOUND');
+      assert.equal((await gql(field,browse,{q:target})).errors[0].extensions.code,'FORBIDDEN');
+      const context=await gql(owner,'query($q:ID!){quote(id:$q){revision}}',{q:target});
+      const edit=await gql(owner,'mutation($i:SaveQuoteDraftInput!){saveQuoteDraft(input:$i){salespersonId sections{assetIds}}}',{i:{
+        requestId:randomUUID(),quoteId:target,expectedRevision:context.data.quote.revision,salespersonId:billing,
+        sections:[{id:randomUUID(),kind:'gallery',assetIds:[origin.assetId]}]
+      }});
+      assert.equal(edit.errors,undefined,JSON.stringify(edit.errors));
+      assert.equal(edit.data.saveQuoteDraft.salespersonId,billing);
+      assert.deepEqual(edit.data.saveQuoteDraft.sections[0].assetIds,[origin.assetId]);
+      assert.equal((await send(owner,'GET','/v1/quotes/'+target+'/media/'+origin.assetId)).statusCode,200);
+      assert.equal((await admin.query("SELECT FROM quote_asset_links WHERE tenant_id=$1 AND quote_id=$2 AND asset_id=$3 AND kind='gallery'",[t,target,origin.assetId])).rowCount,1);
+    } finally {await admin.query("UPDATE subscriptions SET plan='Plus' WHERE tenant_id=$1",[t]);}
+  });
   it('rechecks plan and actor on replay; the Marketing Suite never grants advanced proposal uploads', async () => {
     const command = randomUUID();
     const [first, concurrent] = await Promise.all([upload(owner, command), upload(owner, command)]);

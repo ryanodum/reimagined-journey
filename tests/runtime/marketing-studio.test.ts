@@ -427,11 +427,20 @@ it('Marketing brand, social consent, scoped publication, selective draft refresh
     const live = await server.inject({ method: 'GET', url });
     assert.equal(live.statusCode, 200, live.body);
     assert.equal(live.json().summary, 'Approved client feedback');
+    const showcaseLine = await mut('saveMarketingLine','MarketingFocusInput',{
+      expectedRevision:0,name:'Customer stories',emailFrequency:'reduced',socialFrequency:'reduced',priorityIds:[]
+    });
+    const showcaseActivity = await mut('addMarketingActivity','ManualMarketingActivity',{
+      lineId:showcaseLine.id,quarter:'2027-04-01',channel:'email',showcaseId:page.id,dueAt:'2027-04-20T10:00:00Z'
+    });
+    const linked = (await fixture.query('SELECT idea,showcase_id,status FROM marketing_activities WHERE tenant_id=$1 AND id=$2',[t,showcaseActivity.id])).rows[0];
+    assert.deepEqual(linked,{idea:'Approved client feedback',showcase_id:page.id,status:'draft'});
     await mut('withdrawMarketingShowcase', 'ShowcaseWithdrawInput', {
       id: page.id,
       expectedRevision: page.revision
     });
     assert.equal((await server.inject({ method: 'GET', url })).statusCode, 404);
+    assert.equal((await fixture.query('SELECT status FROM marketing_activities WHERE tenant_id=$1 AND id=$2',[t,showcaseActivity.id])).rows[0].status,'cancelled');
     const accounts = (
         await gql<{ publishingAccounts: { id: string; channel: string }[] }>(
           'query{publishingAccounts{id channel}}'

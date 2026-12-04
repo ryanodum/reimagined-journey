@@ -86,7 +86,7 @@ export async function authorizeLibraryOrigin(
   feature = 'AP-106',
   operation: 'read' | 'write' = 'read'
 ) {
-  return checkMediaOrigin(db, c, r, feature, operation, false);
+  return checkMediaOrigin(db, c, r, feature, operation, undefined);
 }
 
 // Invoice-only selection checks a live invoice publish permission at the call site,
@@ -97,10 +97,10 @@ async function checkMediaOrigin(
   r: LibraryItem,
   feature: string,
   operation: 'read' | 'write',
-  invoicePicker: boolean
+  picker?: 'quote' | 'invoice'
 ) {
   const client = await fieldParent(db, c, { kind: 'client', id: r.clientId });
-  if (!invoicePicker) fieldDecision(client, 'AP-106', 'read');
+  if (!picker) fieldDecision(client, 'AP-106', 'read');
   if (r.originalKey) {
     const original = await libraryOrigin(
       db,
@@ -111,7 +111,7 @@ async function checkMediaOrigin(
     );
     // A reuse can only reference an original. Both relationships must still be readable.
     if (original.originalKey) fail('NOT_FOUND', 'Original file unavailable.');
-    await checkMediaOrigin(db, c, original, invoicePicker ? 'OPS-SUP10' : 'AP-106', 'read', invoicePicker);
+    await checkMediaOrigin(db, c, original, picker ? feature : 'AP-106', 'read', picker);
   }
   const source = await fieldParent(db, c, { kind: r.parentKind, id: r.parentId });
   if (source.clientId !== r.clientId) fail('NOT_FOUND', 'This source no longer belongs to the client.');
@@ -132,7 +132,7 @@ async function checkMediaOrigin(
     source,
     feature,
     operation,
-    invoicePicker ? 'readInvoiceAttachmentSource' : undefined,
+    picker === 'invoice' ? 'readInvoiceAttachmentSource' : picker === 'quote' ? 'readQuoteGallerySource' : undefined,
     evidence
   );
   return { source, proof, result, evidence };
@@ -318,6 +318,11 @@ export async function clientFileDetails(
   await authorizeLibraryOrigin(db, c, r, 'AP-109');
   return r;
 }
+export async function quoteGalleryOrigin(db:PoolClient,c:FieldScopeContext,assetId:string,originKey:string) {
+  const origin = await libraryOrigin(db,c.actor.tenantId,assetId,originKey,mediaEmbeddings().revision);
+  await checkMediaOrigin(db,c,origin,'FIN-023','read','quote');
+  return origin;
+}
 export async function invoicePickerOrigin(
   db: PoolClient,
   c: FieldScopeContext,
@@ -325,7 +330,7 @@ export async function invoicePickerOrigin(
   originKey: string
 ) {
   const origin = await libraryOrigin(db, c.actor.tenantId, assetId, originKey, mediaEmbeddings().revision);
-  await checkMediaOrigin(db, c, origin, 'OPS-SUP10', 'read', true);
+  await checkMediaOrigin(db, c, origin, 'OPS-SUP10', 'read', 'invoice');
   return origin;
 }
 export async function libraryChunk(db: PoolClient, t: string, r: LibraryItem, part: number) {
@@ -338,22 +343,11 @@ export async function libraryChunk(db: PoolClient, t: string, r: LibraryItem, pa
     ).rows[0]?.content;
   return getFieldChunk(db, t, r.id, part);
 }
-export async function libraryPhotoInput(db: PoolClient, t: string, r: LibraryItem): Promise<EmbeddingImage> {
+async function withLibraryPhoto<T>(db: PoolClient, t: string, r: LibraryItem, transform: (source: ReturnType<typeof sharp>) => Promise<T>) {
   if (!imageTypes.has(r.mimeType)) fail('INVALID_INPUT', 'Only images can be indexed.');
-  const transform = async (input: string | Buffer) => {
-    const source = sharp(input, { limitInputPixels: 64000000, failOn: 'warning' })
-      .rotate()
-      .removeAlpha()
-      .toColourspace('srgb');
-    const jpeg = await source
-      .clone()
-      .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 83 })
-      .toBuffer();
-    const rgb227 = await source.resize(227, 227, { fit: 'cover' }).raw().toBuffer();
-    if (rgb227.length !== 227 * 227 * 3) fail('INVALID_INPUT', 'Unexpected photo channels.');
-    return { jpeg, rgb227 };
-  };
+  const read = (input: string | Buffer) => transform(
+    sharp(input, { limitInputPixels: 64000000, failOn: 'warning' }).rotate().removeAlpha().toColourspace('srgb')
+  );
   if (r.quoteBinary) {
     const data = (
       await db.query<{ preview: Buffer | null }>(
@@ -362,10 +356,28 @@ export async function libraryPhotoInput(db: PoolClient, t: string, r: LibraryIte
       )
     ).rows[0];
     if (!data?.preview) fail('NOT_FOUND', 'Quote image preview unavailable.');
-    return transform(data.preview);
+    return read(data.preview);
   }
-  return withFieldImage(db, t, r, transform);
+  return withFieldImage(db, t, r, read);
 }
+
+function previewJpeg(source: ReturnType<typeof sharp>) {
+  return source.resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 83 }).toBuffer();
+}
+
+export function libraryPhotoPreview(db: PoolClient, t: string, r: LibraryItem) {
+  return withLibraryPhoto(db, t, r, previewJpeg);
+}
+
+export function libraryPhotoInput(db: PoolClient, t: string, r: LibraryItem): Promise<EmbeddingImage> {
+  return withLibraryPhoto(db, t, r, async source => {
+    const jpeg = await previewJpeg(source.clone());
+    const rgb227 = await source.resize(227, 227, { fit: 'cover' }).raw().toBuffer();
+    if (rgb227.length !== 227 * 227 * 3) fail('INVALID_INPUT', 'Unexpected photo channels.');
+    return { jpeg, rgb227 };
+  });
+}
+
 type Upload = { clientId: string; propertyId?: string; commandId: string; name: string; mimeType: string };
 async function uploadInto(
   db: PoolClient,

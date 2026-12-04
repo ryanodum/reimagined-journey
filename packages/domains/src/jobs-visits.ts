@@ -176,12 +176,9 @@ export async function completeJobVisit(db: PoolClient, initial: JobContext, inpu
       );
     const amounts = (
       await db.query<{ totalMinor: string; costMinor: string }>(
-        `SELECT coalesce(sum(gross-round(gross*(100000000-(10000-discount_bps)::numeric*(10000-$3::int))/100000000)),0)::text AS "totalMinor",
-      coalesce(sum(cost),0)::text AS "costMinor" FROM (
-        SELECT round(quantity*unit_price_minor) gross,round(quantity*unit_cost_minor) cost,coalesce(quote_line_discount_bps,0) discount_bps
-        FROM job_lines WHERE tenant_id=$1 AND job_id=$2
-      ) lines`,
-        [t, row.job_id, row.quote_discount_bps ?? 0],
+        `SELECT coalesce(sum(gross-discount),0)::text AS "totalMinor",coalesce(sum(cost),0)::text AS "costMinor"
+          FROM fsm.job_pricing_lines($1,$2)`,
+        [t,row.job_id],
       )
     ).rows[0];
     const billing = (

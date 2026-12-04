@@ -24,7 +24,7 @@ export type Mark = {
   points: Point[];
   text?: string;
 };
-function checkedMarks(input: Mark[]): Mark[] {
+export function checkedMarks(input: Mark[]): Mark[] {
   if (!Array.isArray(input) || !input.length || input.length > 200)
     fail('INVALID_INPUT', 'Choose one to 200 annotations.');
   return input.map((m) => {
@@ -189,21 +189,7 @@ export async function annotateFieldPhoto(
     if ((await readFieldAnnotation(db, ctx, input.parent, asset.id)).revision !== input.expectedRevision)
       fail('CONFLICT', 'This photo annotation has changed.');
     const composite = await withFieldImage(db, t, asset, async (path) => {
-      try {
-        const base = await sharp(path, { limitInputPixels: 64000000 })
-          .rotate()
-          .resize({ width: 3072, height: 3072, fit: 'inside', withoutEnlargement: true })
-          .png()
-          .toBuffer({ resolveWithObject: true });
-        const { width, height } = base.info,
-          bytes = await sharp(base.data)
-            .composite([{ input: overlay(marks, width, height) }])
-            .png()
-            .toBuffer();
-        return { bytes, width, height };
-      } catch {
-        fail('INVALID_INPUT', 'This photo could not be rendered.');
-      }
+      return compositePhoto(path,marks);
     });
     const out = await stageFieldAsset(db, ctx, {
       commandId: randomUUID(),
@@ -240,4 +226,22 @@ export async function fieldImagePreview(db: PoolClient, t: string, asset: FieldA
       .png()
       .toBuffer()
   );
+}
+
+export async function compositePhoto(path:string,marks:Mark[]){
+      try {
+        const base = await sharp(path, { limitInputPixels: 64000000 })
+          .rotate()
+          .resize({ width: 3072, height: 3072, fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toBuffer({ resolveWithObject: true });
+        const { width, height } = base.info,
+          bytes = await sharp(base.data)
+            .composite([{ input: overlay(marks, width, height) }])
+            .png()
+            .toBuffer();
+        return { bytes, width, height };
+      } catch {
+        fail('INVALID_INPUT', 'This photo could not be rendered.');
+      }
 }

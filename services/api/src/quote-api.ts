@@ -1,3 +1,5 @@
+import { WorkError } from '../../../packages/domains/src/workforce-access.ts';
+import { quoteGalleryChoices, reuseGalleryPhoto, quoteSellerChoices } from '../../../packages/domains/src/quote-gallery.ts';
 import { GraphQLError } from 'graphql';
 import type { PoolClient } from 'pg';
 import { quoteNotices, readQuoteNotice } from '../../../packages/domains/src/quotes-notices.ts';
@@ -28,13 +30,14 @@ import { withStaffContext, type ApiContext } from './staff-context.ts';
 const summary =
   'id:ID!,number:String!,clientName:String!,createdAt:String!,status:String!,revision:Int!,clientId:ID!,propertyId:ID,salespersonId:ID,currency:String!';
 const presentation =
-  'label:String!,terms:String,clientMessage:String,signatureRequired:Boolean!,depositMode:String!,depositAmountMinor:String,depositBps:Int,globalDiscountBps:Int!,showQuantity:Boolean!,showUnitPrice:Boolean!,showLineTotal:Boolean!,showTotal:Boolean!,totalMinor:String,depositMinor:String,sections:[QuoteSection!]!,reviews:[QuoteReview!]!,brand:QuoteBrand!';
+  'label:String!,terms:String,clientMessage:String,signatureRequired:Boolean!,installmentTerms:[QuoteInstallment!]!,depositAllowCard:Boolean!,depositAllowAch:Boolean!,depositMode:String!,depositAmountMinor:String,depositBps:Int,globalDiscountFixedMinor:String,discountOrder:String,globalDiscountBps:Int!,showQuantity:Boolean!,showUnitPrice:Boolean!,showLineTotal:Boolean!,showTotal:Boolean!,totalMinor:String,depositMinor:String,sections:[QuoteSection!]!,reviews:[QuoteReview!]!,brand:QuoteBrand!';
 const publicLine =
-  'id:ID!,sectionId:ID,name:String!,description:String,quantity:String,unitPriceMinor:String,totalMinor:String,optional:Boolean!,preselected:Boolean!,selected:Boolean!,imageId:ID,taxBps:Int!,useDocumentTax:Boolean,discountBps:Int!';
+  'id:ID!,sectionId:ID,name:String!,description:String,quantity:String,unitPriceMinor:String,totalMinor:String,optional:Boolean!,preselected:Boolean!,selected:Boolean!,imageId:ID,taxBps:Int!,useDocumentTax:Boolean,discountFixedMinor:String,discountBps:Int!';
 const draft =
-  'terms:String,clientMessage:String,signatureRequired:Boolean,depositMode:String,depositAmountMinor:String,depositBps:Int,globalDiscountBps:Int,showQuantity:Boolean,showUnitPrice:Boolean,showLineTotal:Boolean,showTotal:Boolean,salespersonId:ID,lines:[QuoteLineInput!],sections:[QuoteSectionInput!],reviewIds:[ID!]';
+  'terms:String,clientMessage:String,signatureRequired:Boolean,installmentTerms:[FinancialStageSpec!],depositAllowCard:Boolean,depositAllowAch:Boolean,depositMode:String,depositAmountMinor:String,depositBps:Int,globalDiscountFixedMinor:String,globalDiscountBps:Int,showQuantity:Boolean,showUnitPrice:Boolean,showLineTotal:Boolean,showTotal:Boolean,salespersonId:ID,lines:[QuoteLineInput!],sections:[QuoteSectionInput!],reviewIds:[ID!]';
 const command = 'requestId:ID!,quoteId:ID!,expectedRevision:Int!';
 export const quoteSchema = `
+  type QuoteInstallment {label:String!,kind:String!,amountMinor:String,basisPoints:Int,dueOn:String}
   type QuoteChangeRequest {revision:Int!,details:String!,createdAt:String!}
   type QuoteNotice {id:ID!,quoteId:ID!,number:String!,kind:String!,createdAt:String!,readAt:String}
   type QuoteSummary {${summary}}
@@ -50,7 +53,7 @@ export const quoteSchema = `
   type QuoteJobResult {id:ID!,jobId:ID!,revision:Int!,status:String!}
   type SellerConversion {sellerId:ID!,name:String!,sent:Int!,converted:Int!,conversionPercent:String!}
   input QuoteLineInput {id:ID,name:String,description:String,quantity:String,unitPriceMinor:String,unitCostMinor:String,
-    markupRate:String,optional:Boolean,preselected:Boolean,imageId:ID,catalogItemId:ID,sectionId:ID,taxBps:Int,useDocumentTax:Boolean,discountBps:Int}
+    markupRate:String,optional:Boolean,preselected:Boolean,imageId:ID,catalogItemId:ID,sectionId:ID,taxBps:Int,useDocumentTax:Boolean,discountFixedMinor:String,discountBps:Int}
   input QuoteSectionInput {id:ID,kind:String!,title:String,body:String,headerImageId:ID,assetIds:[ID!]}
   input CreateQuoteInput {requestId:ID!,clientId:ID!,propertyId:ID,${draft}}
   input SaveQuoteDraftInput {${command},${draft}}
@@ -62,11 +65,15 @@ export const quoteSchema = `
   input ConvertQuoteInput {${command},propertyId:ID,title:String}
   input SaveQuoteTemplateInput {${command},name:String!,templateId:ID,expectedTemplateRevision:Int}
   input ApplyQuoteTemplateInput {${command},templateId:ID!}
-  extend type Query {quoteNotices(unreadOnly:Boolean=false,limit:Int=30):[QuoteNotice!]!,
+  type GallerySource { assetId:ID!,originKey:String!,name:String!,source:String!,title:String! }
+  type GallerySourcePage { items:[GallerySource!]!,nextCursor:String }
+  type QuoteSellerChoice { id:ID!,displayName:String! }
+  input ReuseGalleryPhotoInput { quoteId:ID!,assetId:ID!,originKey:String! }
+  extend type Query {quoteGalleryChoices(quoteId:ID!,after:String):GallerySourcePage!,quoteSellerChoices(quoteId:ID!):[QuoteSellerChoice!]!,quoteNotices(unreadOnly:Boolean=false,limit:Int=30):[QuoteNotice!]!,
     quotes(limit:Int=50,offset:Int=0):[QuoteSummary!]!,quote(id:ID!):StaffQuote!,previewQuote(id:ID!,selectedIds:[ID!]):PublicQuote!,
     quoteTemplates:[QuoteTemplate!]!,quoteReviewChoices(quoteId:ID!):[QuoteReview!]!,sellerConversionAccess:Boolean!,sellerConversion(sellerId:ID,from:String,to:String):[SellerConversion!]!
   }
-  extend type Mutation {readQuoteNotice(id:ID!):QuoteNotice!,
+  extend type Mutation {reuseGalleryPhoto(input:ReuseGalleryPhotoInput!):ID!,readQuoteNotice(id:ID!):QuoteNotice!,
     createQuote(input:CreateQuoteInput!):StaffQuote!,saveQuoteDraft(input:SaveQuoteDraftInput!):StaffQuote!,
     captureOnsiteApproval(input:ApproveQuoteInput!):QuoteActionResult!,archiveQuote(input:ArchiveQuoteInput!):QuoteActionResult!,
     reopenQuote(input:ReopenQuoteInput!):StaffQuote!,convertQuoteToJob(input:ConvertQuoteInput!):QuoteJobResult!,
@@ -81,7 +88,7 @@ async function tx<T>(
   try {
     return await withStaffContext(ctx, write, (db, policy) => fn(db, { policy, actor: ctx.actor }));
   } catch (e) {
-    if (e instanceof CrmError || e instanceof QuotePricingError)
+    if (e instanceof CrmError || e instanceof QuotePricingError || e instanceof WorkError)
       throw new GraphQLError(e.message, { extensions: { code: e.code } });
     if (e instanceof MediaError) throw new GraphQLError(e.message, { extensions: { code: 'INVALID_INPUT' } });
     throw e;
@@ -93,6 +100,8 @@ function mutation<I, O>(fn: (db: PoolClient, bound: QuoteContext, input: I) => P
 }
 export const quoteResolvers = {
   Query: {
+    quoteGalleryChoices: (_:unknown,{quoteId,after}:{quoteId:string;after?:string},ctx:ApiContext)=>tx(ctx,false,(db,c)=>quoteGalleryChoices(db,c,quoteId,after)),
+    quoteSellerChoices: (_:unknown,{quoteId}:{quoteId:string},ctx:ApiContext)=>tx(ctx,false,(db,c)=>quoteSellerChoices(db,c,quoteId)),
     quoteNotices: (
       _: unknown,
       { unreadOnly, limit }: { unreadOnly?: boolean; limit?: number },
@@ -120,6 +129,7 @@ export const quoteResolvers = {
     ) => tx(ctx, false, (db, bound) => sellerConversion(db, bound, args)),
   },
   Mutation: {
+    reuseGalleryPhoto:mutation(reuseGalleryPhoto),
     readQuoteNotice: (_: unknown, { id }: { id: string }, ctx: ApiContext) =>
       tx(ctx, true, (db, bound) => readQuoteNotice(db, bound, id)),
     createQuote: mutation(createQuote),

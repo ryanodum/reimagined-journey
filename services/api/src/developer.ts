@@ -8,7 +8,7 @@ import {
   createDeveloperApp,
   createSandbox,
   openSandbox,
-  marketplace,
+  marketplace,publishedMarketplace,
   consentDetails,
   grantConsent,
   checkMember,
@@ -40,7 +40,7 @@ export const developerSchema = `
  input DeveloperHookInput{grantId:ID!,topic:String!,mode:String!,endpoint:String,failures:Int}
  input DeveloperAppInput{name:String!,slug:String!,redirectUris:[String!]!,scopes:[String!]!,confidential:Boolean!}
  input AppConsentInput{clientId:ID!,redirectUri:String!,scopes:[String!]!,state:String!,codeChallenge:String!}
- extend type Query{pendingMarketplaceReviews:Answers!,developerHooks:Answers!,apiUsage(appId:ID!):Answers!,marketplaceListings:Answers!,authorizationDetails(input:AppConsentInput!):Answers!,connectedApplications:Answers!}
+ extend type Query{publishedMarketplace(search:String="",after:ID,limit:Int=40):Answers!,pendingMarketplaceReviews:Answers!,developerHooks:Answers!,apiUsage(appId:ID!):Answers!,marketplaceListings:Answers!,authorizationDetails(input:AppConsentInput!):Answers!,connectedApplications:Answers!}
  extend type Mutation{invitePrivateApp(appId:ID!,workspaceId:ID!):Boolean!,reviewMarketplaceApp(appId:ID!,publish:Boolean!,note:String!):Boolean!,createDeveloperSandbox:Answers!,openDeveloperSandbox(id:ID!):Answers!,subscribeWebhook(input:DeveloperHookInput!):Answers!,disableWebhook(id:ID!):Boolean!,retryWebhook(id:ID!):Boolean!,submitMarketplaceListing(appId:ID!):Boolean!,registerDeveloperApp(input:DeveloperAppInput!):Answers!,authorizePartner(input:AppConsentInput!):Answers!,authorizeAssistantConnection(input:AppConsentInput!):Answers!,revokePartner(grantId:ID!):Boolean!}
 `;
 function staff<R>(ctx: ApiContext, write: boolean, fn: Parameters<typeof withStaffContext<R>>[2]) {
@@ -78,6 +78,7 @@ export const developerResolvers = {
           ).rows[0] ?? stop('not_found', 'Application unavailable.')
         );
       }),
+    publishedMarketplace: (_:unknown,a:{search:string;after?:string;limit:number},c:ApiContext)=>staff(c,false,(db,p)=>publishedMarketplace(db,p,a.search,a.after??null,a.limit)),
     marketplaceListings: (_: unknown, _a: unknown, c: ApiContext) => staff(c, false, marketplace),
     authorizationDetails: (_: unknown, { input }: { input: ConsentInput }, c: ApiContext) =>
       staff(c, false, (db, p) => consentDetails(db, p, input)),

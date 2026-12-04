@@ -30,8 +30,8 @@ export async function proveCallerPhone(db: PoolClient, t: string, to: string, fr
   const match = body.trim().match(/^CALL ([A-F0-9]{10})$/i);
   if (!match) return false;
   const row = (
-    await db.query<{ id: string }>(
-      `UPDATE receptionist_conversations c SET possession_verified_at=now(),challenge_hash=NULL,challenge_expires=NULL FROM phone_numbers n WHERE n.tenant_id=$1 AND n.e164=$2 AND n.registration_state='verified' AND c.tenant_id=n.tenant_id AND c.number_id=n.id AND c.remote_address=$3 AND c.state='engaged' AND c.challenge_expires>now() AND c.challenge_hash=$4 RETURNING c.id`,
+    await db.query<{ id:string;channel:string }>(
+      `UPDATE receptionist_conversations c SET possession_verified_at=now(),challenge_hash=NULL,challenge_expires=NULL FROM phone_numbers n WHERE n.tenant_id=$1 AND n.e164=$2 AND n.registration_state='verified' AND c.tenant_id=n.tenant_id AND c.number_id=n.id AND c.remote_address=$3 AND c.state='engaged' AND c.challenge_expires>now() AND c.challenge_hash=$4 RETURNING c.id,c.channel`,
       [t, to, from, sha(match[1].toUpperCase())]
     )
   ).rows[0];
@@ -44,7 +44,7 @@ export async function proveCallerPhone(db: PoolClient, t: string, to: string, fr
       'tool',
       'Caller verified through the registered SMS line.'
     );
-  return true;
+  return { conversationId:row?.id,channel:row?.channel };
 }
 async function requireProof(db: PoolClient, t: string, c: Binding) {
   await agentPolicy(db, t, c.id, 'AP-075', c.state);

@@ -17,6 +17,7 @@ interface Dataset {
   columns: string[];
   dateBases: string[];
   canExport: boolean;
+  customFields: {key:string;heading:string}[];
 }
 interface Metric {
   currency: string | null;
@@ -68,9 +69,10 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
     [offset, setOffset] = useState(0),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const fieldHeading = (k:string) => dataset?.customFields.find(f=>f.key===k)?.heading ?? heading(k);
   useEffect(() => {
     let live = true;
-    graph<{ reportWorkspace: Dataset[] }>('{reportWorkspace{key label columns dateBases canExport}}')
+    graph<{ reportWorkspace: Dataset[] }>('{reportWorkspace{key label columns dateBases canExport customFields{key heading}}}')
       .then(({ reportWorkspace: c }) => {
         if (!live) return;
         setCatalog(c);
@@ -209,7 +211,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                   <select aria-label="Date basis" value={basis} onChange={(e) => setBasis(e.target.value)}>
                     {dataset.dateBases.map((k) => (
                       <option key={k} value={k}>
-                        {heading(k)}
+                        {fieldHeading(k)}
                       </option>
                     ))}
                   </select>
@@ -240,7 +242,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                           setColumns(e.target.checked ? [...columns, k] : columns.filter((v) => v !== k))
                         }
                       />
-                      {heading(k)}
+                      {fieldHeading(k)}
                     </label>
                   ))}
                 </details>
@@ -303,7 +305,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                   <thead>
                     <tr>
                       {result.columns.map((c) => (
-                        <th key={c}>{heading(c)}</th>
+                        <th key={c}>{fieldHeading(c)}</th>
                       ))}
                     </tr>
                   </thead>

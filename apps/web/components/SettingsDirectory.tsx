@@ -11,7 +11,7 @@ type Setting = {
   detail: string;
   href: string;
   icon: Parameters<typeof Icon>[0]['name'];
-  access?: 'admin' | 'terminal';
+  access?: 'admin' | 'terminal' | 'owner';
 };
 const groups: { title: string; settings: Setting[] }[] = [
   {
@@ -37,6 +37,11 @@ const groups: { title: string; settings: Setting[] }[] = [
         href: '/settings/field-terminals',
         icon: 'form',
         access: 'terminal',
+      },
+      {
+        title: 'Regional settings',
+        detail: 'Set country, time zone, week start and display formats.',
+        href: '/settings/regional', icon: 'calendar', access: 'admin',
       },
       {
         title: 'Schedule preferences',
@@ -83,6 +88,9 @@ const groups: { title: string; settings: Setting[] }[] = [
   {
     title: 'Money',
     settings: [
+      {
+        title: 'Subscription', detail: 'Change plans, billed seats and add-ons.', href: '/settings/subscription', icon: 'work', access: 'owner',
+      },
       {
         title: 'Document settings',
         detail: 'Set the appearance and wording of quotes and invoices.',
@@ -165,7 +173,7 @@ export default function SettingsDirectory() {
       ...g,
       settings: g.settings.filter(
         (x) =>
-          (!x.access || (admin && (x.access !== 'terminal' || terminal))) &&
+          (!x.access || (admin && (x.access !== 'terminal' || terminal) && (x.access !== 'owner' || role==='owner'))) &&
           [g.title, x.title, x.detail].some((text) => t(text).toLocaleLowerCase().includes(needle)),
       ),
     }))

@@ -158,6 +158,19 @@ export function Approval({
               </View>
             )}
           </View>
+          {proposal.showTotal && !!proposal.installmentTerms?.length && (
+            <View style={s.panel}>
+              <Text style={s.strong}>{t('Payment schedule')}</Text>
+              {proposal.installmentTerms.map((stage, index) => (
+                <View key={index} style={s.between}>
+                  <Text style={[s.p, { flex: 1 }]}>{stage.label}{stage.dueOn ? ' · ' + stage.dueOn : ''}</Text>
+                  <Text style={s.p}>{stage.kind === 'fixed' ? money(stage.amountMinor ?? '0', q.currency)
+                    : stage.kind === 'percentage' ? String((stage.basisPoints ?? 0) / 100) + '%'
+                    : t('Remaining balance')}</Text>
+                </View>
+              ))}
+            </View>
+          )}
           {proposal.clientMessage && <Text style={s.p}>{proposal.clientMessage}</Text>}
           {proposal.sections.map((sec) => (
             <View key={sec.id} style={s.stack}>

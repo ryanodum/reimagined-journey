@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-import { graph, message } from '../../lib/staff';
+import { useEffect, useRef, useState } from 'react';
+import { graph, message, StaffTransportError } from '../../lib/staff';
 import { useWebLocale } from '../WebLocale';
 import { OfficeIcon, initials, type OfficeGlyph } from './OfficeIcon';
 import { useOffice } from './OfficeContext';
@@ -30,10 +30,12 @@ type Setup = Record<
   boolean
 >;
 type Data = {
+  profitFlags:{id:string;title:string;marginBps:number}[];
   day: string;
   tomorrowDay: string;
   hour: number;
   work: Work | null;
+  moneyCount: number | null;
   money: { currency: string; invoiced: string; collected: string; owed: string }[] | null;
   requests: number | null;
   quotes: number | null;
@@ -42,7 +44,7 @@ type Data = {
   setup: Setup | null;
 };
 const query =
-  'query OfficeToday{staffWorkspaceHome{day tomorrowDay hour requests quotes overdue timesheets setup{account business pricebook clients crew payments quote} work{done inProgress late upcoming people tomorrow unassigned showTimers crew{id name current status done total}} money{currency invoiced collected owed}}}';
+  'query OfficeToday($crewOffset:Int!,$moneyOffset:Int!){staffWorkspaceHome(crewLimit:25,crewOffset:$crewOffset,moneyLimit:5,moneyOffset:$moneyOffset){profitFlags{id title marginBps} moneyCount day tomorrowDay hour requests quotes overdue timesheets setup{account business pricebook clients crew payments quote} work{done inProgress late upcoming people tomorrow unassigned showTimers crew{id name current status done total}} money{currency invoiced collected owed}}}';
 const stages = ['done', 'inProgress', 'late', 'upcoming'] as const;
 const label = { done: 'Done', inProgress: 'In progress', late: 'Past due', upcoming: 'Coming up' };
 const setupSteps: { key: keyof Setup; name: string; href: string; description: string; action: string }[] = [
@@ -195,41 +197,72 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
     { card, openNew } = useOffice();
   const [data, setData] = useState<Data | null>(null),
     [error, setError] = useState(''),
-    [attempt, retry] = useState(0);
+    [crewOffset, setCrewOffset] = useState(0),
+    [moneyOffset, setMoneyOffset] = useState(0);
+  const nextAllowed = useRef(0);
+  const retry = useRef<() => void>(() => {});
   useEffect(() => {
-    let live = true;
-    setError('');
-    const load = () =>
-      graph<{ staffWorkspaceHome: Data }>(query)
-        .then((v) => {
-          if (live) {
-            setData(v.staffWorkspaceHome);
-            setError('');
-          }
-        })
-        .catch((e) => {
-          if (live) setError(message(e));
-        });
-    void load();
-    const refresh = () => {
-      if (!document.hidden) void load();
+    const controller = new AbortController();
+    let pending = false;
+    let nextRefresh = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!controller.signal.aborted && !document.hidden)
+        timer = setTimeout(() => void refresh(), Math.max(0, nextRefresh - Date.now(), nextAllowed.current - Date.now()));
     };
-    const timer = setInterval(refresh, 60000);
-    document.addEventListener('visibilitychange', refresh);
+    const refresh = async () => {
+      if (controller.signal.aborted || pending || document.hidden) return;
+      if (Date.now() < nextAllowed.current) { schedule(); return; }
+      pending = true;
+      try {
+        const result = await graph<{staffWorkspaceHome:Data}>(query, {crewOffset,moneyOffset}, controller.signal);
+        if (!controller.signal.aborted) {
+          const updated = result.staffWorkspaceHome;
+          setData(updated);
+          setError('');
+          if (crewOffset > 0 && crewOffset >= (updated.work?.people ?? 0)) setCrewOffset(0);
+          if (moneyOffset > 0 && moneyOffset >= (updated.moneyCount ?? 0)) setMoneyOffset(0);
+        }
+        nextRefresh = Date.now() + 60000;
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        const transient = e instanceof StaffTransportError && (e.status === 0 || e.status === 429 || e.status >= 500);
+        if (!transient) setData(null);
+        setError(message(e));
+        const wait = e instanceof StaffTransportError && e.status === 429
+          ? Math.max(1000, e.retryAfterMs || 60000) : 60000;
+        if (e instanceof StaffTransportError && e.status === 429) nextAllowed.current = Date.now() + wait;
+        nextRefresh = Date.now() + wait;
+      } finally {
+        pending = false;
+        schedule();
+      }
+    };
+    const onVisibility = () => {
+      clearTimeout(timer);
+      // A focus change often follows an initial or timer-driven fetch.
+      if (!document.hidden && Date.now() >= nextRefresh - 50000) void refresh();
+      else schedule();
+    };
+    retry.current = () => void refresh();
+    void refresh();
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      live = false;
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', refresh);
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [attempt]);
-  if (!data || error)
+  }, [crewOffset, moneyOffset]);
+  const staleNotice = error && data && <p role="status">{t('Showing the last update. Refresh will retry automatically.')}</p>;
+  if (!data)
     return (
       <div className="office-today">
         <h1>{t('Today')}</h1>
         {error ? (
           <div className="office-card" role="alert">
             <p>{t(error)}</p>
-            <button className="office-button" onClick={() => retry((x) => x + 1)}>
+            <button className="office-button" onClick={() => retry.current()}>
               {t('Try again')}
             </button>
           </div>
@@ -245,6 +278,7 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
   if (data.setup && (setupOnly || (onFirstDay && !showWork)))
     return (
       <div className="office-today">
+        {staleNotice}
         <SetupView data={data.setup} />
       </div>
     );
@@ -309,6 +343,7 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
     });
   return (
     <div className="office-today">
+      {staleNotice}
       <header className="office-today-heading">
         <div>
           <small>{dateLabel(data.day, locale, { weekday: 'long', month: 'long', day: 'numeric' })}</small>
@@ -326,6 +361,7 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
           </button>
         )}
       </header>
+      {!!data.profitFlags?.length && <section className="office-card"><h2>{t('Below profit threshold')}</h2>{data.profitFlags.map(j=><p key={j.id}><Link href={'/jobs/'+j.id}>{j.title}</Link> · {(j.marginBps/100).toFixed(2)}%</p>)}</section>}
       {w && (
         <section className="office-card office-progress" aria-label={t("Today's work")}>
           <div className="office-panel-heading">
@@ -410,6 +446,11 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
             ) : (
               <p className="office-empty">{t('No crew assigned to visits today.')}</p>
             )}
+            {w.people > 25 && <nav aria-label={t('Crew pages')}>
+              <button className="office-button" disabled={!crewOffset} onClick={() => { setData(null); setCrewOffset(Math.max(0,crewOffset-25)); }}>{t('Previous')}</button>
+              <span> {crewOffset+1}–{crewOffset+w.crew.length} / {w.people} </span>
+              <button className="office-button" disabled={crewOffset+w.crew.length>=w.people} onClick={() => { setData(null); setCrewOffset(crewOffset+25); }}>{t('Next')}</button>
+            </nav>}
           </section>
         )}
         {data.money && (
@@ -428,6 +469,11 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
                 ))}
               </dl>
             ))}
+            {data.moneyCount != null && data.moneyCount > 5 && <nav aria-label={t('Currency pages')}>
+              <button className="office-button" disabled={!moneyOffset} onClick={() => { setData(null); setMoneyOffset(Math.max(0,moneyOffset-5)); }}>{t('Previous')}</button>
+              <span> {moneyOffset+1}–{moneyOffset+data.money.length} / {data.moneyCount} </span>
+              <button className="office-button" disabled={moneyOffset+data.money.length>=data.moneyCount} onClick={() => { setData(null); setMoneyOffset(moneyOffset+5); }}>{t('Next')}</button>
+            </nav>}
           </section>
         )}
         {w && (

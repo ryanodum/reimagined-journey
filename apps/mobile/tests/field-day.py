@@ -11,6 +11,23 @@ def main():
         browser=pw.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
         ctx=browser.new_context(viewport={'width':390,'height':844},service_workers='allow',geolocation={'latitude':44.479,'longitude':-73.212,'accuracy':5},permissions=['geolocation'])
         page=ctx.new_page()
+        # Hold only the second authoritative read so a real dispatcher can edit the
+        # selected visit after the first snapshot has become visible.
+        page.add_init_script("""const fieldFetch=window.fetch;
+          window.fetch=async function(url,init) {
+            if(window.holdFieldConfirmation && String(url).includes('/v1/field/snapshot')
+                && /[?&]contentHash=[a-f0-9]{64}/.test(String(url))) {
+              window.holdFieldConfirmation=false;
+              await new Promise(resolve=>window.releaseFieldConfirmation=resolve);
+              const response=await fieldFetch.apply(this,arguments);
+              window.fieldConfirmation=await response.clone().json();
+              // Simulate losing the response after the server authorized the edited
+              // route. Online writes stay locked until a successful retry.
+              return new Response(JSON.stringify({error:{code:'503',message:'Confirmation interrupted'}}),
+                {status:503,headers:{'Content-Type':'application/json'}});
+            }
+            return fieldFetch.apply(this,arguments);
+          };""")
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
         card_calls=[]
@@ -28,6 +45,8 @@ def main():
                 page.screenshot(path=str(Path(shot_dir)/(name+'.png')))
         def phone():
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        if os.environ.get('FSM_SEED_LEGACY_VISIT_TIMER')!='true':
+            page.evaluate("window.holdFieldConfirmation=true")
         b('Sign in').click()
         expect(page.get_by_role('heading',name='Your day')).to_be_visible()
         expect(b('Open Irrigation field inspection')).to_be_visible()
@@ -54,6 +73,34 @@ def main():
             browser.close()
             print('Passed completed visit offline clock-out, reconnect and personal Timesheet confirmation.')
             return
+        page.wait_for_function("typeof window.releaseFieldConfirmation==='function'")
+        b('Open Irrigation field inspection').click()
+        expect(page.get_by_role('heading',name='Irrigation field inspection')).to_be_visible()
+        expect(b('Start timer')).to_have_count(0)
+        expect(b('Finish visit')).to_have_count(0)
+        expect(page.get_by_label('Visit note')).to_have_count(0)
+        changed=page.evaluate("""async () => {
+          const post=async (query,variables)=>{
+            const response=await fetch('/mobile-api/api/graphql/2026-11-01',{method:'POST',
+              headers:{'content-type':'application/json'},body:JSON.stringify({query,variables})});
+            const data=await response.json();if(data.errors)throw Error(data.errors[0].message);return data.data;
+          };
+          const from=new Date(Date.now()-86400000).toISOString().slice(0,10);
+          const to=new Date(Date.now()+86400000).toISOString().slice(0,10);
+          const {schedule}=await post('query($from:String!,$to:String!){schedule(fromDay:$from,toDay:$to){id version durationMinutes title}}',{from,to});
+          const row=schedule.find(x=>x.title==='Irrigation field inspection');
+          return (await post('mutation($i:DispatchMoveInput!){moveScheduleItem(input:$i){version}}',
+            {i:{commandId:crypto.randomUUID(),itemId:row.id,expectedVersion:row.version,durationMinutes:row.durationMinutes+1}})).moveScheduleItem.version;
+        }""")
+        page.evaluate("window.releaseFieldConfirmation()")
+        expect(b('Try again')).to_be_visible()
+        expect(b('Start timer')).to_have_count(0)
+        expect(b('Finish visit')).to_have_count(0)
+        expect(page.get_by_label('Visit note')).to_have_count(0)
+        b('Try again').click()
+        expect(b('Start timer')).to_be_visible()
+        assert page.evaluate("window.fieldConfirmation.visits.find(v=>v.title==='Irrigation field inspection').version")==changed
+        b('Back to assigned visits').click()
         phone();shot('field-today')
         tab('Clients').click()
         page.get_by_label('Client, job or property').fill('Valve')
@@ -131,9 +178,19 @@ def main():
         assert parse_qs(urlparse(handoff.value.url).query)['destination']==['44.478,-73.211']
         handoff.value.close()
         expect(page.get_by_text('Tomorrow’s inspection',exact=True)).to_have_count(0)
+        tab('More').click()
+        b('Enable mention alerts').click();expect(b('Disable mention alerts')).to_be_visible()
+        b('Work mentions').click();expect(page.get_by_text('No mentions.',exact=True)).to_be_visible()
+        b('Disable mention alerts').click();expect(b('Enable mention alerts')).to_be_visible()
         tab('Timesheet').click();expect(page.get_by_role('heading',name='Time entries')).to_be_visible()
         b('Clock in').click();expect(b('Clock out')).to_be_visible();phone();shot('field-timesheet')
         b('Clock out').click();expect(b('Clock in')).to_be_visible()
+        b('Choose work timer').click()
+        b('Office').click();expect(b('Clock out')).to_be_visible();b('Clock out').click();expect(b('Clock in')).to_be_visible()
+        b('Choose work timer').click()
+        b('Start assessment timer · Field survey').click();expect(b('Clock out')).to_be_visible()
+        b('Clock out').click();expect(page.get_by_text('Assessment',exact=True).first).to_be_visible()
+        page.get_by_label('Break reminder in minutes').fill('5')
         b('Start unpaid break').click();expect(page.get_by_text('On break',exact=True)).to_be_visible()
         b('End break').click();expect(b('Clock in')).to_be_visible()
         tab('Today').click()
@@ -158,6 +215,8 @@ def main():
         page.get_by_label('Valve condition (required)').fill('Clean and pressure tested')
         with page.expect_file_chooser() as chooser:
             b('Add checklist photo').click()
+        accepted=set(chooser.value.element.get_attribute('accept').split(','))
+        assert accepted=={'image/jpeg','image/png','image/heif','image/heic'},accepted
         chooser.value.set_files(photo)
         expect(page.get_by_text('1 photos',exact=True)).to_be_visible()
         b('Save checklist').click()
@@ -225,6 +284,11 @@ def main():
         page.get_by_label('Visit note').fill('Handoff before dispatch update')
         b('Save note').click()
         expect(page.get_by_text('Saved on this device.',exact=True)).to_be_visible()
+        for note in ['Reviewed valve location', 'Reviewed irrigation pressure']:
+            expect(page.get_by_label('Visit note')).to_have_value('')
+            page.get_by_label('Visit note').fill(note)
+            b('Save note').click()
+        expect(page.get_by_label('Visit note')).to_have_value('')
         desk.evaluate("""async () => {
           async function call(query,variables) {
             const response=await fetch('/mobile-api/api/graphql/2026-11-01',{method:'POST',
@@ -251,7 +315,22 @@ def main():
         b('Discard unsent change').click()
         b('Confirm discard').click()
         expect(page.get_by_text('Discarded',exact=True)).to_be_visible()
+        b('Sync now').click()
+        expect(b('Retry against current visit')).to_be_visible()
+        b('Retry against current visit').click()
+        expect(b('Retry all reviewed notes')).to_be_visible()
+        expect(page.get_by_text('Reviewed valve location',exact=True)).to_be_visible()
+        expect(page.get_by_text('Reviewed irrigation pressure',exact=True)).to_be_visible()
+        b('Cancel').click()
+        expect(b('Retry all reviewed notes')).to_have_count(0)
+        expect(page.get_by_text('2 pending',exact=False)).to_be_visible()
+        b('Retry against current visit').click()
+        b('Retry all reviewed notes').click()
         expect(page.get_by_text('0 pending',exact=False)).to_be_visible()
+        tab('Today').click();b('Open Valve follow-up').click()
+        expect(page.get_by_text('Reviewed valve location',exact=True)).to_be_visible()
+        expect(page.get_by_text('Reviewed irrigation pressure',exact=True)).to_be_visible()
+        expect(page.get_by_text('Handoff before dispatch update',exact=True)).to_have_count(0)
         assert not errors,errors
         ctx.close()
         spanish=browser.new_context(locale='es-ES')

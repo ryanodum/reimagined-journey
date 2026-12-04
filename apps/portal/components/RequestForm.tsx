@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 import { today } from '../../../packages/i18n/src/local-day';
 import type { HubForm, Overview, Question } from './model';
 import { errorText, hubApi, stamp } from './model';
-type Slot = { startsAt: string; endsAt: string; memberId: string };
+type Slot = { startsAt: string; endsAt: string };
 function QuestionControl({ q }: { q: Question }) {
   const common = { name: q.id, required: q.required };
   if (q.kind === 'images')
@@ -179,7 +179,7 @@ function RequestDraft({ hub, form, done }: { hub: Overview; form: HubForm; done:
                     : value;
           }
         }
-      const selected = slots.find((s) => s.startsAt + '|' + s.memberId === slot);
+      const selected = slots.find((s) => s.startsAt === slot);
       if (booked && !selected) throw Error('Choose an available appointment.');
       key.current ??= crypto.randomUUID();
       await hubApi('submit', {
@@ -191,7 +191,7 @@ function RequestDraft({ hub, form, done }: { hub: Overview; form: HubForm; done:
         answers,
         photos,
         services: chosen,
-        ...(selected ? { booking: { startsAt: selected.startsAt, memberId: selected.memberId } } : {})
+        ...(selected ? { booking: { startsAt: selected.startsAt } } : {})
       });
       await done();
     } catch (e) {
@@ -318,7 +318,7 @@ function RequestDraft({ hub, form, done }: { hub: Overview; form: HubForm; done:
                 <select required value={slot} onChange={(e) => setSlot(e.target.value)}>
                   <option value="">Select a time</option>
                   {slots.map((s) => (
-                    <option key={s.startsAt + s.memberId} value={s.startsAt + '|' + s.memberId}>
+                    <option key={s.startsAt} value={s.startsAt}>
                       {stamp(s.startsAt, form.timezone, { dateStyle: 'medium', timeStyle: 'short' })}
                     </option>
                   ))}

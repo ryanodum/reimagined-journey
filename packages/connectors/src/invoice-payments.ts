@@ -7,7 +7,8 @@ export interface InvoiceOrder {
   merchant: Merchant;
   attemptId: string;
   channel?: string;
-  invoiceId: string;
+  invoiceId: string | null;
+  quoteId?: string | null;
   clientId: string;
   principalMinor: string;
   tipMinor: string;
@@ -47,16 +48,20 @@ export interface SavedInvoiceRail extends InvoicePaymentRail {
   ):Promise<ChargeResult & {actionUrl:string|null}>;
 }
 export class InvoiceRailError extends Error {}
+export function documentId(order: InvoiceOrder) {
+  if (!!order.invoiceId === !!order.quoteId) throw new InvoiceRailError('A single payment document is required.');
+  return (order.quoteId ?? order.invoiceId)!;
+}
 const meta = (o: InvoiceOrder) => ({
   fsm_tenant: o.merchant.tenantId,
   fsm_attempt: o.attemptId,
-  fsm_invoice: o.invoiceId,
+  ...(o.quoteId ? { fsm_quote: o.quoteId } : { fsm_invoice: documentId(o) }),
   fsm_client: o.clientId,
   fsm_principal: o.principalMinor,
   fsm_tip: o.tipMinor
 });
 function tagged(body: URLSearchParams, o: InvoiceOrder, prefix: string) {
-  for (const [k, v] of Object.entries(meta(o))) body.set(prefix + '[' + k + ']', v);
+  for (const [k, v] of Object.entries(meta(o))) body.set(prefix + '[' + k + ']', v!);
 }
 type Intent = {
   customer?:string;payment_method?:string;next_action?:{type:string;redirect_to_url?:{url:string}};
@@ -76,6 +81,7 @@ function checked(intent: Intent, o: InvoiceOrder): ChargeResult {
     !Number.isSafeInteger(intent.amount) ||
     BigInt(intent.amount) !== total ||
     intent.currency?.toUpperCase() !== o.currency ||
+    intent.metadata?.[o.quoteId ? 'fsm_invoice' : 'fsm_quote'] != null ||
     Object.entries(meta(o)).some(([k, v]) => intent.metadata?.[k] !== v) ||
     (intent.status === 'succeeded' &&
       (!Number.isSafeInteger(intent.amount_received) || BigInt(intent.amount_received) !== total))
@@ -148,6 +154,7 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
       !Number.isSafeInteger(s.amount_total) ||
       BigInt(s.amount_total) !== BigInt(o.principalMinor) + BigInt(o.tipMinor) ||
       s.currency?.toUpperCase() !== o.currency ||
+      s.metadata?.[o.quoteId ? 'fsm_invoice' : 'fsm_quote'] != null ||
       Object.entries(meta(o)).some(([k, v]) => s.metadata?.[k] !== v)
     )
       throw new InvoiceRailError('Checkout session does not match the invoice reservation.');
@@ -157,8 +164,8 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
     if (origin.protocol !== 'https:' || origin.username || origin.password)
       throw new InvoiceRailError('Configure the HTTPS Client Hub origin.');
     const back = new URL('/', origin);
-    back.searchParams.set('kind', 'invoice');
-    back.searchParams.set('document', o.invoiceId);
+    back.searchParams.set('kind', o.quoteId ? 'quote' : 'invoice');
+    back.searchParams.set('document', documentId(o));
     back.searchParams.set('payment', o.attemptId);
     const body = new URLSearchParams({
       mode: 'payment',
@@ -178,7 +185,7 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
       body.set(k + '[price_data][unit_amount]', minor);
       body.set(k + '[price_data][product_data][name]', label);
     };
-    line(0, 'Invoice payment', o.principalMinor);
+    line(0, o.quoteId ? 'Quote deposit' : 'Invoice payment', o.principalMinor);
     if (BigInt(o.tipMinor) > 0n) line(1, 'Tip', o.tipMinor);
     tagged(body, o, 'metadata');
     tagged(body, o, 'payment_intent_data[metadata]');
@@ -227,7 +234,7 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
     if(!/^cus_[A-Za-z0-9]+$/.test(method.customerRef)||!/^pm_[A-Za-z0-9]+$/.test(method.methodRef))throw new InvoiceRailError('The saved payment method is unavailable.');
     const back=new URL('/',origin);
     if(back.protocol!=='https:') throw new InvoiceRailError('A secure customer return URL is required.');
-    back.searchParams.set('kind','invoice');back.searchParams.set('document',o.invoiceId);back.searchParams.set('savedPayment',o.attemptId);
+    back.searchParams.set('kind','invoice');back.searchParams.set('document',documentId(o));back.searchParams.set('savedPayment',o.attemptId);
     const body=new URLSearchParams({customer:method.customerRef,payment_method:method.methodRef,amount:(BigInt(o.principalMinor)+BigInt(o.tipMinor)).toString(),currency:o.currency.toLowerCase(),confirm:'true',return_url:back.href,
       'payment_method_types[]':method.type,'expand[]':'latest_charge'});
     tagged(body,o,'metadata');
@@ -251,8 +258,8 @@ export class LocalInvoicePayments implements SavedInvoiceRail {
       intent = 'pi_local_' + short,
       session = checkout ? 'cs_local_' + short : null;
     await db.query(
-      `INSERT INTO invoice_sim_intents(tenant_id,attempt_id,invoice_id,gateway_id,client_id,intent_ref,session_ref,principal_minor,tip_minor,currency,expires_at,outcome,settles_at)
-  SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $11 THEN now()+interval '1 hour' END,CASE WHEN $11 THEN 'awaiting' ELSE coalesce(r.outcome,'approve') END,CASE WHEN $11 THEN NULL ELSE coalesce(r.settles_at,now()) END
+      `INSERT INTO invoice_sim_intents(tenant_id,attempt_id,invoice_id,gateway_id,client_id,intent_ref,session_ref,principal_minor,tip_minor,currency,expires_at,outcome,settles_at,quote_id)
+  SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $11 THEN now()+interval '1 hour' END,CASE WHEN $11 THEN 'awaiting' ELSE coalesce(r.outcome,'approve') END,CASE WHEN $11 THEN NULL ELSE coalesce(r.settles_at,now()) END,$12
   FROM (VALUES(1)) singleton(n) LEFT JOIN invoice_sim_outcomes r ON (r.tenant_id,r.gateway_id,r.client_id)=($1,$4,$5)
   ON CONFLICT(tenant_id,attempt_id) DO NOTHING`,
       [
@@ -266,7 +273,7 @@ export class LocalInvoicePayments implements SavedInvoiceRail {
         o.principalMinor,
         o.tipMinor,
         o.currency,
-        checkout
+        checkout, o.quoteId ?? null
       ]
     );
     return { intent, session };
@@ -274,7 +281,7 @@ export class LocalInvoicePayments implements SavedInvoiceRail {
   private async row(db: PoolClient, o: InvoiceOrder) {
     const r = (
       await db.query(
-        `SELECT *,now()>=settles_at AS due,now()>=expires_at AS expired FROM invoice_sim_intents WHERE tenant_id=$1 AND attempt_id=$2 AND invoice_id=$3 AND client_id=$4 AND gateway_id=$5 AND principal_minor=$6 AND tip_minor=$7 AND currency=$8`,
+        `SELECT *,now()>=settles_at AS due,now()>=expires_at AS expired FROM invoice_sim_intents WHERE tenant_id=$1 AND attempt_id=$2 AND invoice_id IS NOT DISTINCT FROM $3 AND client_id=$4 AND gateway_id=$5 AND principal_minor=$6 AND tip_minor=$7 AND currency=$8 AND quote_id IS NOT DISTINCT FROM $9`,
         [
           o.merchant.tenantId,
           o.attemptId,
@@ -283,7 +290,7 @@ export class LocalInvoicePayments implements SavedInvoiceRail {
           o.merchant.id,
           o.principalMinor,
           o.tipMinor,
-          o.currency
+          o.currency, o.quoteId ?? null
         ]
       )
     ).rows[0];

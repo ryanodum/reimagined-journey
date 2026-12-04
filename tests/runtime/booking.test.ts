@@ -64,7 +64,7 @@ describe('PostGIS booking, scheduling and conversion', () => {
     ...point,
     services: [{ serviceId: service, quantity }]
   });
-  async function item(kind: string, start: string, minutes: number, where = property) {
+  async function item(kind: string, start: string, minutes: number, where = property, worker = staff) {
     const result = await fixture.query<{ id: string }>(
       `INSERT INTO schedule_items(tenant_id,kind,title,property_id,local_day,starts_at,ends_at,duration_minutes,tzid,state)
       VALUES($1,$2,$2,$3,($4::timestamptz AT TIME ZONE 'America/New_York')::date,$4,$4::timestamptz+make_interval(mins=>$5),$5,'America/New_York','open') RETURNING id`,
@@ -72,7 +72,7 @@ describe('PostGIS booking, scheduling and conversion', () => {
     );
     await fixture.query(
       'INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES($1,$2,$3)',
-      [tenant, result.rows[0].id, staff]
+      [tenant, result.rows[0].id, worker]
     );
   }
   before(async () => {
@@ -238,6 +238,215 @@ describe('PostGIS booking, scheduling and conversion', () => {
       tenant,
       serviceForm
     ]);
+  });
+  async function assessmentWithHours(
+    hours: [number, string, string][],
+    duration = 45,
+    timezone = 'America/New_York'
+  ) {
+    const formId = randomUUID();
+    await fixture.query(
+      `INSERT INTO booking_forms(tenant_id,id,name,slug,booking_type,status,timezone,
+         slot_interval_minutes,assessment_duration_minutes)
+       VALUES ($1,$2,'On-site estimate',$2::uuid::text,'assessment','published',$3,15,$4)`,
+      [tenant, formId, timezone, duration]
+    );
+    for (const [weekday, start, end] of hours) {
+      await fixture.query(
+        `INSERT INTO booking_work_windows(tenant_id,form_id,member_id,iso_weekday,local_start,local_end)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [tenant, formId, staff, weekday, start, end]
+      );
+    }
+    return (fromDay: string, days: number) => ({
+      formId,
+      fromDay,
+      days,
+      ...point,
+      services: [],
+      firstAvailableDay: true
+    });
+  }
+  it('retains late-week routing failures and skips unused dates only for infallible estimates', async () => {
+    const query = await assessmentWithHours(
+      [
+        [1, '08:00', '12:00'],
+        [2, '08:00', '12:00']
+      ],
+      30
+    );
+    await item('task', '2100-05-11T14:00:00Z', 30);
+    const first = await tx((db) => bookingSlots(db, tenant, query('2100-05-10', 1)));
+    assert.equal(first.length, 15);
+    let calls = 0;
+    const deterministic = {
+      infallibleCoordinateEstimate: true as const,
+      seconds: async () => {
+        calls++;
+        return 0;
+      }
+    };
+    assert.deepEqual(
+      await tx((db) => bookingSlots(db, tenant, query('2100-05-10', 30), deterministic)),
+      first
+    );
+    assert.equal(
+      calls,
+      0,
+      'The first date has no drive legs. The unneeded Tuesday task must not be queried.'
+    );
+    await assert.rejects(
+      tx((db) =>
+        bookingSlots(db, tenant, query('2100-05-10', 30), {
+          seconds: async () => {
+            throw new Error('Later drive estimate unavailable');
+          }
+        })
+      ),
+      /Later drive estimate unavailable/
+    );
+    // Null is a valid no-route answer. A failed route on Tuesday cannot hide Monday's open slots.
+    assert.deepEqual(
+      await tx((db) =>
+        bookingSlots(db, tenant, query('2100-05-10', 30), {
+          seconds: async () => null
+        })
+      ),
+      first
+    );
+    assert.deepEqual(
+      await tx((db) =>
+        bookingSlots(db, tenant, query('2100-05-11', 31), {
+          seconds: async () => null
+        })
+      ),
+      await tx((db) => bookingSlots(db, tenant, query('2100-05-17', 1)))
+    );
+  });
+  it('unites touching work periods, retains each original grid and skips dates without an opening', async () => {
+    const query = await assessmentWithHours([
+      [1, '09:00', '09:30'],
+      [1, '09:30', '10:00'],
+      [1, '09:15', '09:45'],
+      [1, '12:00', '12:30'],
+      [1, '22:59', '24:00']
+    ]);
+    const options = await tx((db) => bookingSlots(db, tenant, query('2100-05-04', 31)));
+    assert.deepEqual(
+      options.map((o) => o.startsAt),
+      [
+        '2100-05-10T13:00:00.000Z',
+        '2100-05-10T13:15:00.000Z',
+        '2100-05-11T02:59:00.000Z',
+        '2100-05-11T03:14:00.000Z'
+      ]
+    );
+    assert.ok(
+      options.every(
+        (o) =>
+          o.memberId === staff &&
+          o.travelSeconds === null &&
+          Date.parse(o.endsAt) - Date.parse(o.startsAt) === 45 * 60_000
+      )
+    );
+    const offGrid = await assessmentWithHours([[1, '08:00:00.4', '09:00:15']], 30);
+    assert.deepEqual(
+      (await tx((db) => bookingSlots(db, tenant, offGrid('2100-05-17', 1)))).map((o) => o.startsAt),
+      ['2100-05-17T12:15:00.000Z', '2100-05-17T12:30:00.000Z']
+    );
+    const empty = await assessmentWithHours([]);
+    assert.deepEqual(await tx((db) => bookingSlots(db, tenant, empty('2100-05-04', 31))), []);
+  });
+  it('uses the nearest same-day stops and still blocks a reservation that crosses midnight', async () => {
+    const query = await assessmentWithHours([[1, '00:00', '16:00']], 30);
+    const unmapped = (
+      await fixture.query<{ id: string }>(
+        `INSERT INTO properties(tenant_id,client_id,address_line,city,country_code)
+       VALUES ($1,$2,'Unmapped field','Boston','US') RETURNING id`,
+        [tenant, customer]
+      )
+    ).rows[0].id;
+    await item('task', '2100-05-24T03:45:00Z', 45); // Sunday's reservation ends at 00:30 local on Monday.
+    await item('task', '2100-05-24T13:00:00Z', 30);
+    await item('task', '2100-05-24T15:00:00Z', 30, unmapped);
+    await item('task', '2100-05-24T17:00:00Z', 30);
+    const options = await tx((db) =>
+      bookingSlots(db, tenant, query('2100-05-24', 1), { seconds: async () => 600 })
+    );
+    const at = (time: string) => options.find((o) => o.startsAt === '2100-05-24T' + time + ':00.000Z');
+    assert.equal(at('04:00'), undefined);
+    assert.equal(at('04:30')?.travelSeconds, 600);
+    assert.equal(
+      at('13:30'),
+      undefined,
+      'Ten minutes of travel are required immediately after the mapped stop.'
+    );
+    assert.equal(
+      at('15:30')?.travelSeconds,
+      600,
+      'The nearest previous stop has no point, so only the next leg is counted.'
+    );
+    assert.equal(at('16:30'), undefined, 'Ten minutes of travel are required before the next mapped stop.');
+  });
+  it('retains the ordered route calls when another roster or calendar day has nearby stops', async () => {
+    const query = await assessmentWithHours([[1, '07:00', '12:00']], 30);
+    const monday = '2100-06-07';
+    await item('task', monday + 'T12:00:00Z', 20);
+    await item('task', monday + 'T15:00:00Z', 20);
+    const compare = async () => {
+      const legs: string[] = [];
+      const slots = await tx((db) =>
+        bookingSlots(db, tenant, query(monday, 7), {
+          async seconds(from, to) {
+            legs.push(JSON.stringify([from, to]));
+            return 60;
+          }
+        })
+      );
+      assert(legs.length > 0 && slots.length > 0);
+      return { slots, legs };
+    };
+    const expected = await compare();
+    const other = randomUUID(),
+      identity = randomUUID();
+    await fixture.query("INSERT INTO identities(id,email,password_hash) VALUES($1,$2,'fixture')", [
+      identity,
+      identity + '@example.test'
+    ]);
+    await fixture.query(
+      "INSERT INTO members(tenant_id,id,identity_id,display_name,role_key,state) VALUES($1,$2,$3,'Outside published form','field_crew','active')",
+      [tenant, other, identity]
+    );
+    // An unoffered technician visits the same property during an otherwise bookable gap.
+    await item('task', monday + 'T13:00:00Z', 30, property, other);
+    // Same technician, different local calendar day (Sunday night in New York).
+    await item('task', monday + 'T01:00:00Z', 25);
+    assert.deepEqual(await compare(), expected);
+  });
+  it('uses absolute instants through a half-hour daylight-saving fold and gap', async () => {
+    const query = await assessmentWithHours([[7, '00:00', '05:30']], 30, 'Australia/Lord_Howe');
+    // The first Sunday of April repeats 01:30–01:59. The first Sunday of October skips 02:00–02:29.
+    const firstSunday = (month: number) => {
+      const d = new Date(Date.UTC(2099, month - 1, 1));
+      d.setUTCDate(1 + ((7 - d.getUTCDay()) % 7));
+      return d.toISOString().slice(0, 10);
+    };
+    const clock = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Australia/Lord_Howe',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    });
+    const fold = await tx((db) => bookingSlots(db, tenant, query(firstSunday(4), 1)));
+    const gap = await tx((db) => bookingSlots(db, tenant, query(firstSunday(10), 1)));
+    const oneThirty = fold.filter((x) => clock.format(new Date(x.startsAt)) === '01:30');
+    assert.equal(oneThirty.length, 2);
+    assert.equal(Date.parse(oneThirty[1].startsAt) - Date.parse(oneThirty[0].startsAt), 30 * 60_000);
+    assert.equal(
+      gap.some((x) => ['02:00', '02:15'].includes(clock.format(new Date(x.startsAt)))),
+      false
+    );
+    assert.ok(gap.some((x) => clock.format(new Date(x.startsAt)) === '02:30'));
   });
   it('serializes duplicate and competing bookings, writes one job/visit and freezes submitted prices', async () => {
     const first = await request(serviceForm, 2),

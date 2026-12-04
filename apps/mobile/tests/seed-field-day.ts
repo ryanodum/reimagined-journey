@@ -41,6 +41,11 @@ export async function seedFieldDay(db: Pool | PoolClient | Client, tenant: strin
       [tenant]
     )
   ).rows[0];
+  const requestId=randomUUID(),assessmentId=randomUUID(),assessmentSlot=randomUUID();
+  await db.query("INSERT INTO requests(tenant_id,id,client_id,property_id,origin,status,summary,submission_key,recorded_by) VALUES($1,$2,$3,$4,'staff','scheduled','Field survey',$5,$6)",[tenant,requestId,client,property,'demo-field-'+requestId,member]);
+  await db.query("INSERT INTO schedule_items(tenant_id,id,kind,title,property_id,local_day,duration_minutes,tzid,state) VALUES($1,$2,'assessment','Field survey',$3,$4,45,$5,'open')",[tenant,assessmentSlot,property,localized.label,localized.timezone]);
+  await db.query("INSERT INTO assessments(tenant_id,id,request_id,schedule_item_id,assigned_to,status) VALUES($1,$2,$3,$4,$5,'scheduled')",[tenant,assessmentId,requestId,assessmentSlot,member]);
+  await db.query("INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES($1,$2,$3)",[tenant,assessmentSlot,member]);
   async function visit(title: string, slot: number, offset: number, assigned: boolean) {
     const item = randomUUID(),
       id = randomUUID();

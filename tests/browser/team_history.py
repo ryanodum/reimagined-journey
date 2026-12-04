@@ -2,6 +2,7 @@
 from staff_transport import staff_graph
 
 import csv
+import subprocess
 import os
 from uuid import uuid4
 from urllib.parse import urlparse
@@ -46,4 +47,49 @@ with sync_playwright() as p:
     expect(page.get_by_role('heading',name='Record history')).to_be_visible()
     expect(page.get_by_text('request created',exact=True)).to_be_visible()
     expect(page.get_by_text(label,exact=True).first).to_be_visible()
+    # Exercise the same account controls an owner uses, restoring each original setting.
+    page.goto(web+'/settings/subscription')
+    additional=page.get_by_label('Additional billed seats')
+    initial=int(additional.input_value())
+    for quantity in (initial+1,initial):
+        additional.fill(str(quantity))
+        page.get_by_role('button',name='Review plan change').click()
+        page.get_by_role('button',name='Confirm change').click()
+        expect(page.get_by_text('Subscription updated.',exact=True)).to_be_visible()
+        assert graph('{commercialAccount}')['commercialAccount']['extraSeats']==quantity
+    page.goto(web+'/settings/regional')
+    week=page.get_by_label('First day of week')
+    original=week.input_value()
+    week.select_option('7')
+    page.get_by_role('button',name='Save regional settings').click()
+    expect(page.get_by_text('Regional settings saved.')).to_be_visible()
+    page.get_by_role('link',name='Schedule',exact=True).click()
+    page.get_by_role('button',name='Week',exact=True).click()
+    expect(page.locator('.dc-headrow > div span').first).to_have_text('Sun')
+    page.get_by_role('button',name='Month',exact=True).click()
+    expect(page.locator('.dc-month > b').first).to_have_text('Sun')
+    page.goto(web+'/settings/regional')
+    page.get_by_label('First day of week').select_option(original)
+    page.get_by_role('button',name='Save regional settings').click()
+    expect(page.get_by_text('Regional settings saved.')).to_be_visible()
+    member=str(uuid4())
+    subprocess.run(['docker','exec','-i',os.environ['FSM_TEST_MAIL_CONTAINER'],'psql','-X','-q','-v','ON_ERROR_STOP=1','-U','postgres',
+        '-v','member='+member,'-v','tenant='+os.environ['FSM_TEST_TENANT']],check=True,text=True,input="""
+        BEGIN;
+        INSERT INTO identities(id,email) VALUES(:'member',:'member'||'@example.test');
+        INSERT INTO members(tenant_id,id,identity_id,display_name,role_key,state,activated_at)
+        VALUES(:'tenant',:'member',:'member','Roster regression technician','field_crew','active',now());
+        COMMIT;
+    """)
+    page.goto(web+'/settings/team')
+    teammate=page.get_by_role('button',name='Manage Roster regression technician',exact=True)
+    expect(teammate).to_be_visible()
+    teammate.click()
+    role=page.get_by_label('Preset role')
+    initial_role=role.input_value()
+    for key in ('crew_lead' if initial_role!='crew_lead' else 'senior_field_crew',initial_role):
+        role.select_option(key)
+        page.get_by_role('button',name='Save role').click()
+        expect(page.get_by_text('Team access updated.',exact=True)).to_be_visible()
+        expect(page.get_by_role('button',name='Save role')).to_be_disabled()
     browser.close()

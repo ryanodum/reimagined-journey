@@ -1,4 +1,4 @@
-import {useRef, useState, useEffect } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { FieldText as Text } from './FieldText';
 import { TextInput, View } from 'react-native';
 import * as Speech from 'expo-speech';
@@ -9,12 +9,27 @@ import { fieldStorage } from './field/local';
 import { snapshot } from './field/field-api';
 import { t, currentLanguage } from './locale';
 
+type Property = {
+  id: string;
+  revision: number;
+  addressLine: string;
+  city: string;
+  region: string | null;
+  postalCode: string | null;
+  countryCode: string;
+  latitude: number | null;
+  longitude: number | null;
+};
+type Detail = { id: string; displayName: string; revision: number; kind: string; properties: Property[] };
 type Preview = { previewId: string; operation: string; arguments: Record<string, unknown> };
 const operations = [
   ['recordInquiry', 'Create request'],
   ['createClient', 'Create client'],
   ['createProperty', 'Add property'],
   ['createQuote', 'Create quote'],
+  ['editClient', 'Edit client'],
+  ['updateProperty', 'Edit property'],
+  ['sendStaffText', 'Send customer text'],
 ] as const;
 export function MobileAssistant({ viewer }: { viewer: Viewer }) {
   const admin = ['owner', 'admin'].includes(viewer.roleKey),
@@ -27,6 +42,14 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
     [country, setCountry] = useState('US'),
     [client, setClient] = useState(''),
     [term, setTerm] = useState(''),
+    [businessFilter, setBusinessFilter] = useState(''),
+    [kind, setKind] = useState('clients'),
+    [sessionId, setSessionId] = useState<string | null>(null),
+    [detail, setDetail] = useState<Detail | null>(null),
+    [recordRefresh, refreshRecord] = useState(0),
+    [property, setProperty] = useState<Property | null>(null),
+    [threads, setThreads] = useState<{ id: string; remote: string; name: string | null }[]>([]),
+    [thread, setThread] = useState(''),
     [matches, setMatches] = useState<{ id: string; displayName: string }[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null),
     [listening, listen] = useState(false),
@@ -34,9 +57,9 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
     [busy, lock] = useState(false),
     [error, report] = useState(''),
     [result, reply] = useState('');
-  const mounted=useRef(false);
+  const mounted = useRef(false);
   useEffect(() => {
-    mounted.current=true;
+    mounted.current = true;
     let active = true;
     void (async () => {
       const { store } = await fieldStorage(viewer);
@@ -46,11 +69,34 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
       if (active) report(String(e.message));
     });
     return () => {
-      active = false;mounted.current=false;
+      active = false;
+      mounted.current = false;
       ExpoSpeechRecognitionModule.abort();
-      void Speech.stop().catch(()=>{});
+      void Speech.stop().catch(() => {});
     };
   }, [viewer.tenantId, viewer.memberId]);
+  useEffect(() => {
+    let live = true;
+    setDetail(null);
+    if (client && (op === 'editClient' || op === 'updateProperty')) {
+      graph<{ clientDetail: Detail }>(
+        'query($id:ID!){clientDetail(clientId:$id){id displayName kind revision properties{id revision addressLine city region postalCode countryCode latitude longitude}}}',
+        { id: client }
+      )
+        .then((r) => {
+          if (live) {
+            setDetail(r.clientDetail);
+            setProperty((previous) => r.clientDetail.properties.find((item) => item.id === previous?.id) ?? null);
+          }
+        })
+        .catch((e) => {
+          if (live) report(String(e.message));
+        });
+    }
+    return () => {
+      live = false;
+    };
+  }, [client, op, recordRefresh]);
   useSpeechRecognitionEvent('start', () => listen(true));
   useSpeechRecognitionEvent('end', () => listen(false));
   useSpeechRecognitionEvent('result', (event) => {
@@ -105,6 +151,15 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
           </Button>
           <Button
             onPress={() => {
+              choose('business');
+              setPreview(null);
+              reply('');
+            }}
+          >
+            {t('Business assistant')}
+          </Button>
+          <Button
+            onPress={() => {
               choose('support');
               setPreview(null);
               reply('');
@@ -131,7 +186,38 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
               </Button>
             ))}
           </View>
-          {op !== 'createClient' && (
+          {op === 'sendStaffText' && (
+            <>
+              {input('Find conversation', term, setTerm)}
+              <Button
+                onPress={() =>
+                  void run(async () => {
+                    const r = await graph<{
+                      searchMessageThreads: { id: string; remote: string; name: string | null }[];
+                    }>('query($q:String!){searchMessageThreads(search:$q,limit:30){id remote name}}', {
+                      q: term,
+                    });
+                    setThreads(r.searchMessageThreads);
+                  })
+                }
+              >
+                {t('Find conversation')}
+              </Button>
+              {threads.map((th) => (
+                <Button
+                  key={th.id}
+                  variant={thread === th.id ? 'primary' : 'text'}
+                  onPress={() => {
+                    setThread(th.id);
+                    setPreview(null);
+                  }}
+                >
+                  {th.name ? th.name + ' · ' + th.remote : th.remote}
+                </Button>
+              ))}
+            </>
+          )}
+          {!['createClient', 'sendStaffText'].includes(op) && (
             <>
               {input('Find customer', term, setTerm)}
               <Button
@@ -139,7 +225,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
                   void run(async () => {
                     const r = await graph<{ clientDirectory: { id: string; displayName: string }[] }>(
                       'query($q:String!){clientDirectory(search:$q,limit:12){id displayName}}',
-                      { q: term },
+                      { q: term }
                     );
                     setMatches(r.clientDirectory);
                   })
@@ -152,6 +238,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
                   key={m.id}
                   variant={client === m.id ? 'primary' : 'text'}
                   onPress={() => {
+                    setProperty(null);
                     setClient(m.id);
                     setPreview(null);
                   }}
@@ -161,8 +248,25 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
               ))}
             </>
           )}
+          {op === 'updateProperty' &&
+            detail?.properties.map((item) => (
+              <Button
+                key={item.id}
+                variant={property?.id === item.id ? 'primary' : 'text'}
+                onPress={() => {
+                  setProperty(item);
+                  setCity(item.city);
+                  setCountry(item.countryCode);
+                  setText(item.addressLine);
+                  setSpoken(false);
+                  setPreview(null);
+                }}
+              >
+                {item.addressLine}
+              </Button>
+            ))}
           {op === 'createQuote' && input('Unit price in minor units', price, setPrice)}
-          {op === 'createProperty' && (
+          {['createProperty', 'updateProperty'].includes(op) && (
             <>
               {input('City', city, setCity)}
               {input('Country code', country, setCountry)}
@@ -170,21 +274,47 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
           )}
         </>
       )}
+      {mode === 'business' && (
+        <>
+          <Heading small>{t('Records')}</Heading>
+          <View style={s.row}>
+            {['clients', 'properties', 'requests', 'quotes', 'jobs', 'invoices', 'employees'].map((k) => (
+              <Button
+                key={k}
+                variant={kind === k ? 'primary' : 'text'}
+                onPress={() => {
+                  if (k !== kind) setBusinessFilter('');
+                  setKind(k);
+                  setSessionId(null);
+                  reply('');
+                }}
+              >
+                {t(k)}
+              </Button>
+            ))}
+          </View>
+          {input('Filter records', businessFilter, setBusinessFilter)}
+        </>
+      )}
       {input(
         mode === 'support'
           ? 'Support question'
-          : op === 'createClient'
-            ? 'Customer name'
-            : op === 'createProperty'
-              ? 'Street address'
-              : op === 'createQuote'
-                ? 'Quote item'
-                : 'Request summary',
+          : mode === 'business'
+            ? 'Business question'
+            : op === 'sendStaffText'
+              ? 'Customer message'
+              : ['createClient', 'editClient'].includes(op)
+                ? 'Customer name'
+                : ['createProperty', 'updateProperty'].includes(op)
+                  ? 'Street address'
+                  : op === 'createQuote'
+                    ? 'Quote item'
+                    : 'Request summary',
         text,
         (x) => {
           setText(x);
           setSpoken(false);
-        },
+        }
       )}
       <Button
         onPress={() =>
@@ -208,38 +338,86 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
         {t(listening ? 'Stop listening' : 'Dictate')}
       </Button>
       <Button
-        disabled={busy || !text.trim() || !device || (mode === 'work' && op !== 'createClient' && !client)}
+        disabled={
+          busy ||
+          !text.trim() ||
+          (mode === 'support' && spoken && !device) ||
+          (mode === 'work' &&
+            (!device ||
+              (op === 'sendStaffText' ? !thread : op !== 'createClient' && !client) ||
+              (op === 'editClient' && !detail) ||
+              (op === 'updateProperty' && !property)))
+        }
         onPress={() =>
           void run(async () => {
+            if (mode === 'business') {
+              const r = await graph<{ askBusinessAssistant: { text: string; sessionId: string } }>(
+                'mutation($i:AssistantQuestion!){askBusinessAssistant(input:$i)}',
+                { i: { kind, prompt: text, search: businessFilter, sessionId } }
+              );
+              if (mounted.current) {
+                setSessionId(r.askBusinessAssistant.sessionId);
+                reply(r.askBusinessAssistant.text);
+              }
+              return;
+            }
             if (mode === 'support') {
               const name = spoken ? 'openSupportVoice' : 'askProductSupport',
                 type = spoken ? 'SupportSpeechInput' : 'AssistantQuestion';
               const value = await graph<Record<string, { text: string }>>(
                 'mutation($i:' + type + '!){' + name + '(input:$i)}',
-                { i: { prompt: text, ...(spoken ? { deviceId: device } : {}) } },
+                { i: { prompt: text, ...(spoken ? { deviceId: device } : {}) } }
               );
-              if(!mounted.current)return;
+              if (!mounted.current) return;
               reply(value[name].text);
-              if(spoken){
+              if (spoken) {
                 await Speech.stop();
-                if(mounted.current){
-                  const max=Math.min(3000,Speech.maxSpeechInputLength || 3000);
-                  for(let offset=0;offset<value[name].text.length;offset+=max)Speech.speak(value[name].text.slice(offset,offset+max),{language:currentLanguage()});
+                if (mounted.current) {
+                  const max = Math.min(3000, Speech.maxSpeechInputLength || 3000);
+                  for (let offset = 0; offset < value[name].text.length; offset += max)
+                    Speech.speak(value[name].text.slice(offset, offset + max), {
+                      language: currentLanguage(),
+                    });
                 }
               }
               return;
             }
             const args =
-              op === 'createClient'
-                ? { displayName: text, kind: 'person' }
-                : op === 'createProperty'
-                  ? { clientId: client, addressLine: text, city, countryCode: country }
-                  : op === 'createQuote'
-                    ? { clientId: client, lines: [{ name: text, quantity: '1', unitPriceMinor: price }] }
-                    : { clientId: client, summary: text };
+              op === 'sendStaffText'
+                ? { threadId: thread, body: text }
+                : op === 'editClient' && detail
+                  ? {
+                      clientId: client,
+                      expectedRevision: detail.revision,
+                      kind: detail.kind,
+                      displayName: text,
+                    }
+                  : op === 'updateProperty' && property
+                    ? {
+                        clientId: client,
+                        propertyId: property.id,
+                        expectedRevision: property.revision,
+                        addressLine: text,
+                        city,
+                        countryCode: country,
+                        region: property.region,
+                        postalCode: property.postalCode,
+                        latitude: property.latitude,
+                        longitude: property.longitude,
+                      }
+                    : op === 'createClient'
+                      ? { displayName: text, kind: 'person' }
+                      : op === 'createProperty'
+                        ? { clientId: client, addressLine: text, city, countryCode: country }
+                        : op === 'createQuote'
+                          ? {
+                              clientId: client,
+                              lines: [{ name: text, quantity: '1', unitPriceMinor: price }],
+                            }
+                          : { clientId: client, summary: text };
             const answer = await graph<{ previewMobileVoiceCommand: Preview }>(
               'mutation($i:VoiceProposal!){previewMobileVoiceCommand(input:$i)}',
-              { i: { operation: op, deviceId: device, arguments: args } },
+              { i: { operation: op, deviceId: device, arguments: args } }
             );
             setPreview(answer.previewMobileVoiceCommand);
             reply('');
@@ -260,9 +438,10 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
               void run(async () => {
                 const value = await graph<{ executeMobileVoiceCommand: { id: string } }>(
                   'mutation($i:VoiceConfirmation!){executeMobileVoiceCommand(input:$i)}',
-                  { i: { deviceId: device, previewId: preview.previewId, confirm: true } },
+                  { i: { deviceId: device, previewId: preview.previewId, confirm: true } }
                 );
                 reply(t('Saved record') + ' ' + value.executeMobileVoiceCommand.id);
+                if (op === 'editClient' || op === 'updateProperty') refreshRecord((n) => n + 1);
                 setPreview(null);
               })
             }
@@ -273,7 +452,11 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
       )}
       <Notice text={error} error />
       <Notice text={result} />
-      {result&&spoken&&mode==='support' ? <Button onPress={()=>void Speech.stop().catch(e=>report(String(e.message)))}>{t('Stop reading aloud')}</Button> : null}
+      {result && spoken && mode === 'support' ? (
+        <Button onPress={() => void Speech.stop().catch((e) => report(String(e.message)))}>
+          {t('Stop reading aloud')}
+        </Button>
+      ) : null}
     </View>
   );
 }

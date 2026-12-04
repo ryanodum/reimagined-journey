@@ -7,6 +7,7 @@ and are written only when FSM_BROWSER_ARTIFACTS names a directory.
 import os
 from pathlib import Path
 from uuid import uuid4
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -54,13 +55,20 @@ def run():
         page.get_by_label('Kind').select_option('company')
         page.get_by_label('Contact name').fill('Aster Office')
         page.get_by_label('Email', exact=True).fill('office-' + marker + '@example.test')
+        page.get_by_label('Use a separate mailing address').check()
+        page.get_by_label('Street address',exact=True).fill('PO Box 224')
+        page.get_by_label('City',exact=True).fill('Salem')
+        page.get_by_label('Country code',exact=True).fill('US')
         page.get_by_role('button', name='Create client').click()
         expect(page.get_by_role('heading', name=client_name)).to_be_visible()
         page.get_by_role('button', name='Edit client', exact=True).click()
+        expect(page.get_by_label('Street address',exact=True)).to_have_value('PO Box 224')
+        page.get_by_label('Street address',exact=True).fill('PO Box 225')
         page.get_by_label('Name', exact=True).fill(client_name + ' Services')
         page.get_by_role('button', name='Save client', exact=True).click()
         expect(page.get_by_role('heading', name=client_name + ' Services')).to_be_visible()
 
+        expect(page.locator('address')).to_contain_text('PO Box 225')
         client_fields = page.locator('section.record-section').filter(has=page.get_by_role('heading',name='Custom fields',exact=True)).last
         client_fields.get_by_role('button',name='Show fields').click()
         client_fields.get_by_label(field_name).fill('Call the office upon arrival')
@@ -118,9 +126,40 @@ def run():
         page.get_by_label('Property', exact=True).select_option(label='North garden')
         page.get_by_role('button', name='Save request').click()
         expect(page.get_by_text('Request recorded',exact=False)).to_be_visible()
+        # The first record is already open in the split at /requests. Hold its Next navigation so
+        # a fast click cannot approve in the outgoing reader and leave the committed detail stale.
+        held = []
+        navigating = True
+        def hold_detail(route):
+            if navigating and route.request.headers.get('rsc') == '1' and urlsplit(route.request.url).path.startswith('/requests/'):
+                held.append(route)
+            else:
+                route.continue_()
+        page.route('**/requests/**', hold_detail)
         page.get_by_role('link', name='Requests',exact=True).click()
-        page.get_by_role('link').filter(has_text=request_title).click()
-        expect(page.get_by_role('heading', name=request_title)).to_be_visible()
+        entry = page.get_by_role('navigation', name='Request inbox').get_by_role('link').filter(has_text=request_title)
+        href = entry.get_attribute('href')
+        expect(page.locator('.request-reader').get_by_role('heading', name=request_title)).to_be_visible()
+        entry.click()
+        expect(page.locator('.request-reader')).to_have_attribute('inert', '')
+        approve = page.locator('.request-reader').get_by_role('button', name='Approve request', include_hidden=True)
+        approve.evaluate('''button => {
+            window.pendingApproveClicks = 0;
+            button.addEventListener('click', () => window.pendingApproveClicks++, { once: true });
+            button.focus();
+        }''')
+        assert not approve.evaluate('button => document.activeElement === button')
+        approve.evaluate('button => button.scrollIntoView({block: "center", inline: "center"})')
+        box = approve.bounding_box()
+        assert box is not None and 0 < box['y'] + box['height'] / 2 < page.viewport_size['height']
+        page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        assert page.evaluate('window.pendingApproveClicks') == 0
+        navigating = False
+        for route in held:
+            route.continue_()
+        page.unroute('**/requests/**', hold_detail)
+        page.wait_for_url(origin + href)
+        expect(page.locator('.office-requests.has-selection .request-reader').get_by_role('heading', name=request_title)).to_be_visible()
         page.get_by_role('button', name='Approve request').click()
         expect(page.locator('.request-reader').get_by_role('status').filter(has_text='Review saved')).to_be_visible()
         page.get_by_role('button', name='Convert to quote').click()

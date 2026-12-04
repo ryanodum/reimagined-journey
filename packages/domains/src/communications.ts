@@ -24,6 +24,23 @@ export async function smsConsent(db: PoolClient, t: string, n: string, replyNumb
   ).rows[0];
   return { purposeAllowed: r.allowed, optedOut: r.stopped, verifiedSender: true };
 }
+export async function consentForThread(
+  db: PoolClient,
+  t: string,
+  address: string,
+  line: string,
+  client?: string | null
+) {
+  const live = await smsConsent(db, t, address, line);
+  if (!client) return live;
+  const consent = await db.query(
+    `SELECT FROM contacts c JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(c.tenant_id,c.id)
+    WHERE c.tenant_id=$1 AND c.client_id=$2 AND m.kind='phone' AND m.normalized_value=$3
+    AND (c.communication_preferences->>'smsAllowed'='true' OR (c.communication_preferences->>'smsAllowed' IS DISTINCT FROM 'false' AND EXISTS(SELECT FROM communication_threads th JOIN communication_messages im ON(im.tenant_id,im.thread_id)=(th.tenant_id,th.id) WHERE th.tenant_id=$1 AND th.local_number_id=$4 AND th.remote_address=$3 AND im.direction='inbound' AND im.sent_at>now()-interval '24 hours')))`,
+    [t, client, address, line]
+  );
+  return { ...live, purposeAllowed: live.purposeAllowed && !!consent.rowCount };
+}
 export async function message(
   db: PoolClient,
   t: string,
@@ -39,6 +56,7 @@ export async function message(
     key: string;
     providerId?: string;
     visitId?: string;
+    alertMemberId?: string;
   }
 ) {
   if ([...i.body].length > 1600 || (!i.body.trim() && !i.mediaOnly))
@@ -52,12 +70,16 @@ export async function message(
   if (prior) {
     const previous = (
       await db.query(
-        'SELECT body_ciphertext,staff_id FROM communication_messages WHERE tenant_id=$1 AND id=$2',
+        'SELECT m.body_ciphertext,m.staff_id,m.alert_member_id,m.direction,th.remote_address,th.local_number_id FROM communication_messages m JOIN communication_threads th ON(th.tenant_id,th.id)=(m.tenant_id,m.thread_id) WHERE m.tenant_id=$1 AND m.id=$2',
         [t, prior.id]
       )
     ).rows[0];
     if (
       previous.staff_id !== (i.staff ?? null) ||
+      previous.alert_member_id !== (i.alertMemberId ?? null) ||
+      previous.direction !== i.direction ||
+      previous.remote_address !== i.remote ||
+      previous.local_number_id !== i.number ||
       (await reveal(db, t, prior.id, previous.body_ciphertext)) !== i.body
     )
       fail('CONFLICT', 'Message ID already used.');
@@ -65,14 +87,14 @@ export async function message(
   }
   const thread = (
     await db.query<{ id: string }>(
-      `INSERT INTO communication_threads(tenant_id,remote_address,local_number_id,client_id,unread) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,local_number_id,remote_address) DO UPDATE SET latest_activity_at=now(),unread=communication_threads.unread OR excluded.unread,archived_at=NULL RETURNING id`,
-      [t, i.remote, i.number, i.client ?? null, i.direction === 'inbound']
+      `INSERT INTO communication_threads(tenant_id,remote_address,local_number_id,client_id,unread) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,local_number_id,remote_address) DO UPDATE SET latest_activity_at=now(),client_id=CASE WHEN communication_threads.removed AND NOT $6 THEN excluded.client_id ELSE communication_threads.client_id END,unread=communication_threads.unread OR excluded.unread,archived_at=NULL,removed=CASE WHEN $6 THEN communication_threads.removed ELSE false END RETURNING id`,
+      [t, i.remote, i.number, i.client ?? null, i.direction === 'inbound', !!i.alertMemberId]
     )
   ).rows[0];
   const id = randomUUID(),
     provider = telephonyMode() === 'simulator' ? 'simulated_twilio' : 'twilio';
   await db.query(
-    `INSERT INTO communication_messages(tenant_id,id,thread_id,staff_id,source,channel,direction,body_ciphertext,sms_chars,command_key,provider,provider_message_id,visit_id,sent_at,body_key_version) VALUES($1,$2,$3,$4,$5,'sms',$6,$7,$8,$9,$10,$11,$12,CASE WHEN $6='inbound' THEN now() END,1)`,
+    `INSERT INTO communication_messages(tenant_id,id,thread_id,staff_id,source,channel,direction,body_ciphertext,sms_chars,command_key,provider,provider_message_id,visit_id,sent_at,body_key_version,alert_member_id,sent_for_client) VALUES($1,$2,$3,$4,$5,'sms',$6,$7,$8,$9,$10,$11,$12,CASE WHEN $6='inbound' THEN now() END,1,$13,$14)`,
     [
       t,
       id,
@@ -85,7 +107,9 @@ export async function message(
       i.key,
       provider,
       i.providerId ?? null,
-      i.visitId ?? null
+      i.visitId ?? null,
+      i.alertMemberId ?? null,
+      i.direction === 'outbound' && i.source === 'manual' ? (i.client ?? null) : null
     ]
   );
   if (i.direction === 'outbound') {
@@ -271,7 +295,7 @@ export async function threadTarget(db: PoolClient, p: TrustedPolicyContext, id: 
       owner: string;
       assigned: boolean;
     }>(
-      `SELECT th.id,th.remote_address,th.client_id,th.local_number_id,cl.created_by owner,EXISTS(SELECT FROM jobs j JOIN visits v ON(v.tenant_id,v.job_id)=(j.tenant_id,j.id) JOIN schedule_assignments a ON(a.tenant_id,a.schedule_item_id)=(v.tenant_id,v.schedule_item_id) WHERE j.tenant_id=th.tenant_id AND j.client_id=th.client_id AND a.member_id=$3) assigned FROM communication_threads th LEFT JOIN clients cl ON(cl.tenant_id,cl.id)=(th.tenant_id,th.client_id) WHERE th.tenant_id=$1 AND th.id=$2`,
+      `SELECT th.id,th.remote_address,th.client_id,th.local_number_id,cl.created_by owner,EXISTS(SELECT FROM jobs j JOIN visits v ON(v.tenant_id,v.job_id)=(j.tenant_id,j.id) JOIN schedule_assignments a ON(a.tenant_id,a.schedule_item_id)=(v.tenant_id,v.schedule_item_id) WHERE j.tenant_id=th.tenant_id AND j.client_id=th.client_id AND a.member_id=$3) assigned FROM communication_threads th LEFT JOIN clients cl ON(cl.tenant_id,cl.id)=(th.tenant_id,th.client_id) WHERE th.tenant_id=$1 AND th.id=$2 AND NOT th.removed`,
       [t, id, p.principal.id]
     )
   ).rows[0];
@@ -292,34 +316,48 @@ export async function staffThreads(
     id = human ? 'AP-100' : 'CC-017';
   permission(p, id, 'read', { tenantId: t, id: t, collection: true }, { humanBoundNumber: !!hn });
   const limit = Math.min(100, Math.max(1, q.limit ?? 25));
-  const rows = (
-    await db.query<{ id: string; name: string | null; remote: string; unread: boolean; archived: boolean }>(
-      `SELECT th.id,cl.display_name name,th.remote_address remote,th.unread,th.archived_at IS NOT NULL archived FROM communication_threads th LEFT JOIN clients cl ON(cl.tenant_id,cl.id)=(th.tenant_id,th.client_id) WHERE th.tenant_id=$1 AND ($2::text IS NULL OR position(lower($2) in lower(coalesce(cl.display_name,'')||' '||th.remote_address))>0) AND ($3::boolean IS NULL OR th.unread=$3) AND (th.archived_at IS NOT NULL)=$4 AND ($5::uuid IS NULL OR th.id>$5) AND ($6::uuid IS NULL OR EXISTS(SELECT FROM phone_numbers pn WHERE pn.tenant_id=th.tenant_id AND pn.id=th.local_number_id AND pn.registration_state='verified' AND pn.provisioned_for IN('human','both'))) AND ($7 OR EXISTS(SELECT FROM communication_messages m WHERE m.tenant_id=th.tenant_id AND m.thread_id=th.id AND m.direction='outbound')) ORDER BY th.id`,
-      [
-        t,
-        q.search ?? null,
-        q.unread ?? null,
-        q.archived ?? false,
-        q.after ?? null,
-        human ? (hn?.id ?? null) : null,
-        human
-      ]
-    )
-  ).rows;
-  const allowed = [];
-  for (const row of rows) {
-    try {
-      const { target } = await threadTarget(db, p, row.id);
-      permission(p, id, 'read', target, { humanBoundNumber: !!hn });
-      allowed.push(row);
-    } catch (e) {
-      if (!(e instanceof Error && (e as { code?: string }).code === 'FORBIDDEN')) throw e;
+  const allowed: { id: string; name: string | null; remote: string; unread: boolean; archived: boolean }[] =
+    [];
+  let cursor: string | null = q.after ?? null;
+  const batchSize = Math.max(32, limit);
+  while (allowed.length < limit) {
+    const rows = (
+      await db.query<{ id: string; name: string | null; remote: string; unread: boolean; archived: boolean }>(
+        `SELECT th.id,cl.display_name name,th.remote_address remote,th.unread,th.archived_at IS NOT NULL archived FROM communication_threads th LEFT JOIN clients cl ON(cl.tenant_id,cl.id)=(th.tenant_id,th.client_id) WHERE th.tenant_id=$1 AND NOT th.removed AND ($2::text IS NULL OR position(lower($2) in lower(coalesce(cl.display_name,'')||' '||th.remote_address))>0) AND ($3::boolean IS NULL OR th.unread=$3) AND (th.archived_at IS NOT NULL)=$4 AND ($5::uuid IS NULL OR (th.latest_activity_at,th.id)<(SELECT latest_activity_at,id FROM communication_threads WHERE tenant_id=$1 AND id=$5)) AND ($6::uuid IS NULL OR EXISTS(SELECT FROM phone_numbers pn WHERE pn.tenant_id=th.tenant_id AND pn.id=th.local_number_id AND pn.registration_state='verified' AND pn.provisioned_for IN('human','both'))) AND (EXISTS(SELECT FROM communication_messages m WHERE m.tenant_id=th.tenant_id AND m.thread_id=th.id AND m.alert_member_id IS NULL AND m.recorded_at>th.hidden_through AND ($7 OR m.direction='outbound')) OR ($7 AND NOT EXISTS(SELECT FROM communication_messages m WHERE m.tenant_id=th.tenant_id AND m.thread_id=th.id AND m.recorded_at>th.hidden_through))) ORDER BY th.latest_activity_at DESC,th.id DESC LIMIT $8`,
+        [
+          t,
+          q.search ?? null,
+          q.unread ?? null,
+          q.archived ?? false,
+          cursor,
+          human ? (hn?.id ?? null) : null,
+          human,
+          batchSize
+        ]
+      )
+    ).rows;
+    for (const row of rows) {
+      try {
+        const { target } = await threadTarget(db, p, row.id);
+        permission(p, id, 'read', target, { humanBoundNumber: !!hn });
+        allowed.push(row);
+      } catch (e) {
+        if (!(e instanceof Error && (e as { code?: string }).code === 'FORBIDDEN')) throw e;
+      }
+      if (allowed.length === limit) return allowed;
     }
-    if (allowed.length === limit) break;
+    if (rows.length < batchSize) break;
+    cursor = rows[rows.length - 1].id;
   }
   return allowed;
 }
-export async function staffMessages(db: PoolClient, p: TrustedPolicyContext, id: string, human: boolean) {
+export async function staffMessages(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  id: string,
+  human: boolean,
+  page: { before?: string; limit?: number; onlyId?: string } = {}
+) {
   const { r, target } = await threadTarget(db, p, id),
     hn = await humanNumber(db, p.account.id, r.local_number_id);
   permission(p, human ? 'AP-103' : 'CC-017', 'read', target, {
@@ -327,18 +365,23 @@ export async function staffMessages(db: PoolClient, p: TrustedPolicyContext, id:
   });
   const rows = (
     await db.query(
-      `SELECT m.id,m.staff_id AS "staffId",mem.display_name author,m.body_ciphertext,m.direction,m.channel,m.source,m.invoice_id,m.quote_id,m.job_id,m.body_key_version,ARRAY(SELECT mm.asset_id FROM message_media mm WHERE mm.tenant_id=m.tenant_id AND mm.message_id=m.id ORDER BY mm.position) AS images FROM communication_messages m LEFT JOIN members mem ON(mem.tenant_id,mem.id)=(m.tenant_id,m.staff_id) WHERE m.tenant_id=$1 AND m.thread_id=$2 AND ($3 OR direction='outbound') ORDER BY coalesce(m.sent_at,m.scheduled_at) NULLS LAST,m.id LIMIT 500`,
-      [p.account.id, id, human]
+      `SELECT m.id,m.staff_id AS "staffId",mem.display_name author,m.body_ciphertext,m.direction,m.channel,m.source,m.invoice_id,m.quote_id,coalesce(m.job_id,CASE WHEN $7 AND $10 THEN visit.job_id END) job_id,m.body_key_version,m.recorded_at,m.sent_at,(SELECT e.event_type FROM message_delivery_events e WHERE(e.tenant_id,e.message_id)=(m.tenant_id,m.id) ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1) event,(SELECT count(*)::int FROM message_delivery_events e WHERE(e.tenant_id,e.message_id)=(m.tenant_id,m.id) AND e.event_type='opened') opens,(SELECT max(e.occurred_at) FROM message_delivery_events e WHERE(e.tenant_id,e.message_id)=(m.tenant_id,m.id) AND e.event_type='opened') latest_open,(SELECT max(e.occurred_at) FROM message_delivery_events e WHERE(e.tenant_id,e.message_id)=(m.tenant_id,m.id) AND e.event_type='bounced') bounced,ARRAY(SELECT mm.asset_id FROM message_media mm WHERE mm.tenant_id=m.tenant_id AND mm.message_id=m.id ORDER BY mm.position) AS images FROM communication_messages m LEFT JOIN visits visit ON(visit.tenant_id,visit.id)=(m.tenant_id,m.visit_id) LEFT JOIN members mem ON(mem.tenant_id,mem.id)=(m.tenant_id,m.staff_id) WHERE m.tenant_id=$1 AND m.thread_id=$2 AND m.alert_member_id IS NULL AND m.recorded_at>(SELECT hidden_through FROM communication_threads WHERE tenant_id=$1 AND id=$2) AND ($9::uuid IS NULL OR m.id=$9) AND ($3 OR direction='outbound') AND (m.invoice_id IS NULL OR $6) AND (m.job_id IS NULL OR $7) AND (m.quote_id IS NULL OR $8) AND ($4::uuid IS NULL OR (m.recorded_at,m.id)<(SELECT recorded_at,id FROM communication_messages WHERE tenant_id=$1 AND thread_id=$2 AND id=$4 AND alert_member_id IS NULL)) ORDER BY m.recorded_at DESC,m.id DESC LIMIT $5`,
+      [
+        p.account.id,
+        id,
+        human,
+        page.before ?? null,
+        Math.max(1, Math.min(page.limit ?? 500, 500)),
+        grantedScope(p.grants, 'invoices', 'read') === 'all',
+        grantedScope(p.grants, 'jobs', 'read') === 'all',
+        grantedScope(p.grants, 'quotes', 'read') === 'all',
+        page.onlyId ?? null,
+        grantedScope(p.grants, 'schedule', 'read') === 'all'
+      ]
     )
   ).rows;
   const result = [];
-  for (const m of rows) {
-    if (
-      (m.invoice_id && grantedScope(p.grants, 'invoices', 'read') !== 'all') ||
-      (m.job_id && grantedScope(p.grants, 'jobs', 'read') !== 'all') ||
-      (m.quote_id && grantedScope(p.grants, 'quotes', 'read') !== 'all')
-    )
-      continue;
+  for (const m of rows.reverse()) {
     const body = (
       m.body_key_version === 1
         ? await reveal(db, p.account.id, m.id, m.body_ciphertext)
@@ -352,7 +395,20 @@ export async function staffMessages(db: PoolClient, p: TrustedPolicyContext, id:
       images: m.images,
       direction: m.direction,
       channel: m.channel,
-      source: m.source
+      source: m.source,
+      at: (m.sent_at ?? m.recorded_at).toISOString(),
+      delivery: m.event ?? (m.sent_at ? 'sent' : null),
+      openCount: m.opens,
+      lastOpenedAt: m.latest_open?.toISOString() ?? null,
+      bouncedAt: m.bounced?.toISOString() ?? null,
+      work: [
+        ...(m.job_id ? [{ kind: 'job', path: '/jobs/' + m.job_id }] : []),
+        ...(m.quote_id ? [{ kind: 'quote', path: '/quotes/' + m.quote_id }] : []),
+        ...(m.invoice_id ? [{ kind: 'invoice', path: '/billing?invoice=' + m.invoice_id }] : [])
+      ].map((link) => ({
+        ...link,
+        href: process.env.FSM_WEB_ORIGIN ? new URL(link.path, process.env.FSM_WEB_ORIGIN).href : null
+      }))
     });
   }
   return result;
@@ -364,7 +420,7 @@ export async function sendStaff(
 ) {
   const { r, target } = await threadTarget(db, p, i.threadId);
   const n = await humanNumber(db, p.account.id, r.local_number_id),
-    consent = await smsConsent(db, p.account.id, r.remote_address, r.local_number_id);
+    consent = await consentForThread(db, p.account.id, r.remote_address, r.local_number_id, r.client_id);
   permission(p, 'AP-099', 'write', target, {
     humanBoundNumber: n?.id === r.local_number_id,
     communication: consent
@@ -413,7 +469,7 @@ export async function startCustomerThread(
   });
   const r = (
     await db.query(
-      'INSERT INTO communication_threads(tenant_id,remote_address,local_number_id,client_id,unread) VALUES($1,$2,$3,$4,false) ON CONFLICT(tenant_id,local_number_id,remote_address) DO UPDATE SET client_id=coalesce(communication_threads.client_id,excluded.client_id) RETURNING id,client_id',
+      'INSERT INTO communication_threads(tenant_id,remote_address,local_number_id,client_id,unread) VALUES($1,$2,$3,$4,false) ON CONFLICT(tenant_id,local_number_id,remote_address) DO UPDATE SET client_id=CASE WHEN communication_threads.removed THEN excluded.client_id ELSE coalesce(communication_threads.client_id,excluded.client_id) END,removed=false,archived_at=NULL RETURNING id,client_id',
       [t, method.phone, line!.id, clientId]
     )
   ).rows[0];

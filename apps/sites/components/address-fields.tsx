@@ -14,17 +14,20 @@ type Place = {
 export function AddressFields({
   token,
   address,
+  selecting,
+  setSelecting,
   onChange
 }: {
   token: string;
   address: Address;
+  selecting: boolean;
+  setSelecting: (pending: boolean) => void;
   onChange: (a: Address) => void;
 }) {
   const [query, setQuery] = useState(''),
     [choices, setChoices] = useState<Suggestion[]>([]),
     [manual, setManual] = useState(false);
-  const [issue, setIssue] = useState(''),
-    [selecting, setSelecting] = useState(false);
+  const [issue, setIssue] = useState('');
   const session = useRef(''),
     listId = useId();
   useEffect(() => {

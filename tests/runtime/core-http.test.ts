@@ -196,6 +196,12 @@ describe('Core HTTP service with isolated PostgreSQL roles', () => {
     const ownRead = data(await graph<{regionalSettings: RegionalSettings}>(owner, read));
     const otherRead = data(await graph<{regionalSettings: RegionalSettings}>(other, read));
     assert.deepEqual(ownRead.regionalSettings, saved.updateRegionalSettings);
+    const calendar = data(await graph<{dispatchAccess:{schedule:boolean};dispatchResources:{timezone:string;weekStart:number}}>(crew,
+      '{dispatchAccess{schedule} dispatchResources{timezone weekStart members{id name} crews{id name memberIds}}}'));
+    assert.equal(calendar.dispatchAccess.schedule,true);
+    assert.equal(calendar.dispatchResources.timezone,timezone);
+    assert.equal(calendar.dispatchResources.weekStart,7);
+    assert.equal((await graph(crew,read)).errors?.[0]?.extensions?.code,'FORBIDDEN');
     assert.deepEqual(otherRead.regionalSettings, before.regionalSettings);
   });
 

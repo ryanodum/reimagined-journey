@@ -23,6 +23,7 @@ import { Expenses } from './Expenses';
 import { Directory } from './Directory';
 import { TeamHistory } from './TeamHistory';
 import { MobileSupport } from './Support';
+import { MobileCommunications } from './Communications';
 import { MobileAssistant } from './Assistant';
 import {useFieldConnection} from './field/connection';
 import { FieldDay } from './field/FieldDay';
@@ -59,7 +60,7 @@ function Frame() {
     }
   }, []);
   const [workspace, setWorkspace] = useState<
-    'quotes' | 'field' | 'expenses' | 'assistant' | 'money' | 'invoices' | 'support' | 'activity'
+    'messages' | 'quotes' | 'field' | 'expenses' | 'assistant' | 'money' | 'invoices' | 'support' | 'activity'
   >('field');
   const [viewer, setViewer] = useState<Viewer | null>(null),
     [starting, setStarting] = useState(true),
@@ -285,6 +286,7 @@ function Frame() {
                       {t('Money')}
                     </Button>
                   )}
+                  <Button variant="text" onPress={() => setWorkspace('messages')}>{t('Customer messages')}</Button>
                   <Button variant="text" onPress={() => setWorkspace('activity')}>
                     {t('Activity')}
                   </Button>
@@ -369,7 +371,7 @@ function Frame() {
             <Loading />
           ) : !viewer ? (
             <Login signed={setViewer} />
-          ) : !online && !quote ? (
+          ) : !online && !quote && workspace !== 'invoices' ? (
             <View style={s.panel}><Heading>{t('Connection required')}</Heading>
               <Text style={s.p}>{t('Reconnect to use this tool. You can still work on downloaded visits.')}</Text>
               <Button onPress={()=>{setFieldStart('Today');setWorkspace('field');}}>{t('Return to assigned visits')}</Button></View>
@@ -378,7 +380,14 @@ function Frame() {
               {workspace === 'quotes' ? (
                 <Directory open={open} />
               ) : workspace === 'invoices' ? (
-                <SignInvoice />
+                <>
+                  <SignInvoice />
+                  {!online && <Button onPress={() => {setFieldStart('Today');setWorkspace('field');}}>
+                    {t('Return to assigned visits')}
+                  </Button>}
+                </>
+              ) : workspace === 'messages' ? (
+                <MobileCommunications />
               ) : workspace === 'activity' ? (
                 <TeamHistory />
               ) : workspace === 'support' ? (

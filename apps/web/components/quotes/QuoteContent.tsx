@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import { useState } from 'react';
 import Link from 'next/link';
 import type {
@@ -8,6 +9,7 @@ import type {
 } from '../../../../packages/contracts/src/quote-editor';
 import { markedUpPrice } from '../../../../packages/domains/src/quote-pricing';
 import { graph, message } from '../../lib/staff';
+import { ClientGalleryPicker } from './ClientGalleryPicker';
 import { assetUrl, major, minor, uploadAsset, type CatalogItem } from './model';
 
 export type Line = QuoteLineInput & {
@@ -15,7 +17,7 @@ export type Line = QuoteLineInput & {
   name: string;
   quantity: string;
   price: string;
-  cost: string;
+  cost: string; fixedDiscount?:string;
 };
 export function toLine(
   line: {
@@ -23,11 +25,11 @@ export function toLine(
     name: string;
     quantity: string;
     unitPriceMinor?: string | null;
-    unitCostMinor?: string | null;
+    unitCostMinor?: string | null; discountFixedMinor?: string|null;
   },
   currency: string
 ): Line {
-  return { ...line, price: major(line.unitPriceMinor, currency), cost: major(line.unitCostMinor, currency) };
+  return { ...line,fixedDiscount:major(line.discountFixedMinor,currency), price: major(line.unitPriceMinor, currency), cost: major(line.unitCostMinor, currency) };
 }
 export function wireLines(lines: Line[], currency: string, costs: boolean, prices: boolean): QuoteLineInput[] {
   return lines.map((l) => ({
@@ -40,7 +42,7 @@ export function wireLines(lines: Line[], currency: string, costs: boolean, price
       ...(l.price !== '' ? { unitPriceMinor: minor(l.price, currency) } : {}),
       taxBps: l.taxBps,
       useDocumentTax: l.useDocumentTax,
-      discountBps: l.discountBps
+      discountFixedMinor: minor(l.fixedDiscount || '0',currency),discountBps: l.discountBps
     } : {}),
     ...(costs && l.cost !== '' ? { unitCostMinor: minor(l.cost, currency), markupRate: l.markupRate } : {}),
     optional: !!l.optional,
@@ -118,6 +120,7 @@ export function QuoteItems({
 }) {
   const [catalogMessage, setCatalogMessage] = useState('');
   const [catalog, setCatalog] = useState<CatalogItem[] | null>(null);
+  const {t}=useWebLocale();
   function change(i: number, patch: Partial<Line>) {
     update(lines.map((l, n) => (n === i ? { ...l, ...patch } : l)));
   }
@@ -278,9 +281,11 @@ export function QuoteItems({
                     max="100"
                     step=".01"
                     value={(l.discountBps ?? 0) / 100}
-                    onChange={(e) => change(i, { discountBps: Math.round(Number(e.target.value) * 100) })}
+                    onChange={(e) => change(i, { discountBps: Math.round(Number(e.target.value) * 100), fixedDiscount:'' })}
                   />
                 </label>
+                <label>{t('Line discount (')}{currency})<input type="number" min="0" step="any" value={l.fixedDiscount ?? ''}
+                  onChange={e=>change(i,{fixedDiscount:e.target.value,discountBps:0})}/></label>
                 <label><input type="checkbox" checked={l.useDocumentTax ?? (l.taxBps ?? 0) === 0}
                   onChange={e=>change(i,{useDocumentTax:e.target.checked})}/>Use document tax</label>
                 <label>
@@ -496,6 +501,7 @@ export function QuoteSections({
                   </div>
                 ))}
               </div>
+              {s.kind==='gallery' && s.assetIds.length<10 && <ClientGalleryPicker quote={id} selected={s.assetIds} onSelect={asset=>patch(i,{assetIds:[...s.assetIds,asset]})}/>}
               {!(s.kind === 'gallery' && s.assetIds.length >= 10) && (
                 <Upload
                   id={id}

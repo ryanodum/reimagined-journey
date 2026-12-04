@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PlaidReadOnlyBank } from '../../connectors/src/book-bank.ts';
-import { OpenAIBookClassifier } from '../../connectors/src/book-classifier.ts';
+import { LocalBookClassifier, OpenAIBookClassifier } from '../../connectors/src/book-classifier.ts';
 
 test('Plaid consent, account polarity and paginated read-only import use the real wire contract', async (t) => {
   const prev = [process.env.PLAID_CLIENT_ID, process.env.PLAID_SECRET, process.env.FSM_PLAID_ENV];
@@ -55,6 +55,7 @@ test('Plaid consent, account polarity and paginated read-only import use the rea
               name: 'Supplies',
               amount: 10.56,
               pending: false,
+              iso_currency_code: 'USD',
             },
           ],
           modified: [],
@@ -76,6 +77,7 @@ test('Plaid consent, account polarity and paginated read-only import use the rea
     );
     const page = await bank.sync('access', 'old');
     assert.equal(page.added[0].amountMinor, '-1056');
+    assert.equal(page.added[0].currency, 'USD');
     assert.equal(page.more, true);
     assert.equal(page.cursor, 'next');
     assert.deepEqual(page.removed, ['removed']);
@@ -88,17 +90,17 @@ test('Plaid consent, account polarity and paginated read-only import use the rea
     }
   }
 });
-test('OpenAI suggested categories are validated against this case chart before a human can post', async (t) => {
+test('OpenAI suggested categories are validated against this case chart and confidence must be within the model contract', async (t) => {
   const prev = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = 'local-contract';
   try {
-    let accountId = 'forged';
+    let accountId = 'forged', confidence = 0.92;
     t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
       assert.equal(url, 'https://api.openai.com/v1/chat/completions');
       const payload = JSON.parse(String(options.body));
       assert.equal(payload.response_format.type, 'json_object');
       return Response.json({
-        choices: [{ message: { content: JSON.stringify({ accountId, confidence: 0.92 }) } }],
+        choices: [{ message: { content: JSON.stringify({ accountId, confidence }) } }],
       });
     });
     const rail = new OpenAIBookClassifier(),
@@ -107,8 +109,21 @@ test('OpenAI suggested categories are validated against this case chart before a
     assert.equal((await rail.suggest(tx, accounts)).accountId, null);
     accountId = 'allowed';
     assert.equal((await rail.suggest(tx, accounts)).confidence, 0.92);
+    confidence = 92;
+    assert.equal((await rail.suggest(tx, accounts)).accountId, null);
   } finally {
     if (prev === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = prev;
   }
+});
+
+test('Local categorization leaves transfers, reimbursements and unrelated merchant names for review', async () => {
+  const rail=new LocalBookClassifier();
+  const chart=[{id:'rent',kind:'expense',name:'Rent',code:'BK-RENT'},
+    {id:'supplies',kind:'expense',name:'Materials',code:'BK-SUP'}];
+  for (const memo of ['Transfer for rent','Parent company','Supply reimbursement']) {
+    const suggestion=await rail.suggest({memo,category:'',amountMinor:'-4500'},chart);
+    assert.equal(suggestion.accountId,null);
+  }
+  assert.equal((await rail.suggest({memo:'Hardware supplies',category:'',amountMinor:'-4500'},chart)).accountId,'supplies');
 });

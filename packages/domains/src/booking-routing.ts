@@ -3,11 +3,15 @@ export interface BookingPoint {
   longitude: number;
 }
 export interface BookingRoutes {
+  // Only pure, always-available estimates may skip later dates in a search batch.
+  readonly infallibleCoordinateEstimate?: true;
   // null means the provider found no driveable path. Errors mean its estimate is unavailable.
   seconds(from: BookingPoint, to: BookingPoint): Promise<number | null>;
 }
 
 export class LocalBookingRoutes implements BookingRoutes {
+  readonly infallibleCoordinateEstimate = true;
+
   async seconds(from: BookingPoint, to: BookingPoint): Promise<number> {
     // A deterministic street grid with east/west and north/south corridors. Use
     // the shortest angular distance at the date line and latitude-adjusted lengths.

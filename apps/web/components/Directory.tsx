@@ -39,7 +39,7 @@ export function Directory() {
     [search, setSearch] = useState('');
   const [view, setView] = useState<View>('all'),
     [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<Page>(),
+  const [page, setPage] = useState<Page & { search: string; view: View; offset: number }>(),
     [busy, setBusy] = useState(true);
   const [error, setError] = useState(''),
     [attempt, retry] = useState(0);
@@ -56,7 +56,7 @@ export function Directory() {
     setError('');
     graph<{ staffClientDirectory: Page }>(query, { search, view, offset })
       .then((data) => {
-        if (active) setPage(data.staffClientDirectory);
+        if (active) setPage({ ...data.staffClientDirectory, search, view, offset });
       })
       .catch((e) => {
         if (active) {
@@ -71,6 +71,7 @@ export function Directory() {
       active = false;
     };
   }, [search, view, offset, attempt]);
+  const pageMatchesFilters = page?.search === term.trim() && page.view === view && page.offset === offset;
   const filters: { id: View; label: string; count?: number }[] = [
     { id: 'all', label: 'All' },
     ...(page?.canVisit ? [{ id: 'booked' as const, label: 'Work booked', count: page.bookedCount }] : []),
@@ -242,7 +243,7 @@ export function Directory() {
           </div>
         </footer>
       )}
-      {!busy && !error && view !== 'archived' && page && (
+      {!busy && !error && view !== 'archived' && page && pageMatchesFilters && (
         <ListInsights kind="clients" ids={page.rows.map((r) => r.id)} />
       )}
     </section>

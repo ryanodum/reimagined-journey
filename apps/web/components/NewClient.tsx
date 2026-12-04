@@ -1,4 +1,5 @@
 'use client';
+import { BillingAddress, readBillingAddress } from './BillingAddress';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, type FormEvent } from 'react';
@@ -23,6 +24,7 @@ export function NewClient({fromQuote=false, initialName=''}:{fromQuote?:boolean;
     const data = {
       displayName: name,
       kind: text('kind'),
+      billingAddress: readBillingAddress(f),
       lifecycle: text('lifecycle'),
       ...(email || phone || contact
         ? {
@@ -98,6 +100,7 @@ export function NewClient({fromQuote=false, initialName=''}:{fromQuote?:boolean;
           </label>
         </div>
         <Alert>{error}</Alert>
+        <BillingAddress />
         <div className="actions">
           <button className="primary" disabled={busy}>
             {busy ? 'Saving…' : 'Create client'}

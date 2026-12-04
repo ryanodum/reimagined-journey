@@ -32,6 +32,13 @@ export interface FieldSnapshot {
   asOf: string;
   visits: DayVisit[];
 }
+// Only requested by clients that can reuse an exact, previously authorized wire snapshot.
+export type ValidatedFieldDay = FieldSnapshot & { contentHash?: string };
+export interface UnchangedFieldDay {
+  unchanged: true;
+  contentHash: string;
+  asOf: string;
+}
 export type FieldCommandBody =
   | { kind: 'add_note'; body: string; assetIds: string[] }
   | {

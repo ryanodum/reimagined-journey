@@ -23,7 +23,8 @@ const upstream: Record<string, string> = {
   quoteApprove: '/hub/quotes',
   quoteChanges: '/hub/quotes',
   quoteMedia: '/hub/quotes',
-  authorizePayment:'/hub/invoices',
+  authorizePayment:'/hub/invoices',authorizeQuoteDeposit:'/hub/quotes',
+  depositOptions:'/hub/quotes',depositCheckout:'/hub/quotes',depositRefresh:'/hub/quotes',depositSimulate:'/hub/quotes',
   financing:'/hub/financing',financingApply:'/hub/financing',financingConfirm:'/hub/financing',
   invoiceOptions:'/hub/invoices',invoiceCheckout:'/hub/invoices',invoiceRefresh:'/hub/invoices',invoiceSimulate:'/hub/invoices',
   recurring: '/hub/recurring-payments',
@@ -46,7 +47,7 @@ async function serve(req: NextRequest, route: Route) {
   if (
     [
       'invoiceFile','invoiceFiles',
-      'authorizePayment',
+      'authorizePayment','authorizeQuoteDeposit','depositOptions',
       'financing',
       'invoiceOptions',
       'overview',
@@ -72,7 +73,7 @@ async function serve(req: NextRequest, route: Route) {
     return fail(403, 'This request must come from your Client Hub.');
   }
   const target = new URL(upstream[action], process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000');
-  if (action === 'authorizePayment') {
+  if (action === 'authorizePayment' || action === 'authorizeQuoteDeposit') {
     const id=req.nextUrl.searchParams.get('id')??'',attempt=req.nextUrl.searchParams.get('attempt')??'';
     if(![id,attempt].every(s=>/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(s)))return fail(404,'Checkout unavailable.');
     target.pathname+='/'+id+'/hosted/'+attempt;
@@ -93,7 +94,7 @@ async function serve(req: NextRequest, route: Route) {
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(key))return fail(404,'Bank setup unavailable.');
     target.pathname+='/'+key+'/'+bankActions[action];
   }
-  const invoiceActions:Record<string,string>={savedMethods:'saved-methods',savedPayment:'pay-saved',savedStatus:'saved-status',invoiceOptions:'payment-options',invoiceCheckout:'checkout',invoiceRefresh:'refresh',invoiceSimulate:'simulate'};
+  const invoiceActions:Record<string,string>={depositOptions:'deposit-options',depositCheckout:'deposit-checkout',depositRefresh:'deposit-refresh',depositSimulate:'deposit-simulate',savedMethods:'saved-methods',savedPayment:'pay-saved',savedStatus:'saved-status',invoiceOptions:'payment-options',invoiceCheckout:'checkout',invoiceRefresh:'refresh',invoiceSimulate:'simulate'};
   if(Object.hasOwn(invoiceActions,action)){
     const id=req.nextUrl.searchParams.get('id')??'';
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))return fail(404,'Invoice unavailable.');
@@ -141,6 +142,14 @@ async function serve(req: NextRequest, route: Route) {
   if (action === 'overview')
     target.searchParams.set('pastOffset', req.nextUrl.searchParams.get('pastOffset') ?? '0');
   let token = req.cookies.get(cookieName)?.value;
+  if (action === 'overview' && !token) {
+    const out = NextResponse.json(
+      { error: { code: 'UNAUTHORIZED', message: 'Open a current Client Hub sign-in link.' } },
+      { status: 401, headers: { 'cache-control': 'private, no-store' } }
+    );
+    if (req.cookies.has('fsm_hub_present')) out.cookies.delete('fsm_hub_present');
+    return out;
+  }
   let body: string | ReadableStream | null = null;
   if (action === 'preview') {
     const data = await req.json().catch(() => null);
@@ -186,7 +195,7 @@ async function serve(req: NextRequest, route: Route) {
   } catch {
     return fail(503, 'The Client Hub is temporarily unavailable.');
   }
-  if(result.ok&&action==='authorizePayment'){
+  if(result.ok&&(action==='authorizePayment'||action==='authorizeQuoteDeposit')){
     const data=await result.json() as {token:string;formAction:string};
     if(!['https://accept.authorize.net/payment/payment','https://test.authorize.net/payment/payment'].includes(data.formAction)||typeof data.token!=='string')return fail(502,'Hosted checkout unavailable.');
     const escaped=data.token.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
@@ -241,7 +250,16 @@ async function serve(req: NextRequest, route: Route) {
       maxAge: action === 'preview' ? 900 : 60 * 60 * 24 * 28
     });
   }
-  if (action === 'logout') out.cookies.set(cookieName, '', { path: '/api/hub', maxAge: 0 });
+  if (setSession || (action === 'overview' && result.ok && !req.cookies.has('fsm_hub_present'))) {
+    out.cookies.set('fsm_hub_present', '1', {
+      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict',
+      path: '/', maxAge: action === 'preview' ? 900 : 60 * 60 * 24 * 28
+    });
+  }
+  if (action === 'logout') {
+    out.cookies.set(cookieName, '', { path: '/api/hub', maxAge: 0 });
+    out.cookies.delete('fsm_hub_present');
+  }
   return out;
 }
 export const GET = serve;

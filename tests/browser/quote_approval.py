@@ -59,11 +59,23 @@ def main():
             'expectedRevision':quote['revision'],'contactId':contact,'channel':'email','includePdf':True,
             'attachmentIds':[],'reminderDays':[],'internalReminderDays':[]},'id')
         return mailbox_link(receipt['id'])
+    payer_to_restore = None
+    def fixture_sql(statement, contact):
+        return subprocess.run(['docker','exec','-i',MAIL,'psql','-XqAt','-v','ON_ERROR_STOP=1',
+            '-v','tenant='+TENANT,'-v','contact='+contact,'-U','postgres'],input=statement,
+            text=True,check=True,capture_output=True).stdout.strip()
     try:
         clients = gql('{clientDirectory(search:"Avery Morgan",limit:1){id displayName}}',{})['clientDirectory']
         client = next(c['id'] for c in clients if c['displayName']=='Avery Morgan')
         details = gql('query($id:ID!){clientDetail(clientId:$id){properties{id} contacts{id methods{value}}}}',{'id':client})['clientDetail']
         contact = next(c['id'] for c in details['contacts'] if any(m['value']=='avery@example.test' for m in c['methods']))
+        if fixture_sql("SELECT billing_contact FROM contacts WHERE tenant_id=:'tenant' AND id=:'contact'", contact) == 'f':
+            fixture_sql("UPDATE contacts SET billing_contact=true WHERE tenant_id=:'tenant' AND id=:'contact'",contact)
+            payer_to_restore=contact
+        gateway = fixture_sql("""SELECT credential_ref LIKE 'simulator:%'
+            FROM payment_gateways WHERE tenant_id=:'tenant' AND enabled;""",
+            contact)
+        assert gateway == 't', 'A local simulator is required for quote deposit checkout.'
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
             for mobile in (False,True):
@@ -134,6 +146,13 @@ def main():
                 proposal.get_by_role('checkbox',name='I approve this quote and agree to its terms.').check()
                 proposal.get_by_role('button',name='Confirm approval').click()
                 expect(proposal.get_by_text('Your approval has been sent.')).to_be_visible()
+                deposit = page.get_by_role('region',name='Quote deposit')
+                expect(deposit.get_by_text('USD 25.00')).to_be_visible()
+                deposit.get_by_role('button',name='Pay deposit by card').click()
+                deposit.get_by_role('button',name='Approve deposit').click()
+                expect(page.get_by_text('Deposit received.',exact=True)).to_be_visible()
+                page.reload()
+                expect(page.get_by_text('Deposit received.',exact=True)).to_be_visible()
                 pdf_link = proposal.get_by_role('link',name='Open printable PDF').get_attribute('href')
                 pdf = page.evaluate('''async path => {
                     const r=await fetch(path,{credentials:'same-origin'});
@@ -148,6 +167,8 @@ def main():
                 page.close()
             browser.close()
     finally:
+        if payer_to_restore:
+            fixture_sql("UPDATE contacts SET billing_contact=false WHERE tenant_id=:'tenant' AND id=:'contact'",payer_to_restore)
         post('/v1/session/logout',{},token)
 
 

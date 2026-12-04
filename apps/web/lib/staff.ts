@@ -1,14 +1,18 @@
-export async function staffPost<T>(action: 'login' | 'confirmLogin' | 'recover' | 'resetPassword' | 'enrollSms' | 'changePhone' | 'recoverPhone' | 'confirmRecoveredPhone' | 'logout' | 'graphql' | 'invite' | 'invitationList' | 'invitationPreview' | 'invitationAccept', body: unknown): Promise<T> {
+export class StaffTransportError extends Error {
+  constructor(message: string, readonly status: number, readonly retryAfterMs = 0) { super(message); }
+}
+
+export async function staffPost<T>(action: 'login' | 'confirmLogin' | 'recover' | 'resetPassword' | 'enrollSms' | 'changePhone' | 'recoverPhone' | 'confirmRecoveredPhone' | 'logout' | 'graphql' | 'invite' | 'invitationList' | 'invitationPreview' | 'invitationAccept', body: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
   try {
     response = await fetch('/api/staff/' + action, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      cache: 'no-store',
+      cache: 'no-store', signal,
     });
   } catch {
-    throw new Error('Connection interrupted. Check your connection and try again.');
+    throw new StaffTransportError('Connection interrupted. Check your connection and try again.', 0);
   }
   if (response.status === 401 && action !== 'login') {
     window.location.assign('/login');
@@ -16,10 +20,13 @@ export async function staffPost<T>(action: 'login' | 'confirmLogin' | 'recover' 
   }
   if (!response.ok) {
     const value = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new Error(
+    const retry = response.headers.get('retry-after');
+    const seconds = retry && /^\d+$/.test(retry) ? Number(retry) : 0;
+    throw new StaffTransportError(
       response.status === 401
         ? 'Check your workspace ID, email and password.'
-        : (value?.error?.message ?? 'The action could not be completed.')
+        : (value?.error?.message ?? 'The action could not be completed.'),
+      response.status, seconds * 1000
     );
   }
   if (response.status === 204) return undefined as T;
@@ -31,10 +38,10 @@ export class StaffGraphError extends Error {
   constructor(message: string, code?: string) { super(message); this.code = code; }
 }
 
-export async function graph<T>(query: string, variables: Record<string, unknown> = {}) {
+export async function graph<T>(query: string, variables: Record<string, unknown> = {}, signal?: AbortSignal) {
   const value = await staffPost<{ data?: T; errors?: { message: string; extensions?: { code?: string } }[] }>(
     'graphql',
-    { query, variables }
+    { query, variables }, signal
   );
   if (value.errors?.length) {
     const issue = value.errors[0];

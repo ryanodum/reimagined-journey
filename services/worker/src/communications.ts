@@ -8,7 +8,12 @@ import {
 import { telephony } from '../../../packages/connectors/src/telephony.ts';
 import { vehicleTransaction as tx } from '../../api/src/vehicle.ts';
 import { reveal, VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
-import { smsConsent, permission, threadTarget } from '../../../packages/domains/src/communications.ts';
+import {
+  consentForThread,
+  smsConsent,
+  permission,
+  threadTarget
+} from '../../../packages/domains/src/communications.ts';
 async function senderStillAllowed(
   db: PoolClient,
   tenant: string,
@@ -50,6 +55,10 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
           id: string;
           line: string;
           recovery: boolean;
+          alertMember: string | null;
+          sameCustomer: boolean;
+          currentClient: string | null;
+          staffReachable: boolean;
           staff: string | null;
           thread: string;
           withMedia: boolean;
@@ -63,19 +72,23 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
           addon: boolean;
           active: boolean;
         }>(
-          `SELECT q.message_id id,q.local_number line,m.staff_id staff,m.thread_id thread,EXISTS(SELECT FROM message_media mm WHERE mm.tenant_id=m.tenant_id AND mm.message_id=m.id) AS "withMedia",EXISTS(SELECT FROM missed_call_recoveries mc WHERE mc.tenant_id=q.tenant_id AND mc.message_id=q.message_id) recovery,q.remote_address remote,n.e164 sender,m.body_ciphertext body,n.registration_state='verified' verified,m.source,n.provisioned_for purpose,coalesce(s.custom_base_plan,s.plan) plan,EXISTS(SELECT FROM addon_subscriptions a WHERE a.tenant_id=q.tenant_id AND a.addon='receptionist' AND a.effective_during @> now()) addon,(t.access_state='open' AND s.state='paid') active FROM comms_sms_queue q JOIN communication_messages m ON(m.tenant_id,m.id)=(q.tenant_id,q.message_id) JOIN phone_numbers n ON(n.tenant_id,n.id)=(q.tenant_id,q.local_number) JOIN tenants t ON t.id=q.tenant_id LEFT JOIN subscriptions s ON s.tenant_id=t.id AND s.valid_during @> now() WHERE q.tenant_id=$1 AND q.state='queued' AND q.next_at<=now() ORDER BY q.next_at,q.message_id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`,
+          `SELECT q.message_id id,q.local_number line,m.staff_id staff,m.thread_id thread,m.alert_member_id AS "alertMember",th.client_id AS "currentClient",(m.sent_for_client IS NOT DISTINCT FROM th.client_id AND NOT th.removed AND m.recorded_at>th.hidden_through) AS "sameCustomer",EXISTS(SELECT FROM notice_staff_phones np JOIN members am ON(am.tenant_id,am.id)=(np.tenant_id,np.member_id) WHERE np.tenant_id=q.tenant_id AND np.member_id=m.alert_member_id AND np.callback_e164=q.remote_address AND am.state='active') AS "staffReachable",EXISTS(SELECT FROM message_media mm WHERE mm.tenant_id=m.tenant_id AND mm.message_id=m.id) AS "withMedia",EXISTS(SELECT FROM missed_call_recoveries mc WHERE mc.tenant_id=q.tenant_id AND mc.message_id=q.message_id) recovery,q.remote_address remote,n.e164 sender,m.body_ciphertext body,n.registration_state='verified' verified,m.source,n.provisioned_for purpose,coalesce(s.custom_base_plan,s.plan) plan,EXISTS(SELECT FROM addon_subscriptions a WHERE a.tenant_id=q.tenant_id AND a.addon='receptionist' AND a.effective_during @> now()) addon,(t.access_state='open' AND s.state='paid') active FROM comms_sms_queue q JOIN communication_messages m ON(m.tenant_id,m.id)=(q.tenant_id,q.message_id) JOIN communication_threads th ON(th.tenant_id,th.id)=(m.tenant_id,m.thread_id) JOIN phone_numbers n ON(n.tenant_id,n.id)=(q.tenant_id,q.local_number) JOIN tenants t ON t.id=q.tenant_id LEFT JOIN subscriptions s ON s.tenant_id=t.id AND s.valid_during @> now() WHERE q.tenant_id=$1 AND q.state='queued' AND q.next_at<=now() ORDER BY q.next_at,q.message_id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`,
           [t]
         )
       ).rows[0];
       if (!r) return null;
-      const consent = await smsConsent(db, t, r.remote, r.recovery ? undefined : r.line);
+      const consent =
+        r.source === 'manual'
+          ? await consentForThread(db, t, r.remote, r.line, r.currentClient)
+          : await smsConsent(db, t, r.remote, r.recovery ? undefined : r.line);
       const qualified =
         r.verified &&
         r.active &&
         (r.source !== 'manual' ||
-          (await senderStillAllowed(db, t, r, ['human', 'both'].includes(r.purpose), consent))) &&
+          (r.sameCustomer &&
+            (await senderStillAllowed(db, t, r, ['human', 'both'].includes(r.purpose), consent)))) &&
         (r.source !== 'receptionist' || r.plan === 'Plus' || r.addon);
-      if (!qualified || !consent.purposeAllowed || consent.optedOut) {
+      if (!qualified || !(r.alertMember ? r.staffReachable : consent.purposeAllowed) || consent.optedOut) {
         await db.query("UPDATE comms_sms_queue SET state='suppressed' WHERE tenant_id=$1 AND message_id=$2", [
           t,
           r.id

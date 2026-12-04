@@ -78,6 +78,7 @@ export function RoutePanel({
         <label>
           Route worker
           <select aria-label="Route worker" value={member} onChange={(e) => setMember(e.target.value)}>
+            <option value="">Entire team</option>
             {resources.members.map((r) => (
               <option value={r.id} key={r.id}>
                 {r.name}
@@ -85,6 +86,8 @@ export function RoutePanel({
             ))}
           </select>
         </label>
+        {!member && <p>Each active worker’s open anytime visits will be optimized separately. Existing pinned stops are preserved.</p>}
+        {member && <>
         <h3>Anytime visits · {day}</h3>
         {!stops.length && <p>No open anytime visits assigned to this worker on this date.</p>}
         <ol className="dc-stops">
@@ -108,6 +111,7 @@ export function RoutePanel({
             </li>
           ))}
         </ol>
+        </>}
         <label>
           Optimize from {day}
           <select
@@ -124,14 +128,14 @@ export function RoutePanel({
         </label>
         <button
           className="primary"
-          disabled={!member}
+          disabled={!resources.members.length}
           type="button"
-          onClick={() => perform('optimize', { memberId: member, fromDay: day, days })}
+          onClick={() => perform('optimize', { memberId: member || null, fromDay: day, days })}
         >
-          Optimize route
+          {member ? 'Optimize route' : 'Optimize team routes'}
         </button>
       </fieldset>
-      <MasterRoute memberId={member} day={day} items={items} refresh={refresh} />
+      {member && <MasterRoute memberId={member} day={day} items={items} refresh={refresh} />}
     </Panel>
   );
 }

@@ -5,6 +5,7 @@ import subprocess
 from urllib.parse import urlparse
 from uuid import UUID,uuid4
 from playwright.sync_api import expect, sync_playwright
+from staff_transport import staff_graph
 
 web = os.environ['FSM_WEB_ORIGIN'].rstrip('/')
 assert urlparse(web).hostname in ('localhost', '127.0.0.1', '::1')
@@ -63,13 +64,25 @@ with sync_playwright() as pw:
     page.get_by_label('Spoken verification code').fill(code)
     page.get_by_role('button',name='Confirm verification').click()
     expect(page.get_by_role('status')).to_contain_text('verified')
+    previous_line=number[:-3]+'065'
+    staff_graph(page,'mutation($n:String!){registerStaffNumber(number:$n)}',{'n':previous_line})
     page.goto(web+'/settings/phone/routing')
+    line_picker=page.get_by_role('combobox',name='Dedicated number',exact=True)
+    line_picker.select_option(label=previous_line)
+    expect(page.get_by_label('When a call arrives')).to_have_value('disabled')
     page.get_by_label('Number in your telephone provider account').fill(number)
     page.get_by_role('button',name='Connect business line').click()
     expect(page.get_by_role('status')).to_contain_text('connected')
-    page.get_by_label('When a call arrives').select_option('receptionist')
-    page.get_by_role('button',name='Save call routing').click()
-    expect(page.get_by_role('status')).to_contain_text('saved')
+    expect(line_picker.locator('option:checked')).to_have_text(number)
+    for route in ('disabled','receptionist'):
+        page.get_by_label('When a call arrives').select_option(route)
+        with page.expect_response(lambda response: response.url.endswith('/api/staff/graphql') and 'configureInboundCallRoute' in (response.request.post_data or '')):
+            page.get_by_role('button',name='Save call routing').click()
+        expect(page.get_by_role('status')).to_contain_text('saved')
+        expect(page.get_by_role('button',name='Save call routing')).to_be_enabled()
+        lines=staff_graph(page,'{telephoneRoutingLines(purpose:"outbound"){number route}}')['telephoneRoutingLines']
+        persisted={line['number']:line['route'] for line in lines}
+        assert persisted[number]==route and persisted[previous_line]=='disabled'
     assert not errors,errors
     browser.close()
 print('Verified voice and delay persistence, knowledge review, signed SMS answers and business line possession in Chromium.')

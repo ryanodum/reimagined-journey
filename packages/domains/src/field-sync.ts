@@ -11,11 +11,15 @@ import type {
 import {
   fail,
   fieldParent,
+  fieldVisitParents,
+  permitsFieldAction,
+  type Bound,
   fieldDecision,
   uuid,
   type FieldRecordContext,
 } from './field-records-access.ts';
-import { appendFieldNote, listFieldNotes, listVisitChecklists, saveChecklistAnswers } from './field-records.ts';
+import { appendFieldNote, listDayNotes, saveChecklistAnswers } from './field-records.ts';
+import { listDayChecklists } from './field-records-checklists.ts';
 import { applyOfflineTimer } from './workforce.ts';
 import { completeJobVisit } from './jobs-visits.ts';
 
@@ -135,16 +139,13 @@ export async function fieldDaySnapshot(
     [t, m]
   );
   const visits: DayVisit[] = [];
+  const permitted: Bound[] = [];
+  const parents = await fieldVisitParents(db, ctx, eligible.rows.map((row) => row.id));
   for (const row of eligible.rows) {
-    const bound = await fieldParent(db, ctx, { kind: 'visit', id: row.id });
+    const bound = parents.get(row.id)!;
     if (!allow(bound.policy, bound.target, 'OPS065', 'read').allowed) continue;
     const policy = writePolicy(bound.policy, row.version);
-    let allowNotes = false;
-    try {
-      allowNotes = fieldDecision({ ...bound, policy }, 'OPS068').allowed;
-    } catch (e) {
-      if ((e as { code?: string }).code !== 'FORBIDDEN') throw e;
-    }
+    const allowNotes = permitsFieldAction({ ...bound, policy }, 'OPS068', 'write');
     const allowTimer = allow(
       {
         ...policy,
@@ -160,22 +161,23 @@ export async function fieldDaySnapshot(
       operation: 'write',
       target: bound.target,
     });
-    const checklists = await listVisitChecklists(db, ctx, row.id);
-    let notes: DayVisit['notes'] = [];
-    try {
-      notes = await listFieldNotes(db,ctx,{kind:'visit',id:row.id});
-    } catch (error) {
-      if ((error as {code?:string}).code !== 'FORBIDDEN') throw error;
-    }
+    permitted.push(bound);
     visits.push({
-      notes,
       ...row,
       allowNotes: !row.completed && allowNotes,
       allowTimer: allowTimer && (!row.completed || !!row.activeTimerId),
       activeTimerId: allowTimer ? row.activeTimerId : null,
       allowComplete: !row.completed && nested(policy, done, 'OPS055', bound.target).allowed,
-      checklists,
+      checklists: [],
+      notes: [],
     });
+  }
+  const checklists = await listDayChecklists(db, ctx, permitted);
+  const notes = await listDayNotes(db, ctx, permitted);
+  for (const visit of visits) {
+    const itemId = parents.get(visit.id)!.itemId;
+    visit.checklists = itemId ? checklists.get(itemId) ?? [] : [];
+    visit.notes = notes.get(visit.id) ?? [];
   }
   return {
     tenantId: t,

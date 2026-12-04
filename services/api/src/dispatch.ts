@@ -8,7 +8,7 @@ export const dispatchSchema = `
  type DispatchItem{id:ID!,version:Int!,kind:String!,title:String!,state:String!,day:String,startsAt:String,endsAt:String,durationMinutes:Int!,timezone:String!,propertyId:ID,address:String,latitude:Float,longitude:Float,visitId:ID,jobId:ID,arrivalWindowMinutes:Int,memberIds:[ID!]!,directMemberIds:[ID!]!,crewIds:[ID!]!,canEdit:Boolean!,canAssign:Boolean!}
  type DispatchMember {id:ID!,name:String!}
  type DispatchCrew {id:ID!,name:String!,memberIds:[ID!]!}
- type DispatchResources {members:[DispatchMember!]!,crews:[DispatchCrew!]!}
+ type DispatchResources {timezone:String!,weekStart:Int!,members:[DispatchMember!]!,crews:[DispatchCrew!]!}
  type DispatchGap {startsAt:String!,endsAt:String!,travelSeconds:Int!}
  type DispatchStop {visitId:ID!,itemId:ID!,position:Int!,pin:String,distanceMeters:Int}
  type DispatchRoute {memberId:ID!, day:String!,stops:[DispatchStop!]!}
@@ -114,9 +114,10 @@ export const dispatchResolvers = {
     moveScheduleItem: change('OPS038'),
     assignWorkers: change('OPS043'),
     assignCrew: change('OPS050'),
-    bulkChangeSchedule: command((db, p, i: { commandId: string; changes: d.Change[] }) =>
-      d.changeSchedule(db, p, 'OPS042', i)
-    ),
+    bulkChangeSchedule: (_:unknown, {input}:{input:{commandId:string;changes:d.Change[]}}, ctx:ApiContext) => {
+      if (input.changes.length>1) ctx.extendCommandTimeout?.();
+      return tx(ctx,true,(db,p)=>d.changeSchedule(db,p,'OPS042',input));
+    },
     createCalendarItem: command(d.createCalendarItem),
     saveDispatchCrew: command(d.saveDispatchCrew),
     moveCrewMember: command(d.moveCrewMember),

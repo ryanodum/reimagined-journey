@@ -31,7 +31,8 @@ export const reportingSchema = `
  input ReportSelection{dataset:String!,from:String,to:String,clientId:ID,status:String,workerId:ID,jobId:ID,accountingCode:String,dateBasis:String,checklistId:ID,questionIds:[ID!],columns:[String!],limit:Int,offset:Int,includeAccountBenchmark:Boolean}
  input ReportFilters{from:String,to:String,clientId:ID,status:String,workerId:ID,jobId:ID,accountingCode:String,dateBasis:String,checklistId:ID,questionIds:[ID!],columns:[String!],limit:Int,offset:Int,includeAccountBenchmark:Boolean}
  extend type Mutation{exportReportOrDocument(input:ReportSelection!):Answers! setAnnualRevenueGoal(year:Int!,targetMinor:String!):Answers!}
- type ReportDirectoryItem{key:String!,label:String!,columns:[String!]!,dateBases:[String!]!,canExport:Boolean!}
+ type ReportFieldHeading{key:String!,heading:String!}
+ type ReportDirectoryItem{customFields:[ReportFieldHeading!]!,key:String!,label:String!,columns:[String!]!,dateBases:[String!]!,canExport:Boolean!}
  extend type Query{staffReportOverview(period:String!):Answers! expenseFilterChoices:Answers!,checklistReportChoices(template:ID):Answers!,businessInsights(input:ReportFilters):Answers! revenueHeatmap(input:ReportFilters):Answers! annualRevenueGoal(year:Int!):Answers reportWorkspace:[ReportDirectoryItem!]!,runBuiltInReport(input:ReportSelection!):Answers!,taxBasisReport(cash:Boolean!,input:ReportFilters):Answers!,receivablesAgingAndForecast(forecast:Boolean!,input:ReportFilters):Answers!,workerTimeAndWaypoints(waypoints:Boolean!,input:ReportFilters):Answers!,${Object.keys(
    named
  )

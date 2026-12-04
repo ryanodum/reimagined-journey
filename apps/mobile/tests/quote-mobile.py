@@ -68,6 +68,15 @@ def run():
         field('Unit price 1').fill('200.00')
         field('Internal unit cost 1').fill('50.00')
         upload('Upload image for item 1')
+        b('Open photo tools').click();b('Mark up photo').click()
+        b('rectangle').click()
+        marked=page.get_by_role('img',name='Irrigation survey '+marker,exact=True)
+        marked.scroll_into_view_if_needed()
+        box=marked.bounding_box();assert box
+        page.mouse.move(box['x']+box['width']*.15,box['y']+box['height']*.3);page.mouse.down()
+        page.mouse.move(box['x']+box['width']*.64,box['y']+box['height']*.72,steps=5);page.mouse.up()
+        b('Save marked copy').click();expect(page.get_by_text(' · Markup v1',exact=False)).to_be_visible()
+        b('Close image').click()
         b('Add item').click()
         field('Item 2 name').fill('Controller setup')
         field('Unit price 2').fill('40.00')
@@ -79,6 +88,9 @@ def run():
         expect(page.get_by_text('Internal margin',exact=True)).to_be_visible()
         expect(page.get_by_text('$180.00',exact=False)).to_be_visible()
         tab('Details').click()
+        b('Choose salesperson').click()
+        seller=page.get_by_role('checkbox',name='Unassigned',exact=True).locator('..').get_by_role('checkbox').nth(1)
+        seller.check()
         field('Terms').fill('Service to be completed during the agreed visit.')
         b('Percentage').click()
         field('Deposit percent').fill('25.00')
@@ -92,6 +104,8 @@ def run():
         field('Section 1 text').fill('Survey the beds and record controller zones.')
         b('Add gallery').click()
         field('Section 2 title').fill('Site photos')
+        b('Choose a client photo').click()
+        page.get_by_role('button',name=re.compile(r'inspection-flower-marked\.png.*quote', re.I)).first.click()
         upload('Upload gallery image')
         b('Save changes').click()
         verify('Quote changes saved.')
@@ -115,12 +129,14 @@ def run():
         peer=office.new_page()
         peer.on('pageerror',lambda e:errors.append(str(e)))
         staff_origin=os.environ['FSM_WEB_ORIGIN']
-        peer.goto(staff_origin+'/quotes')
+        peer.goto(staff_origin+'/login')
         peer.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT'])
         peer.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
         peer.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
-        peer.get_by_role('button',name='Sign in',exact=True).click()
-        peer.wait_for_url('**/today',timeout=60000)
+        with peer.expect_response(lambda response: response.url.endswith('/api/staff/login')) as sign_in:
+            peer.get_by_role('button',name='Sign in',exact=True).click()
+        assert sign_in.value.status == 200, f'Office sign-in returned HTTP {sign_in.value.status}'
+        assert any(cookie['name']=='fieldwork_staff' and cookie['httpOnly'] for cookie in office.cookies()), 'Office sign-in did not establish a staff session'
         peer.goto(staff_origin+'/quotes')
         peer.locator('a.quote-row').filter(has=peer.get_by_text(quote_number,exact=True)).click()
         # A fresh dev workspace compiles the quote route and its client bundle on first use.

@@ -14,7 +14,7 @@ import {
   type FieldScopeContext
 } from './field-records-access.ts';
 import { retentionGuard, serviceMember, workerPermission } from './retention-core.ts';
-import { clientFileDetails, libraryPhotoInput } from './media-library.ts';
+import { clientFileDetails, libraryPhotoPreview } from './media-library.ts';
 import { jobMarketingPhotos } from './marketing-showcases.ts';
 const hash = (s: string) => createHash('sha256').update(s).digest();
 interface ListingNew {
@@ -185,7 +185,7 @@ export async function decideProfilePhoto(
     if (!r) fail('CONFLICT', 'The photo has already been reviewed or the job reopened.');
     if (i.approve) {
       const picture = await clientFileDetails(db, c, i),
-        image = (await libraryPhotoInput(db, t, picture)).jpeg,
+        image = await libraryPhotoPreview(db, t, picture),
         token = randomBytes(32).toString('base64url');
       await db.query(
         "INSERT INTO profile_publication_jobs(tenant_id,recommendation_id,profile_id,asset_id,origin_key,requested_by,token,token_digest,web_image,state,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',statement_timestamp()+interval '1 day')",

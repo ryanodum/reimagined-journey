@@ -252,6 +252,17 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
     const paid = await json(await checkout(full.id, ordinaryHub, '10000', opKey, '700'));
     const retry = await json(await checkout(full.id, ordinaryHub, '10000', opKey, '700'));
     assert.equal(paid.attemptId, retry.attemptId);
+    const financialRows = async () => {
+      const home = (await read('{financialWorkspace}')).financialWorkspace;
+      return new Map<string, { outstandingMinor: string; reservedMinor: string; availableMinor: string; allowPartial: boolean }>(
+        home.invoices.map((row: { id: string }) => [row.id, row]),
+      );
+    };
+    const duringCheckout = await financialRows();
+    assert.equal(duringCheckout.get(full.id)?.reservedMinor, '10000');
+    assert.equal(duringCheckout.get(full.id)?.availableMinor, '30000');
+    assert.equal(duringCheckout.get(milestone.id)?.outstandingMinor, '0');
+    assert.equal(duringCheckout.get(tail.id)?.allowPartial, false);
     await json(await simulate(full.id, ordinaryHub, paid.attemptId));
     await json(await ack(full.id, ordinaryHub, paid.attemptId));
     await graph('recordFinancialPayment', 'FinancialRecordPayment', {
@@ -263,6 +274,10 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
     });
     const ordinaryBalance = await json(await options(full.id, ordinaryHub));
     assert.equal(ordinaryBalance.outstandingMinor, '25000');
+    const settled = (await financialRows()).get(full.id);
+    assert.equal(settled?.outstandingMinor, ordinaryBalance.outstandingMinor);
+    assert.equal(settled?.availableMinor, '25000');
+    assert.equal(settled?.reservedMinor, '0');
     assert.equal(ordinaryBalance.allowPartial, true);
     const statement = (
       await read('query($c:ID!){financialStatement(clientId:$c,currency:"USD")}', { c: project.id })
@@ -434,6 +449,19 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
       before
     );
     // Exact per-stage tax allocation reconciles a non-divisible gross amount and held invoice snapshots.
+    // Credits can reduce tax liability even when the customer still owes a positive amount.
+    const creditJob=uuid();
+    await sql(`INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,status,currency,created_by)
+      VALUES($1,$2,$3,$4,68888,'one_off','Return and replacement','active','USD',$5)`,[t,creditJob,ordinary.id,ordinary.property,owner]);
+    await sql(`INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,quote_line_tax_bps)
+      VALUES($1,$2,0,'Service',1,10000,0,100),($1,$2,1,'Taxed return',1,-2500,0,1000)`,[t,creditJob]);
+    const creditPlan=await graph('createFinancialProgress','FinancialCreatePlan',{jobId:creditJob,issuedOn:when,
+      stages:[{label:'First',kind:'percentage',basisPoints:3333},{label:'Last',kind:'remainder'}]});
+    assert.equal(creditPlan.totalMinor,'7350');
+    for(const stage of creditPlan.stages) await graph('issueFinancialStage','FinancialIssueStage',{jobId:creditJob,stageId:stage.id,issuedOn:when});
+    const signedGroups=await sql(`SELECT tx.label,sum(tx.tax_minor)::text amount FROM invoice_tax_lines tx JOIN invoices i ON (i.tenant_id,i.id)=(tx.tenant_id,tx.invoice_id)
+      WHERE i.tenant_id=$1 AND i.progress_stage_id=ANY($2::uuid[]) GROUP BY tx.label ORDER BY tx.label`,[t,creditPlan.stages.map((stage:{id:string})=>stage.id)]);
+    assert.deepEqual(signedGroups.rows,[{label:'Line tax 1%',amount:'100'},{label:'Line tax 10%',amount:'-250'}]);
     const taxedJob = uuid();
     await sql(
       "INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,status,currency,created_by) VALUES($1,$2,$3,$4,23,'one_off','Taxed project','active','USD',$5)",
@@ -732,6 +760,23 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
     assert.equal(revisedDraft.taxMinor,'812');
     assert.equal(revisedDraft.lines.find((line:{description:string})=>line.description==='Explicit zero').taxMinor,'0');
     await graph('setDocumentTaxes','DocumentTaxInput',{kind:'invoice',recordId:fixedDraft,profileId:group.id,expectedVersion:1},/current draft/i);
+    const percentageDraft=uuid();
+    await sql(`INSERT INTO invoices(tenant_id,id,number,client_id,property_id,state,currency,issued_on,due_on,subtotal_minor,discount_minor,tax_minor)
+      VALUES($1,$2,'PERCENTAGE-DRAFT',$3,$4,'draft','USD',$5,$5,20000,3800,0)`,[t,percentageDraft,ordinary.id,ordinary.property,when]);
+    const draftLines=await sql(`INSERT INTO invoice_lines(tenant_id,invoice_id,sequence,description,quantity,unit_price_minor,taxable,net_minor,fixed_tax_bps)
+      VALUES($1,$2,1,'Installation',1,10000,true,7200,NULL),($1,$2,2,'Untaxed service',1,10000,true,9000,0) RETURNING id,sequence`,[t,percentageDraft]);
+    const firstLine=draftLines.rows.find((r:{sequence:number})=>r.sequence===1)!.id, secondLine=draftLines.rows.find((r:{sequence:number})=>r.sequence===2)!.id;
+    await sql(`INSERT INTO invoice_discounts(tenant_id,invoice_id,invoice_line_id,description,basis_points,applied_minor)
+      VALUES($1,$2,$3,'Line discount',2000,2000),($1,$2,$3,'Invoice discount allocation',1000,800),($1,$2,$4,'Invoice discount allocation',1000,1000)`,[t,percentageDraft,firstLine,secondLine]);
+    await graph('setDocumentTaxes','DocumentTaxInput',{kind:'invoice',recordId:percentageDraft,profileId:group.id,expectedVersion:1});
+    assert.deepEqual((await sql(`SELECT basis_points,applied_minor::text amount, fixed_minor FROM invoice_discounts
+       WHERE tenant_id=$1 AND invoice_id=$2 ORDER BY applied_minor`,[t,percentageDraft])).rows,[
+      {basis_points:1000,amount:'800',fixed_minor:null},{basis_points:1000,amount:'1000',fixed_minor:null},{basis_points:2000,amount:'2000',fixed_minor:null}]);
+    const zeroRateCredit=await graph('issueFinancialInvoice','FinancialIssue',{clientId:ordinary.id,propertyId:ordinary.property,taxProfileId:group.id,
+      currency:'USD',issuedOn:when,dueOn:when,discountMinor:'1000',lines:[
+        {description:'First taxable line',quantity:'1',unitPriceMinor:'10000',taxable:true},
+        {description:'Second zero-rate line',quantity:'1',unitPriceMinor:'10000',taxable:true,taxRateBps:0}]});
+    assert.equal(zeroRateCredit.totalMinor,'19812');
     const installment = await graph('issueFinancialStage','FinancialIssueStage',{jobId:taxedJob,stageId:taxPlan.stages[0].id,issuedOn:when});
     const approved = await graph('changeInvoiceStatus','InvoiceStatusInput',{invoiceId:installment.id,expectedRevision:installment.revision,action:'void',effectiveOn:when,reason:'Customer requested correction.'});
     const attempted = await graph('issueFinancialStage','FinancialIssueStage',{jobId:taxedJob,stageId:taxPlan.stages[0].id,issuedOn:when});
