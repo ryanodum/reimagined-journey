@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { requireEquipmentAccess } from './equipment.ts';
 import { crmMutation, crmPermission, requireClientScope } from './crm.ts';
 import {
   conflict,
@@ -58,6 +59,7 @@ export async function recordEquipmentService(
       )
     ).rows[0];
     if (!row?.property_id) return missing();
+    await requireEquipmentAccess(db,ctx,row.property_id,true);
     if (visitId && !row.completion_day) conflict('The selected visit must be completed on this job.');
     if (!visitId && !['closed', 'archived'].includes(row.status))
       conflict('Close the job or select a completed visit.');
@@ -97,6 +99,12 @@ export async function recordEquipmentService(
       ).rowCount
     )
       return missing();
+    if (input.eventKind === 'retired') {
+      const retired = await db.query(`UPDATE property_equipment SET retired_on=$3,updated_at=now()
+        WHERE tenant_id=$1 AND id=$2 AND (installed_on IS NULL OR installed_on <= $3)
+          AND (retired_on IS NULL OR retired_on=$3)`, [tenant,equipmentId,performed]);
+      if (!retired.rowCount) conflict('Retirement must match the equipment installation and retirement dates.');
+    }
     const result = (
       await db.query<{ id: string; equipmentId: string; performedOn: string }>(
         `

@@ -12,7 +12,7 @@ import {
 import { currentPolicy, withStaffContext, type ApiContext } from './staff-context.ts';
 
 export const propertySchema = `
-  type PublicParcelFacts { id:ID!,provider:String!,reference:String!,homeValueMinor:String,builtYear:Int,lotAreaSqm:Float,observedAt:String! }
+  type PublicParcelFacts { id:ID!,provider:String!,reference:String!,homeValueMinor:String,builtYear:Int,lotAreaSqm:Float,livingAreaSqm:Float,observedAt:String! }
   type ParcelResearchAnswer { id:ID!,question:String!,answer:String!,provider:String!,model:String!,reference:String!,source:PublicParcelFacts!,askedAt:String! }
   type PropertyReport { propertyId:ID!,clientId:ID!,address:String!,facts:PublicParcelFacts,answers:[ParcelResearchAnswer!]!,canResearch:Boolean! }
   extend type Query {
@@ -42,7 +42,7 @@ function validateId(id: string) {
     throw businessError('INVALID_INPUT', 'Invalid record identifier.');
 }
 const factFields = `i.id,i.provider,i.external_key AS reference,i.home_value_minor AS "homeValueMinor",i.built_year AS "builtYear",
-    i.lot_area_sqm::float8 AS "lotAreaSqm",to_char(i.as_of AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "observedAt"`;
+    i.lot_area_sqm::float8 AS "lotAreaSqm",i.living_area_sqm::float8 AS "livingAreaSqm",to_char(i.as_of AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "observedAt"`;
 const parcelFields = `id,client_id AS "clientId",revision::text,address_line AS "addressLine",city,region,postal_code AS "postalCode",country_code AS "countryCode"`;
 async function decisionContext(
   db: PoolClient,
@@ -186,8 +186,8 @@ export const propertyResolvers = {
           if (!result) return null;
           await verifyPublication(db, ctx, parcel, false);
           const insert = await db.query<{ id: string }>(
-            `INSERT INTO property_insights(tenant_id,property_id,property_revision,provider,external_key,home_value_minor,currency,built_year,lot_area_sqm,as_of)
-          VALUES($1,$2,$3,$4,$5,$6,'USD',$7,$8,$9) RETURNING id`,
+            `INSERT INTO property_insights(tenant_id,property_id,property_revision,provider,external_key,home_value_minor,currency,built_year,lot_area_sqm,living_area_sqm,as_of)
+          VALUES($1,$2,$3,$4,$5,$6,'USD',$7,$8,$9,$10) RETURNING id`,
             [
               ctx.actor.tenantId,
               parcel.id,
@@ -197,6 +197,7 @@ export const propertyResolvers = {
               result.homeValueMinor,
               result.builtYear,
               result.lotAreaSqm,
+              result.livingAreaSqm,
               result.observedAt,
             ]
           );

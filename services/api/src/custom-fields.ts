@@ -16,7 +16,7 @@ import {
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 export const customFieldSchema = `
   enum FieldEntityKind { client property quote job invoice member }
-  enum CustomValueType { text numeric area dropdown boolean }
+  enum CustomValueType { text numeric area date dropdown boolean }
   type CustomFieldDefinition {
     id:ID! name:String! entityKind:FieldEntityKind! fieldType:CustomValueType! options:[String!]
     transferable:Boolean! clientVisible:Boolean! reportVisible:Boolean! revision:Int!
@@ -31,7 +31,7 @@ export const customFieldSchema = `
   }
   input SetCustomFieldValueInput {
     requestId:ID! definitionId:ID! expectedRevision:Int! entityKind:FieldEntityKind! entityId:ID!
-    text:String decimal:String boolean:Boolean unit:String
+    text:String decimal:String date:String boolean:Boolean unit:String
   }
   input TransferCustomFieldsInput {requestId:ID! entityKind:FieldEntityKind! entityId:ID!}
   type CustomFieldAccess {editable:Boolean!,canTransfer:Boolean!}

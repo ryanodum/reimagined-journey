@@ -17,8 +17,8 @@ export const accountingSchema = `
  extend type Mutation{confirmInstantPricing(input:InstantPayoutPricing!):Boolean!,requestInstantPayout(input:InstantPayoutInput!):Answers!}
  input AccountingFinishInput {state:String!,code:String!,accountRef:String,syncOn:String}
  input BookAccountInput {name:String!,reference:String!}
- input ConfigureBooksInput {connectionId:ID!,syncOn:String!,accounts:[BookAccountInput!]!,payrollEnabled:Boolean}
- input SimBookInput {connectionId:ID!,kind:String!,externalId:String!,name:String!,priceMinor:String,validationError:String}
+ input ConfigureBooksInput {connectionId:ID!,syncOn:String,syncDirection:String,accounts:[BookAccountInput!],payrollEnabled:Boolean}
+ input SimBookInput {connectionId:ID!,kind:String!,externalId:String!,name:String!,priceMinor:String,validationError:String,email:String,invoiceRef:String,amountMinor:String,currency:String,day:String}
  input SimDisputeMovement {ref:String!,amount:String!,fee:String!,day:String!}
  input SimSettlementInput {kind:String!,commandId:ID!,orderId:ID,paymentId:ID,amountMinor:String,day:String!,paymentIds:[ID!],refundIds:[ID!],disputeState:String,disputeId:ID,disputeMovements:[SimDisputeMovement!]}
  input ProcessorDepositInput {commandId:ID!,clientId:ID!,quoteId:ID,amountMinor:String!,currency:String!}
@@ -28,6 +28,7 @@ export const accountingSchema = `
  extend type Query{accountingWorkspace:Answers!,accountingRemoteBook(connectionId:ID!):Answers!,quickBooksReconciliation:Answers!,payoutTimeline:Answers!,paymentReconciliation:Answers!,xeroSyncStatus:Answers!}
  extend type Mutation {
  connectQuickBooks(mode:String!):Answers!,connectXero(mode:String!):Answers!,authorizeAccountingSimulator(state:String!):Answers!,completeAccountingConnection(input:AccountingFinishInput!):Answers!,
+ pullAccountingChanges(connectionId:ID!):Answers!,resolveAccountingConflict(conflictId:ID!,resolution:String!):Boolean!,
  migrateLegacyQuickBooks(connectionId:ID!):Boolean!,configureAccounting(input:ConfigureBooksInput!):Boolean!,disconnectAccounting(connectionId:ID!):Boolean!,importQuickBooksDirectory(connectionId:ID!):Answers!,
  resolveAccountingDuplicate(candidateId:ID!,localId:ID):ID!,backfillQuickBooks(connectionId:ID!,from:String!):Int!,syncAccountingRecord(itemId:ID!):Boolean!,
  changeSimulatorAccountingRecord(input:SimBookInput!):Boolean!,prepareProcessorDeposit(input:ProcessorDepositInput!):Answers!,
@@ -77,6 +78,8 @@ export const accountingResolvers = {
     completeAccountingConnection: input(a.finishConnect),
     migrateLegacyQuickBooks: (_: unknown, { connectionId }: { connectionId: string }, c: ApiContext) =>
       tx(c, true, (db, p) => s.migrateLegacyQuickBooks(db, p, connectionId)),
+    pullAccountingChanges:(_:unknown,{connectionId}:{connectionId:string},c:ApiContext)=>tx(c,true,(db,p)=>s.pullAccountingChanges(db,p,connectionId)),
+    resolveAccountingConflict:(_:unknown,i:Parameters<typeof s.resolveAccountingConflict>[2],c:ApiContext)=>tx(c,true,(db,p)=>s.resolveAccountingConflict(db,p,i)),
     configureAccounting: input(s.configureBooks),
     disconnectAccounting: (_: unknown, { connectionId }: { connectionId: string }, c: ApiContext) =>
       tx(c, true, async (db, p) => {

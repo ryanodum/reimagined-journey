@@ -13,6 +13,7 @@ interface Connection {
   profile: string;
   config: Record<string, string>;
   syncOn: string;
+  syncDirection:'two_way'|'one_way_push';lastPullAt:string|null;
   payroll: boolean;
   imported: boolean;
 }
@@ -66,6 +67,7 @@ export function AccountingDashboard() {
   const [dashboard, setDashboard] = useState<{
       connections: Connection[];
       queue: Job[];
+      conflicts:{id:string;connectionId:string;kind:string;reason:string;localSnapshot:unknown;remoteSnapshot:unknown}[];
       candidates: Candidate[];
     } | null>(null),
     [ledger, setLedger] = useState<{
@@ -222,6 +224,70 @@ export function AccountingDashboard() {
                     </label>
                   )}
                 </div>
+                <label>
+                  Sync direction
+                  <select
+                    disabled={busy}
+                    value={c.syncDirection}
+                    onChange={(e) =>
+                      void act(
+                        () =>
+                          graph('mutation($i:ConfigureBooksInput!){configureAccounting(input:$i)}', {
+                            i: { connectionId: id, syncDirection: e.target.value }
+                          }),
+                        'Sync direction saved.'
+                      )
+                    }
+                  >
+                    <option value="one_way_push">One-Way Lock</option>
+                    <option value="two_way">Two-Way</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  disabled={busy || c.syncDirection !== 'two_way'}
+                  onClick={() =>
+                    void act(
+                      () => graph('mutation($id:ID!){pullAccountingChanges(connectionId:$id)}', { id }),
+                      'Pull complete.'
+                    )
+                  }
+                >
+                  Pull now
+                </button>
+                {c.lastPullAt && <p>Last pull {new Date(c.lastPullAt).toLocaleString()}</p>}
+                <h3>Sync conflicts</h3>
+                {dashboard?.conflicts
+                  .filter((f) => f.connectionId === id)
+                  .map((f) => (
+                    <article key={f.id}>
+                      <strong>{titleCase(f.kind)}</strong>
+                      <p>{f.reason}</p>
+                      <details>
+                        <summary>Compare records</summary>
+                        <pre>{JSON.stringify({ local: f.localSnapshot, remote: f.remoteSnapshot }, null, 2)}</pre>
+                      </details>
+                      {['keep_local', 'accept_remote', 'dismissed'].map((r) => (
+                        <button
+                          type="button"
+                          key={r}
+                          disabled={busy || (r === 'accept_remote' && c.syncDirection !== 'two_way')}
+                          onClick={() =>
+                            void act(
+                              () =>
+                                graph(
+                                  'mutation($id:ID!,$r:String!){resolveAccountingConflict(conflictId:$id,resolution:$r)}',
+                                  { id: f.id, r }
+                                ),
+                              'Conflict resolved.'
+                            )
+                          }
+                        >
+                          {titleCase(r)}
+                        </button>
+                      ))}
+                    </article>
+                  ))}
                 <details>
                   <summary>Remote account mappings</summary>
                   <div className="ab-grid">

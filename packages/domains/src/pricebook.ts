@@ -20,6 +20,8 @@ export type Kind = 'service' | 'material' | 'labor' | 'assembly';
 export interface CatalogItem {
   id: string;
   revision: number;
+  categoryId: string | null;
+  taxable: boolean;
   kind: Kind;
   sku: string | null;
   name: string;
@@ -35,6 +37,8 @@ export interface SaveItem {
   commandId: string;
   id?: string;
   expectedRevision?: number;
+  categoryId?: string | null;
+  taxable?: boolean;
   kind: Kind;
   name: string;
   sku?: string | null;
@@ -59,7 +63,7 @@ export async function pricingAdmin(db: PoolClient, a: TeamActor, write: boolean)
   );
   if (!q.rowCount) throw new QuotePricingError('FORBIDDEN', 'Active administrator access is required.');
 }
-const selectItems = `SELECT i.id,i.revision,i.kind,i.sku,i.name,i.description,i.currency,i.unit_price_minor::text AS "unitPriceMinor",
+const selectItems = `SELECT i.id,i.revision,i.category_id AS "categoryId",i.taxable,i.kind,i.sku,i.name,i.description,i.currency,i.unit_price_minor::text AS "unitPriceMinor",
   i.unit_cost_minor::text AS "unitCostMinor",round(10000*i.markup_rate)::integer AS "markupBps",i.image_asset_id AS "imageAssetId",
   coalesce((SELECT jsonb_agg(jsonb_build_object('itemId',p.id,'name',p.name,'kind',p.kind,'quantity',a.quantity::text,
       'unitCostMinor',p.unit_cost_minor::text,'markupBps',round(10000*a.markup_rate)::integer) ORDER BY p.name,p.id)
@@ -89,7 +93,7 @@ export async function persistAssemblySnapshot(
     [t, quoteUuid(quoteLineId), JSON.stringify(components)]
   );
 }
-async function receipt(db: PoolClient, a: TeamActor, key: string, hash: Buffer) {
+async function receipt<T = CatalogItem>(db: PoolClient, a: TeamActor, key: string, hash: Buffer) {
   const prev = (
     await db.query('SELECT actor_id,digest,result FROM pricebook_commands WHERE tenant_id=$1 AND id=$2', [
       a.tenantId,
@@ -98,7 +102,7 @@ async function receipt(db: PoolClient, a: TeamActor, key: string, hash: Buffer) 
   ).rows[0];
   if (prev && (prev.actor_id !== a.memberId || !prev.digest.equals(hash)))
     throw new QuotePricingError('CONFLICT', 'The command ID was already used.');
-  return prev?.result as CatalogItem | undefined;
+  return prev?.result as T | undefined;
 }
 function short(value: unknown, max: number, label: string, required = false) {
   if (value == null && !required) return null;
@@ -168,6 +172,10 @@ async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, im
     ).rowCount
   )
     throw new QuotePricingError('CONFLICT', 'Another item uses this SKU.');
+  const categoryId = i.categoryId === undefined ? old?.categoryId ?? null : i.categoryId == null ? null : quoteUuid(i.categoryId);
+  if (categoryId && categoryId !== old?.categoryId &&
+      !(await db.query('SELECT FROM catalog_categories WHERE tenant_id=$1 AND id=$2 AND archived_at IS NULL', [a.tenantId, categoryId])).rowCount)
+    bad('Choose an active catalog category.');
   const params = [
     a.tenantId,
     id,
@@ -177,19 +185,21 @@ async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, im
     unitCostMinor,
     unitPriceMinor,
     markup,
-    image ?? old?.imageAssetId ?? null
+    image ?? old?.imageAssetId ?? null,
+    categoryId,
+    i.taxable ?? old?.taxable ?? true
   ];
   if (old) {
     const updated = await db.query(
       `UPDATE catalog_items SET name=$3,description=$4,sku=$5,unit_cost_minor=$6,unit_price_minor=$7,
-  markup_rate=$8::numeric/10000,image_asset_id=$9,revision=revision+1 WHERE tenant_id=$1 AND id=$2 AND revision=$10`,
+  markup_rate=$8::numeric/10000,image_asset_id=$9,category_id=$10,taxable=$11,revision=revision+1 WHERE tenant_id=$1 AND id=$2 AND revision=$12`,
       [...params, i.expectedRevision]
     );
     if (!updated.rowCount) throw new QuotePricingError('CONFLICT', 'This item has changed. Reload it before saving.');
   } else
     await db.query(
-      `INSERT INTO catalog_items(tenant_id,id,name,description,sku,unit_cost_minor,unit_price_minor,markup_rate,image_asset_id,currency,kind)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8::numeric/10000,$9,$10,$11)`,
+      `INSERT INTO catalog_items(tenant_id,id,name,description,sku,unit_cost_minor,unit_price_minor,markup_rate,image_asset_id,category_id,taxable,currency,kind)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8::numeric/10000,$9,$10,$11,$12,$13)`,
       [...params, i.currency, i.kind]
     );
   if (i.kind === 'assembly') {
@@ -226,6 +236,138 @@ export async function savePricebookItem(db: PoolClient, a: TeamActor, i: SaveIte
   const hash = digest({ kind: 'catalog', input: i });
   return (await receipt(db, a, i.commandId, hash)) ?? (await store(db, a, i, hash));
 }
+interface CatalogCategory {
+  id: string;
+  parentId: string | null;
+  name: string;
+  description: string | null;
+  position: number;
+  archivedAt: string | null;
+}
+interface CategoryInput {
+  commandId: string;
+  id?: string;
+  parentId?: string | null;
+  name: string;
+  description?: string | null;
+  position?: number;
+}
+const categoryFields =
+  'id,parent_id AS "parentId",name,description,position,archived_at::text AS "archivedAt"';
+export async function listCatalogCategories(db: PoolClient, actor: TeamActor, includeArchived = false) {
+  await pricingAdmin(db, actor, false);
+  return (
+    await db.query<CatalogCategory>(
+      `SELECT ${categoryFields} FROM catalog_categories
+    WHERE tenant_id=$1 AND ($2 OR archived_at IS NULL) ORDER BY position,name,id`,
+      [actor.tenantId, includeArchived],
+    )
+  ).rows;
+}
+async function categoryCommand(
+  db: PoolClient,
+  actor: TeamActor,
+  operation: string,
+  input: { commandId: string },
+  apply: () => Promise<CatalogCategory>,
+) {
+  await pricingAdmin(db, actor, true);
+  const hash = digest({ kind: operation, input });
+  const prior = await receipt<CatalogCategory>(db, actor, input.commandId, hash);
+  if (prior) return prior;
+  const result = await apply();
+  await db.query(
+    'INSERT INTO pricebook_commands(tenant_id,id,actor_id,digest,result) VALUES($1,$2,$3,$4,$5)',
+    [actor.tenantId, input.commandId, actor.memberId, hash, result],
+  );
+  return result;
+}
+export function saveCatalogCategory(db: PoolClient, actor: TeamActor, input: CategoryInput) {
+  return categoryCommand(db, actor, 'category.save', input, async () => {
+    const tenant = actor.tenantId,
+      id = input.id ? quoteUuid(input.id) : randomUUID();
+    const existing = input.id
+      ? (
+          await db.query<CatalogCategory>(
+            `SELECT ${categoryFields} FROM catalog_categories
+      WHERE tenant_id=$1 AND id=$2 AND archived_at IS NULL`,
+            [tenant, id],
+          )
+        ).rows[0]
+      : undefined;
+    if (input.id && !existing) throw new QuotePricingError('NOT_FOUND', 'Category unavailable.');
+    const parent =
+      input.parentId === undefined
+        ? (existing?.parentId ?? null)
+        : input.parentId == null
+          ? null
+          : quoteUuid(input.parentId);
+    const name = short(input.name, 500, 'category name', true);
+    if (parent) {
+      const ancestors = await db.query<{ id: string }>(
+        `WITH RECURSIVE path AS (
+        SELECT id,parent_id FROM catalog_categories WHERE tenant_id=$1 AND id=$2 AND archived_at IS NULL
+        UNION SELECT c.id,c.parent_id FROM path JOIN catalog_categories c ON c.tenant_id=$1 AND c.id=path.parent_id)
+        SELECT id FROM path`,
+        [tenant, parent],
+      );
+      if (!ancestors.rowCount || ancestors.rows.some((row) => row.id === id))
+        bad('Choose an active parent outside this category’s subtree.');
+    }
+    if (
+      (
+        await db.query('SELECT FROM catalog_categories WHERE tenant_id=$1 AND name=$2 AND id<>$3', [
+          tenant,
+          name,
+          id,
+        ])
+      ).rowCount
+    )
+      throw new QuotePricingError('CONFLICT', 'A category already uses this name.');
+    const position = input.position ?? existing?.position ?? 0;
+    if (!Number.isSafeInteger(position) || position < 0 || position > 2147483647)
+      bad('Invalid category position.');
+    const description =
+      input.description === undefined
+        ? (existing?.description ?? null)
+        : short(input.description, 5000, 'description');
+    return (
+      await db.query<CatalogCategory>(
+        `INSERT INTO catalog_categories(tenant_id,id,parent_id,name,description,position)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(tenant_id,id) DO UPDATE SET parent_id=EXCLUDED.parent_id,name=EXCLUDED.name,
+      description=EXCLUDED.description,position=EXCLUDED.position,updated_at=now() RETURNING ${categoryFields}`,
+        [tenant, id, parent, name, description, position],
+      )
+    ).rows[0]!;
+  });
+}
+export function archiveCatalogCategory(
+  db: PoolClient,
+  actor: TeamActor,
+  input: { commandId: string; id: string },
+) {
+  return categoryCommand(db, actor, 'category.archive', input, async () => {
+    const params = [actor.tenantId, quoteUuid(input.id)];
+    if (
+      (
+        await db.query(
+          'SELECT FROM catalog_categories WHERE tenant_id=$1 AND parent_id=$2 AND archived_at IS NULL',
+          params,
+        )
+      ).rowCount
+    )
+      throw new QuotePricingError('CONFLICT', 'Move or archive the active child categories first.');
+    const row = (
+      await db.query<CatalogCategory>(
+        `UPDATE catalog_categories SET archived_at=now(),updated_at=now()
+      WHERE tenant_id=$1 AND id=$2 AND archived_at IS NULL RETURNING ${categoryFields}`,
+        params,
+      )
+    ).rows[0];
+    if (!row) throw new QuotePricingError('NOT_FOUND', 'Category unavailable.');
+    return row;
+  });
+}
 export async function saveQuoteItemToCatalog(
   db: PoolClient,
   a: TeamActor,
@@ -237,7 +379,7 @@ export async function saveQuoteItemToCatalog(
   if (prior) return prior;
   const line = (
     await db.query(
-      `SELECT l.name,l.description,l.unit_cost_minor AS cost,l.unit_price_minor AS price,round(10000*l.markup_rate)::int AS markup,l.image_asset_id,q.currency
+      `SELECT l.name,l.description,l.unit_cost_minor AS cost,l.unit_price_minor AS price,round(10000*l.markup_rate)::int AS markup,l.image_asset_id,(l.uses_document_tax OR l.tax_bps>0) AS taxable,q.currency
   FROM quote_lines l JOIN quotes q ON(q.tenant_id,q.id)=(l.tenant_id,l.quote_id) WHERE q.tenant_id=$1 AND q.id=$2 AND l.id=$3 AND q.reverted_at IS NULL`,
       [a.tenantId, quoteUuid(i.quoteId), quoteUuid(i.lineId)]
     )
@@ -253,6 +395,7 @@ export async function saveQuoteItemToCatalog(
       description: line.description,
       sku: i.sku,
       currency: line.currency,
+      taxable: line.taxable,
       unitCostMinor: line.cost,
       unitPriceMinor: line.price,
       markupBps: line.markup

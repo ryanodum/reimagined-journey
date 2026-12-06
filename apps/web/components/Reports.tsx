@@ -56,7 +56,7 @@ function amount(m: Metric) {
 export default function Reports({ initialKey }: { initialKey?: string }) {
   const tools = useOffice().card?.reportTools;
   const router=useRouter();
-  const [exported, setExported] = useState<{ id: string; destination: string }>();
+  const [exported, setExported] = useState<{ id: string; destination: string; format:string }>();
   const [catalog, setCatalog] = useState<Dataset[]>([]),
     [dataset, setDataset] = useState<Dataset>(),
     [draft, setDraft] = useState<ReportSelection>(),
@@ -120,16 +120,16 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
       if (request === generation.current) setBusy(false);
     }
   }
-  async function exportCsv() {
+  async function exportFile(format:'csv'|'pdf') {
     if (!applied) return;
     setBusy(true);
     setError('');
     try {
       setExported(
         (
-          await graph<{ exportReportOrDocument: { id: string; destination: string } }>(
+          await graph<{ exportReportOrDocument: { id: string; destination: string; format:string } }>(
             'mutation($i:ReportSelection!){exportReportOrDocument(input:$i)}',
-            { i: applied.selection }
+            { i: {...applied.selection,format} }
           )
         ).exportReportOrDocument
       );
@@ -237,9 +237,9 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                   Apply filters
                 </button>
                 {dataset.canExport && (
-                  <button type="button" disabled={!applied} onClick={exportCsv}>
+                  <><button type="button" disabled={!applied} onClick={()=>void exportFile('csv')}>
                     Email selected columns
-                  </button>
+                  </button><button type="button" disabled={!applied} onClick={()=>void exportFile('pdf')}>Export PDF</button></>
                 )}
                 {applied && JSON.stringify(draft) !== JSON.stringify(applied.selection) && (
                   <p role="status">Unapplied changes. The table and CSV use the last applied filters and columns.</p>
@@ -247,7 +247,7 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                 {exported && (
                   <p role="status">
                     Queued for {exported.destination}.{' '}
-                    <a href={'/api/reports/exports/' + exported.id}>Download CSV</a>
+                    <a href={'/api/reports/exports/' + exported.id}>Download {exported.format.toUpperCase()}</a>
                   </p>
                 )}
               </fieldset>

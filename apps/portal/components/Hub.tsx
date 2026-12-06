@@ -598,6 +598,27 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
             }
           />
         )}
+        {tab === 'Overview' && !!hub.memberships?.length && <section className="panel"><h2>Service memberships</h2>{hub.memberships.map(m=><article key={m.id}>
+          <h3>{m.name}</h3><p>{m.state} &middot; Renews {m.renewsOn}</p>{m.discountMode==='percent' && <p>Member discount {m.discountBps/100}%{m.discountCategoryName && " on "+m.discountCategoryName}</p>}
+          {m.discountMode==='fixed' && <p>Fixed savings of {cash(m.discountFixedMinor,m.currency)}{m.discountCategoryName && " on "+m.discountCategoryName}</p>}{m.priorityBooking && m.state==='active' && <p>Priority booking included</p>}
+          {m.benefits.map(b=><p key={b.id}>{b.serviceName} &middot; {b.remainingQuantity} included visits remaining</p>)}{m.equipmentIds.map(id=><p key={id}>{hub.equipment?.find(e=>e.id===id)?.model}</p>)}</article>)}</section>}
+        {tab === 'Overview' && !!hub.changeOrders?.length && <section className="panel"><h2>Change orders</h2>{hub.changeOrders.map(o=><article key={o.id}>
+          <h3>{o.number} &middot; {o.title}</h3><p>{o.scopeSummary}</p><ul>{o.lines.map((l,n)=><li key={n}>{l.action} &middot; {l.quantity} &times; {l.description}</li>)}</ul>
+          <p>{o.status} &middot; Scope change {cash(o.totalDeltaMinor,o.currency)}</p>
+          {!hub.preview && o.status==='sent' && <form onSubmit={e=>{e.preventDefault();const name=String(new FormData(e.currentTarget).get('signature'));
+            void run(async()=>{await hubApi('answerChangeOrder',{id:o.id,action:'approved',name,signature:name,consent:true});await fetchHub();});}}>
+            <label>Sign with your full name<input name="signature" required maxLength={160}/></label><button>Sign and approve</button>
+            <button type="button" onClick={()=>void run(async()=>{await hubApi('answerChangeOrder',{id:o.id,action:'declined'});await fetchHub();})}>Decline</button></form>}</article>)}</section>}
+        {tab === 'Overview' && !!hub.equipment?.length && <section className="panel">
+          <h2>Property equipment</h2>
+          {hub.equipment.map(asset => <article key={asset.id}>
+            <h3>{[asset.manufacturer,asset.model].filter(Boolean).join(' ')}</h3>
+            <p>{hub.properties.find(p => p.id === asset.propertyId)?.address}</p>
+            <p>{[asset.equipmentType,'Serial '+asset.serialNumber].filter(Boolean).join(' · ')}</p>
+            {asset.installedOn && <p>Installed {asset.installedOn}</p>}
+            {asset.warrantyExpiresOn && <p>Warranty expires {asset.warrantyExpiresOn}</p>}
+          </article>)}
+        </section>}
         {tab === 'Wallet' && hub.walletAvailable && !hub.preview && (
           <>
             <Wallet />

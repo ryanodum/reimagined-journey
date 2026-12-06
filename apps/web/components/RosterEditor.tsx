@@ -11,7 +11,7 @@ type Option = {
   presetScope: string | null;
   canAllow: boolean;
 };
-type Member = { id: string; role: string; displayName: string; state: string };
+type Member = { id: string; role: string; displayName: string; technicianBio?:string|null;avatarAssetId?:string|null; state: string };
 export function RosterEditor({
   member,
   refresh,
@@ -22,6 +22,7 @@ export function RosterEditor({
   onClose: () => void;
 }) {
   const workspace = useWorkspace();
+  const [bio,setBio]=useState(member.technicianBio??''),[avatar,setAvatar]=useState(member.avatarAssetId??'');
   const [role, setRole] = useState(member.role),
     [options, setOptions] = useState<Option[]>([]),
     [index, setIndex] = useState(0);
@@ -65,7 +66,7 @@ export function RosterEditor({
       );
       await Promise.all([refresh(), load()]);
       setConfirm(false);
-      setNotice('Team access updated.');
+      setNotice(name==='updateTechnicianProfile'?'Arrival profile saved.':'Team access updated.');
     } catch (e) {
       setError(message(e));
     } finally {
@@ -94,6 +95,11 @@ export function RosterEditor({
       >
         Save role
       </button>
+      <fieldset><legend>Customer arrival profile</legend>
+        <label>Technician bio<textarea maxLength={800} value={bio} onChange={e=>setBio(e.target.value)}/></label>
+        <label>Photo asset ID<input value={avatar} onChange={e=>setAvatar(e.target.value)} /></label>
+        <button disabled={busy} onClick={()=>save('updateTechnicianProfile','TechnicianProfileInput',{technicianBio:bio||null,avatarAssetId:avatar.trim()||null})}>Save arrival profile</button>
+      </fieldset>
       {option && (
         <fieldset>
           <legend>Individual permission</legend>

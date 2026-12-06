@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { randomUUID, randomBytes, createHash, createHmac } from 'node:crypto';
+import { randomUUID, randomInt, randomBytes, createHash, createHmac } from 'node:crypto';
 import { Pool, type PoolClient } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { withStaffContext, type ApiContext } from '../../services/api/src/staff-context.ts';
 import type { QuoteMessenger } from '../../packages/connectors/src/quote-messenger.ts';
+import { drainCampaignSteps } from '../../services/worker/src/campaign-steps.ts';
 import { drainRetention, SimulatedRetentionMessenger } from '../../services/worker/src/retention.ts';
 import { createJob, setJobStatus } from '../../packages/domains/src/jobs.ts';
 import { issueInvoiceDocument, readInvoiceMoney } from '../../packages/domains/src/financial-invoices.ts';
@@ -197,13 +198,13 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
       ).rowCount,
       1
     );
-    await advance(0);
+    await advance(-5);
     const historical = await customer('Historical reviews', 'Newton');
     for (const age of [-400, -40]) {
       await advance(age);
       await closeJob((await makeJob(historical, 'Past work')).id);
     }
-    await advance(0);
+    await advance(-5);
     const profile = await mut('connectReviewListing', 'GoogleListingInput', { locationId: 'local-main' });
     await mut('saveReviewRule', 'RetentionReviewInput', {
       event: 'job.closed',
@@ -260,6 +261,95 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
       ).rowCount,
       1
     );
+    const activePhone = '+16175550124',
+      stoppedPhone = '+16175550125';
+    for (const [person, phone] of [
+      [recipient, activePhone],
+      [declined, stoppedPhone],
+    ] as const) {
+      await fixture.query(
+        "INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,is_primary) VALUES($1,$2,'phone',$3,true)",
+        [t, person.contact, phone],
+      );
+      await fixture.query(
+        `UPDATE contacts SET communication_preferences=communication_preferences || '{"smsAllowed":true,"marketingAllowed":true}'::jsonb WHERE tenant_id=$1 AND id=$2`,
+        [t, person.contact],
+      );
+      await fixture.query("UPDATE properties SET postal_code='02110' WHERE tenant_id=$1 AND id=$2", [
+        t,
+        person.property,
+      ]);
+    }
+    await fixture.query(
+      "INSERT INTO channel_suppressions(tenant_id,address,channel,scope,suppressed_at,reason) VALUES($1,$2,'sms','all',$3,'STOP')",
+      [t, stoppedPhone, time(-4)],
+    );
+    const drip = await mut('saveRetentionCampaign', 'RetentionCampaignInput', {
+      expectedRevision: 0,
+      name: 'Service follow-up',
+      subject: 'After your visit',
+      body: 'Thank you',
+      filters: [{ field: 'city', op: 'is', value: 'Boston' }],
+      includeIds: [recipient.client, declined.client],
+      excludeIds: [],
+      steps: [
+        { channel: 'sms', delayDays: 0, body: 'Thanks for booking' },
+        {
+          channel: 'postcard',
+          delayDays: 2,
+          body: 'Service reminder',
+          postcardTemplate: { frontHeadline: 'Service', backMessage: 'Book again' },
+        },
+      ],
+    });
+    await mut('decideRetentionCampaign', 'RetentionDecisionInput', {
+      campaignId: drip.id,
+      expectedRevision: 1,
+      approve: true,
+      scheduledAt: time(-4),
+    });
+    async function deliverDrip(day: number) {
+      for (let minute = 0; minute < 8; minute++) {
+        await advance(day + minute / 1440);
+        await drainCampaignSteps(worker, t);
+        await drain();
+      }
+    }
+    await deliverDrip(-4);
+    assert.equal(
+      (await fixture.query('SELECT FROM postcard_orders WHERE tenant_id=$1 AND campaign_id=$2', [t, drip.id]))
+        .rowCount,
+      0,
+    );
+    assert.equal(
+      (
+        await fixture.query('SELECT FROM retention_mailbox WHERE tenant_id=$1 AND recipient=$2', [
+          t,
+          activePhone,
+        ])
+      ).rowCount,
+      1,
+    );
+    await deliverDrip(-2);
+    assert.deepEqual(
+      (
+        await fixture.query(
+          'SELECT client_id,status FROM postcard_orders WHERE tenant_id=$1 AND campaign_id=$2',
+          [t, drip.id],
+        )
+      ).rows,
+      [{ client_id: recipient.client, status: 'delivered' }],
+    );
+    assert.equal(
+      (
+        await fixture.query('SELECT FROM retention_mailbox WHERE tenant_id=$1 AND recipient=$2', [
+          t,
+          stoppedPhone,
+        ])
+      ).rowCount,
+      0,
+    );
+    await advance(0);
     const exception = await mut('saveRetentionCampaign','RetentionCampaignInput',{expectedRevision:0,name:'Exceptions',subject:'Audience preview',body:'Preview',filters:[{field:'city',op:'is',value:'Boston'}],includeIds:[wrongCity.client,declined.client],excludeIds:[recipient.client]});
     const isolated=await gql<{retentionAudience:{id:string}[]}>('query($id:ID!){retentionAudience(campaignId:$id){id}}',{id:exception.id});
     assert.deepEqual(isolated.retentionAudience.map(x=>x.id),[wrongCity.client]);
@@ -590,7 +680,7 @@ it('E2E-10 · closed work drives bounded reviews, approved campaigns produce las
     const interrupted = await customer('Carrier interruption', 'Boston');
     await fixture.query(
       "INSERT INTO phone_numbers(tenant_id,e164,provider,provider_number_id,country,registration_state,inbound_target,provisioned_for)VALUES($1,$2,'local',$3,'US','verified','disabled','both')",
-      [t, '+16175553867', id()]
+      [t, '+1' + randomInt(2_000_000_000, 10_000_000_000), id()]
     );
     await fixture.query(
       "UPDATE contacts SET communication_preferences=jsonb_build_object('smsAllowed',true) WHERE tenant_id=$1 AND id=$2",

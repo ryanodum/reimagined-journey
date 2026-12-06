@@ -32,7 +32,7 @@ export function QuotePreview({ id }: { id: string }) {
           readOnly
           logoUrl={'/api/quote-logo/' + encodeURIComponent(id)}
           assetUrl={(a) => assetUrl(id, a)}
-          loadSelection={(selected) => previewQuote(id, selected)}
+          loadSelection={(selected,option) => previewQuote(id, selected,option)}
         />
       ) : (
         !error && <p role="status">Loading preview…</p>

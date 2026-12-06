@@ -180,7 +180,8 @@ export function BookingForm({
       try {
         const result = await publicCommand<{ eligible: boolean }>(token, 'eligibility', {
           latitude: Number(address.latitude),
-          longitude: Number(address.longitude)
+          longitude: Number(address.longitude),
+          postalCode: address.postalCode
         });
         if (!result.eligible) {
           setError(
@@ -563,6 +564,7 @@ export function BookingForm({
                     zone={form.timezone}
                     latitude={Number(address.latitude)}
                     longitude={Number(address.longitude)}
+                    postalCode={address.postalCode}
                     services={choices}
                     day={day}
                     onDayChange={(value) => {

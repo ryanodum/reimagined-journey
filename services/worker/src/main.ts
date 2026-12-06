@@ -1,3 +1,4 @@
+import { processMemberships } from './memberships.ts';
 import { drainMembershipRenewals } from '../../../packages/domains/src/service-extensions.ts';
 import { batchReady } from './readiness.ts';
 import {drainResponsibidContacts} from '../../../packages/domains/src/responsibid.ts';
@@ -26,7 +27,7 @@ import { drainExpenseOcr } from './expense-ocr.ts';
 import { drainInvoiceCallback } from './invoice-callbacks.ts';
 import { drainVehicleArrivals } from './vehicle-sms.ts';
 import { drainMediaIndex } from './media-index.ts';
-import { drainAccounting, drainBookCallback } from '../../../packages/domains/src/accounting-sync.ts';
+import { drainAccounting, drainAccountingPull, drainBookCallback } from '../../../packages/domains/src/accounting-sync.ts';
 import { drainSimulatedSettlement } from '../../../packages/domains/src/processor-settlement.ts';
 import { drainRecurringBilling } from '../../../packages/domains/src/recurring-billing-worker.ts';
 import { drainMandateSms, drainMandateSmsCallback } from '../../../packages/domains/src/recurring-sms.ts';
@@ -175,6 +176,7 @@ try {
         const integrationsReady = await batchReady(pool, tenantId, 'integrations');
         for (const [name, processTenant] of [
           ['Membership renewals',drainMembershipRenewals],
+          ['Membership billing and benefits',processMemberships],
           ['Report scheduling',drainReportSchedule],
           ['Expired Central report downloads',pruneCentralExports],
           ['Site publication', drainSitePublications],
@@ -206,6 +208,11 @@ try {
           console.error('Media index update failed', tenantId);
         }
         if (await batchReady(pool, tenantId, 'finance')) {
+          try {
+            await drainAccountingPull(pool, tenantId);
+          } catch {
+            console.error('Accounting pull failed', tenantId);
+          }
           try {
             await drainAccounting(pool, tenantId);
           } catch {

@@ -697,6 +697,52 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
         adapter.mock.restore();
         transport.mock.restore();
       }
+      await graph('mutation($id:ID!){syncAccountingRecord(itemId:$id)}',{id:(await item(deferred.id)).id});
+      await pump();
+      assert.equal((await item(deferred.id)).state,'sent');
+    }
+    const mapped = (
+      await q(
+        "SELECT external_id FROM accounting_mappings WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='customer' AND local_id=$3",
+        [tid, conn, client],
+      )
+    ).rows[0].external_id;
+    const pull = () => graph('mutation($id:ID!){pullAccountingChanges(connectionId:$id)}', { id: conn });
+    await seedRemote(mapped, 'First remote edit');
+    assert.equal((await pull()).skipped, true);
+    await mutation('configureAccounting', 'ConfigureBooksInput', {
+      connectionId: conn,
+      syncDirection: 'two_way',
+    });
+    for (const resolution of ['keep_local', 'accept_remote']) {
+      const localName = 'Local ' + resolution,
+        remoteName = 'Remote ' + resolution;
+      await q('UPDATE clients SET display_name=$3,revision=revision+1 WHERE tenant_id=$1 AND id=$2', [
+        tid,
+        client,
+        localName,
+      ]);
+      await seedRemote(mapped, remoteName);
+      await pull();
+      const conflicts = (await view()).conflicts.filter(
+        (row: { connectionId: string; externalRef: string }) =>
+          row.connectionId === conn && row.externalRef === mapped,
+      );
+      assert.ok(conflicts.length);
+      for (const conflict of conflicts)
+        assert.equal(
+          await graph(
+            'mutation($id:ID!,$r:String!){resolveAccountingConflict(conflictId:$id,resolution:$r)}',
+            { id: conflict.id, r: resolution },
+          ),
+          true,
+        );
+      await pump();
+      assert.equal(
+        (await q('SELECT display_name FROM clients WHERE tenant_id=$1 AND id=$2', [tid, client])).rows[0]
+          .display_name,
+        resolution === 'keep_local' ? localName : remoteName,
+      );
     }
   }
 });

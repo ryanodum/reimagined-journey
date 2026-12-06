@@ -4,10 +4,10 @@ import sharp from 'sharp';
 import { saveBrandLogo } from './brand-logo.ts';
 import {validateHeif} from './intake-heif.ts';
 import type {TeamActor} from './team.ts';
-import {digest,integer,invalid,uuid,validatePublication,validateSubmission,IntakeError} from './intake-validation.ts';
+import {digest,integer,invalid,uuid,validatePublication,normalizePostalCodes,validateSubmission,IntakeError} from './intake-validation.ts';
 import type {IntakePage,PublishFormInput,SubmissionInput,StoredPhoto} from './intake-validation.ts';
 import {clientDetail,findIntakeDuplicateIds,normalizeContactMethod} from './crm.ts';
-import {submitBooking,convertBookingRequest,visibleFormServiceSnapshot,lockSelectedFormServices} from './booking.ts';
+import {bookingAreaEligibility,submitBooking,convertBookingRequest,visibleFormServiceSnapshot,lockSelectedFormServices} from './booking.ts';
 export {IntakeError};
 export type {PublishFormInput,SubmissionInput};
 
@@ -48,7 +48,7 @@ export async function publishIntakeForm(db:PoolClient,actor:TeamActor,input:Publ
     'SELECT member_id,input_digest,result FROM intake_publications WHERE tenant_id=$1 AND id=$2',[t,input.commandId])).rows[0];
   if(prior){if(prior.member_id!==actor.memberId||!prior.input_digest.equals(hash))throw new IntakeError('CONFLICT','Publication command already used.');return prior.result;}
   const id=input.formId??randomUUID();
-  const current=(await db.query<{version:number;logo_asset_id:string|null}>('SELECT version,logo_asset_id FROM booking_forms WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[t,id])).rows[0];
+  const current=(await db.query<{version:number;logo_asset_id:string|null;allowed_postal_codes:string[]|null}>('SELECT version,logo_asset_id,allowed_postal_codes FROM booking_forms WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[t,id])).rows[0];
   if(input.formId && (!current || current.version!==input.expectedVersion))throw new IntakeError('CONFLICT','Form revision has changed.');
   const version=(current?.version??0)+1;
   if(!(await db.query('SELECT FROM pg_timezone_names WHERE name=$1',[input.timezone])).rowCount)invalid('Unknown IANA timezone.');
@@ -62,15 +62,16 @@ export async function publishIntakeForm(db:PoolClient,actor:TeamActor,input:Publ
   if(input.isDefault)await db.query('UPDATE booking_forms SET is_default=false WHERE tenant_id=$1 AND is_default AND id<>$2',[t,id]);
   const logoAssetId=input.logoUpload===undefined?(current?.logo_asset_id??null):input.logoUpload===null?null:await saveBrandLogo(db,t,actor.memberId,input.logoUpload);
   const color=input.accentColor??'#24533B';
-  const params=[t,id,input.name.trim(),input.slug,input.bookingType,input.approvalRequired??true,input.isDefault??false,input.visibleInHub??false,color,input.timezone,input.leadMinutes??0,input.slotIntervalMinutes??15,input.serviceArea?JSON.stringify(input.serviceArea):null,version,logoAssetId];
+  const allowedPostalCodes = input.allowedPostalCodes === undefined ? current?.allowed_postal_codes ?? [] : normalizePostalCodes(input.allowedPostalCodes);
+  const params=[t,id,input.name.trim(),input.slug,input.bookingType,input.approvalRequired??true,input.isDefault??false,input.visibleInHub??false,color,input.timezone,input.leadMinutes??0,input.slotIntervalMinutes??15,input.serviceArea?JSON.stringify(input.serviceArea):null,version,logoAssetId,allowedPostalCodes];
   try {
     await db.query(`INSERT INTO booking_forms(tenant_id,id,name,slug,booking_type,approval_required,is_default,visible_in_hub,accent_color,timezone,
-      lead_minutes,slot_interval_minutes,service_area,version,status,logo_asset_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON($13::text),4326)),$14,'published',$15)
+      lead_minutes,slot_interval_minutes,service_area,version,status,logo_asset_id,allowed_postal_codes)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON($13::text),4326)),$14,'published',$15,$16)
       ON CONFLICT(tenant_id,id) DO UPDATE SET name=EXCLUDED.name,slug=EXCLUDED.slug,booking_type=EXCLUDED.booking_type,
        approval_required=EXCLUDED.approval_required,is_default=EXCLUDED.is_default,visible_in_hub=EXCLUDED.visible_in_hub,
        accent_color=EXCLUDED.accent_color,logo_asset_id=EXCLUDED.logo_asset_id,timezone=EXCLUDED.timezone,lead_minutes=EXCLUDED.lead_minutes,
-       slot_interval_minutes=EXCLUDED.slot_interval_minutes,service_area=EXCLUDED.service_area,version=EXCLUDED.version,status='published'`,params);
+       slot_interval_minutes=EXCLUDED.slot_interval_minutes,service_area=EXCLUDED.service_area,allowed_postal_codes=EXCLUDED.allowed_postal_codes,version=EXCLUDED.version,status='published'`,params);
   }catch(err){if(err instanceof Error && 'code' in err && err.code==='23505')throw new IntakeError('CONFLICT','This URL slug is already used.');if(err instanceof Error && 'code' in err && ['23514','XX000','22023'].includes(String(err.code)))invalid('Invalid service area geometry.');throw err;}
   if(current){
     await db.query('DELETE FROM booking_questions WHERE tenant_id=$1 AND page_id IN(SELECT id FROM booking_pages WHERE tenant_id=$1 AND form_id=$2)',[t,id]);
@@ -91,7 +92,7 @@ export async function publishIntakeForm(db:PoolClient,actor:TeamActor,input:Publ
   const definition={logoAssetId,name:input.name.trim(),bookingType:input.bookingType,approvalRequired:input.approvalRequired??true,timezone:input.timezone,accentColor:color,
     pages:input.pages,services:sv.rows};
   const {commandId:_command,formId:_form,expectedVersion:_previous,logoUpload:_source,...editorDefinition}=input;
-  await db.query('INSERT INTO booking_form_versions(tenant_id,form_id,version,definition,editor_definition) VALUES($1,$2,$3,$4,$5)',[t,id,version,definition,editorDefinition]);
+  await db.query('INSERT INTO booking_form_versions(tenant_id,form_id,version,definition,editor_definition) VALUES($1,$2,$3,$4,$5)',[t,id,version,definition,{...editorDefinition,allowedPostalCodes}]);
   const {public_token:token}=(await db.query('INSERT INTO intake_links(tenant_id,form_id) VALUES($1,$2) ON CONFLICT(tenant_id,form_id) DO UPDATE SET form_id=EXCLUDED.form_id RETURNING public_token',[t,id])).rows[0];
   const result={formId:id,version,token};
   await db.query('INSERT INTO intake_publications(tenant_id,id,member_id,input_digest,result) VALUES($1,$2,$3,$4,$5)',[t,input.commandId,actor.memberId,hash,result]);
@@ -175,8 +176,7 @@ export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,i
     if(form.bookingType==='request'&&input.booking)invalid('A request-only form cannot reserve time.');
     if(form.bookingType!=='request'&&!input.booking)invalid('Choose an appointment time.');
     const addr=input.address;
-    if(!(await db.query(`SELECT FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND (service_area IS NULL OR
-      ST_Covers(service_area,ST_SetSRID(ST_MakePoint($3,$4),4326)))`,[t,form.id,addr.longitude,addr.latitude])).rowCount)throw new IntakeError('OUTSIDE_AREA','Address is outside the service area.');
+    if(!(await bookingAreaEligibility(db,t,{formId:form.id,...addr})))throw new IntakeError('OUTSIDE_AREA','Address is outside the service area.');
     const choices=input.services??[];
     if(!Array.isArray(choices)||choices.length>100||new Set(choices.map(c=>c.serviceId)).size!==choices.length)invalid('Invalid services.');
     if(form.bookingType==='service'&&!choices.length)invalid('Choose a service.');
@@ -330,8 +330,8 @@ export async function convertIntakeRequest(db:PoolClient,actor:TeamActor,input:{
   const quote=randomUUID();
   await db.query(`INSERT INTO quotes(tenant_id,id,client_id,property_id,request_id,quote_number,currency,status)
     SELECT id,$2,$3,$4,$5,$6,currency,'draft' FROM tenants WHERE id=$1`,[t,quote,req.clientId,req.propertyId,req.id,'Q-'+quote]);
-  await db.query(`INSERT INTO quote_lines(tenant_id,quote_id,catalog_item_id,position,name,description,quantity,unit_price_minor,unit_cost_minor)
-    SELECT r.tenant_id,$3,c.id,row_number() OVER(ORDER BY s.slot),COALESCE(r.service_name,c.name),COALESCE(r.service_description,c.description),r.quantity,r.unit_price_minor,c.unit_cost_minor
+  await db.query(`INSERT INTO quote_lines(tenant_id,quote_id,catalog_item_id,position,name,description,quantity,unit_price_minor,unit_cost_minor,uses_document_tax)
+    SELECT r.tenant_id,$3,c.id,row_number() OVER(ORDER BY s.slot),COALESCE(r.service_name,c.name),COALESCE(r.service_description,c.description),r.quantity,r.unit_price_minor,c.unit_cost_minor,c.taxable
     FROM requested_services r JOIN services s ON(s.tenant_id,s.id)=(r.tenant_id,r.service_id)
     JOIN catalog_items c ON(c.tenant_id,c.id)=(s.tenant_id,s.catalog_item_id) WHERE r.tenant_id=$1 AND r.request_id=$2`,[t,req.id,quote]);
   await db.query("UPDATE requests SET status='converted' WHERE tenant_id=$1 AND id=$2",[t,req.id]);
@@ -373,7 +373,7 @@ export async function getIntakeFormEditor(db:PoolClient,actor:TeamActor,input:{f
   const t=actor.tenantId,id=uuid(input.formId);
   const record=(await db.query(`SELECT f.name,f.slug,f.booking_type AS "bookingType",f.version,f.approval_required AS "approvalRequired",
     f.logo_asset_id AS "logoAssetId",f.accent_color AS "accentColor",f.timezone,f.is_default AS "isDefault",f.visible_in_hub AS "visibleInHub",f.lead_minutes AS "leadMinutes",
-    f.slot_interval_minutes AS "slotIntervalMinutes",ST_AsGeoJSON(f.service_area)::json AS "serviceArea",l.public_token AS token,v.definition->'pages' AS pages
+    coalesce(f.allowed_postal_codes,ARRAY[]::text[]) AS "allowedPostalCodes",f.slot_interval_minutes AS "slotIntervalMinutes",ST_AsGeoJSON(f.service_area)::json AS "serviceArea",l.public_token AS token,v.definition->'pages' AS pages
     FROM booking_forms f JOIN intake_links l ON(l.tenant_id,l.form_id)=(f.tenant_id,f.id)
     JOIN booking_form_versions v ON(v.tenant_id,v.form_id,v.version)=(f.tenant_id,f.id,f.version)
     WHERE f.tenant_id=$1 AND f.id=$2 AND f.status='published'`,[t,id])).rows[0];

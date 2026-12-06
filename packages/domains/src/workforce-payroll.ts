@@ -417,6 +417,8 @@ export async function preparePeriod(
       ).rowCount
     )
       return conflict('Approve the reimbursements in this period.');
+    if((await db.query("SELECT FROM commission_entries WHERE tenant_id=$1 AND earned_on BETWEEN $2 AND $3 AND status='pending' LIMIT 1",[t,p.start,p.end])).rowCount)
+      return conflict('Approve or void the pending commissions in this period.');
     const tz = (await config(db, t)).timezone;
     await db.query(
       'UPDATE time_entries SET pay_period_id=$4 WHERE tenant_id=$1 AND pay_period_id IS NULL AND (started_at AT TIME ZONE $5)::date BETWEEN $2 AND $3',
@@ -426,6 +428,8 @@ export async function preparePeriod(
       'UPDATE payroll_extras SET pay_period_id=$4 WHERE tenant_id=$1 AND earned_on BETWEEN $2 AND $3',
       [t, p.start, p.end, p.id]
     );
+    await db.query(`UPDATE commission_entries e SET pay_period_id=x.pay_period_id,updated_at=now() FROM payroll_extras x
+ WHERE x.tenant_id=$1 AND x.pay_period_id=$2 AND x.kind='commission' AND (e.tenant_id,e.id)=(x.tenant_id,x.source_id) AND e.status='approved'`,[t,p.id]);
     const approved = (
       await db.query<Period>(
         "UPDATE pay_periods SET status='approved',approved_by=$3 WHERE tenant_id=$1 AND id=$2 RETURNING " +
@@ -448,6 +452,7 @@ export async function confirmPaid(
     const p = await period(db, t, i.periodId);
     if (p.status === 'paid') return { id: p.id, status: p.status };
     if (p.status !== 'approved') return conflict('Prepare and approve the period first.');
+    await db.query(`UPDATE commission_entries SET status='paid',paid_at=now(),updated_at=now() WHERE tenant_id=$1 AND pay_period_id=$2 AND status='approved'`,[t,p.id]);
     const reimbursements = (
       await db.query(
         "SELECT source_id FROM payroll_extras WHERE tenant_id=$1 AND pay_period_id=$2 AND kind='expense_reimbursement'",

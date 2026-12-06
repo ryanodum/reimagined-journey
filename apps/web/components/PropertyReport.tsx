@@ -11,6 +11,7 @@ interface Fact {
   homeValueMinor: string | null;
   builtYear: number | null;
   lotAreaSqm: number | null;
+  livingAreaSqm: number | null;
   observedAt: string;
 }
 interface Answer {
@@ -30,7 +31,7 @@ interface Report {
   answers: Answer[];
   canResearch: boolean;
 }
-const fields = 'id provider reference homeValueMinor builtYear lotAreaSqm observedAt';
+const fields = 'id provider reference homeValueMinor builtYear lotAreaSqm livingAreaSqm observedAt';
 const answer = 'id question answer provider model askedAt source { ' + fields + ' }';
 const date = (value: string) =>
   new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -134,6 +135,10 @@ export function PropertyReport({ id }: { id: string }) {
                     <dd>
                       {facts.lotAreaSqm === null ? 'Unavailable' : facts.lotAreaSqm.toLocaleString() + ' m²'}
                     </dd>
+                  </div>
+                  <div>
+                    <dt>Living area</dt>
+                    <dd>{facts.livingAreaSqm == null ? 'Unavailable' : Math.round(facts.livingAreaSqm / 0.09290304).toLocaleString() + ' sq ft'}</dd>
                   </div>
                 </dl>
                 <p className="provenance">

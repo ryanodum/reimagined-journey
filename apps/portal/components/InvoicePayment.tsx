@@ -11,6 +11,7 @@ type SavedResult = {
   actionUrl: string | null;
 };
 type Options = {
+  financingPreview?: import('../../../packages/contracts/src/quote-proposal').FinancingPreview;
   currency: string;
   outstandingMinor: string;
   availableMinor: string;
@@ -295,6 +296,7 @@ export function InvoicePayment({
   }
   return (
     <div className="invoice-pay">
+      {options?.financingPreview?.eligible && <section><h3>Estimated financing payments</h3>{options.financingPreview.plans.map(p=><p key={p.months}>{options.currency} {units(p.monthlyMinor,places(options.currency))}/month for {p.months} months at {p.aprBps/100}% APR</p>)}</section>}
       {error && (
         <p className="feedback" role="alert">
           {error}

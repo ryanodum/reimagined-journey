@@ -280,7 +280,7 @@ export interface ParcelAddress {
 }
 export interface ParcelFacts {
   provider:string; reference:string; homeValueMinor:string|null; builtYear:number|null;
-  lotAreaSqm:number|null; observedAt:string;
+  lotAreaSqm:number|null; livingAreaSqm:number|null; observedAt:string;
 }
 export interface PropertyDataPort {
   readonly provider:string;

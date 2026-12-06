@@ -30,6 +30,12 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
     await throttle(requestSource(req));await hub.requestHubReverification(pool,bearer(req),req.body?.returnInvoiceId);return reply.code(202).send({accepted:true});
   });
   app.post('/hub/access/logout',async(req,reply)=>{await hub.revokeHubSession(pool,bearer(req));return reply.code(204).send();});
+  app.get('/hub/memberships',req=>hub.listHubMemberships(pool,bearer(req)));
+  app.get('/hub/change-orders',req=>hub.hubChangeOrders(pool,bearer(req)));
+  app.post<{Body:Parameters<typeof hub.answerHubChangeOrder>[2]}>('/hub/change-orders/respond',{schema:{body:object({
+    id,action:{enum:['approved','declined']},name:{...text,maxLength:160},signature:{...text,maxLength:2000},consent:{type:'boolean'},reason:{...text,maxLength:500}
+  },['id','action'])}},req=>hub.answerHubChangeOrder(pool,bearer(req),req.body));
+  app.get('/hub/equipment',async req=>hub.listHubEquipment(pool,bearer(req)));
   app.get<{Querystring:{pastOffset?:string}}>('/hub/overview',{
     schema:{querystring:object({pastOffset:{type:'string',pattern:'^(0|[1-9][0-9]{0,6})$'}},[])}
   },async req=>hub.hubOverview(pool,bearer(req),{pastOffset:Number(req.query.pastOffset??0)}));

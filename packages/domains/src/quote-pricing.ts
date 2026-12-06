@@ -47,6 +47,7 @@ export function markedUpPrice(cost: string, markup: number) {
   return amount(round(minor(cost) * (basis + bps(markup, 10000000)), basis));
 }
 export interface PricingLine {
+  optionId?: string | null;
   id: string;
   quantity: string;
   unitPriceMinor: string;
@@ -61,6 +62,8 @@ export interface PricingLine {
   isSelected?: boolean;
 }
 export interface QuotePriceOptions {
+  memberDiscount?: import('./membership-discounts.ts').DiscountRule[] | null;
+  selectedOptionId?: string | null;
   selectedOptionalIds?: string[];
   depositMode?: 'none' | 'fixed' | 'percent';
   depositAmountMinor?: string | null;
@@ -68,6 +71,24 @@ export interface QuotePriceOptions {
   globalDiscountBps?: number;
   globalDiscountFixedMinor?: string | null;
   discountOrder?: 'exempt_first' | 'proportional';
+}
+export function memberSavings(items:{id:string;gross:bigint;eligible:boolean}[],rules:NonNullable<QuotePriceOptions['memberDiscount']>) {
+  // Choose one membership per purchase. Explicit commercial discounts take precedence.
+  let memberAmounts = items.map(()=>0n), memberTotal=0n, memberName:string|null=null, membershipId:string|null=null;
+  for(const rule of rules) {
+      let fixed=BigInt(rule.fixedMinor);
+      const amounts=items.map(l=>{
+        if(!l.eligible || l.gross<=0n) return 0n;
+        const percentage=round(l.gross*BigInt(rule.rates[l.id] ?? 0),basis);
+        const available=rule.eligibleIds.includes(l.id) ? (fixed<l.gross?fixed:l.gross) : 0n;
+        if(percentage>=available) return percentage;
+        fixed-=available;
+        return available;
+      });
+      const total=amounts.reduce((a,b)=>a+b,0n);
+      if(total>memberTotal) { memberAmounts=amounts; memberTotal=total; memberName=rule.name; membershipId=rule.membershipId; }
+  }
+  return {memberAmounts,memberTotal,memberName,membershipId};
 }
 export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}) {
   if (items.length > 100) bad('A quote supports at most 100 line items.');
@@ -82,7 +103,7 @@ export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}
     override = new Set(options.selectedOptionalIds);
     if (
       override.size !== options.selectedOptionalIds.length ||
-      [...override].some((id) => !items.some((x) => x.id === id && x.isOptional))
+      [...override].some((id) => !items.some((x) => x.id === id && !x.optionId && x.isOptional))
     )
       bad('Select only optional lines on this quote.');
   }
@@ -94,14 +115,17 @@ export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}
     round(signedMinor(i.unitPriceMinor) * quantityUnits(i.quantity), scale),
   );
   const selections = items.map(
-    (i) => !i.isOptional || (override ? override.has(i.id) : (i.isSelected ?? i.isPreselected ?? false)),
+    (i) => i.optionId ? i.optionId === options.selectedOptionId : !i.isOptional || (override ? override.has(i.id) : (i.isSelected ?? i.isPreselected ?? false)),
   );
+  const {memberAmounts,memberTotal,memberName,membershipId}=memberSavings(items.map((l,i)=>({id:l.id,gross:grossValues[i],
+    eligible:selections[i] && !l.discountBps && !minor(l.discountFixedMinor ?? '0')})),
+    options.globalDiscountBps || minor(options.globalDiscountFixedMinor ?? '0') ? [] : options.memberDiscount ?? []);
   const discounts = commercialDiscounts(
     items.map((l, i) => ({
       gross: grossValues[i]!,
       selected: selections[i]!,
       lineBps: l.discountBps ?? 0,
-      fixed: minor(l.discountFixedMinor ?? '0'),
+      fixed: minor(l.discountFixedMinor ?? '0')+memberAmounts[i],
       exempt: l.taxExempt ?? !(l.componentRateUnits?.some((rate) => rate > 0) || l.taxBps),
     })),
     {
@@ -136,7 +160,7 @@ export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}
       discountMinor: amount(off),
       taxMinor: amount(lineTax),
       totalMinor: amount(gross - off + lineTax),
-      costMinor: amount(lineCost),
+      costMinor: amount(lineCost), memberDiscountMinor:amount(memberAmounts[i]),
     };
   });
   const revenue = subtotal - discount,
@@ -164,6 +188,7 @@ export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}
   const ratio = revenue ? round(profit * basis, revenue) : null;
   return {
     lines,
+    membershipId, memberName, memberDiscountMinor:amount(memberTotal),
     subtotalMinor: amount(subtotal),
     discountMinor: amount(discount),
     taxMinor: amount(tax),

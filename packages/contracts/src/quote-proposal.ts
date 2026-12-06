@@ -36,7 +36,20 @@ export interface QuoteBrand {
   terminology: 'Quote' | 'Estimate';
 }
 
+export interface FinancingPreview {
+  eligible: boolean; minMinor: string; maxMinor: string;
+  plans: { months: number; aprBps: number; monthlyMinor: string }[];
+}
+export interface QuoteOption {
+  id: string; position: number; name: string; summary?: string | null; isRecommended?: boolean;
+}
+export interface PricedQuoteOption extends QuoteOption {
+  subtotalMinor: string | null; discountMinor: string | null; taxMinor: string | null;
+  totalMinor: string | null; depositMinor: string | null; financingPreview?: FinancingPreview | null;
+  costMinor?: string | null; marginMinor?: string | null; marginBps?: number | null; markupBps?: string | null;
+}
 export interface PublicLine {
+  optionId?: string | null;
   id: string;
   sectionId: string | null;
   name: string;
@@ -64,6 +77,8 @@ export interface QuoteInstallment {
 }
 
 export interface PublicQuote {
+  memberDiscountName?:string|null; memberDiscountMinor?:string|null;
+  options?: PricedQuoteOption[]; selectedOptionId?: string | null; financingPreview?: FinancingPreview | null;
   installmentTerms?: QuoteInstallment[];
   depositAllowCard?: boolean;
   depositAllowAch?: boolean;

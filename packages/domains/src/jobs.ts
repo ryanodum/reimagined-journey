@@ -35,6 +35,7 @@ import {
 
 export interface LineInput {
   id?: string;
+  catalogItemId?: string | null;
   description: string;
   quantity?: string;
   unitPriceMinor?: string; discountBps?:number; discountFixedMinor?:string;
@@ -297,7 +298,7 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
     fields = priceAccess(ctx, target);
   const old = (
     await db.query(
-      'SELECT id,quantity::text,unit_price_minor::text price,unit_cost_minor::text cost,coalesce(quote_line_discount_bps,0) bps,discount_fixed_minor::text fixed FROM job_lines WHERE tenant_id=$1 AND job_id=$2',
+      'SELECT id,catalog_item_id,quantity::text,unit_price_minor::text price,unit_cost_minor::text cost,coalesce(quote_line_discount_bps,0) bps,discount_fixed_minor::text fixed FROM job_lines WHERE tenant_id=$1 AND job_id=$2',
       [t, j],
     )
   ).rows;
@@ -320,7 +321,7 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
     const rate=Number(discountBps(l.discountBps ?? previous?.bps ?? 0));
     const fixed=minor(l.discountFixedMinor ?? previous?.fixed ?? '0');
     if ((rate && fixed>0n) || (BigInt(price)<=0n && (rate>0||fixed>0n)) || (fixed>0n && fixed>(BigInt(price)*quantity+500000n)/1000000n)) invalid('Choose one discount on a positive-price job line.');
-    return {id,description:str(l.description,10000),qty,price,cost,rate,fixed:fixed.toString(),existed:!!previous};
+    return {id,catalogItemId:l.catalogItemId===undefined?previous?.catalog_item_id:l.catalogItemId?uuid(l.catalogItemId):null,description:str(l.description,10000),qty,price,cost,rate,fixed:fixed.toString(),existed:!!previous};
   });
   // Stable IDs preserve document provenance and media links when a line is reordered.
   await db.query('DELETE FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND NOT(id=ANY($3::uuid[]))', [
@@ -335,13 +336,13 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
   for (const [pos, l] of prepared.entries()) {
     if (l.existed)
       await db.query(
-        'UPDATE job_lines SET position=$4,description=$5,quantity=$6,unit_price_minor=$7,unit_cost_minor=$8,quote_line_discount_bps=$9,discount_fixed_minor=$10 WHERE tenant_id=$1 AND job_id=$2 AND id=$3',
-        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost,l.rate,l.fixed],
+        'UPDATE job_lines SET position=$4,description=$5,quantity=$6,unit_price_minor=$7,unit_cost_minor=$8,quote_line_discount_bps=$9,discount_fixed_minor=$10,catalog_item_id=$11 WHERE tenant_id=$1 AND job_id=$2 AND id=$3',
+        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost,l.rate,l.fixed,l.catalogItemId],
       );
     else
       await db.query(
-        'INSERT INTO job_lines(tenant_id,job_id,id,position,description,quantity,unit_price_minor,unit_cost_minor,quote_line_discount_bps,discount_fixed_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
-        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost,l.rate,l.fixed],
+        'INSERT INTO job_lines(tenant_id,job_id,id,position,description,quantity,unit_price_minor,unit_cost_minor,quote_line_discount_bps,discount_fixed_minor,catalog_item_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost,l.rate,l.fixed,l.catalogItemId],
       );
   }
 }

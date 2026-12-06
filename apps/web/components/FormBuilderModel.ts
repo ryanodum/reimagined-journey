@@ -6,7 +6,7 @@ export type WorkWindow={memberId:string;isoWeekday:number;localStart:string;loca
 export type Boundary={type:'Polygon'|'MultiPolygon';coordinates:unknown[]};
 export type Definition={
  formId?:string;expectedVersion?:number;name:string;slug:string;bookingType:'request'|'assessment'|'service';
- approvalRequired:boolean;accentColor:string;logoUpload?:string|null;timezone:string;pages:Page[];serviceIds:string[];serviceArea:Boundary|null;
+ approvalRequired:boolean;accentColor:string;logoUpload?:string|null;timezone:string;pages:Page[];serviceIds:string[];serviceArea:Boundary|null;allowedPostalCodes:string[];
  workWindows:WorkWindow[];leadMinutes:number;slotIntervalMinutes:number;isDefault:boolean;visibleInHub:boolean
 };
 export type Summary={id:string;name:string;slug:string;version:number;bookingType:Definition['bookingType'];token:string;isDefault:boolean};
@@ -14,7 +14,7 @@ export type Model={definition:Definition;logoAssetId?:string|null;token:string;h
 export type Service={id:string;name:string;unitPriceMinor:string;currency:string;durationMinutes:number;quantityAllowed:boolean;published:boolean};
 export type Worker={id:string;displayName:string;state:string};
 export function blank():Definition{return {name:'',slug:'',bookingType:'request',approvalRequired:true,accentColor:'#24533b',
- timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',pages:[{heading:'Service details',questions:[]}],serviceIds:[],serviceArea:null,
+ timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',pages:[{heading:'Service details',questions:[]}],serviceIds:[],serviceArea:null,allowedPostalCodes:[],
  workWindows:[],leadMinutes:0,slotIntervalMinutes:15,isDefault:false,visibleInHub:false};}
 export function move<T>(rows:T[],index:number,offset:number):T[]{
  const next=rows.slice();const to=index+offset;

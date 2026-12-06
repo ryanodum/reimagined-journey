@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { date as calendarDate } from './jobs-access.ts';
 import type { PoolClient } from 'pg';
 import { CrmError, normalizeContactMethod } from './crm.ts';
 import type { IdentityPrincipal } from './identity.ts';
@@ -253,7 +254,7 @@ async function customFields(
     const f = obj(raw),
       name = str(f.name),
       type = str(f.type);
-    if (!['text', 'numeric', 'area', 'dropdown', 'boolean'].includes(type)) invalid('Unknown custom field type.');
+    if (!['text', 'numeric', 'area', 'date', 'dropdown', 'boolean'].includes(type)) invalid('Unknown custom field type.');
     const opts = type === 'dropdown' ? array(f.options ?? []).map((v) => str(v)) : null;
     if (type === 'dropdown' && (!opts?.length || new Set(opts).size!==opts.length || !opts.includes(str(f.value))))
       invalid('Dropdown value must be one of its declared options.');
@@ -289,9 +290,9 @@ async function customFields(
     const numeric = type === 'numeric' || type === 'area' ? String(f.value) : null;
     if (numeric !== null && !/^[+-]?\d+(?:\.\d+)?$/.test(numeric)) invalid('Invalid numeric custom field.');
     await db.query(
-      `INSERT INTO custom_field_values(tenant_id,definition_id,entity_kind,entity_id,field_type,text_value,numeric_value,boolean_value,area_unit)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(tenant_id,definition_id,entity_id) DO UPDATE SET text_value=EXCLUDED.text_value,
-      numeric_value=EXCLUDED.numeric_value,boolean_value=EXCLUDED.boolean_value,area_unit=EXCLUDED.area_unit`,
+      `INSERT INTO custom_field_values(tenant_id,definition_id,entity_kind,entity_id,field_type,text_value,numeric_value,boolean_value,area_unit,date_value)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(tenant_id,definition_id,entity_id) DO UPDATE SET text_value=EXCLUDED.text_value,
+      numeric_value=EXCLUDED.numeric_value,boolean_value=EXCLUDED.boolean_value,area_unit=EXCLUDED.area_unit,date_value=EXCLUDED.date_value`,
       [
         t,
         key,
@@ -301,7 +302,8 @@ async function customFields(
         type === 'text' || type === 'dropdown' ? str(f.value, 10000) : null,
         numeric,
         type === 'boolean' ? boolRequired(f.value) : null,
-        type === 'area' ? str(f.areaUnit) : null
+        type === 'area' ? str(f.areaUnit) : null,
+        type === 'date' ? calendarDate(typeof f.value === 'string' ? f.value : '') : null
       ]
     );
   }
@@ -531,7 +533,7 @@ const customProjection = (
   alias: 'c' | 'p'
 ) => `COALESCE((SELECT jsonb_agg(jsonb_build_object(
   'name',d.name,'type',v.field_type,'options',d.options,'transferable',d.transferable,'clientVisible',d.client_visible,'reportVisible',d.report_visible,
-  'value',CASE WHEN v.field_type='boolean' THEN to_jsonb(v.boolean_value) WHEN v.numeric_value IS NOT NULL THEN to_jsonb(v.numeric_value::text) ELSE to_jsonb(v.text_value) END,
+  'value',CASE WHEN v.field_type='boolean' THEN to_jsonb(v.boolean_value) WHEN v.field_type='date' THEN to_jsonb(to_char(v.date_value,'YYYY-MM-DD')) WHEN v.numeric_value IS NOT NULL THEN to_jsonb(v.numeric_value::text) ELSE to_jsonb(v.text_value) END,
   'areaUnit',v.area_unit) ORDER BY d.name) FROM custom_field_values v JOIN custom_field_definitions d ON(d.tenant_id,d.id)=(v.tenant_id,v.definition_id)
   WHERE v.tenant_id=${alias}.tenant_id AND v.entity_kind='${kind}' AND v.entity_id=${alias}.id),'[]'::jsonb)`;
 const exportQuery = `SELECT c.id::text AS "clientId",c.display_name AS "displayName",c.kind,c.lifecycle,(c.archived_at IS NOT NULL)::text AS archived,

@@ -44,7 +44,7 @@ export const customerSchema = `
   input FormPageInput { heading:String!,questions:[FormQuestionInput!]! }
   input WorkWindowInput { memberId:ID!,isoWeekday:Int!,localStart:String!,localEnd:String! }
   input PublishBookingFormInput { commandId:ID!,formId:ID,expectedVersion:Int,name:String!,slug:String!,bookingType:String!,
-    approvalRequired:Boolean,accentColor:String,logoUpload:String,timezone:String!,pages:[FormPageInput!]!,serviceIds:[ID!],serviceArea:GeoJSON,
+    approvalRequired:Boolean,accentColor:String,logoUpload:String,timezone:String!,pages:[FormPageInput!]!,serviceIds:[ID!],serviceArea:GeoJSON,allowedPostalCodes:[String!],
     workWindows:[WorkWindowInput!],leadMinutes:Int,slotIntervalMinutes:Int,isDefault:Boolean,visibleInHub:Boolean }
   type PublishedForm { formId:ID!,version:Int!,token:String! }
   type IntakeRequest { id:ID!,summary:String!,status:String!,clientId:ID!,propertyId:ID,createdAt:String!,duplicateCandidateCount:Int! }

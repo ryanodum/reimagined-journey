@@ -49,7 +49,11 @@ const flag = { type: 'boolean' };
 const count = { type: 'integer' };
 const array = (items: object) => ({ type: 'array', items });
 // Serialize only these fields, including for documents issued by older software.
+const financing = {anyOf:[{type:'null'},object({eligible:flag,minMinor:text,maxMinor:text,plans:array(object({months:count,aprBps:count,monthlyMinor:text}))})]};
 const proposal = object({
+  memberDiscountName:nullableText,memberDiscountMinor:nullableText,selectedOptionId:nullableText,financingPreview:financing,
+  options:array(object({id:uuid,position:count,name:text,summary:nullableText,isRecommended:flag,totalMinor:nullableText,depositMinor:nullableText,
+    subtotalMinor:nullableText,discountMinor:nullableText,taxMinor:nullableText,financingPreview:financing})),
   id: uuid,
   number: text,
   label: text,
@@ -75,7 +79,7 @@ const proposal = object({
   lines: array(
     object({
       id: uuid,
-      sectionId: nullableText,
+      optionId: { ...nullableText, default:null }, sectionId: nullableText,
       name: text,
       description: nullableText,
       quantity: nullableText,
@@ -168,10 +172,10 @@ export function registerHubQuotes(app: FastifyInstance, pool: Pool) {
       })
     )
   );
-  app.post<{ Params: QuoteParams; Body: { selectedIds: string[]; expectedRevision: number } }>(
+  app.post<{ Params: QuoteParams; Body: { selectedOptionId?:string; selectedIds: string[]; expectedRevision: number } }>(
     route + '/selection',
     {
-      schema: { params, body: object({ selectedIds, expectedRevision }), response: { 200: proposal } }
+      schema: { params, body: object({ selectedOptionId:uuid,selectedIds, expectedRevision },['selectedIds','expectedRevision']), response: { 200: proposal } }
     },
     (req) =>
       respond(
@@ -181,11 +185,16 @@ export function registerHubQuotes(app: FastifyInstance, pool: Pool) {
               'CONFLICT',
               'A revised quote is available. Reopen it to review the new version.'
             );
-          if (!(await canSelect()))
-            throw new HubError('FORBIDDEN', 'Changing the optional items is unavailable.');
+          const canSelectOptions=await canSelect();
+          if(!canSelectOptions) {
+            const current=await portalQuoteProposal(db,recipient(c),doc.id);
+            const defaults=current.lines.filter(l=>l.optional && l.selected).map(l=>l.id);
+            if(!req.body.selectedOptionId || defaults.length!==req.body.selectedIds.length || !defaults.every(id=>req.body.selectedIds.includes(id)))
+              throw new HubError('FORBIDDEN','Changing the optional items is unavailable.');
+          }
           return {
-            ...(await portalQuoteProposal(db, recipient(c), doc.id, req.body.selectedIds)),
-            canSelectOptions: true
+            ...(await portalQuoteProposal(db, recipient(c), doc.id, req.body.selectedIds,req.body.selectedOptionId)),
+            canSelectOptions
           };
         })
       )
@@ -197,7 +206,7 @@ export function registerHubQuotes(app: FastifyInstance, pool: Pool) {
       schema: {
         params,
         body: object(
-          { requestId: uuid, expectedRevision, selectedIds, consent: { const: true }, signature },
+          { requestId: uuid, expectedRevision, selectedOptionId:uuid, selectedIds, consent: { const: true }, signature },
           ['requestId', 'expectedRevision', 'consent']
         ),
         response: { 200: result }
@@ -221,7 +230,7 @@ export function registerHubQuotes(app: FastifyInstance, pool: Pool) {
             requestId: req.body.requestId,
             quoteId: doc.id,
             expectedRevision: req.body.expectedRevision,
-            selectedIds: req.body.selectedIds,
+            selectedIds: req.body.selectedIds, ...(req.body.selectedOptionId ? {selectedOptionId:req.body.selectedOptionId}:{}),
             signature: req.body.signature,
             consent: req.body.consent
           });

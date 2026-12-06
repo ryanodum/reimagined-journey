@@ -1,4 +1,5 @@
-import {commercialDiscounts} from './quote-pricing.ts';
+import { computeActiveMemberDiscount } from './membership-discounts.ts';
+import { memberSavings, commercialDiscounts} from './quote-pricing.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
@@ -16,6 +17,7 @@ import {
 } from './financial-ledger.ts';
 
 export interface InvoiceLine {
+  catalogItemId?:string | null;
   description: string;
   quantity: string;
   unitPriceMinor: string;
@@ -291,15 +293,17 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
     ).rowCount
   )
     return lost('Customer unavailable.');
+  let standalonePricing=!i.jobId;
   if (i.jobId) {
     const j = (
-      await db.query('SELECT client_id,property_id,currency FROM jobs WHERE tenant_id=$1 AND id=$2', [
+      await db.query('SELECT quote_id,client_id,property_id,currency FROM jobs WHERE tenant_id=$1 AND id=$2', [
         t,
         id(i.jobId),
       ])
     ).rows[0];
     if (!j || j.client_id !== i.clientId || j.property_id !== i.propertyId || j.currency !== i.currency)
       return conflict('Invoice job or currency does not match its customer and property.');
+    standalonePricing=!j.quote_id && i.sourceKey.startsWith('staff/');
   }
   if (i.consolidatedJobIds) {
     const all = i.consolidatedJobIds;
@@ -347,7 +351,20 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
     return lost('Billing schedule unavailable.');
   if (i.progressStageId && i.allowPartial)
     return bad('A progress invoice requires its full outstanding balance.');
-  const priced = await priceInvoice(db, i);
+  let priced = await priceInvoice(db, i);
+  let appliedMembership: {membershipId:string;name:string|null;amountMinor:string} | null=null;
+  // These other sources already carry the accepted, imported or previously issued terms.
+  if (standalonePricing && !i.progressStageId && !i.importId && !i.consolidatedJobIds && !i.replacesInvoiceId &&
+      !i.sourceKey.startsWith('membership/') && !i.discountBps && !money(i.discountMinor ?? '0')) {
+    const lines=i.lines.map((l,n)=>({...l,id:String(n)}));
+    const rules=await computeActiveMemberDiscount(db,t,i.clientId,lines);
+    const saving=memberSavings(priced.lines.map((l,n)=>({id:String(n),gross:l.gross,eligible:!l.item.discountBps && !l.lineDiscount})),rules);
+    if(saving.membershipId) {
+      appliedMembership={membershipId:saving.membershipId,name:saving.memberName,amountMinor:saving.memberTotal.toString()};
+      i={...i,lines:i.lines.map((l,n)=>saving.memberAmounts[n] ? {...l,discountMinor:saving.memberAmounts[n].toString()} : l)};
+      priced=priceInvoiceSnapshot(i,priced.taxSnapshot);
+    }
+  }
   if (i.progressStageId) {
     const stage = (
       await db.query(
@@ -386,8 +403,8 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
     );
   const number = i.importId && i.importNumber ? note(i.importNumber, 100) : 'INV-' + num.padStart(6, '0');
   await db.query(
-    `INSERT INTO invoices(tenant_id,id,number,client_id,property_id,progress_stage_id,state,currency,issued_on,due_on,tax_profile_id,discount_order,subtotal_minor,discount_minor,tax_minor,allow_card,allow_ach,allow_customer_partial,financial_source_key,issue_hash,created_by,billing_schedule_id,billing_cycle_on,import_id,billing_terms_id,applied_term_label,replaces_invoice_id)
- VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
+    `INSERT INTO invoices(tenant_id,id,number,client_id,property_id,progress_stage_id,state,currency,issued_on,due_on,tax_profile_id,discount_order,subtotal_minor,discount_minor,tax_minor,allow_card,allow_ach,allow_customer_partial,member_discount,financial_source_key,issue_hash,created_by,billing_schedule_id,billing_cycle_on,import_id,billing_terms_id,applied_term_label,replaces_invoice_id)
+ VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$27,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
     [
       t,
       invoice,
@@ -412,7 +429,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       i.billingScheduleId ?? null,
       i.cycleOn ?? null,
       i.importId ?? null,
-      i.appliedTerm?.id ?? null, i.appliedTerm?.label ?? null, i.replacesInvoiceId ?? null,
+      i.appliedTerm?.id ?? null, i.appliedTerm?.label ?? null, i.replacesInvoiceId ?? null, appliedMembership ? JSON.stringify(appliedMembership) : null,
     ]
   );
   for (const source of i.consolidatedJobIds ?? (i.jobId ? [i.jobId] : []))
@@ -422,7 +439,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
     );
   for (const [n, line] of priced.lines.entries()) {
     await db.query(
-      'INSERT INTO invoice_lines(tenant_id,id,invoice_id,sequence,description,quantity,unit_price_minor,unit_cost_minor,taxable,net_minor,job_id,fixed_tax_bps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+      'INSERT INTO invoice_lines(tenant_id,id,invoice_id,sequence,description,quantity,unit_price_minor,unit_cost_minor,taxable,net_minor,job_id,fixed_tax_bps,catalog_item_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
       [
         t,
         line.id,
@@ -436,6 +453,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
         (line.base - line.global).toString(),
         i.lineJobIds?.[n] ?? i.jobId ?? null,
         line.item.taxRateBps ?? null,
+        line.item.catalogItemId ?? null,
       ]
     );
     for (const [label, q] of [

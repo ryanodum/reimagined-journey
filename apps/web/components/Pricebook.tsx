@@ -8,10 +8,13 @@ import { markedUpPrice, priceAssembly } from '../../../packages/domains/src/quot
 import './FormBuilder.css';
 import './Pricebook.css';
 
+type Category = {id:string;name:string;description:string|null;parentId:string|null;position:number;archivedAt:string|null};
 type Kind = 'service' | 'material' | 'labor' | 'assembly';
 type Item = {
   id: string;
   revision: number;
+  categoryId: string | null;
+  taxable: boolean;
   name: string;
   sku: string | null;
   description: string | null;
@@ -25,6 +28,8 @@ type Item = {
 type Draft = {
   id?: string;
   revision?: number;
+  categoryId: string | null;
+  taxable: boolean;
   name: string;
   sku: string;
   description: string;
@@ -36,7 +41,7 @@ type Draft = {
   parts: { itemId: string; quantity: string; markup: string }[];
 };
 const fields =
-  'id revision kind sku name description currency unitPriceMinor unitCostMinor markupBps components {itemId quantity markupBps}';
+  'id revision kind sku categoryId taxable name description currency unitPriceMinor unitCostMinor markupBps components {itemId quantity markupBps}';
 function digits(currency: string) {
   if (!/^[A-Z]{3}$/.test(currency)) throw Error('Enter a three-letter currency.');
   return (
@@ -64,6 +69,8 @@ function percent(value: string) {
 }
 const pct = (n: number | null) => (n === null ? '' : major(String(n), 'USD'));
 const blank = (currency: string): Draft => ({
+  categoryId: null,
+  taxable: true,
   name: '',
   sku: '',
   description: '',
@@ -78,6 +85,8 @@ function edit(i: Item): Draft {
   return {
     id: i.id,
     revision: i.revision,
+    categoryId: i.categoryId,
+    taxable: i.taxable,
     name: i.name,
     sku: i.sku ?? '',
     description: i.description ?? '',
@@ -94,6 +103,8 @@ function input(d: Draft) {
     id: d.id,
     expectedRevision: d.revision,
     kind: d.kind,
+    categoryId: d.categoryId,
+    taxable: d.taxable,
     name: d.name,
     sku: d.sku || null,
     description: d.description || null,
@@ -158,10 +169,112 @@ type Access = {
   assemblies: boolean;
   imports: boolean;
 };
+function CategoryEditor({ categories, saved }: { categories: Category[]; saved: () => Promise<void> }) {
+  const [id, setId] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const retry = useRef<{ hash: string; id: string } | null>(null);
+  const current = categories.find((c) => c.id === id);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const archive = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'archive';
+    const action = archive ? 'archiveCatalogCategory' : 'saveCatalogCategory';
+    const type = archive ? 'ArchiveCatalogCategoryInput' : 'SaveCatalogCategoryInput';
+    const input = archive
+      ? { id }
+      : {
+          id: id || undefined,
+          name: data.get('name'),
+          description: data.get('description'),
+          parentId: data.get('parentId') || null,
+          position: Number(data.get('position')),
+        };
+    setError('');
+    setBusy(true);
+    try {
+      const hash = JSON.stringify([action, input]);
+      if (retry.current?.hash !== hash) retry.current = { hash, id: crypto.randomUUID() };
+      await graph('mutation($input:' + type + '!){' + action + '(input:$input){id}}', {
+        input: { ...input, commandId: retry.current.id },
+      });
+      retry.current = null;
+      setId('');
+      form.reset();
+      await saved();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details className="builder-panel">
+      <summary>Manage categories</summary>
+      <label>
+        Catalog category
+        <select
+          value={id}
+          onChange={(e) => {
+            setId(e.target.value);
+            setError('');
+          }}
+        >
+          <option value="">New category</option>
+          {categories
+            .filter((c) => !c.archivedAt)
+            .map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+        </select>
+      </label>
+      <form key={id} onSubmit={submit}>
+        <fieldset disabled={busy}>
+          <label>
+            Name
+            <input name="name" required maxLength={500} defaultValue={current?.name} />
+          </label>
+          <label>
+            Parent category
+            <select name="parentId" defaultValue={current?.parentId || ''}>
+              <option value="">Top level</option>
+              {categories
+                .filter((c) => !c.archivedAt && c.id !== id)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label>
+            Description
+            <textarea name="description" defaultValue={current?.description ?? ''} />
+          </label>
+          <label>
+            Position
+            <input name="position" type="number" min={0} required defaultValue={current?.position ?? 0} />
+          </label>
+          <button className="primary">Save category</button>{' '}
+          {id && (
+            <button className="secondary" value="archive" formNoValidate>
+              Archive category
+            </button>
+          )}
+          <Alert>{error}</Alert>
+        </fieldset>
+      </form>
+    </details>
+  );
+}
 export function Pricebook() {
   const [access, setAccess] = useState<Access | null>(null);
   const [tab, setTab] = useState<'catalog' | 'imports'>('catalog'),
     [items, setItems] = useState<Item[]>([]),
+    [categories,setCategories] = useState<Category[]>([]),
     [draft, setDraft] = useState<Draft | null>(null),
     [term, setTerm] = useState('');
   const [busy, setBusy] = useState(true),
@@ -179,7 +292,8 @@ export function Pricebook() {
       setAccess(caps);
       setCurrency(caps.currency);
       if (caps.catalog) {
-        const v = await graph<{ pricebookCatalog: Item[] }>('{pricebookCatalog{' + fields + '}}');
+        const v = await graph<{ pricebookCatalog: Item[];listCatalogCategories:Category[] }>('{pricebookCatalog{' + fields + '} listCatalogCategories(includeArchived:true){id name description parentId position archivedAt}}');
+        setCategories(v.listCatalogCategories);
         setItems(v.pricebookCatalog);
       } else if (caps.imports) setTab('imports');
       else setError('Your account does not have access to the Pricebook.');
@@ -325,6 +439,15 @@ export function Pricebook() {
                     />
                   </label>
                 </div>
+                <div className="builder-columns">
+                  <label>Category
+                    <select value={draft.categoryId ?? ''} onChange={e=>update({categoryId:e.target.value || null})}>
+                      <option value="">Uncategorized</option>
+                      {categories.filter(c=>!c.archivedAt || c.id===draft.categoryId).map(c=><option key={c.id} value={c.id}>{c.name}{c.archivedAt?' (archived)':''}</option>)}
+                    </select>
+                  </label>
+                  <label className="builder-check"><input type="checkbox" checked={draft.taxable} onChange={e=>update({taxable:e.target.checked})}/>Taxable</label>
+                </div>
                 <label>
                   Description
                   <textarea
@@ -455,6 +578,7 @@ export function Pricebook() {
             </form>
           ) : (
             <>
+              {access?.assemblies && <CategoryEditor categories={categories} saved={load}/>}
               <div className="pricebook-filter">
                 <label>
                   Search catalog
@@ -498,7 +622,7 @@ export function Pricebook() {
                           {i.name}
                           <small>{i.sku || titleCase(i.kind)}</small>
                         </strong>
-                        <span>{titleCase(i.kind)}</span>
+                        <span>{categories.find(c=>c.id===i.categoryId)?.name || titleCase(i.kind)}<small>{i.taxable ? 'Taxable' : 'Tax exempt'}</small></span>
                         <span>
                           {i.unitPriceMinor !== null
                             ? major(i.unitPriceMinor, i.currency) + ' ' + i.currency

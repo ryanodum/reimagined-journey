@@ -11,15 +11,16 @@ export const reviewFields = 'id author rating text publishedAt';
 export const brandFields =
   'businessName publicContact logoAssetId headerColor layout footer standardTerms terminology';
 const displayFields =
-  'id number status revision currency label terms clientMessage signatureRequired installmentTerms{label kind amountMinor basisPoints dueOn} depositAllowCard depositAllowAch depositMode depositAmountMinor depositBps globalDiscountBps globalDiscountFixedMinor discountOrder showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
+  'selectedOptionId memberDiscountName memberDiscountMinor options{id position name summary isRecommended subtotalMinor discountMinor taxMinor totalMinor depositMinor} financingPreview{eligible minMinor maxMinor plans{months aprBps monthlyMinor}} id number status revision currency label terms clientMessage signatureRequired installmentTerms{label kind amountMinor basisPoints dueOn} depositAllowCard depositAllowAch depositMode depositAmountMinor depositBps globalDiscountBps globalDiscountFixedMinor discountOrder showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
 const lineFields =
-  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps discountFixedMinor';
+  'id optionId sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps discountFixedMinor';
 export const publicFields = `${displayFields} brand{${brandFields}} sections{${sectionFields}} reviews{${reviewFields}} lines{${lineFields}}`;
 export const staffFields = (
   cost: boolean
-) => `${displayFields} clientId clientName propertyId salespersonId canEditPrices canEditCosts documentRateUnits availableFeatures changeRequests{revision details createdAt} ${cost ? 'marginMinor marginBps' : ''}
+) => `${displayFields} ${cost ? 'options{id costMinor marginMinor marginBps markupBps}' : ''} clientId clientName propertyId salespersonId canEditPrices canEditCosts documentRateUnits availableFeatures changeRequests{revision details createdAt} ${cost ? 'marginMinor marginBps' : ''}
  brand{${brandFields}} sections{${sectionFields}} reviews{${reviewFields}} lines{${lineFields} catalogItemId ${cost ? 'unitCostMinor markupRate' : ''}}`;
 export type CatalogItem = {
+  taxable: boolean;
   id: string;
   name: string;
   kind: string;
@@ -79,11 +80,11 @@ export async function uploadAsset(quote: string, kind: string, file: File) {
   const data = (await res.json()) as { assetId: string };
   return data.assetId;
 }
-export async function previewQuote(id: string, selectedIds?: string[]) {
+export async function previewQuote(id: string, selectedIds?: string[],selectedOptionId?:string) {
   return (
     await graph<{ previewQuote: PublicQuote }>(
-      `query($id:ID!,$selected:[ID!]){previewQuote(id:$id,selectedIds:$selected){${publicFields}}}`,
-      { id, selected: selectedIds }
+      `query($id:ID!,$selected:[ID!],$tier:ID){previewQuote(id:$id,selectedIds:$selected,selectedOptionId:$tier){${publicFields}}}`,
+      { id, selected: selectedIds,tier:selectedOptionId }
     )
   ).previewQuote;
 }

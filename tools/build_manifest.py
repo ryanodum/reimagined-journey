@@ -172,7 +172,9 @@ def assemble():
             "areas": [{"id": code, "name": name, "featureCount": sum(f["area"] == code for f in features.values()),
                        "featuresWithTestedBehavior": sum(features[k]["area"] == code for k in runtime)}
                       for name, code in areas.items()],
-            "features": list(features.values())}
+            "features": list(features.values()),
+            **({"unifiedParity": json.loads((ARCH / "unified-parity.json").read_text(encoding="utf-8"))}
+               if (ARCH / "unified-parity.json").is_file() else {})}
 
 
 def publish_manifest(destination, serialized):

@@ -1,7 +1,7 @@
 import { pruneCentralExports } from '../../packages/domains/src/central-reports.ts';
 import {recordInvoicePayment} from '../../packages/domains/src/financial-payments.ts';
 import assert from 'node:assert/strict';
-import { randomUUID as id, createHash, createHmac } from 'node:crypto';
+import { randomUUID as id, randomInt, createHash, createHmac } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -685,6 +685,97 @@ test('E2E-12 | Consented franchise units, independent seats and accounts, concur
       "INSERT INTO invoice_media(tenant_id,invoice_id,asset_id,display_order,purpose) VALUES($1,$2,$3,0,'published_attachment')",
       [a, first.id, asset],
     );
+    const exportedIds = {
+      property_equipment: id(),
+      service_memberships: id(),
+      inventory_stock_levels: id(),
+      commission_entries: id(),
+      voip_calls: id(),
+    };
+    const offer = id(),
+      depot = id(),
+      item = id(),
+      commission = id(),
+      phone = id(),
+      officeNumber = '+1' + randomInt(2_000_000_000, 10_000_000_000),
+      tech = workerIds.get(a)!;
+    const seedRecord = (sql: string, ...args: unknown[]) => admin.query(sql, [a, ...args]);
+    await seedRecord(
+      "INSERT INTO property_equipment(tenant_id,id,property_id,model,serial_number) VALUES($1,$2,$3,'Franchise pump','SERIAL-A')",
+      exportedIds.property_equipment,
+      property.id,
+    );
+    await seedRecord(
+      "INSERT INTO membership_offers(tenant_id,id,code,revision,name,renewal_period,currency,fee_minor) VALUES($1,$2,'PLAN',1,'Annual franchise plan','1 year','USD',5000)",
+      offer,
+    );
+    await seedRecord(
+      "INSERT INTO service_memberships(tenant_id,id,client_id,offer_id,starts_on,renews_on,state) VALUES($1,$2,$3,$4,current_date,current_date+365,'active')",
+      exportedIds.service_memberships,
+      customer.id,
+      offer,
+    );
+    await seedRecord(
+      "INSERT INTO inventory_locations(tenant_id,id,name,kind) VALUES($1,$2,'Albany depot','warehouse')",
+      depot,
+    );
+    await seedRecord(
+      "INSERT INTO catalog_items(tenant_id,id,name,kind,currency,unit_price_minor,unit_cost_minor) VALUES($1,$2,'Hose','material','USD',500,100)",
+      item,
+    );
+    await seedRecord(
+      'INSERT INTO inventory_stock_levels(tenant_id,id,location_id,catalog_item_id,quantity_on_hand) VALUES($1,$2,$3,$4,3)',
+      exportedIds.inventory_stock_levels,
+      depot,
+      item,
+    );
+    await seedRecord(
+      "INSERT INTO commission_rules(tenant_id,id,name,mode,trigger_event,flat_amount_minor) VALUES($1,$2,'Service bonus','flat','job_completed',300)",
+      commission,
+    );
+    await seedRecord(
+      "INSERT INTO commission_entries(tenant_id,id,rule_id,member_id,job_id,currency,basis_amount_minor,commission_amount_minor,calculation_detail,earned_on) VALUES($1,$2,$3,$4,$5,'USD',5000,300,'{}',current_date)",
+      exportedIds.commission_entries,
+      commission,
+      tech,
+      job.id,
+    );
+    await seedRecord(
+      "INSERT INTO phone_numbers(tenant_id,id,e164,provider,provider_number_id,country,registration_state,provisioned_for,inbound_target) VALUES($1,$2,$3,'simulator',$2::uuid::text,'US','verified','human','disabled')",
+      phone,
+      officeNumber,
+    );
+    await seedRecord(
+      "INSERT INTO voip_calls(tenant_id,id,phone_number_id,client_id,provider_call_sid,direction,from_e164,to_e164,state) VALUES($1,$2,$3,$4,$2::uuid::text,'inbound','+15185550183',$5,'completed')",
+      exportedIds.voip_calls,
+      phone,
+      customer.id,
+      officeNumber,
+    );
+    for (const [dataset, amount] of [
+      ['commissions', '300'],
+      ['memberships', '5000'],
+    ]) {
+      const selection = { dataset, clientId: customer.id, columns: ['label', 'amountMinor'] };
+      const report = (
+        await graph(location, 'query($i:ReportSelection!){runBuiltInReport(input:$i)}', { i: selection })
+      ).runBuiltInReport;
+      assert.ok(report.rows.some((row: { amountMinor: string }) => String(row.amountMinor) === amount));
+      for (const format of ['csv', 'pdf']) {
+        const output = await mutation(location, 'exportReportOrDocument', 'ReportSelection', {
+          ...selection,
+          format,
+        });
+        const file = await api.inject({
+          method: 'GET',
+          url: '/v1/reports/exports/' + output.id,
+          headers: { authorization: 'Bearer ' + location },
+        });
+        assert.equal(file.statusCode, 200);
+        if (format === 'csv') assert.ok(file.body.includes(amount));
+        else assert.equal(file.rawPayload.subarray(0, 5).toString(), '%PDF-');
+      }
+    }
     const command = { commandId: id() },
       exported = await mutation(
         location,
@@ -708,12 +799,13 @@ test('E2E-12 | Consented franchise units, independent seats and accounts, concur
     execFileSync('python3', [
       '-c',
       `import sys,zipfile,json,hashlib,csv,io,sqlite3
-z=zipfile.ZipFile(sys.argv[1]); client,prop,job,inv,outsider=sys.argv[2:]
+z=zipfile.ZipFile(sys.argv[1]); client,prop,job,inv,outsider,extracts=sys.argv[2:]
 assert z.testzip() is None
 manifest=json.loads(z.read('manifest.json')); paths={f['path'] for f in manifest['files']}; assert all(hashlib.sha256(z.read(f['path'])).hexdigest()==f['sha256'] for f in manifest['files'])
 assert any(p.endswith('.vcf') and b'BEGIN:VCARD' in z.read(p) for p in paths)
 assert z.read('invoices/'+inv+'.pdf').startswith(b'%PDF-') and z.read('jobs/'+job+'.pdf').startswith(b'%PDF-')
 def rows(p):return list(csv.DictReader(io.StringIO(z.read('reports/'+p+'.csv').decode())))
+for table,expected in json.loads(extracts).items(): assert any(row['id']==expected for row in rows(table)),table
 db=sqlite3.connect(':memory:');db.executescript('create table properties(id,client);create table jobs(id,client,prop);create table invoices(id,prop);create table allocations(invoice,payment,amount);create table payments(id,client);')
 db.executemany('insert into properties values(?,?)',[(r['id'],r['client_id']) for r in rows('properties')]);db.executemany('insert into jobs values(?,?,?)',[(r['id'],r['client_id'],r['property_id']) for r in rows('jobs')]);db.executemany('insert into invoices values(?,?)',[(r['id'],r['property_id']) for r in rows('invoices')]);db.executemany('insert into allocations values(?,?,?)',[(r['invoice_id'],r['payment_id'],int(r['amount_minor'])) for r in rows('allocations')]);db.executemany('insert into payments values(?,?)',[(r['id'],r['client_id']) for r in rows('payments')])
 assert db.execute('select sum(a.amount) from jobs j join properties p on p.id=j.prop join invoices i on i.prop=p.id join allocations a on a.invoice=i.id join payments py on py.id=a.payment and py.client=j.client where j.id=? and j.client=? and i.id=?',(job,client,inv)).fetchone()==(11000,)
@@ -727,6 +819,7 @@ assert not any(outsider.encode() in z.read(n) for n in z.namelist())`,
       job.id,
       first.id,
       outsider,
+      JSON.stringify(exportedIds),
     ]);
     const denied = await api.inject({
       method: 'GET',

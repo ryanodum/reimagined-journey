@@ -2,6 +2,8 @@ import { validateQuoteInstallments } from './financial-progress.ts';
 import type { PoolClient } from 'pg';
 import { authorize } from '../../policy/src/index.ts';
 import { quoteBrandSnapshot,quotePostalRecipient } from './quote-brand.ts';
+import { estimateFinancingOptions, financingEnabled } from './money-services.ts';
+import type { QuoteOption } from '../../contracts/src/quote-proposal.ts';
 import { priceQuote } from './quote-pricing.ts';
 import {
   decision,
@@ -27,14 +29,14 @@ import type {
 } from './quotes-types.ts';
 
 export const quoteColumns = `q.id,(SELECT display_name FROM clients c_name WHERE c_name.tenant_id=q.tenant_id AND c_name.id=q.client_id) AS "clientName",to_char(q.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",q.quote_number AS number,q.status,q.revision,q.client_id AS "clientId",q.property_id AS "propertyId",q.salesperson_id AS "salespersonId",q.currency`;
-const contentColumns = `q.terms,q.client_message AS "clientMessage",q.signature_required AS "signatureRequired",q.deposit_mode AS "depositMode",
+const contentColumns = `q.member_discount AS "memberDiscount",q.terms,q.client_message AS "clientMessage",q.signature_required AS "signatureRequired",q.deposit_mode AS "depositMode",
     q.installment_terms AS "installmentTerms",q.deposit_allow_card AS "depositAllowCard",q.deposit_allow_ach AS "depositAllowAch",q.deposit_amount_minor::text AS "depositAmountMinor",q.deposit_bps AS "depositBps",q.discount_fixed_minor::text AS "globalDiscountFixedMinor",coalesce((SELECT discount_order FROM document_tax_overrides d WHERE d.tenant_id=q.tenant_id AND d.quote_id=q.id),'exempt_first') AS "discountOrder",q.global_discount_bps AS "globalDiscountBps",
     q.show_quantity AS "showQuantity",q.show_unit_price AS "showUnitPrice",q.show_line_total AS "showLineTotal",q.show_total AS "showTotal"`;
 export async function quoteRows(db: PoolClient, t: string, id: string) {
   const quote =
     (
       await db.query<
-        QuoteSummary & { documentRateUnits: number[] } &
+        QuoteSummary & { memberDiscount: import("./membership-discounts.ts").DiscountRule[]; documentRateUnits: number[] } &
           Pick<
             PublicQuote,
             | 'terms'
@@ -59,7 +61,7 @@ export async function quoteRows(db: PoolClient, t: string, id: string) {
     ).rows[0] ?? missing();
   const lines = (
     await db.query<StaffLine & { unitPriceMinor: string; unitCostMinor: string }>(
-      `SELECT id,section_id AS "sectionId",name,description,quantity::text,unit_price_minor::text AS "unitPriceMinor",unit_cost_minor::text AS "unitCostMinor",
+      `SELECT id,option_id AS "optionId",section_id AS "sectionId",name,description,quantity::text,unit_price_minor::text AS "unitPriceMinor",unit_cost_minor::text AS "unitCostMinor",
     markup_rate::text AS "markupRate",is_optional AS optional,is_preselected AS preselected,is_selected AS selected,image_asset_id AS "imageId",catalog_item_id AS "catalogItemId",tax_bps AS "taxBps",uses_document_tax AS "useDocumentTax",
     CASE WHEN uses_document_tax THEN ARRAY(SELECT ((part->>'rate')::numeric * 10000000)::int
       FROM document_tax_overrides d CROSS JOIN LATERAL jsonb_array_elements(d.effective_rates) part
@@ -82,19 +84,33 @@ export async function quoteRows(db: PoolClient, t: string, id: string) {
       [t, id],
     )
   ).rows.map((r) => ({ ...r, publishedAt: new Date(r.publishedAt).toISOString() }));
-  const price = priceQuote(
-    lines.map((l) => ({
+  const options = (await db.query<QuoteOption>(`SELECT id,position,name,summary,is_recommended AS "isRecommended"
+    FROM quote_options WHERE tenant_id=$1 AND quote_id=$2 ORDER BY position`,[t,id])).rows;
+  const acceptance = options.length && ['approved','converted'].includes(quote.status) ?
+    (await db.query<{optionId:string; optionalIds:string[]}>(`SELECT selected_option_id AS "optionId",selected_optional_ids AS "optionalIds"
+      FROM quote_acceptances WHERE tenant_id=$1 AND quote_id=$2 AND revision=$3`,[t,id,quote.revision])).rows[0] : undefined;
+  const selectedOptionId = acceptance?.optionId ?? options.find(o=>o.isRecommended)?.id ?? options[0]?.id ?? null;
+  const enabled = await financingEnabled(db,t,quote.clientId);
+  const pricingLines = lines.map((l) => ({
       ...l,
       isOptional: l.optional,
       isPreselected: l.preselected,
-      isSelected: l.selected,
-    })),
-    quote,
-  );
-  return { quote, lines, sections, reviews, price };
+      isSelected: acceptance && l.optional ? acceptance.optionalIds.includes(l.id) : l.selected,
+    }));
+  const price = priceQuote(pricingLines,{...quote,selectedOptionId});
+  const tiers = options.map(o=>({option:o,price:priceQuote(pricingLines,{...quote,selectedOptionId:o.id})}));
+  return { quote, lines, sections, reviews, price, tiers, selectedOptionId, enabled };
+}
+function projectTier(option: QuoteOption, price: ReturnType<typeof priceQuote>, currency: string, enabled: boolean,
+  visible: boolean, costs = false) {
+  return { ...option, subtotalMinor: visible ? price.subtotalMinor : null, discountMinor: visible ? price.discountMinor : null,
+    taxMinor:visible ? price.taxMinor : null,totalMinor:visible ? price.totalMinor : null,depositMinor:visible ? price.depositMinor : null,
+    financingPreview:visible ? estimateFinancingOptions(price.totalMinor,currency,enabled) : null,
+    ...(costs ? {costMinor:price.costMinor,marginMinor:price.profitMinor,marginBps:price.marginBps,
+      markupBps: BigInt(price.costMinor) ? (BigInt(price.profitMinor)*10000n/BigInt(price.costMinor)).toString() : null} : {}) };
 }
 export async function draftSnapshot(db: PoolClient, t: string, id: string): Promise<PublicQuoteSnapshot> {
-  const { quote, lines, sections, reviews, price } = await quoteRows(db, t, id);
+  const { quote, lines, sections, reviews, price, tiers, selectedOptionId, enabled } = await quoteRows(db, t, id);
   const brand = await quoteBrandSnapshot(db, t);
   const postalRecipient=await quotePostalRecipient(db,t,id);
   const {
@@ -107,7 +123,8 @@ export async function draftSnapshot(db: PoolClient, t: string, id: string): Prom
     ...publicData
   } = quote;
   return {
-    ...publicData,
+    ...publicData, selectedOptionId, financingEnabled:enabled,
+    options: tiers.map(x=>projectTier(x.option,x.price,quote.currency,enabled,true)),
     postalRecipient,
     terms: quote.terms ?? brand.standardTerms,
     brand,
@@ -118,7 +135,7 @@ export async function draftSnapshot(db: PoolClient, t: string, id: string): Prom
     depositMinor: price.depositMinor,
     lines: lines.map(({ catalogItemId: _sku, unitCostMinor: _cost, markupRate: _markup, ...line }, i) => ({
       ...line,
-      totalMinor: price.lines[i].totalMinor,
+      selected:price.lines[i].selected,totalMinor: price.lines[i].totalMinor,
     })),
   };
 }
@@ -142,6 +159,10 @@ export async function sealQuoteRevision(db: PoolClient, t: string, id: string): 
     return previous.render_input;
   }
   const snapshot = await draftSnapshot(db, t, id);
+  for(const o of snapshot.options ?? []) {
+    if(!snapshot.lines.some(l=>l.optionId===o.id)) invalid('Add a line to each proposal option before issuing.');
+    validateQuoteInstallments(o.totalMinor!,o.depositMinor!,snapshot.installmentTerms ?? []);
+  }
   validateQuoteInstallments(snapshot.totalMinor, snapshot.depositMinor, snapshot.installmentTerms ?? []);
   if (!snapshot.lines.length) invalid('Add at least one line before issuing a quote.');
   await db.query(
@@ -154,16 +175,21 @@ export function presentSnapshot(
   snapshot: PublicQuoteSnapshot,
   selectedIds?: string[],
   staffCanSeePrice = true,
+  optionId?: string,
 ): PublicQuote {
-  const options = { ...snapshot, selectedOptionalIds: selectedIds };
+  const selectedOptionId = optionId ?? snapshot.selectedOptionId ?? null;
+  if (selectedOptionId && !snapshot.options?.some(o=>o.id===selectedOptionId)) invalid('Unknown proposal option.');
+  const options = { ...snapshot, selectedOptionId, selectedOptionalIds: selectedIds };
   const price = priceQuote(
     snapshot.lines.map((l) => ({ ...l, isOptional: l.optional, isSelected: l.selected })),
     options,
   );
-  const {postalRecipient:_postal,...publicData}=snapshot;
+  const {postalRecipient:_postal,memberDiscount:_rules,financingEnabled:enabled=false,...publicData}=snapshot;
   const showTotal = staffCanSeePrice && snapshot.showTotal;
   return {
-    ...publicData,
+    ...publicData, selectedOptionId, memberDiscountName:showTotal ? price.memberName : null, memberDiscountMinor:showTotal ? price.memberDiscountMinor : null,
+    options:(snapshot.options ?? []).map(o=>projectTier(o,priceQuote(snapshot.lines.map(l=>({...l,isOptional:l.optional,isSelected:l.selected})),{...options,selectedOptionId:o.id}),snapshot.currency,enabled,showTotal)),
+    financingPreview:showTotal ? estimateFinancingOptions(price.totalMinor,snapshot.currency,enabled) : null,
     installmentTerms: showTotal ? snapshot.installmentTerms ?? [] : [],
     discountOrder: snapshot.discountOrder ?? 'exempt_first',
     depositAllowCard: snapshot.depositAllowCard ?? true, depositAllowAch: snapshot.depositAllowAch ?? false,
@@ -188,10 +214,11 @@ export async function previewDraftQuoteForClient(
   ctx: QuoteContext,
   id: string,
   selectedIds?: string[],
+  selectedOptionId?:string,
 ) {
   const a = await staffQuoteContext(db, ctx, id);
   requireFeature(a, 'FIN-013', 'read');
-  return presentSnapshot(await draftSnapshot(db, ctx.actor.tenantId, id), selectedIds, mayPrice(a));
+  return presentSnapshot(await draftSnapshot(db, ctx.actor.tenantId, id), selectedIds, mayPrice(a),selectedOptionId);
 }
 export async function staffQuote(
   db: PoolClient,
@@ -201,7 +228,7 @@ export async function staffQuote(
 ): Promise<StaffQuote> {
   const a = access ?? (await staffQuoteContext(db, ctx, id));
   requireFeature(a, 'FIN-013', 'read');
-  const { quote, lines, sections, reviews, price } = await quoteRows(db, ctx.actor.tenantId, id);
+  const { quote, lines, sections, reviews, price, tiers, selectedOptionId, enabled } = await quoteRows(db, ctx.actor.tenantId, id);
   const editable = ['draft', 'changes_requested'].includes(quote.status);
   const writeAuth = {
     ...a,
@@ -221,6 +248,9 @@ export async function staffQuote(
     withPrice = mayPrice(a),
     withCost = withPrice && decision(a, 'FIN-019', 'read').allowed;
   const availableFeatures = ['FIN-013'];
+  if (['draft','awaiting_response'].includes(quote.status) && decision({...a,policy:{...a.policy,evidence:{
+    ...a.policy.evidence,transition:{expected:String(quote.revision),current:String(quote.revision),permitted:true},
+    customerConsent:{signed:true,customerId:a.target.customerId!,targetId:a.target.id}}}},'FIN-011').allowed) availableFeatures.push('FIN-011');
   if (withCost) availableFeatures.push('FIN-019');
   if (editable && decision(writeAuth, 'FIN-002').allowed) {
     for (const feature of [
@@ -248,7 +278,8 @@ export async function staffQuote(
     )
   ).rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
   return {
-    ...quote,
+    ...quote, memberDiscountName:withPrice ? price.memberName : null,memberDiscountMinor:withPrice ? price.memberDiscountMinor : null, selectedOptionId, financingPreview:withPrice ? estimateFinancingOptions(price.totalMinor,quote.currency,enabled) : null,
+    options:tiers.map(x=>projectTier(x.option,x.price,quote.currency,enabled,withPrice,withCost && ['owner','admin'].includes(String(a.policy.principal.role)))),
     installmentTerms: withPrice ? quote.installmentTerms : [], globalDiscountFixedMinor: withPrice ? quote.globalDiscountFixedMinor : null,
     changeRequests,
     documentRateUnits: withPrice ? quote.documentRateUnits : [],
@@ -270,7 +301,7 @@ export async function staffQuote(
     marginBps: withCost ? price.marginBps : null,
     lines: lines.map((l, i) => ({
       ...l,
-      totalMinor: withPrice ? price.lines[i].totalMinor : null,
+      selected:price.lines[i].selected,totalMinor: withPrice ? price.lines[i].totalMinor : null,
       discountFixedMinor: withPrice ? l.discountFixedMinor : null,
       unitPriceMinor: withPrice ? l.unitPriceMinor : null,
       unitCostMinor: withCost ? l.unitCostMinor : null,

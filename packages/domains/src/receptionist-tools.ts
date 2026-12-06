@@ -163,6 +163,7 @@ async function intake(db: PoolClient, t: string, c: Binding, i: IntakeArgs) {
   if (
     !(await bookingAreaEligibility(db, t, {
       formId: f.id,
+      postalCode: postal,
       latitude: prop.latitude,
       longitude: prop.longitude
     }))
@@ -244,8 +245,8 @@ async function slot(db: PoolClient, t: string, c: Binding) {
   if (!c.caller_verified || !c.intake_request_id) fail('FORBIDDEN', 'Complete the service request first.');
   const f = await loadAgentForm(db, t, c);
   const info = (
-    await db.query<{ latitude: number; longitude: number; day: string }>(
-      `SELECT ST_Y(p.location::geometry) latitude,ST_X(p.location::geometry) longitude,to_char(now() AT TIME ZONE $3,'YYYY-MM-DD') AS day FROM requests r JOIN properties p ON(p.tenant_id,p.id)=(r.tenant_id,r.property_id) WHERE r.tenant_id=$1 AND r.id=$2`,
+    await db.query<{ latitude: number; longitude: number; postal_code:string|null; day: string }>(
+      `SELECT p.postal_code,ST_Y(p.location::geometry) latitude,ST_X(p.location::geometry) longitude,to_char(now() AT TIME ZONE $3,'YYYY-MM-DD') AS day FROM requests r JOIN properties p ON(p.tenant_id,p.id)=(r.tenant_id,r.property_id) WHERE r.tenant_id=$1 AND r.id=$2`,
       [t, c.intake_request_id, f.timezone]
     )
   ).rows[0];
@@ -257,6 +258,7 @@ async function slot(db: PoolClient, t: string, c: Binding) {
   ).rows;
   const picks = await bookingSlots(db, t, {
     formId: f.id,
+    postalCode: info.postal_code,
     fromDay: info.day,
     days: 7,
     latitude: info.latitude,

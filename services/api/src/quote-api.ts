@@ -30,13 +30,17 @@ import { withStaffContext, type ApiContext } from './staff-context.ts';
 const summary =
   'id:ID!,number:String!,clientName:String!,createdAt:String!,status:String!,revision:Int!,clientId:ID!,propertyId:ID,salespersonId:ID,currency:String!';
 const presentation =
-  'label:String!,terms:String,clientMessage:String,signatureRequired:Boolean!,installmentTerms:[QuoteInstallment!]!,depositAllowCard:Boolean!,depositAllowAch:Boolean!,depositMode:String!,depositAmountMinor:String,depositBps:Int,globalDiscountFixedMinor:String,discountOrder:String,globalDiscountBps:Int!,showQuantity:Boolean!,showUnitPrice:Boolean!,showLineTotal:Boolean!,showTotal:Boolean!,totalMinor:String,depositMinor:String,sections:[QuoteSection!]!,reviews:[QuoteReview!]!,brand:QuoteBrand!';
+  'memberDiscountName:String,memberDiscountMinor:String,options:[ProposalOption!]!,selectedOptionId:ID,financingPreview:FinancingPreview,label:String!,terms:String,clientMessage:String,signatureRequired:Boolean!,installmentTerms:[QuoteInstallment!]!,depositAllowCard:Boolean!,depositAllowAch:Boolean!,depositMode:String!,depositAmountMinor:String,depositBps:Int,globalDiscountFixedMinor:String,discountOrder:String,globalDiscountBps:Int!,showQuantity:Boolean!,showUnitPrice:Boolean!,showLineTotal:Boolean!,showTotal:Boolean!,totalMinor:String,depositMinor:String,sections:[QuoteSection!]!,reviews:[QuoteReview!]!,brand:QuoteBrand!';
 const publicLine =
-  'id:ID!,sectionId:ID,name:String!,description:String,quantity:String,unitPriceMinor:String,totalMinor:String,optional:Boolean!,preselected:Boolean!,selected:Boolean!,imageId:ID,taxBps:Int!,useDocumentTax:Boolean,discountFixedMinor:String,discountBps:Int!';
+  'id:ID!,optionId:ID,sectionId:ID,name:String!,description:String,quantity:String,unitPriceMinor:String,totalMinor:String,optional:Boolean!,preselected:Boolean!,selected:Boolean!,imageId:ID,taxBps:Int!,useDocumentTax:Boolean,discountFixedMinor:String,discountBps:Int!';
 const draft =
-  'terms:String,clientMessage:String,signatureRequired:Boolean,installmentTerms:[FinancialStageSpec!],depositAllowCard:Boolean,depositAllowAch:Boolean,depositMode:String,depositAmountMinor:String,depositBps:Int,globalDiscountFixedMinor:String,globalDiscountBps:Int,showQuantity:Boolean,showUnitPrice:Boolean,showLineTotal:Boolean,showTotal:Boolean,salespersonId:ID,lines:[QuoteLineInput!],sections:[QuoteSectionInput!],reviewIds:[ID!]';
+  'options:[ProposalOptionInput!],terms:String,clientMessage:String,signatureRequired:Boolean,installmentTerms:[FinancialStageSpec!],depositAllowCard:Boolean,depositAllowAch:Boolean,depositMode:String,depositAmountMinor:String,depositBps:Int,globalDiscountFixedMinor:String,globalDiscountBps:Int,showQuantity:Boolean,showUnitPrice:Boolean,showLineTotal:Boolean,showTotal:Boolean,salespersonId:ID,lines:[QuoteLineInput!],sections:[QuoteSectionInput!],reviewIds:[ID!]';
 const command = 'requestId:ID!,quoteId:ID!,expectedRevision:Int!';
 export const quoteSchema = `
+  type FinancingPlan {months:Int!,aprBps:Int!,monthlyMinor:String!}
+  type FinancingPreview {eligible:Boolean!,minMinor:String!,maxMinor:String!,plans:[FinancingPlan!]!}
+  type ProposalOption {id:ID!,position:Int!,name:String!,summary:String,isRecommended:Boolean!,subtotalMinor:String,discountMinor:String,taxMinor:String,totalMinor:String,depositMinor:String,costMinor:String,marginMinor:String,marginBps:Int,markupBps:String,financingPreview:FinancingPreview}
+  input ProposalOptionInput {id:ID!,position:Int!,name:String!,summary:String,isRecommended:Boolean}
   type QuoteInstallment {label:String!,kind:String!,amountMinor:String,basisPoints:Int,dueOn:String}
   type QuoteChangeRequest {revision:Int!,details:String!,createdAt:String!}
   type QuoteNotice {id:ID!,quoteId:ID!,number:String!,kind:String!,createdAt:String!,readAt:String}
@@ -52,14 +56,14 @@ export const quoteSchema = `
   type QuoteActionResult {id:ID!,status:String!,revision:Int!,totalMinor:String,depositMinor:String}
   type QuoteJobResult {id:ID!,jobId:ID!,revision:Int!,status:String!}
   type SellerConversion {sellerId:ID!,name:String!,sent:Int!,converted:Int!,conversionPercent:String!}
-  input QuoteLineInput {id:ID,name:String,description:String,quantity:String,unitPriceMinor:String,unitCostMinor:String,
+  input QuoteLineInput {id:ID,optionId:ID,name:String,description:String,quantity:String,unitPriceMinor:String,unitCostMinor:String,
     markupRate:String,optional:Boolean,preselected:Boolean,imageId:ID,catalogItemId:ID,sectionId:ID,taxBps:Int,useDocumentTax:Boolean,discountFixedMinor:String,discountBps:Int}
   input QuoteSectionInput {id:ID,kind:String!,title:String,body:String,headerImageId:ID,assetIds:[ID!]}
   input CreateQuoteInput {requestId:ID!,clientId:ID!,propertyId:ID,${draft}}
   input SaveQuoteDraftInput {${command},${draft}}
   input QuotePointInput {x:Float!,y:Float!}
   input QuoteSignatureInput {method:String!,name:String!,consent:Boolean!,strokes:[[QuotePointInput!]!]}
-  input ApproveQuoteInput {${command},selectedIds:[ID!],consent:Boolean,signature:QuoteSignatureInput}
+  input ApproveQuoteInput {${command},selectedIds:[ID!],selectedOptionId:ID,consent:Boolean,signature:QuoteSignatureInput}
   input ArchiveQuoteInput {${command},reason:String}
   input ReopenQuoteInput {${command}}
   input ConvertQuoteInput {${command},propertyId:ID,title:String}
@@ -70,7 +74,7 @@ export const quoteSchema = `
   type QuoteSellerChoice { id:ID!,displayName:String! }
   input ReuseGalleryPhotoInput { quoteId:ID!,assetId:ID!,originKey:String! }
   extend type Query {quoteGalleryChoices(quoteId:ID!,after:String):GallerySourcePage!,quoteSellerChoices(quoteId:ID!):[QuoteSellerChoice!]!,quoteNotices(unreadOnly:Boolean=false,limit:Int=30):[QuoteNotice!]!,
-    quotes(limit:Int=50,offset:Int=0):[QuoteSummary!]!,quote(id:ID!):StaffQuote!,previewQuote(id:ID!,selectedIds:[ID!]):PublicQuote!,
+    quotes(limit:Int=50,offset:Int=0):[QuoteSummary!]!,quote(id:ID!):StaffQuote!,previewQuote(id:ID!,selectedIds:[ID!],selectedOptionId:ID):PublicQuote!,
     quoteTemplates:[QuoteTemplate!]!,quoteReviewChoices(quoteId:ID!):[QuoteReview!]!,sellerConversionAccess:Boolean!,sellerConversion(sellerId:ID,from:String,to:String):[SellerConversion!]!
   }
   extend type Mutation {reuseGalleryPhoto(input:ReuseGalleryPhotoInput!):ID!,readQuoteNotice(id:ID!):QuoteNotice!,
@@ -113,9 +117,9 @@ export const quoteResolvers = {
       tx(ctx, false, (db, bound) => staffQuote(db, bound, id)),
     previewQuote: (
       _: unknown,
-      { id, selectedIds }: { id: string; selectedIds?: string[] },
+      { id, selectedIds,selectedOptionId }: { id: string; selectedIds?: string[];selectedOptionId?:string },
       ctx: ApiContext,
-    ) => tx(ctx, false, (db, bound) => previewDraftQuoteForClient(db, bound, id, selectedIds)),
+    ) => tx(ctx, false, (db, bound) => previewDraftQuoteForClient(db, bound, id, selectedIds,selectedOptionId)),
     quoteTemplates: (_: unknown, _args: unknown, ctx: ApiContext) => tx(ctx, false, quoteTemplates),
     quoteReviewChoices: (_: unknown, { quoteId }: { quoteId: string }, ctx: ApiContext) =>
       tx(ctx, false, async (db, bound) =>

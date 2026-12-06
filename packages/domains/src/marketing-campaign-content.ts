@@ -111,10 +111,12 @@ export async function copyCampaign(
   return fieldCommand(db, c, i.commandId, 'marketing.campaign.copy', i, async () => {
     const id = randomUUID();
     const r = await db.query(
-      "INSERT INTO campaign_drafts(tenant_id,id,name,kind,copied_from,sender_id,brand_version_id,subject,body_blocks,cta_label,cta_url,state,format,generation_prompt,trigger_kind,trigger_delay_days,created_by) SELECT tenant_id,$3,$4,CASE WHEN $5 THEN 'template' WHEN kind='template' THEN 'one_off' ELSE kind END,id,sender_id,brand_version_id,subject,body_blocks,cta_label,cta_url,'draft',format,generation_prompt,trigger_kind,trigger_delay_days,$6 FROM campaign_drafts WHERE tenant_id=$1 AND id=$2 RETURNING id",
+      "INSERT INTO campaign_drafts(tenant_id,id,name,kind,copied_from,sender_id,brand_version_id,subject,body_blocks,cta_label,cta_url,state,format,generation_prompt,trigger_kind,trigger_delay_days,channel,sms_body,postcard_template,created_by) SELECT tenant_id,$3,$4,CASE WHEN $5 THEN 'template' WHEN kind='template' THEN 'one_off' ELSE kind END,id,sender_id,brand_version_id,subject,body_blocks,cta_label,cta_url,'draft',format,generation_prompt,trigger_kind,trigger_delay_days,channel,sms_body,postcard_template,$6 FROM campaign_drafts WHERE tenant_id=$1 AND id=$2 RETURNING id",
       [t, uuid(i.id), id, label(i.name, 160), i.template, c.actor.memberId]
     );
     if (!r.rowCount) fail('NOT_FOUND', 'Campaign unavailable.');
+    await db.query(`INSERT INTO campaign_drip_steps(tenant_id,campaign_id,step_position,delay_days,channel,subject,body,postcard_template)
+      SELECT tenant_id,$3,step_position,delay_days,channel,subject,body,postcard_template FROM campaign_drip_steps WHERE tenant_id=$1 AND campaign_id=$2`,[t,i.id,id]);
     await db.query(
       'INSERT INTO campaign_filters(tenant_id,campaign_id,field,predicate,operand) SELECT tenant_id,$3,field,predicate,operand FROM campaign_filters WHERE tenant_id=$1 AND campaign_id=$2',
       [t, i.id, id]
@@ -296,6 +298,21 @@ export async function materializeCampaign(
         [t, campaignId]
       )
     ).rows[0];
+  const step = (
+    await db.query(
+      'SELECT delay_days FROM campaign_drip_steps WHERE tenant_id=$1 AND campaign_id=$2 AND step_position=1',
+      [t, campaignId]
+    )
+  ).rows[0];
+  if (step) {
+    await db.query(
+      `INSERT INTO campaign_drip_enrollments(tenant_id,campaign_id,run_id,client_id,position,next_run_at)
+      SELECT $1,$2,$3,client,pos,$4::timestamptz+make_interval(days=>$5) FROM unnest($6::uuid[]) WITH ORDINALITY v(client,pos)
+      ON CONFLICT(tenant_id,campaign_id,client_id) DO NOTHING`,
+      [t, campaignId, run, due, step.delay_days, recipients.map((r) => r.id)]
+    );
+    return;
+  }
   const txt: string = record.body_blocks.join('\n\n'),
     vars = [...record.subject.matchAll(tokenExpr), ...txt.matchAll(tokenExpr)].map((x) => x[1]);
   if (vars.some((v) => !['client_name', 'first_name', 'business_name', 'referral_link'].includes(v)))

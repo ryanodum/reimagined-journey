@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
-test('Reporting catalog executes all 25 relations; the invoice KPI uses the filtered cohort before pagination and preserves explicit benchmark boundaries', async (t) => {
+test('Reporting catalog executes all 27 datasets and computes invoice KPIs over the filtered cohort before pagination', async (t) => {
   const fixture = new Pool({ connectionString: process.env.FSM_TEST_DATABASE_URL }),
     appPool = new Pool({ connectionString: process.env.FSM_DATABASE_URL }),
     identityPool = new Pool({ connectionString: process.env.FSM_IDENTITY_DATABASE_URL });
@@ -66,7 +66,7 @@ test('Reporting catalog executes all 25 relations; the invoice KPI uses the filt
   const dir = await gql('{reportWorkspace{key columns dateBases canExport}}');
   assert.ok(dir.data?.reportWorkspace, JSON.stringify(dir.errors));
   const items = dir.data.reportWorkspace as { key: string; columns: string[] }[];
-  assert.equal(items.length, 25, JSON.stringify(items.map((x) => x.key)));
+  assert.equal(items.length, 27, JSON.stringify(items.map((x) => x.key)));
   assert.ok(dir.data.reportWorkspace.every((report: {canExport:boolean}) => report.canExport));
   const view = async (input: object) => {
     const r = await gql('query($i:ReportSelection!){runBuiltInReport(input:$i)}', { i: input });

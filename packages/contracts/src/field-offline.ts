@@ -32,7 +32,16 @@ export interface DayVisit {
   notes?: FieldNote[];
   checklists: FieldChecklist[];
 }
+export interface TruckStockLevel {
+  id: string;
+  locationId: string;
+  catalogItemId: string;
+  itemName: string;
+  locationName: string;
+  quantityOnHand: string;
+}
 export interface FieldSnapshot {
+  truckStock?: TruckStockLevel[];
   tenantId: string;
   memberId: string;
   deviceId: string;
@@ -49,7 +58,7 @@ export interface UnchangedFieldDay {
   asOf: string;
 }
 export type FieldCommandBody =
-  | { kind: 'add_note'; body: string; assetIds: string[] }
+  | { kind: 'add_note'; body: string; assetIds: string[]; captions?: { assetId: string; text: string }[] }
   | {
       kind: 'save_checklist';
       instanceId: string;
@@ -57,6 +66,7 @@ export type FieldCommandBody =
       answers: { questionId: string; value: unknown }[];
     }
   | { kind: 'timer_event'; timerId: string; action: 'start' | 'stop'; instant: string }
+  | { kind: 'deduct_stock'; locationId: string; catalogItemId: string; quantity: string }
   | { kind: 'complete_visit'; acceptWarnings: boolean };
 export interface FieldCommand {
   operationId: string;

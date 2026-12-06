@@ -4,6 +4,7 @@ import {
   claimMerchantPhoto,
   sendMerchantPhoto
 } from '../../../packages/domains/src/marketing-profile-publishing.ts';
+import {drainCampaignSteps} from './campaign-steps.ts';
 import { drainCampaignDiagnostic } from '../../../packages/domains/src/marketing-sender.ts';
 import { matchCampaign } from '../../../packages/domains/src/marketing-campaign-trigger.ts';
 import { refreshMarketingDraft } from '../../../packages/domains/src/marketing-brand.ts';
@@ -40,7 +41,7 @@ async function tx<T>(pool: Pool, t: string, f: (db: PoolClient) => Promise<T>) {
 export async function drainMarketing(pool: Pool, t: string, provider: SocialProvider = socialProvider()) {
   const photo = await tx(pool, t, (db) => claimMerchantPhoto(db, t));
   if (photo) await tx(pool, t, (db) => sendMerchantPhoto(db, t, photo));
-  let worked = Boolean(photo);
+  let worked = await drainCampaignSteps(pool,t) || Boolean(photo);
   const item = await tx(pool, t, async (db) => {
     worked = (await refreshMarketingDraft(db, t)) || worked;
     worked = (await matchCampaign(db, t)) || worked;

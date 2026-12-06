@@ -166,8 +166,8 @@ export async function reserveInvoiceCharge(db: PoolClient, i: ReservationInput):
       tip !== 0n ||
       !(
         await db.query(
-          "SELECT FROM autopay_instructions WHERE tenant_id=$1 AND client_id=$2 AND job_id=$3 AND payment_method_id=$4 AND state='active' AND consent_ref IS NOT NULL",
-          [t, i.clientId, src, i.methodId]
+          "SELECT FROM autopay_instructions WHERE tenant_id=$1 AND client_id=$2 AND job_id=$3 AND payment_method_id=$4 AND state='active' AND consent_ref IS NOT NULL UNION ALL SELECT FROM membership_billing_cycles b JOIN service_memberships m ON(m.tenant_id,m.id)=(b.tenant_id,b.membership_id) WHERE b.tenant_id=$1 AND b.invoice_id=$5 AND b.status='pending' AND m.client_id=$2 AND m.payment_method_id=$4 AND m.auto_charge AND m.state IN ('active','past_due')",
+          [t, i.clientId, src, i.methodId, i.invoiceId]
         )
       ).rowCount)
   )

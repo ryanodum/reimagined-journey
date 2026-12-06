@@ -1,12 +1,15 @@
 import { randomUUID, createHash, createHmac } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import { authorize, authorizeNamed, type TrustedPolicyContext } from '../../policy/src/index.ts';
 import {
   bookRail,
+  injectSimulatedBookChange,
   BookError,
   type BookObject,
   type DirectoryEntry,
   type ObjectKind,
+  type RemoteChange,
   type RemoteAck,
   type RemotePosting,
   type RemoteAccounts,
@@ -25,6 +28,10 @@ import {
   type Conn,
   AccountingError,
 } from './accounting-access.ts';
+import { readInvoiceMoney } from './financial-invoices.ts';
+import { WorkError } from './workforce-access.ts';
+import { recordInvoicePayment } from './financial-payments.ts';
+import { recurringTransaction } from './recurring-transaction.ts';
 type Item = {
   id: string;
   kind: ObjectKind;
@@ -56,7 +63,7 @@ export async function accountingDashboard(db: PoolClient, p: TrustedPolicyContex
   const t = p.account.id;
   const links = (
     await db.query(
-      `SELECT c.id,c.provider,c.account_ref AS account,c.profile,c.legacy_migrated_at AS "legacyMigratedAt",c.country,c.sync_on AS "syncOn",c.credential_ref='simulator:books' AS simulation,c.remote_settings AS config,c.initial_import_at IS NOT NULL AS imported,c.payroll_enabled AS payroll
+      `SELECT c.id,c.provider,c.account_ref AS account,c.profile,c.legacy_migrated_at AS "legacyMigratedAt",c.country,c.sync_direction AS "syncDirection",c.last_pull_cursor AS "lastPullCursor",c.last_pull_at AS "lastPullAt",c.sync_on AS "syncOn",c.credential_ref='simulator:books' AS simulation,c.remote_settings AS config,c.initial_import_at IS NOT NULL AS imported,c.payroll_enabled AS payroll
  FROM accounting_connections c WHERE c.tenant_id=$1 AND c.active AND c.authorized_by IS NOT NULL ORDER BY provider`,
       [t],
     )
@@ -73,15 +80,20 @@ export async function accountingDashboard(db: PoolClient, p: TrustedPolicyContex
       [t],
     )
   ).rows;
-  return { connections: links, queue, candidates };
+  const conflicts = (await db.query(`SELECT f.id,f.connection_id AS "connectionId",f.entity_type AS kind,f.external_ref AS "externalRef",
+    f.conflict_reason AS reason,f.local_snapshot AS "localSnapshot",f.remote_snapshot AS "remoteSnapshot"
+    FROM accounting_sync_conflicts f JOIN accounting_connections c ON(c.tenant_id,c.id)=(f.tenant_id,f.connection_id)
+    WHERE f.tenant_id=$1 AND c.active AND f.state='open' ORDER BY f.created_at,f.id`,[t])).rows;
+  return { connections: links, queue, candidates, conflicts };
 }
 export async function configureBooks(
   db: PoolClient,
   p: TrustedPolicyContext,
   i: {
     connectionId: string;
-    syncOn: string;
-    accounts: { name: string; reference: string }[];
+    syncOn?: string;
+    syncDirection?: 'one_way_push' | 'two_way';
+    accounts?: { name: string; reference: string }[];
     payrollEnabled?: boolean;
   },
 ) {
@@ -89,12 +101,13 @@ export async function configureBooks(
   const c = await getConn(db, p.account.id, i.connectionId),
     t = c.tenant;
   if (
-    !['creation', 'sent'].includes(i.syncOn) ||
-    (c.provider === 'xero' && (i.syncOn !== 'creation' || i.payrollEnabled))
+    (i.syncDirection != null && !['two_way', 'one_way_push'].includes(i.syncDirection)) ||
+    !['creation', 'sent'].includes(i.syncOn ?? c.syncOn) ||
+    (c.provider === 'xero' && ((i.syncOn ?? c.syncOn) !== 'creation' || i.payrollEnabled))
   )
     fail('INVALID_INPUT', 'Choose a supported accounting trigger.');
   const config = { ...c.config };
-  for (const m of i.accounts) {
+  for (const m of i.accounts ?? []) {
     if (
       ![
         'revenue',
@@ -114,8 +127,8 @@ export async function configureBooks(
     config[m.name as keyof RemoteAccounts] = visible(m.reference);
   }
   await db.query(
-    'UPDATE accounting_connections SET sync_on=$3,remote_settings=$4,payroll_enabled=$5 WHERE tenant_id=$1 AND id=$2',
-    [t, c.id, i.syncOn, config, i.payrollEnabled ?? false],
+    'UPDATE accounting_connections SET sync_on=coalesce($3,sync_on),remote_settings=$4,payroll_enabled=coalesce($5,payroll_enabled),sync_direction=coalesce($6,sync_direction) WHERE tenant_id=$1 AND id=$2',
+    [t, c.id, i.syncOn, config, i.payrollEnabled, i.syncDirection],
   );
   return true;
 }
@@ -127,11 +140,28 @@ async function mapObject(db: PoolClient, c: Conn, kind: string, id: string) {
     )
   ).rows[0];
 }
-async function mapped(db: PoolClient, c: Conn, kind: string, id: string, ack: RemoteAck, seq: string) {
+async function mapped(
+  db: PoolClient,
+  c: Conn,
+  kind: string,
+  id: string,
+  ack: RemoteAck,
+  seq: string,
+  doc?: BookObject,
+) {
   await db.query(
-    `INSERT INTO accounting_mappings(tenant_id,connection_id,entity_type,local_id,external_id,external_version,last_synced_at,last_sequence) VALUES($1,$2,$3,$4,$5,$6,now(),$7)
- ON CONFLICT(tenant_id,connection_id,entity_type,local_id) DO UPDATE SET external_id=excluded.external_id,external_version=excluded.external_version,last_synced_at=now(),last_sequence=excluded.last_sequence WHERE accounting_mappings.last_sequence<=excluded.last_sequence`,
-    [c.tenant, c.id, kind, id, ack.id, ack.version, seq],
+    `INSERT INTO accounting_mappings(tenant_id,connection_id,entity_type,local_id,external_id,external_version,last_synced_at,last_sequence,synced_snapshot) VALUES($1,$2,$3,$4,$5,$6,now(),$7,$8)
+ ON CONFLICT(tenant_id,connection_id,entity_type,local_id) DO UPDATE SET external_id=excluded.external_id,external_version=excluded.external_version,last_synced_at=now(),last_sequence=excluded.last_sequence,synced_snapshot=excluded.synced_snapshot WHERE accounting_mappings.last_sequence<=excluded.last_sequence`,
+    [
+      c.tenant,
+      c.id,
+      kind,
+      id,
+      ack.id,
+      ack.version,
+      seq,
+      doc ? { ...doc, invoiceEvidence: ack.invoiceEvidence } : null,
+    ],
   );
 }
 export async function importDirectory(db: PoolClient, p: TrustedPolicyContext, id: string) {
@@ -225,7 +255,9 @@ export async function resolveImport(
       );
     }
   }
-  await mapped(db, c, r.kind, local, { id: r.id, version: r.version }, '0');
+  await mapped(db, c, r.kind, local, { id: r.id, version: r.version }, '0', {
+    kind:r.kind,id:local,title:r.name,email:r.email?.toLowerCase(),priceMinor:r.priceMinor,day:'',currency:''
+  });
   await db.query(
     'UPDATE accounting_import_candidates SET local_id=$3,resolved_at=now() WHERE tenant_id=$1 AND id=$2',
     [c.tenant, i.candidateId, local],
@@ -280,7 +312,12 @@ export async function simExternal(
   p: TrustedPolicyContext,
   i: {
     connectionId: string;
-    kind: 'customer' | 'item';
+    kind: RemoteChange['kind'];
+    invoiceRef?: string;
+    amountMinor?: string;
+    currency?: string;
+    day?: string;
+    email?: string;
     externalId: string;
     name: string;
     priceMinor?: string;
@@ -292,24 +329,28 @@ export async function simExternal(
   if (c.credential !== 'simulator:books' || process.env.NODE_ENV === 'production')
     fail('FORBIDDEN', 'Simulator controls are unavailable.');
   if (
-    !['customer', 'item'].includes(i.kind) ||
+    !['customer', 'item', 'payment', 'invoice', 'refund'].includes(i.kind) ||
     !i.externalId.trim() ||
     i.externalId.length > 100 ||
     !i.name.trim() ||
     i.name.length > 180
   )
     fail('INVALID_INPUT', 'Invalid external directory entry.');
-  await db.query(
-    `INSERT INTO accounting_sim_objects(tenant_id,connection_id,entity,external_ref,data,fail_next) VALUES($1,$2,$3,$4,$5,$6)
- ON CONFLICT(tenant_id,connection_id,entity,external_ref) DO UPDATE SET data=excluded.data,fail_next=excluded.fail_next,remote_version=accounting_sim_objects.remote_version+1`,
-    [
-      c.tenant,
-      c.id,
-      i.kind,
-      i.externalId,
-      { title: i.name, priceMinor: i.priceMinor ?? '0' },
-      i.validationError?.slice(0, 200) || null,
-    ],
+  await injectSimulatedBookChange(
+    db,
+    await readyRail(db, c),
+    {
+      kind: i.kind,
+      id: i.externalId,
+      title: i.name,
+      priceMinor: i.priceMinor ?? '0',
+      email: i.email,
+      invoiceRef: i.invoiceRef,
+      amountMinor: i.amountMinor,
+      currency: i.currency,
+      day: i.day,
+    },
+    i.validationError,
   );
   return true;
 }
@@ -544,9 +585,12 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
   try {
     await db.query('BEGIN');
     await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [tenant]);
+    // Staff operations lock the tenant before the book. Use the same order when claiming outbound work.
+    await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE',[tenant]);
     const job = (
       await db.query<Item & { connection_id: string }>(
         `SELECT ${itemsFields},connection_id FROM accounting_sync_items s WHERE tenant_id=$1 AND direction='outbound' AND state IN('queued','retry')
+   AND NOT EXISTS(SELECT FROM accounting_sync_conflicts f WHERE f.tenant_id=s.tenant_id AND f.connection_id=s.connection_id AND f.entity_type=s.entity_type AND f.local_id=s.local_id AND f.state='open')
    AND coalesce(retry_at,'-infinity')<=now() AND EXISTS(SELECT FROM accounting_connections c WHERE (c.tenant_id,c.id)=(s.tenant_id,s.connection_id) AND c.active AND c.authorized_by IS NOT NULL)
    ORDER BY sequence FOR UPDATE SKIP LOCKED LIMIT 1`,
         [tenant],
@@ -591,7 +635,7 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
             doc = children.docs[0];
           if (!doc) throw new BookError('validation', 'Missing accounting dependency.');
           const ack = await rail.send(db, auth, doc, c.config, 'd-' + id);
-          await mapped(db, c, kind, id, ack, '0');
+          await mapped(db, c, kind, id, ack, '0', doc);
           return ack.id;
         };
         const { docs, warnings } = await buildDocs(db, c, item, prerequisite);
@@ -610,7 +654,7 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
             throw new BookError(pending ? 'temporary' : 'manual',pending ? 'Waiting for the original invoice export.' : 'Reconcile the unmapped provider invoice before voiding.');
           }
           const ack = await rail.send(db, auth, doc, c.config, key, prev);
-          await mapped(db, c, doc.kind, doc.id, ack, item.sequence);
+          await mapped(db, c, doc.kind, doc.id, ack, item.sequence, doc);
           remote ??= ack.id;
         }
         return { remote, warnings };
@@ -733,6 +777,370 @@ export async function drainBookCallback(
   } finally {
     db.release();
   }
+}
+
+async function reconcileChange(
+  db: PoolClient,
+  c: Conn,
+  p: TrustedPolicyContext,
+  r: RemoteChange,
+  accept = false,
+): Promise<'unchanged' | 'applied' | 'conflict'> {
+  const t = c.tenant;
+  const mapping = (
+    await db.query(
+      `SELECT local_id,external_version,synced_snapshot FROM accounting_mappings
+    WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$3 AND external_id=$4 FOR UPDATE`,
+      [t, c.id, r.kind, r.id],
+    )
+  ).rows[0];
+  if (
+    !accept &&
+    (
+      await db.query(
+        `SELECT FROM accounting_sync_conflicts WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$3 AND external_ref=$4 AND state='resolved' AND remote_snapshot->>'version'=$5 LIMIT 1`,
+        [t, c.id, r.kind, r.id, r.version],
+      )
+    ).rowCount
+  )
+    return 'unchanged';
+  if (!accept && mapping?.external_version === r.version) return 'unchanged';
+  let localId = mapping?.local_id as string | undefined;
+  let local: Record<string, any> = {};
+  const open = (
+    await db.query(
+      "SELECT conflict_reason FROM accounting_sync_conflicts WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$3 AND external_ref=$4 AND state='open'",
+      [t, c.id, r.kind, r.id],
+    )
+  ).rows[0];
+  let reason = r.inactive
+    ? 'Provider record is inactive or voided'
+    : !accept && open
+      ? open.conflict_reason
+      : '';
+  const emailSql = `SELECT m.id,m.contact_id,m.normalized_value FROM contacts ct JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(ct.tenant_id,ct.id)
+    WHERE ct.tenant_id=$1 AND ct.client_id=$2 AND m.kind='email' ORDER BY m.is_primary DESC,m.id LIMIT 1`;
+  if (r.kind === 'customer' || r.kind === 'item') {
+    if (
+      !r.title?.trim() ||
+      (r.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email)) ||
+      (r.priceMinor != null && !/^\d+$/.test(r.priceMinor))
+    )
+      reason = 'Invalid directory fields';
+    if (!localId && !reason) {
+      const similar = (
+        await db.query(
+          r.kind === 'customer'
+            ? 'SELECT id,display_name FROM clients WHERE tenant_id=$1 AND merged_into IS NULL AND lower(display_name)=lower($2)'
+            : 'SELECT id,name FROM catalog_items WHERE tenant_id=$1 AND archived_at IS NULL AND lower(name)=lower($2)',
+          [t, r.title],
+        )
+      ).rows;
+      if (similar.length) {
+        reason = 'Directory entry has a possible local match';
+        local = { matches: similar };
+      }
+      if (accept && similar.length === 1) {
+        localId = similar[0].id;
+        reason = '';
+      }
+    }
+    if (localId) {
+      source(connected(p, c), r.kind, localId);
+      local =
+        (
+          await db.query(
+            r.kind === 'customer'
+              ? 'SELECT *,display_name title FROM clients WHERE tenant_id=$1 AND id=$2 AND merged_into IS NULL FOR UPDATE'
+              : 'SELECT *,name title,unit_price_minor::text AS "priceMinor" FROM catalog_items WHERE tenant_id=$1 AND id=$2 AND archived_at IS NULL FOR UPDATE',
+            [t, localId],
+          )
+        ).rows[0] ?? {};
+      if (!local.id) reason = 'Local record unavailable';
+      if (r.kind === 'customer')
+        local.email = (await db.query(emailSql, [t, localId])).rows[0]?.normalized_value;
+      const base = mapping?.synced_snapshot;
+      if (
+        !reason &&
+        !accept &&
+        (!base ||
+          ['title', ...(r.kind === 'customer' ? ['email'] : ['priceMinor'])].some(
+            (k) => (base[k] ?? null) !== (local[k] ?? null),
+          ))
+      )
+        reason = 'Local record changed since last sync';
+    }
+    if (!reason && !localId && r.title?.trim()) {
+      localId = randomUUID();
+      if (r.kind === 'customer') {
+        allow(
+          authorizeNamed(connected(p, c), 'createClient', {
+            featureId: 'OPS001',
+            operation: 'write',
+            surface: 'api',
+            target: { id: localId, tenantId: t, ownerId: p.principal.memberId },
+          }),
+        );
+        await db.query(
+          "INSERT INTO clients(tenant_id,id,display_name,kind,created_by) VALUES($1,$2,$3,'company',$4)",
+          [t, localId, r.title, p.principal.memberId],
+        );
+      } else
+        await db.query(
+          "INSERT INTO catalog_items(tenant_id,id,name,kind,currency,unit_price_minor,unit_cost_minor) SELECT id,$2,$3,'service',currency,$4,0 FROM tenants WHERE id=$1",
+          [t, localId, r.title, r.priceMinor ?? '0'],
+        );
+      reason = '';
+    }
+    if (!reason && localId) {
+      if (r.kind === 'item')
+        await db.query(
+          'UPDATE catalog_items SET name=$3,unit_price_minor=coalesce($4,unit_price_minor) WHERE tenant_id=$1 AND id=$2',
+          [t, localId, r.title, r.priceMinor],
+        );
+      else {
+        await db.query(
+          'UPDATE clients SET display_name=$3,revision=revision+1 WHERE tenant_id=$1 AND id=$2',
+          [t, localId, r.title],
+        );
+        if (r.email && r.email.toLowerCase() !== local.email) {
+          const email = (await db.query(emailSql, [t, localId])).rows[0];
+          if (email) {
+            await db.query('DELETE FROM contact_methods WHERE tenant_id=$1 AND id=$2', [t, email.id]);
+            await db.query(
+              `INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,is_primary) VALUES($1,$2,'email',$3,true)
+              ON CONFLICT(tenant_id,contact_id,kind,normalized_value) DO UPDATE SET is_primary=true`,
+              [t, email.contact_id, r.email.toLowerCase()],
+            );
+            await db.query('UPDATE contacts SET revision=revision+1 WHERE tenant_id=$1 AND id=$2', [
+              t,
+              email.contact_id,
+            ]);
+          } else {
+            const contact = (
+              await db.query(
+                'INSERT INTO contacts(tenant_id,client_id,display_name) VALUES($1,$2,$3) RETURNING id',
+                [t, localId, r.title],
+              )
+            ).rows[0];
+            await db.query(
+              "INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,is_primary) VALUES($1,$2,'email',$3,true)",
+              [t, contact.id, r.email.toLowerCase()],
+            );
+          }
+        }
+      }
+    }
+  } else if (r.kind === 'payment' && !localId) {
+    local =
+      (
+        await db.query(
+          `SELECT i.*,customer.external_id AS customer_ref FROM accounting_mappings m
+      JOIN invoices i ON(i.tenant_id,i.id)=(m.tenant_id,m.local_id)
+      LEFT JOIN accounting_mappings customer ON(customer.tenant_id,customer.connection_id,customer.entity_type,customer.local_id)=(i.tenant_id,m.connection_id,'customer',i.client_id)
+      WHERE m.tenant_id=$1 AND m.connection_id=$2
+      AND m.entity_type='invoice' AND m.external_id=$3 FOR UPDATE OF i`,
+          [t, c.id, r.invoiceRef],
+        )
+      ).rows[0] ?? {};
+    if (local.id) local.available = (await readInvoiceMoney(db, t, local.id)).availableMinor;
+    if (
+      !local.id ||
+      !r.amountMinor ||
+      !/^[1-9]\d*$/.test(r.amountMinor) ||
+      (r.currency && local.currency !== r.currency) ||
+      (r.customerRef && r.customerRef !== local.customer_ref) ||
+      local.state !== 'issued' ||
+      BigInt(r.amountMinor) > BigInt(local.available)
+    )
+      reason = 'Payment does not match an open invoice balance';
+    if (!reason && r.amountMinor) {
+      source(connected(p, c), 'payment', local.id);
+      await db.query('SAVEPOINT incoming_payment');
+      try {
+        const paid = await recordInvoicePayment(db, {
+          tenantId: t,
+          invoiceId: local.id,
+          amountMinor: r.amountMinor,
+          method: 'other',
+          receivedOn: r.day ?? new Date().toISOString().slice(0, 10),
+          reference: c.provider + '/' + r.id,
+          memberId: p.principal.memberId!,
+          commandId: randomUUID(),
+        });
+        localId = paid.paymentId;
+      } catch (error) {
+        if (!(error instanceof WorkError) || !['CONFLICT', 'INVALID_INPUT'].includes(error.code)) throw error;
+        await db.query('ROLLBACK TO SAVEPOINT incoming_payment');
+        reason = error.message;
+      }
+      await db.query('RELEASE SAVEPOINT incoming_payment');
+    }
+  } else {
+    const table = { invoice: 'invoices', payment: 'payments', refund: 'refunds' }[r.kind];
+    if (localId)
+      local =
+        (await db.query('SELECT * FROM ' + table + ' WHERE tenant_id=$1 AND id=$2', [t, localId])).rows[0] ??
+        {};
+    if (r.kind === 'invoice' && local.id) {
+      if (
+        !reason &&
+        r.invoiceEvidence &&
+        isDeepStrictEqual(r.invoiceEvidence, mapping?.synced_snapshot?.invoiceEvidence)
+      ) {
+        await db.query(
+          'UPDATE accounting_mappings SET external_version=$5,last_synced_at=now() WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$3 AND external_id=$4',
+          [t, c.id, r.kind, r.id, r.version],
+        );
+        return 'unchanged';
+      }
+      local.lines = (
+        await db.query('SELECT * FROM invoice_lines WHERE tenant_id=$1 AND invoice_id=$2 ORDER BY sequence', [
+          t,
+          local.id,
+        ])
+      ).rows;
+    }
+    reason ||= 'Posted document requires ledger reconciliation';
+  }
+  if (reason) {
+    if (accept) fail('CONFLICT', reason);
+    await db.query(
+      `INSERT INTO accounting_sync_conflicts(tenant_id,connection_id,entity_type,local_id,external_ref,conflict_reason,local_snapshot,remote_snapshot)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(tenant_id,connection_id,entity_type,external_ref) WHERE state='open'
+      DO UPDATE SET local_id=excluded.local_id,local_snapshot=excluded.local_snapshot,remote_snapshot=excluded.remote_snapshot,conflict_reason=excluded.conflict_reason,updated_at=now()`,
+      [t, c.id, r.kind, localId, r.id, reason, local, r],
+    );
+    return 'conflict';
+  }
+  const ack = await db.query(
+    `UPDATE accounting_sync_items SET state='sent',external_ref=$5,completed_at=now(),message='Reconciled from provider'
+    WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$3 AND local_id=$4 AND state IN ('queued','retry','manual') RETURNING sequence`,
+    [t, c.id, r.kind, localId, r.id],
+  );
+  const sequence = ack.rows.reduce(
+    (n, v) => (BigInt(v.sequence) > n ? BigInt(v.sequence) : n),
+    BigInt((await mapObject(db, c, r.kind, localId!))?.sequence ?? 0),
+  );
+  await mapped(db, c, r.kind, localId!, r, String(sequence), {
+    ...r,
+    title: r.title ?? '',
+    currency: r.currency ?? local.currency,
+    day: r.day ?? '',
+    email: r.email?.toLowerCase() ?? local.email,
+    priceMinor: r.priceMinor ?? local.priceMinor,
+  });
+  return 'applied';
+}
+export async function pullAccountingChanges(db: PoolClient, p: TrustedPolicyContext, connectionId: string) {
+  workspace(p, true);
+  await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [p.account.id]);
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [uuid(connectionId)]);
+  const c = await getConn(db, p.account.id, connectionId);
+  const settings = (
+    await db.query(
+      'SELECT sync_direction,last_pull_cursor FROM accounting_connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+      [c.tenant, c.id],
+    )
+  ).rows[0];
+  if (settings.sync_direction === 'one_way_push') return { skipped: true, applied: 0, conflicts: 0 };
+  const rail = bookRail(c.credential === 'simulator:books');
+  const page = await rail.pullChanges(db, await readyRail(db, c), settings.last_pull_cursor, c.since);
+  let applied = 0,
+    conflicts = 0;
+  for (const change of page.changes) {
+    const outcome = await reconcileChange(db, c, p, change);
+    if (outcome === 'applied') applied++;
+    if (outcome === 'conflict') conflicts++;
+  }
+  await db.query(
+    'UPDATE accounting_connections SET last_pull_at=now(),pull_retry_at=NULL,last_pull_cursor=$3 WHERE tenant_id=$1 AND id=$2',
+    [c.tenant, c.id, page.cursor],
+  );
+  return { skipped: false, applied, conflicts };
+}
+export async function drainAccountingPull(pool: Pool, t: string) {
+  const result = await recurringTransaction(pool, t, async (db) => {
+    await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
+    const next = (
+      await db.query(
+        `SELECT id FROM accounting_connections WHERE tenant_id=$1 AND authorized_by IS NOT NULL AND active
+      AND sync_direction='two_way' AND (last_pull_at IS NULL OR last_pull_at<=now()-interval '10 minutes') AND (pull_retry_at IS NULL OR pull_retry_at<=now())
+      ORDER BY last_pull_at NULLS FIRST,id LIMIT 1`,
+        [t],
+      )
+    ).rows[0];
+    if (!next) return false;
+    await db.query('SAVEPOINT provider_pull');
+    try {
+      const c = await getConn(db, t, next.id);
+      await pullAccountingChanges(db, await authorizerPolicy(db, c), c.id);
+      return true;
+    } catch (error) {
+      await db.query('ROLLBACK TO SAVEPOINT provider_pull');
+      await db.query(
+        "UPDATE accounting_connections SET pull_retry_at=now()+interval '10 minutes' WHERE tenant_id=$1 AND id=$2",
+        [t, next.id],
+      );
+      return { error };
+    }
+  });
+  if (typeof result === 'object') throw result.error;
+  return result;
+}
+export async function resolveAccountingConflict(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: { conflictId: string; resolution: 'keep_local' | 'accept_remote' | 'dismissed' },
+) {
+  workspace(p, true);
+  if (!['keep_local', 'accept_remote', 'dismissed'].includes(i.resolution))
+    fail('INVALID_INPUT', 'Invalid resolution.');
+  const t = p.account.id;
+  const k = (
+    await db.query('SELECT connection_id FROM accounting_sync_conflicts WHERE tenant_id=$1 AND id=$2', [
+      t,
+      uuid(i.conflictId),
+    ])
+  ).rows[0];
+  if (!k) fail('NOT_FOUND', 'Conflict unavailable.');
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [k.connection_id]);
+  const c = await getConn(db, t, k.connection_id);
+  const f = (
+    await db.query('SELECT * FROM accounting_sync_conflicts WHERE tenant_id=$1 AND id=$2 FOR UPDATE', [
+      t,
+      i.conflictId,
+    ])
+  ).rows[0];
+  if (f.state === 'resolved') return f.resolution === i.resolution;
+  if (i.resolution === 'accept_remote') {
+    const direction = (
+      await db.query(
+        'SELECT sync_direction FROM accounting_connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+        [t, c.id],
+      )
+    ).rows[0];
+    if (direction.sync_direction !== 'two_way')
+      fail('CONFLICT', 'Unlock two-way synchronization to accept remote edits.');
+    await reconcileChange(db, c, p, f.remote_snapshot, true);
+  }
+  if (i.resolution === 'keep_local') {
+    if (!f.local_id) fail('CONFLICT', 'A mapped local record is required.');
+    await db.query(
+      'UPDATE accounting_mappings SET external_version=$5 WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$3 AND external_id=$4',
+      [t, c.id, f.entity_type, f.external_ref, f.remote_snapshot.version],
+    );
+    await db.query(
+      `INSERT INTO accounting_sync_items(tenant_id,connection_id,entity_type,local_id,local_version,direction,state,reason)
+      VALUES($1,$2,$3,$4,$5,'outbound','queued','keep_local') ON CONFLICT DO NOTHING`,
+      [t, c.id, f.entity_type, f.local_id, 'resolution/' + f.id],
+    );
+  }
+  await db.query(
+    "UPDATE accounting_sync_conflicts SET state='resolved',resolution=$3,resolved_by=$4,resolved_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2",
+    [t, f.id, i.resolution, p.principal.memberId],
+  );
+  return true;
 }
 
 export async function providerStatus(db: PoolClient, p: TrustedPolicyContext, provider: 'qbo' | 'xero') {

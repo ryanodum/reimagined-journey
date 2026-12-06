@@ -159,7 +159,16 @@ export function Retention() {
   );
 }
 type Rule = { field: string; op: string; value: string };
+type CampaignStep = {
+  channel: 'email' | 'sms' | 'postcard';
+  delayDays: number;
+  subject?: string;
+  body: string;
+  postcardTemplate?: { frontHeadline: string; backMessage: string };
+};
 type Draft = {
+  channel?: CampaignStep['channel'];
+  steps?: CampaignStep[];
   id?: string;
   name: string;
   subject: string;
@@ -242,10 +251,24 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
     setAudience(null);
   };
   const save = async () => {
-    const { id, revision, state, ...values } = draft;
+    const { id, revision, state, steps, ...values } = draft;
+    const fullSteps = steps?.length
+      ? [
+          {
+            ...steps[0],
+            channel: draft.channel ?? 'email',
+            delayDays: steps[0].delayDays,
+            subject: draft.subject,
+            body: draft.body
+          },
+          ...steps.slice(1)
+        ]
+      : [];
+
     const r = await mutate('saveRetentionCampaign', 'RetentionCampaignInput', {
       id,
       expectedRevision: revision,
+      steps: fullSteps,
       ...values
     });
     forget(id ?? 'new');
@@ -254,7 +277,7 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
   };
   async function edit(id: string) {
     const r = await graph<{ retentionCampaign: Draft }>(
-      'query($id:ID!){retentionCampaign(id:$id){id name subject body revision state filters{field op value} includeIds excludeIds}}',
+      'query($id:ID!){retentionCampaign(id:$id){id name subject body channel steps revision state filters{field op value} includeIds excludeIds}}',
       { id }
     );
     const cached = r.retentionCampaign.state === 'draft' ? localDraft(id) : null;
@@ -267,6 +290,69 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
     <section>
       <h2>Campaigns</h2>
       <CampaignTools id={draft.id} revision={draft.revision} state={draft.state} {...{ run, busy, edit }} />
+      {!locked && (
+        <fieldset disabled={busy}>
+          <legend>Drip sequence</legend>
+          {(draft.steps ?? []).slice(1).map((step, idx) => {
+            const changeStep = (values: Partial<CampaignStep>) =>
+              change({ steps: draft.steps!.map((s, n) => (n === idx + 1 ? { ...s, ...values } : s)) });
+            return (
+              <fieldset key={idx}>
+                <legend>Step {idx + 2}</legend>
+                <label>
+                  Channel
+                  <select
+                    value={step.channel}
+                    onChange={(e) => changeStep({ channel: e.target.value as CampaignStep['channel'] })}
+                  >
+                    {['email', 'sms', 'postcard'].map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Delay in days
+                  <input
+                    type="number"
+                    min="0"
+                    value={step.delayDays}
+                    onChange={(e) => changeStep({ delayDays: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Subject or headline
+                  <input value={step.subject ?? ''} onChange={(e) => changeStep({ subject: e.target.value })} />
+                </label>
+                <label>
+                  Message
+                  <textarea value={step.body} onChange={(e) => changeStep({ body: e.target.value })} />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => change({ steps: draft.steps!.filter((_, n) => n !== idx + 1) })}
+                >
+                  Remove step
+                </button>
+              </fieldset>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() =>
+              change({
+                steps: [
+                  ...(draft.steps?.length
+                    ? draft.steps
+                    : [{ channel: draft.channel ?? 'email', delayDays: 0, body: draft.body }]),
+                  { channel: 'sms', delayDays: 1, body: '' }
+                ]
+              })
+            }
+          >
+            Add follow-up step
+          </button>
+        </fieldset>
+      )}
       {rows.length > 0 && (
         <div
           className="retention-metrics"
@@ -341,7 +427,13 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
             <input required value={draft.name} onChange={(e) => change({ name: e.target.value })} />
           </label>
           <label>
-            Email subject
+            Campaign channel
+            <select value={draft.channel ?? 'email'} onChange={e=>change({channel:e.target.value as CampaignStep['channel']})}>
+              {['email','sms','postcard'].map(v=><option value={v} key={v}>{v==='sms'?'SMS':v}</option>)}
+            </select>
+          </label>
+          <label>
+            Subject or postcard headline
             <input required value={draft.subject} onChange={(e) => change({ subject: e.target.value })} />
           </label>
           <label>

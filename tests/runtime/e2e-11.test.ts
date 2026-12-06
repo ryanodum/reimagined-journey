@@ -56,14 +56,14 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
     );
   }
   const members: Record<string, { id: string; token: string; device: string }> = {};
-  for (const role of ['owner', 'admin', 'manager', 'field_crew'] as const) {
+  for (const role of ['owner', 'admin', 'manager', 'dispatcher', 'field_crew'] as const) {
     const id = uuid(),
       ident = uuid(),
       email = ident + '@example.test';
     await sql('INSERT INTO identities(id,email,password_hash) VALUES($1,$2,$3)', [ident, email, hashed]);
     await sql(
-      "INSERT INTO members(tenant_id,id,identity_id,role_key,display_name,state,activated_at) VALUES($1,$2,$3,$4,$4,'active',now())",
-      [tenant, id, ident, role],
+      "INSERT INTO members(tenant_id,id,identity_id,role_key,display_name,state,activated_at) VALUES($1,$2,$3,$4,$5,'active',now())",
+      [tenant, id, ident, role === 'dispatcher' ? 'manager' : role, role],
     );
     const login = await http('/v1/session/login', { tenantId: tenant, email, password });
     assert.equal(login.code, 200);
@@ -331,6 +331,89 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
     city: 'Boston',
     countryCode: 'US',
   });
+  // Dispatchers use the manager preset with office-configured financial and equipment restrictions.
+  await sql(
+    `INSERT INTO member_permissions(tenant_id,member_id,capability,action,scope,effect,changed_by)
+      SELECT $1,$2,capability,action,NULL,'deny',$3 FROM (VALUES ('pricing','read'),('commissions','read'),('equipment','edit')) c(capability,action)`,
+    [tenant, members.dispatcher.id, members.owner.id],
+  );
+  assert.equal((await assigned('dispatcher')).length, 2);
+  const equip = { requestId: uuid(), propertyId: property.id, model: 'Boiler', serialNumber: 'RBAC' };
+  const makeEquip = 'mutation($i:CreatePropertyEquipmentInput!){createPropertyEquipment(input:$i){id}}';
+  for (const role of ['owner', 'manager'])
+    assert.ok((await graph(role, makeEquip, { i: { ...equip, serialNumber: role, requestId: uuid() } })).id);
+  for (const role of ['dispatcher', 'field_crew']) {
+    assert.equal(
+      (await graph(role, makeEquip, { i: { ...equip, requestId: uuid() } }, true))[0].extensions.code,
+      'FORBIDDEN',
+    );
+  }
+  const stockInput = { commandId: uuid(), name: 'Depot', kind: 'warehouse' };
+  const makeDepot = 'mutation($i:InventoryLocationInput!){saveInventoryLocation(input:$i){id}}';
+  const depot = await graph('owner', makeDepot, { i: stockInput });
+  for (const role of ['manager', 'dispatcher', 'field_crew'])
+    assert.equal(
+      (await graph(role, makeDepot, { i: { ...stockInput, commandId: uuid() } }, true))[0].extensions.code,
+      'FORBIDDEN',
+    );
+  for (const role of ['manager', 'dispatcher'])
+    assert.ok(
+      (await graph(role, '{listInventoryLocations{id}}')).some((r: { id: string }) => r.id === depot.id),
+    );
+  assert.deepEqual(await graph('field_crew', '{listInventoryLocations{id}}'), []);
+  const rule = 'mutation($i:CommissionRuleInput!){saveCommissionRule(input:$i){id}}';
+  const flat = { name: 'Service', mode: 'flat', flatAmountMinor: '100' };
+  assert.ok((await graph('owner', rule, { i: { ...flat, commandId: uuid() } })).id);
+  for (const role of ['manager', 'dispatcher', 'field_crew'])
+    assert.equal(
+      (await graph(role, rule, { i: { ...flat, commandId: uuid() } }, true))[0].extensions.code,
+      'FORBIDDEN',
+    );
+  assert.equal(
+    (await graph('dispatcher', '{listCommissionEntries{id}}', {}, true))[0].extensions.code,
+    'FORBIDDEN',
+  );
+  const tieredQuote = await graph('owner', 'mutation($i:CreateQuoteInput!){createQuote(input:$i){id}}', {
+    i: {
+      requestId: uuid(),
+      clientId: added.id,
+      propertyId: property.id,
+      options: [{ id: uuid(), name: 'Standard', position: 1 }],
+      lines: [{ name: 'Labor', quantity: '1', unitPriceMinor: '10000', unitCostMinor: '2000' }],
+    },
+  });
+  const margins = 'query($id:ID!){quote(id:$id){options{totalMinor marginMinor}}}';
+  assert.equal((await graph('owner', margins, { id: tieredQuote.id })).options[0].marginMinor, '8000');
+  assert.deepEqual((await graph('dispatcher', margins, { id: tieredQuote.id })).options, [
+    { totalMinor: null, marginMinor: null },
+  ]);
+  const visiblePrice = (await graph('manager', margins, { id: tieredQuote.id })).options[0];
+  assert.deepEqual(visiblePrice, { totalMinor: '10000', marginMinor: null });
+  const ringCommand = 'mutation($i:RingGroupInput!){saveRingGroup(input:$i){id}}';
+  const ringInput = { name: 'Dispatch', memberIds: [members.dispatcher.id] };
+  const ring = await graph('owner', ringCommand, { i: ringInput });
+  const offerCommand = 'mutation($i:MembershipOfferInput!){createMembershipOffer(input:$i){id}}';
+  const offerInput = {
+    code: 'MAINT',
+    name: 'Tune-up',
+    renewalPeriod: '1 year',
+    currency: 'USD',
+    feeMinor: '10000',
+  };
+  const offer = await graph('owner', offerCommand, { i: { ...offerInput, requestId: uuid() } });
+  for (const role of ['manager', 'dispatcher', 'field_crew']) {
+    assert.equal((await graph(role, ringCommand, { i: ringInput }, true))[0].extensions.code, 'FORBIDDEN');
+    const rejected = await graph(role, offerCommand, { i: { ...offerInput, requestId: uuid() } }, true);
+    assert.equal(rejected[0].extensions.code, 'FORBIDDEN');
+  }
+  for (const role of ['manager', 'dispatcher']) {
+    assert.ok((await graph(role, '{listRingGroups}')).some((r: { id: string }) => r.id === ring.id));
+    assert.ok(
+      (await graph(role, '{listMembershipOffers{id}}')).some((r: { id: string }) => r.id === offer.id),
+    );
+  }
+  for (const query of ['{listRingGroups}', '{listMembershipOffers{id}}'])
+    assert.equal((await graph('field_crew', query, {}, true))[0].extensions.code, 'FORBIDDEN');
   const hook = await g(
     'subscribeWebhook',
     { grantId: authorized.grantId, topic: 'request.submitted', mode: 'simulator', failures: 5 },

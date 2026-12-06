@@ -1,3 +1,5 @@
+import {ringCall} from './voip.ts';
+import {logInbound} from '../../../packages/domains/src/voip.ts';
 import { voiceProfiles } from '../../../packages/connectors/src/receptionist-audio.ts';
 import { routeIncoming } from '../../../packages/domains/src/receptionist-operations.ts';
 import { yesReply } from '../../../packages/domains/src/service-notices.ts';
@@ -165,6 +167,10 @@ export function registerReceptionist(
         const routing = await txn(pool, t, (db) =>
           routeIncoming(db, t, param('To'), param('From'), param('ForwardedFrom'))
         );
+        if(routing.route==='ring_group') return xml(rep,await txn(pool,t,async db=>{
+          const call=await logInbound(db,t,{providerCallSid:param('CallSid'),fromE164:param('From'),toE164:param('To')});
+          return ringCall(db,t,call.id);
+        }));
         if (routing.route === 'disabled') return xml(rep, '<Reject reason="busy"/>');
         if (routing.route === 'forward' && routing.number)
           return xml(
@@ -188,7 +194,13 @@ export function registerReceptionist(
       }
       if (kind === 'terminal') {
         if (['completed', 'busy', 'failed', 'no-answer', 'canceled'].includes(param('CallStatus')))
-          await txn(pool, t, (db) => finishCall(db, t, param('CallSid')));
+          await txn(pool, t, async (db) => {
+            await finishCall(db, t, param('CallSid'));
+            await db.query(`UPDATE voip_calls SET state=CASE WHEN state='in_progress' THEN 'completed' ELSE 'missed' END,
+              ended_at=now(),duration_seconds=coalesce(nullif($3,'')::int,duration_seconds),updated_at=now()
+              WHERE tenant_id=$1 AND provider_call_sid=$2 AND direction='inbound' AND state IN ('ringing','in_progress')`,
+              [t,param('CallSid'),param('CallDuration')]);
+          });
         return rep.code(204).send();
       }
       if (kind === 'transfer' && id) {

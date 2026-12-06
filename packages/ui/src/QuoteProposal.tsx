@@ -17,6 +17,7 @@ interface Approval {
   requestId: string;
   expectedRevision: number;
   selectedIds: Selected;
+  selectedOptionId?:string;
   signature?: AttachSignature;
   consent: true;
 }
@@ -27,7 +28,7 @@ interface ChangeRequest {
 }
 export interface QuoteProposalProps {
   quote: PublicQuote;
-  loadSelection: (selected: Selected) => Promise<PublicQuote>;
+  loadSelection: (selected: Selected, optionId?:string) => Promise<PublicQuote>;
   assetUrl: (assetId: string, attachment?: boolean) => string;
   pdfUrl?: string;
   logoUrl?: string;
@@ -113,7 +114,7 @@ export default function QuoteProposal({
     const ids = on ? [...selected, id] : selected.filter((value) => value !== id);
     setPendingSelection(new Set(ids));
     try {
-      const refreshed = await loadSelection(ids);
+      const refreshed = await loadSelection(ids,quote.selectedOptionId ?? undefined);
       if (refreshed.revision !== quote.revision)
         throw new Error('A revised quote is available. Reopen it before choosing options.');
       setQuote(refreshed);
@@ -148,7 +149,7 @@ export default function QuoteProposal({
       : undefined;
     const payload = {
       expectedRevision: quote.revision,
-      selectedIds: selected,
+      selectedIds: selected, ...(quote.selectedOptionId ? {selectedOptionId:quote.selectedOptionId}:{}),
       consent: true as const,
       ...(signature ? { signature } : {}),
     };
@@ -158,6 +159,7 @@ export default function QuoteProposal({
     );
   }
   function row(line: PublicLine) {
+    if(line.optionId && line.optionId!==quote.selectedOptionId) return null;
     return (
       <li key={line.id} className={'qp-item' + (line.optional ? ' qp-optional' : '')}>
         {line.imageId && <img src={assetUrl(line.imageId)} alt={line.name} loading="lazy" />}
@@ -276,6 +278,14 @@ export default function QuoteProposal({
       </header>
       {quote.clientMessage && <p className="qp-prose">{quote.clientMessage}</p>}
       {quote.sections.map(section)}
+      {!!quote.options?.length && <fieldset><legend>Choose your proposal</legend><div className="qp-gallery">{quote.options.map(o=>
+        <label key={o.id}><input type="radio" name={'proposal-'+quote.id} checked={o.id===quote.selectedOptionId} disabled={busy || !(actionable || (readOnly && quote.status==='draft'))}
+          onChange={()=>void run(async()=>{setQuote(await loadSelection(selected,o.id));setConsent(false);})}/>
+          <strong>{o.name}</strong>{o.isRecommended && ' (recommended)'}<p>{o.summary}</p>
+          {quote.lines.filter(l=>l.optionId===o.id).map(l=><p key={l.id}>{l.name}</p>)}
+          {o.totalMinor!==null && <p>{money(o.totalMinor,quote.currency)}</p>}</label>)}</div></fieldset>}
+      {quote.memberDiscountName && quote.memberDiscountMinor && <p>{quote.memberDiscountName} member savings {money(quote.memberDiscountMinor,quote.currency)}</p>}
+      {quote.financingPreview?.eligible && <section><h3>Estimated financing payments</h3>{quote.financingPreview.plans.map(p=><p key={p.months}>{money(p.monthlyMinor,quote.currency)}/month for {p.months} months at {p.aprBps/100}% APR</p>)}</section>}
       {outsideSections.length > 0 && <ul className="qp-items">{outsideSections.map(row)}</ul>}
       {quote.reviews.length > 0 && !quote.sections.some((s) => s.kind === 'reviews') && (
         <section className="qp-section">

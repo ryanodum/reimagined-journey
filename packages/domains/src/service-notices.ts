@@ -287,6 +287,22 @@ async function render(
     deny('INVALID_INPUT', 'Use a single-line email subject.');
   return { body, subject, callback, templateId: template?.id ?? null, linkEnabled: !settings.suppress };
 }
+/** Resize once on profile save. Re-encoding strips image metadata before public delivery. */
+export async function arrivalAvatar(db:PoolClient,tenant:string,assetId:string){
+  const asset=(await db.query(`SELECT m.id,m.display_name name,m.mime_type "mimeType",m.byte_length::int "byteCount",q.preview,
+ EXISTS(SELECT FROM field_asset_chunks f WHERE(f.tenant_id,f.asset_id)=(m.tenant_id,m.id)) AS stored
+ FROM media_assets m LEFT JOIN quote_asset_content q ON(q.tenant_id,q.id)=(m.tenant_id,m.id)
+ WHERE m.tenant_id=$1 AND m.id=$2 AND m.scan_state='ready' AND m.mime_type IN ('image/png','image/jpeg','image/webp')`,[tenant,assetId])).rows[0];
+  if(!asset) return deny('INVALID_INPUT','Choose a scanned technician photo.');
+  const {default:sharp}=await import('sharp');
+  const preview=(input:string|Buffer)=>sharp(input,{limitInputPixels:64000000}).rotate().resize(256,256,{fit:'cover',withoutEnlargement:true}).jpeg({quality:82}).toBuffer();
+  if(asset.preview) return preview(asset.preview);
+  if(asset.stored){
+    const {withFieldImage}=await import('./field-records-markup.ts');
+    return withFieldImage(db,tenant,{id:asset.id,name:asset.name,byteCount:asset.byteCount,mimeType:asset.mimeType},preview);
+  }
+  return null;
+}
 export type NoticeInput = {
   commandId: string;
   scheduleId: string;
@@ -298,6 +314,7 @@ export type NoticeInput = {
   etaMinutes?: number;
   decision?: 'send' | 'skip';
   replyMemberId?: string;
+  trackingMemberId?: string;
 };
 export async function prepareNotice(
   db: PoolClient,

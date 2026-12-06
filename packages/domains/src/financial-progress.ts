@@ -146,7 +146,7 @@ async function saveStages(db: PoolClient, t: string, contract: string, version: 
 export async function projectLines(db: PoolClient, t: string, job: string): Promise<InvoiceLine[]> {
   const rows = (
     await db.query(
-      `SELECT l.description,l.quantity::text quantity,l.unit_price_minor::text price,l.unit_cost_minor::text cost,l.quote_line_tax_bps rate,
+      `SELECT l.catalog_item_id,l.description,l.quantity::text quantity,l.unit_price_minor::text price,l.unit_cost_minor::text cost,l.quote_line_tax_bps rate,
  (l.tax_code IS NOT NULL AND lower(l.tax_code) NOT IN('exempt','nontaxable','none')) taxable,
  v.discount::text discount
  FROM job_lines l JOIN fsm.job_pricing_lines($1,$2) v ON v.id=l.id WHERE l.tenant_id=$1 AND l.job_id=$2 ORDER BY l.position`,
@@ -154,7 +154,7 @@ export async function projectLines(db: PoolClient, t: string, job: string): Prom
     )
   ).rows;
   return rows.map((l) => ({
-    description: l.description,
+    catalogItemId:l.catalog_item_id, description: l.description,
     quantity: l.quantity,
     unitPriceMinor: l.price,
     unitCostMinor: l.cost,
@@ -366,7 +366,9 @@ export async function reviseProgress(
     reason: string;
     approvedOn: string;
     futureStages?: StageSpec[];
-  }
+  },
+  // Native change orders already changed the job lines and priced each tax component.
+  appliedScope?: { taxDeltas: TaxPart[] }
 ) {
   const j = await project(db, t, i.jobId),
     r = await contract(db, t, j.id),
@@ -387,7 +389,13 @@ export async function reviseProgress(
   if (!pending.length) return conflict('Every installment is already issued.');
   let taxChange = 0n;
   const taxes = (r.tax_snapshot as TaxPart[]).map((x) => ({ ...x }));
-  if (i.taxable && gross !== 0n) {
+  for (const delta of appliedScope?.taxDeltas ?? []) {
+    const part = taxes.find(x=>x.id===delta.id && x.rate===delta.rate && x.name===delta.name);
+    taxChange += BigInt(delta.minor);
+    if (part) part.minor = (BigInt(part.minor)+BigInt(delta.minor)).toString();
+    else taxes.push({...delta});
+  }
+  if (!appliedScope && i.taxable && gross !== 0n) {
     const p = await priceInvoice(db, {
       tenantId: t,
       clientId: j.client_id,
@@ -448,7 +456,7 @@ export async function reviseProgress(
   }))
     return conflict('Revised tax cannot be less than amounts already issued.');
   allocateStageTax(projected, remaining);
-  if (gross !== 0n)
+  if (!appliedScope && gross !== 0n)
     await db.query(
       'INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,tax_code) SELECT $1,$2,coalesce(max(position),-1)+1,$3,1,$4,0,$5 FROM job_lines WHERE tenant_id=$1 AND job_id=$2',
       [t, j.id, why, gross.toString(), i.taxable ? 'taxable' : null]

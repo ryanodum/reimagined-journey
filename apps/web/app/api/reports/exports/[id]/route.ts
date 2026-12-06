@@ -14,7 +14,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     headers: {
       'cache-control': 'private, no-store',
       'content-type': r.headers.get('content-type') ?? 'application/octet-stream',
-      ...(r.ok ? { 'content-disposition': 'attachment; filename="fieldwork-report.csv"' } : {})
+      ...(r.ok ? { 'content-disposition': r.headers.get('content-disposition') ?? 'attachment' } : {})
     }
   });
 }

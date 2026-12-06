@@ -22,8 +22,8 @@ const lon={type:'number',minimum:-180,maximum:180};
 const object=(properties:Record<string,unknown>,required:string[])=>({type:'object',properties,required,additionalProperties:false});
 const serviceList={type:'array',maxItems:100,items:object({serviceId:uuid,quantity:{type:'integer',minimum:1}},['serviceId','quantity'])};
 const params=object({token:{type:'string',minLength:64,maxLength:64,pattern:'^[a-f0-9]{64}$'}},['token']);
-const point=object({latitude:lat,longitude:lon},['latitude','longitude']);
-const slotsBody=object({fromDay:string,days:{type:'integer',minimum:1,maximum:31},firstAvailableDay:{type:'boolean'},latitude:lat,longitude:lon,
+const point=object({latitude:lat,longitude:lon,postalCode:string},['latitude','longitude']);
+const slotsBody=object({fromDay:string,days:{type:'integer',minimum:1,maximum:31},firstAvailableDay:{type:'boolean'},latitude:lat,longitude:lon,postalCode:string,
   services:serviceList,memberId:uuid},['fromDay','days','latitude','longitude','services']);
 export const submission=object({
   submissionKey:uuid, version:{type:'integer',minimum:1},name:string,email:string,phone:string,summary:{type:'string',maxLength:5000},
@@ -111,7 +111,7 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
     await checkBudget(requestSource(req));
     return published(req.params.token,'OPS030',[],async(_db,{tenantId:_,...visible})=>visible);
   });
-  app.post<{Params:Token;Body:{latitude:number;longitude:number}}>('/public/forms/:token/eligibility',
+  app.post<{Params:Token;Body:{latitude:number;longitude:number;postalCode?:string}}>('/public/forms/:token/eligibility',
     {schema:{params,body:point}},async req=>{
     await checkBudget(requestSource(req));
     return published(req.params.token,'OPS031',Object.keys(req.body),async(db,form)=>({

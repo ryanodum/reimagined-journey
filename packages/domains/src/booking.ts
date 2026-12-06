@@ -83,14 +83,16 @@ interface Form {
   assessment_duration_minutes: number;
   version: number;
 }
-async function formAt(db: PoolClient, tenant: string, formId: string, p: BookingPoint): Promise<Form> {
+type BookingAddress = BookingPoint & { postalCode?: string | null };
+async function formAt(db: PoolClient, tenant: string, formId: string, p: BookingAddress): Promise<Form> {
   validatePoint(p);
   const form = (
     await db.query<Form>(
       `SELECT id,booking_type,approval_required,timezone,assessment_duration_minutes,version,
-    (service_area IS NULL OR ST_Covers(service_area,ST_SetSRID(ST_MakePoint($3,$4),4326))) AS "areaOk"
+    ((service_area IS NULL OR ST_Covers(service_area,ST_SetSRID(ST_MakePoint($3,$4),4326)))
+      AND (coalesce(cardinality(allowed_postal_codes),0)=0 OR coalesce($5::text=ANY(allowed_postal_codes),false))) AS "areaOk"
     FROM booking_forms WHERE tenant_id=$1 AND tenant_id=fsm.tenant_id() AND id=$2 AND status='published'`,
-      [tenant, id(formId), p.longitude, p.latitude]
+      [tenant, id(formId), p.longitude, p.latitude, p.postalCode?.trim().toUpperCase() ?? null]
     )
   ).rows[0];
   if (!form) throw new BookingError('NOT_FOUND', 'Booking form unavailable');
@@ -99,7 +101,7 @@ async function formAt(db: PoolClient, tenant: string, formId: string, p: Booking
 export async function bookingAreaEligibility(
   db: PoolClient,
   tenant: string,
-  input: BookingPoint & { formId: string }
+  input: BookingAddress & { formId: string }
 ): Promise<boolean> {
   return (await formAt(db, tenant, input.formId, input)).areaOk;
 }
@@ -107,7 +109,7 @@ export interface ServiceChoice {
   serviceId: string;
   quantity: number;
 }
-export interface SlotInput extends BookingPoint {
+export interface SlotInput extends BookingAddress {
   formId: string;
   fromDay: string;
   days: number;
@@ -604,6 +606,7 @@ interface RequestRecord {
   form_version: number | null;
   status: string;
   summary: string;
+  postalCode: string | null;
   latitude: number | null;
   longitude: number | null;
 }
@@ -611,7 +614,7 @@ async function lockRequest(db: PoolClient, tenant: string, requestId: string): P
   const row = (
     await db.query<RequestRecord>(
       `SELECT r.id,r.client_id,r.property_id,r.form_id,r.form_version,r.status,r.summary,
-    ST_Y(p.location::geometry) AS latitude,ST_X(p.location::geometry) AS longitude
+    p.postal_code AS "postalCode",ST_Y(p.location::geometry) AS latitude,ST_X(p.location::geometry) AS longitude
     FROM requests r LEFT JOIN properties p ON (p.tenant_id,p.id)=(r.tenant_id,r.property_id)
     WHERE r.tenant_id=$1 AND r.id=$2 FOR UPDATE OF r`,
       [tenant, id(requestId)]
@@ -679,8 +682,8 @@ async function createScheduledJob(
     )
   ).rows[0]!;
   await db.query(
-    `INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor)
-    SELECT rs.tenant_id,$3,row_number() OVER(ORDER BY s.slot)-1,coalesce(rs.service_name,c.name),rs.quantity,rs.unit_price_minor,c.unit_cost_minor
+    `INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,tax_code)
+    SELECT rs.tenant_id,$3,row_number() OVER(ORDER BY s.slot)-1,coalesce(rs.service_name,c.name),rs.quantity,rs.unit_price_minor,c.unit_cost_minor,CASE WHEN c.taxable THEN 'taxable' ELSE 'exempt' END
     FROM requested_services rs JOIN services s ON (s.tenant_id,s.id)=(rs.tenant_id,rs.service_id)
       JOIN catalog_items c ON (c.tenant_id,c.id)=(s.tenant_id,s.catalog_item_id)
     WHERE rs.tenant_id=$1 AND rs.request_id=$2`,
@@ -728,7 +731,7 @@ async function schedule(
         throw new BookingError('CONFLICT', 'Request is already scheduled, closed or awaiting review');
       if (req.property_id === null || req.latitude === null || req.longitude === null)
         invalid('A property with map coordinates is required');
-      const point = { latitude: req.latitude, longitude: req.longitude };
+      const point = { postalCode: req.postalCode, latitude: req.latitude, longitude: req.longitude };
       const formId = mode === 'submit' ? req.form_id : (input.formId ?? req.form_id);
       if (!formId) invalid('A scheduling form with work windows is required');
       const form = await formAt(db, tenant, formId, point);

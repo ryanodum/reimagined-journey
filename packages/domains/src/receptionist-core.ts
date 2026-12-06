@@ -211,14 +211,15 @@ export async function startCall(
   to: string,
   from: string,
   sid: string,
-  channel: 'voice' | 'sms' = 'voice'
+  channel: 'voice' | 'sms' = 'voice',
+  ringGroupFallback = false
 ) {
   phone(to);
   phone(from);
   if (!/^[A-Za-z0-9:_+-]{5,180}$/.test(sid)) fail('INVALID_INPUT', 'Invalid provider session.');
   const settings = await configuration(db, t, to);
   if (
-    (channel === 'voice' && settings.route !== 'receptionist') ||
+    (channel === 'voice' && settings.route !== 'receptionist' && !(ringGroupFallback && settings.route === 'ring_group')) ||
     !(channel === 'voice' ? settings.voice_enabled : settings.sms_enabled)
   )
     return {

@@ -58,7 +58,7 @@ async function requireProof(db: PoolClient, t: string, c: Binding) {
   )
     fail('FORBIDDEN', 'Verify the caller through the SMS challenge first.');
 }
-const records = `SELECT v.id,j.id job,s.id item,s.version::int revision,s.title,s.starts_at,r.form_id,r.id request_id,ST_Y(p.location::geometry) latitude,ST_X(p.location::geometry) longitude,s.duration_minutes,s.tzid FROM visits v JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) JOIN requests r ON(r.tenant_id,r.id)=(j.tenant_id,j.request_id) JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id) JOIN properties p ON(p.tenant_id,p.id)=(j.tenant_id,j.property_id) WHERE v.tenant_id=$1 AND j.client_id=$2 AND r.submitted_contact_id=$3 AND s.state='open' AND s.starts_at>now() AND j.status IN('active','action_required')`;
+const records = `SELECT v.id,j.id job,s.id item,s.version::int revision,s.title,s.starts_at,r.form_id,r.id request_id,p.postal_code,ST_Y(p.location::geometry) latitude,ST_X(p.location::geometry) longitude,s.duration_minutes,s.tzid FROM visits v JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) JOIN requests r ON(r.tenant_id,r.id)=(j.tenant_id,j.request_id) JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id) JOIN properties p ON(p.tenant_id,p.id)=(j.tenant_id,j.property_id) WHERE v.tenant_id=$1 AND j.client_id=$2 AND r.submitted_contact_id=$3 AND s.state='open' AND s.starts_at>now() AND j.status IN('active','action_required')`;
 export async function appointmentsForCaller(db: PoolClient, t: string, c: Binding) {
   await requireProof(db, t, c);
   const rows = (
@@ -139,6 +139,7 @@ export async function changeCallerAppointment(
     ).rows;
     for (const { member_id } of members) {
       const choices = await bookingSlots(db, t, {
+        postalCode: row.postal_code,
         latitude: row.latitude,
         longitude: row.longitude,
         formId: row.form_id,
@@ -198,6 +199,7 @@ export async function replacementOptions(db: PoolClient, t: string, c: Binding, 
   for (const m of members) {
     const options = await bookingSlots(db, t, {
       formId: r.form_id,
+      postalCode: r.postal_code,
       latitude: r.latitude,
       longitude: r.longitude,
       memberId: m.member_id,

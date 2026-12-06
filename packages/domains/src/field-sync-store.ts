@@ -632,6 +632,9 @@ export class FieldDayStore {
         const uploaded = new Map<string, string>();
         for (const hash of op.photoHashes) {
           const purpose = op.kind === 'save_checklist' ? 'checklist' : 'note';
+          // Separate annotated attachments so two notes can mark the same original independently.
+          const annotated = body.kind === 'add_note' && body.captions?.some(c => c.assetId === 'local:' + hash);
+          const uploadScope = annotated ? 'note/' + op.id : purpose;
           const record = await this.sql.all<{
             hash: string;
             size: number;
@@ -643,7 +646,7 @@ export class FieldDayStore {
               'INSERT OR IGNORE INTO remote_photos(visit_id,hash,purpose,upload_id) VALUES(?,?,?,?)',
               op.visitId,
               hash,
-              purpose,
+              uploadScope,
               this.uuid(),
             ),
           );
@@ -652,7 +655,7 @@ export class FieldDayStore {
               'SELECT upload_id,asset_id FROM remote_photos WHERE visit_id=? AND hash=? AND purpose=?',
               op.visitId,
               hash,
-              purpose,
+              uploadScope,
             )
           )[0];
           const asset =
@@ -664,12 +667,21 @@ export class FieldDayStore {
               asset,
               op.visitId,
               hash,
-              purpose,
+              uploadScope,
             ),
           );
         }
         if (body.kind === 'add_note')
-          body = { ...body, assetIds: [...new Set([...body.assetIds, ...uploaded.values()])] };
+          body = {
+            ...body,
+            assetIds: [...new Set([...body.assetIds, ...uploaded.values()])],
+            ...(body.captions && {
+              captions: body.captions.map((caption) => ({
+                ...caption,
+                assetId: uploaded.get(caption.assetId.replace(/^local:/, '')) ?? caption.assetId,
+              })),
+            }),
+          };
         if (body.kind === 'save_checklist') {
           const instanceId = body.instanceId;
           const previous = (

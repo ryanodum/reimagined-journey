@@ -65,9 +65,12 @@ export interface Overview {
   preview: boolean;
   sharedQuoteId?: string;
   walletAvailable: boolean;
+  memberships?: {id:string;name:string;state:string;renewsOn:string;priorityBooking:boolean;currency:string;discountCategoryName:string|null;discountMode:string;discountBps:number;discountFixedMinor:string;equipmentIds:string[];benefits:{id:string;remainingQuantity:string;serviceName:string}[]}[];
+  changeOrders?: {id:string;title:string;number:string;scopeSummary:string;status:string;totalDeltaMinor:string;currency:string;lines:{action:string;description:string;quantity:string;unitPriceMinor:string}[]}[];
   consumerFinancing?: { id: string; title: string; state: string; amountMinor: string }[];
   expiresAt: string;
   properties: { id: string; label: string; address: string }[];
+  equipment?: { id: string; propertyId:string; model:string; manufacturer:string|null; equipmentType:string|null; serialNumber:string; installedOn:string|null; warrantyExpiresOn:string|null }[];
   forms: HubForm[];
   requests: HubRequest[];
   upcoming: Appointment[];

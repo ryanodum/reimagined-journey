@@ -135,7 +135,11 @@ export async function exportQboPayroll(
         [t, p.id, key]
       )
     ).rows;
-    const missing = elig.filter(
+    const commissions=(await db.query(`SELECT e.source_id "entryId",m.display_name,e.earned_on::text "earnedOn",e.amount_minor::text "amountMinor",
+ e.currency,mp.external_id,mp.verified_employee_name FROM payroll_extras e JOIN members m ON(m.tenant_id,m.id)=(e.tenant_id,e.member_id)
+ LEFT JOIN accounting_mappings mp ON(mp.tenant_id,mp.local_id)=(e.tenant_id,e.member_id) AND mp.connection_id=$3 AND mp.entity_type='employee'
+ WHERE e.tenant_id=$1 AND e.pay_period_id=$2 AND e.kind='commission' ORDER BY m.display_name,e.source_id`,[t,p.id,key])).rows;
+    const missing = [...elig,...commissions].filter(
       (e) =>
         !e.external_id || e.verified_employee_name?.trim().toLowerCase() !== e.display_name.trim().toLowerCase()
     );
@@ -178,7 +182,10 @@ export async function exportQboPayroll(
       );
       queued++;
     }
-    return { periodId: p.id, eligible: elig.length, queued };
+    // QBO TimeActivity accepts hours only. Return mapped wage items for the matching payroll run.
+    return { periodId:p.id,eligible:elig.length,queued,commissions:commissions.map(e=>({
+      employeeRef:e.external_id,employee:e.display_name,sourceId:e.entryId,earnedOn:e.earnedOn,currency:e.currency,amountMinor:e.amountMinor
+    })) };
   });
 }
 export async function drainQboPayroll(db: PoolClient, t: string) {

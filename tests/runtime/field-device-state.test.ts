@@ -180,6 +180,29 @@ test('a crew member can withdraw a rejected completion and correct their checkli
   await assert.rejects(store.discardConflict((await store.queue())[1].id), /awaiting review/i);
 });
 
+test('two queued annotations on the same photo keep separate originals and captions', async (t) => {
+  const { store, visit, transport } = await device(t);
+  const photo = { hash: 'a'.repeat(64), size: 256, mimeType: 'image/jpeg', name: 'Valve.jpg' };
+  for (const text of ['Leak before repair', 'Seal location']) {
+    await store.enqueue(visit.id, {
+      kind: 'add_note', body: text, assetIds: [], captions: [{ assetId: 'local:' + photo.hash, text }],
+    }, [photo]);
+  }
+  const attached = new Map<string, string>();
+  await store.sync({
+    ...transport,
+    async send(command) {
+      assert.ok(command.body.kind === 'add_note');
+      const [caption] = command.body.captions!;
+      assert.deepEqual(command.body.assetIds, [caption.assetId]);
+      attached.set(caption.assetId, caption.text);
+      return transport.send(command);
+    },
+  }, () => true);
+  assert.deepEqual([...attached.values()], ['Leak before repair', 'Seal location']);
+  assert.ok((await store.queue()).every(operation => operation.status === 'done'));
+});
+
 test('discarding a rejected photo preserves any other queued reference to the same bytes', async (t) => {
   const { store, visit, files, transport } = await device(t);
   const pic = { hash: 'a'.repeat(64), size: 200, name: 'visit.jpg', mimeType: 'image/jpeg' };

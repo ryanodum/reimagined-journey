@@ -559,6 +559,63 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
       )
     ).rows;
     assert.equal(smsBooking.length, 1);
+    const booked = (
+      await fixture.query(
+        `SELECT j.id,j.client_id,j.property_id FROM visits v JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id)
+      WHERE v.tenant_id=$1 AND v.id=$2`,
+        [smsAccount.tenant, smsBooking[0].booking_visit_id],
+      )
+    ).rows[0];
+    const quote = (
+      await gql(smsAccount.token, 'mutation($i:CreateQuoteInput!){createQuote(input:$i){id}}', {
+        i: { requestId: randomUUID(), clientId: booked.client_id, propertyId: booked.property_id },
+      })
+    ).createQuote;
+    const today = new Date().toISOString().slice(0, 10);
+    const invoice = (
+      await gql(smsAccount.token, 'mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}', {
+        i: {
+          commandId: randomUUID(),
+          clientId: booked.client_id,
+          issuedOn: today,
+          currency: 'USD',
+          lines: [{ description: 'Service', quantity: '1', unitPriceMinor: '4200', taxable: false }],
+        },
+      })
+    ).issueFinancialInvoice;
+    await gql(smsAccount.token, 'mutation($i:FinancialRecordPayment!){recordFinancialPayment(input:$i)}', {
+      i: {
+        commandId: randomUUID(),
+        invoiceId: invoice.id,
+        method: 'cash',
+        receivedOn: today,
+        amountMinor: '1200',
+      },
+    });
+    const screen = (
+      await gql(smsAccount.token, 'mutation($i:IncomingCallInput!){receiveInboundVoipCall(input:$i)}', {
+        i: {
+          providerCallSid: callSid(),
+          fromE164: smsAccount.from,
+          toE164: smsAccount.number,
+        },
+      })
+    ).receiveInboundVoipCall;
+    assert.equal(screen.client.id, booked.client_id);
+    assert.ok(screen.jobs.some((row: { id: string }) => row.id === booked.id));
+    assert.ok(screen.quotes.some((row: { id: string }) => row.id === quote.id));
+    assert.deepEqual(screen.unpaid, [{ currency: 'USD', amount_minor: '3000' }]);
+    const voicemail = (
+      await gql(smsAccount.token, 'mutation($i:VoicemailInput!){recordVoipVoicemail(input:$i)}', {
+        i: {
+          callId: screen.call.id,
+          audioRef: 'sim:parity-voicemail',
+          durationSeconds: 7,
+        },
+      })
+    ).recordVoipVoicemail;
+    assert.equal(voicemail.transcription_status, 'completed');
+    assert.ok(voicemail.transcript.trim());
     const reviewed = (
       await gql(smsAccount.token, 'query($id:ID!){receptionistConversation(id:$id){summary}}', {
         id: smsBooking[0].id

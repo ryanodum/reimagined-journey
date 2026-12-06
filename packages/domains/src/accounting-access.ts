@@ -43,12 +43,13 @@ export interface Conn {
   active: boolean;
   authorizer: string;
   syncOn: 'creation' | 'sent';
+  syncDirection:'two_way'|'one_way_push';
   since: Date;
   imported: Date | null;
   country: string;
 }
 export const connFields =
-  'c.id,c.tenant_id AS tenant,c.provider,c.account_ref AS account,c.credential_ref AS credential,c.profile,c.remote_settings AS config,c.active,c.authorized_by AS authorizer,c.sync_on AS "syncOn",c.authorized_at AS since,c.initial_import_at AS imported,c.country';
+  'c.id,c.tenant_id AS tenant,c.provider,c.account_ref AS account,c.credential_ref AS credential,c.profile,c.remote_settings AS config,c.active,c.sync_direction AS "syncDirection",c.authorized_by AS authorizer,c.sync_on AS "syncOn",c.authorized_at AS since,c.initial_import_at AS imported,c.country';
 export const simAccounts: RemoteAccounts = {
   revenue: '400',
   serviceItem: '1',
@@ -236,7 +237,7 @@ function open(t: string, id: string, v: string): Tokens {
 }
 export async function readyRail(db: PoolClient, c: Conn): Promise<BookConnection> {
   if (c.credential === 'simulator:books')
-    return { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: '' };
+    return { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: '',syncDirection:c.syncDirection };
   const x = (
     await db.query<{ encrypted_token: string; expires_at: Date }>(
       'SELECT encrypted_token,expires_at FROM accounting_tokens WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
@@ -252,7 +253,7 @@ export async function readyRail(db: PoolClient, c: Conn): Promise<BookConnection
       [c.tenant, c.id, protect(c.tenant, c.id, tokens), tokens.expiresIn],
     );
   }
-  return { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: tokens.access };
+  return { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: tokens.access,syncDirection:c.syncDirection };
 }
 export async function beginConnect(
   db: PoolClient,

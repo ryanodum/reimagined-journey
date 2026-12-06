@@ -1,3 +1,4 @@
+import { verifyAssignedArrival } from './fixtures/assigned-arrival.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -720,6 +721,18 @@ test('E2E-05 • Disruption, route pins, historical crew assignments and printed
     assert(scoped.items.every((r) => r.valueMinor === null && r.currency === null));
     assert(!scoped.items.some((r) => r.item.id === top.id));
     await gql(bq, { input: { sort: 'value', limit: 2 } }, fieldToken, 'FORBIDDEN');
+    await verifyAssignedArrival({
+      fixture,
+      api: server,
+      tenant,
+      client,
+      tech: lee,
+      name: 'Lee Harper',
+      longitude: -71,
+      ...newWork,
+      itemId: newWork.id,
+      call: (name, type, input, fields = 'id') => call(name, type, input, fields),
+    });
   } finally {
     await db.query('ROLLBACK');
     db.release();

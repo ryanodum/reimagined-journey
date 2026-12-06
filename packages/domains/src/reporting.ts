@@ -13,6 +13,7 @@ import { TeamError } from './team.ts';
 
 export interface ReportInput {
   dataset: string;
+  format?: 'csv' | 'pdf';
   from?: string | null;
   to?: string | null;
   clientId?: string | null;

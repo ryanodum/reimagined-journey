@@ -5,6 +5,9 @@ import { authorize, authorizeNamed, commercialFacts } from '../../../packages/po
 import type { TrustedPolicyContext, PolicyRequest } from '../../../packages/policy/src/types.ts';
 import {
   catalogItems,
+  archiveCatalogCategory,
+  listCatalogCategories,
+  saveCatalogCategory,
   pricingAdmin,
   quoteUuid,
   savePricebookItem,
@@ -23,17 +26,22 @@ import { QuotePricingError } from '../../../packages/domains/src/quote-pricing.t
 import { clientPolicyTarget, CrmError } from '../../../packages/domains/src/crm.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 export const pricebookSchema = `
+ type CatalogCategory{id:ID!,parentId:ID,name:String!,description:String,position:Int!,archivedAt:String}
+ input SaveCatalogCategoryInput{commandId:ID!,id:ID,parentId:ID,name:String!,description:String,position:Int}
+ input ArchiveCatalogCategoryInput{commandId:ID!,id:ID!}
  type PricebookComponent{itemId:ID!,name:String!,kind:String!,quantity:String!,unitCostMinor:String!,markupBps:Int!}
- type PricebookItem{id:ID!,revision:Int!,kind:String!,sku:String,name:String!,description:String,currency:String!,unitPriceMinor:String,unitCostMinor:String,markupBps:Int,imageAssetId:ID,components:[PricebookComponent!]!}
+ type PricebookItem{id:ID!,revision:Int!,kind:String!,sku:String,name:String!,description:String,categoryId:ID,taxable:Boolean!,currency:String!,unitPriceMinor:String,unitCostMinor:String,markupBps:Int,imageAssetId:ID,components:[PricebookComponent!]!}
  type QuoteImportResult{transferId:ID!,status:String!,rowCount:Int!,quoteCount:Int!}
  input PricebookComponentInput{itemId:ID!,quantity:String!,markupBps:Int}
- input SavePricebookItemInput{commandId:ID!,id:ID,expectedRevision:Int,kind:String!,sku:String,name:String!,description:String,currency:String!,unitCostMinor:String,unitPriceMinor:String,markupBps:Int,components:[PricebookComponentInput!]}
+ input SavePricebookItemInput{commandId:ID!,id:ID,expectedRevision:Int,kind:String!,sku:String,name:String!,description:String,categoryId:ID,taxable:Boolean,currency:String!,unitCostMinor:String,unitPriceMinor:String,markupBps:Int,components:[PricebookComponentInput!]}
  input SaveQuoteCatalogInput{commandId:ID!,quoteId:ID!,lineId:ID!,sku:String}
  input StageQuoteCsvInput{commandId:ID!,csv:String!}
  input QuoteImportActionInput{transferId:ID!}
  type PricebookCapabilities{currency:String!,catalog:Boolean!,services:Boolean!,assemblies:Boolean!,imports:Boolean!}
- extend type Query{pricebookCapabilities:PricebookCapabilities!,pricebookCatalog:[PricebookItem!]!,quoteCatalogChoices(clientId:ID!):[PricebookItem!]!,quoteImportHistory:[QuoteImportResult!]!}
+ extend type Query{listCatalogCategories(includeArchived:Boolean=false):[CatalogCategory!]!,pricebookCapabilities:PricebookCapabilities!,pricebookCatalog:[PricebookItem!]!,quoteCatalogChoices(clientId:ID!):[PricebookItem!]!,quoteImportHistory:[QuoteImportResult!]!}
  extend type Mutation{
+   saveCatalogCategory(input:SaveCatalogCategoryInput!):CatalogCategory!
+   archiveCatalogCategory(input:ArchiveCatalogCategoryInput!):CatalogCategory!
    savePricebookItem(input:SavePricebookItemInput!):PricebookItem!
    saveQuoteItemToCatalog(input:SaveQuoteCatalogInput!):PricebookItem!
    stageQuoteCsv(input:StageQuoteCsvInput!):QuoteImportResult!
@@ -52,6 +60,8 @@ const allowedInputs = {
     'id',
     'expectedRevision',
     'kind',
+    'categoryId',
+    'taxable',
     'name',
     'description',
     'sku',
@@ -67,6 +77,8 @@ const allowedInputs = {
     'id',
     'expectedRevision',
     'kind',
+    'categoryId',
+    'taxable',
     'name',
     'description',
     'sku',
@@ -74,7 +86,9 @@ const allowedInputs = {
     'unitCostMinor',
     'unitPriceMinor',
     'markupBps',
-    'components'
+    'components',
+    'parentId',
+    'position'
   ],
   'FIN-027': ['commandId', 'csv', 'transferId']
 };
@@ -138,7 +152,14 @@ function command<T extends object, R>(
 const canMargin = (policy: TrustedPolicyContext, ctx: ApiContext) =>
   authorize(policy, req(ctx, 'FIN-019')).allowed;
 export const pricebookResolvers = {
+  // Command receipts from before catalog tax settings were always taxable.
+  PricebookItem: {taxable: (item: {taxable?:boolean}) => item.taxable ?? true},
   Query: {
+    listCatalogCategories: (_: unknown, args:{includeArchived?:boolean}, ctx:ApiContext) =>
+      safe(() => withStaffContext(ctx,false,async (db,p) => {
+        ensure(authorizeNamed(p,'pricebookCatalog',req(ctx,'GAP-001')));
+        return listCatalogCategories(db,ctx.actor,args.includeArchived);
+      })),
     pricebookCapabilities: (_: unknown, __: unknown, ctx: ApiContext) =>
       withStaffContext(ctx, false, async (db, p) => ({
         currency: (await db.query('SELECT currency FROM tenants WHERE id=$1', [ctx.actor.tenantId])).rows[0]
@@ -187,6 +208,8 @@ export const pricebookResolvers = {
       )
   },
   Mutation: {
+    saveCatalogCategory: command('GAP-001',saveCatalogCategory),
+    archiveCatalogCategory: command('GAP-001',archiveCatalogCategory),
     savePricebookItem: command(
       (i: SaveItem) => (i.kind === 'service' ? 'FIN-020' : 'GAP-001'),
       savePricebookItem

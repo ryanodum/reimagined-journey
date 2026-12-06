@@ -1,6 +1,8 @@
 import { randomUUID as uuid } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { drainExpenseOcr } from '../../services/worker/src/expense-ocr.ts';
 import { Pool } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
@@ -639,6 +641,140 @@ test('E2E-07 | Frozen labor, trailing job margins, overtime and irreversible pay
     assert.equal(earlier.revenueMinor,'30000');
     assert.equal(after.revenueMinor,earlier.revenueMinor);
     assert.equal(after.profitMinor,earlier.profitMinor);
+    await sql(
+      "INSERT INTO addon_subscriptions(tenant_id,addon,effective_during,monthly_amount,quote_ref) VALUES($1,'bookkeeping',tstzrange(now(),NULL,'[)'),9900,'test-books')",
+      [t],
+    );
+    await sql(
+      "INSERT INTO purchase_orders(tenant_id,number,supplier_ref,job_id,currency,status,created_by) VALUES($1,'FIXTURE-PO','Alder',$2,'USD','sent',$3)",
+      [t, one, owner],
+    );
+    const supplier = await readFile('tests/fixtures/expense-ocr/supplier.pdf');
+    async function expenseRequest(path: string, data?: unknown) {
+      const response = await fetch(base + '/v1/expenses/' + path, {
+        method: data === undefined ? 'GET' : 'POST',
+        headers: {
+          authorization: 'Bearer ' + ownerToken,
+          'content-type': data instanceof Uint8Array ? 'application/octet-stream' : 'application/json',
+        },
+        body:
+          data === undefined
+            ? undefined
+            : data instanceof Uint8Array
+              ? new Uint8Array(data)
+              : JSON.stringify(data),
+      });
+      const json = await response.json();
+      assert.ok(response.ok, JSON.stringify(json));
+      return json;
+    }
+    const upload = await expenseRequest('uploads', {
+      commandId: uuid(),
+      channel: 'supplier_upload',
+      mode: 'auto',
+      files: [{ name: 'Supplier.pdf', mime: 'application/pdf', size: supplier.length }],
+    });
+    await expenseRequest('uploads/' + upload.batchId + '/files/1', supplier);
+    const { documents } = await expenseRequest('uploads/' + upload.batchId + '/submit', {});
+    assert.ok(await drainExpenseOcr(worker, t));
+    const draft = (await expenseRequest('workspace')).drafts.find(
+      (row: { id: string }) => row.id === documents[0],
+    );
+    assert.deepEqual(
+      [draft.matchReason, draft.proposedJobId, draft.amountMinor],
+      ['Purchase order', one, '10800'],
+    );
+    const posted = await expenseRequest('drafts/' + draft.id, {
+      commandId: uuid(),
+      action: 'approve',
+      revision: draft.revision,
+      title: 'Matched hardware',
+      categoryId: category,
+      amountMinor: draft.amountMinor,
+    });
+    assert.equal(
+      (await sql('SELECT job_id FROM expenses WHERE tenant_id=$1 AND id=$2', [t, posted.expenseId])).rows[0]
+        .job_id,
+      one,
+    );
+    const item = uuid();
+    await sql(
+      "INSERT INTO catalog_items(tenant_id,id,name,kind,currency,unit_price_minor,unit_cost_minor) VALUES($1,$2,'Installation','service','USD',100000,20000)",
+      [t, item],
+    );
+    await sql('UPDATE job_lines SET catalog_item_id=$3 WHERE tenant_id=$1 AND job_id=$2', [t, one, item]);
+    for (const rule of [
+      { mode: 'percent_gross_profit', rateBps: 1000 },
+      { mode: 'spiff', flatAmountMinor: '75', appliesToCatalogItemId: item },
+    ])
+      await cmd(
+        'saveCommissionRule',
+        'CommissionRuleInput',
+        { ...rule, name: rule.mode, appliesToMemberId: alice },
+        'id',
+      );
+    const currentJobVersion = (await graph('query($id:ID!){job(id:$id){version}}', { id: one })).job.version;
+    await graph('mutation($i:JobStatusInput!){setJobStatus(input:$i){id}}', {
+      i: {
+        jobId: one,
+        requestId: uuid(),
+        expectedVersion: currentJobVersion,
+        status: 'closed',
+        cancelOpenVisits: true,
+      },
+    });
+    const earned = (
+      await graph(
+        '{listCommissionEntries{id ruleName memberId basisAmountMinor commissionAmountMinor calculationDetail earnedOn}}',
+      )
+    ).listCommissionEntries;
+    assert.equal(earned.length, 2);
+    const gross = earned.find((r: { ruleName: string }) => r.ruleName === 'percent_gross_profit');
+    assert.equal(gross.memberId, alice);
+    const costs = (
+      await graph(
+        'query($j:ID!,$d:String!){workforceJobMargin(jobId:$j,asOf:$d){laborMinor expensesMinor profitMinor}}',
+        { j: one, d: gross.earnedOn },
+      )
+    ).workforceJobMargin;
+    assert.equal(gross.calculationDetail.laborMinor, costs.laborMinor);
+    assert.equal(gross.basisAmountMinor, costs.profitMinor);
+    assert.ok(Number(costs.expensesMinor) >= 18800);
+    assert.equal(gross.commissionAmountMinor, String(Math.round(Number(gross.basisAmountMinor) / 10)));
+    assert.equal(
+      earned.find((r: { ruleName: string }) => r.ruleName === 'spiff').commissionAmountMinor,
+      '75',
+    );
+    for (const e of earned) await cmd('approveCommissionEntry', 'CommissionAction', { id: e.id }, 'id');
+    const pay = await cmd(
+      'createWorkPayPeriod',
+      'WorkPeriodInput',
+      { start: gross.earnedOn, end: gross.earnedOn, cadence: 'custom' },
+      'id',
+    );
+    const currentEntries = await sql(
+      "SELECT id FROM time_entries WHERE tenant_id=$1 AND (started_at AT TIME ZONE 'UTC')::date=$2 AND approved_at IS NULL",
+      [t, gross.earnedOn],
+    );
+    if (currentEntries.rowCount)
+      await cmd('approveWorkTime', 'WorkApproval', { entryIds: currentEntries.rows.map((row) => row.id) });
+    await cmd('prepareWorkPayPeriod', 'WorkPeriodAction', { periodId: pay.id });
+    await cmd('confirmWorkPayrollPaid', 'WorkPayConfirmation', { periodId: pay.id, confirm: true });
+    const locked = await sql(
+      'SELECT status,pay_period_id FROM commission_entries WHERE tenant_id=$1 AND job_id=$2',
+      [t, one],
+    );
+    assert.ok(
+      locked.rows.length === 2 &&
+        locked.rows.every((row) => row.status === 'paid' && row.pay_period_id === pay.id),
+    );
+    await assert.rejects(
+      sql('UPDATE commission_entries SET commission_amount_minor=0 WHERE tenant_id=$1 AND job_id=$2', [
+        t,
+        one,
+      ]),
+      /confirmed/i,
+    );
   } finally {
     await server?.close();
     await Promise.all([admin.end(), worker.end(), app.end(), identity.end()]);

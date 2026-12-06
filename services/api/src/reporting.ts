@@ -28,7 +28,7 @@ const named: Record<string, string> = {
   teamProductivityReport: 'team-productivity'
 };
 export const reportingSchema = `
- input ReportSelection{dataset:String!,from:String,to:String,clientId:ID,status:String,workerId:ID,jobId:ID,accountingCode:String,dateBasis:String,checklistId:ID,questionIds:[ID!],columns:[String!],limit:Int,offset:Int,includeAccountBenchmark:Boolean}
+ input ReportSelection{format:String,dataset:String!,from:String,to:String,clientId:ID,status:String,workerId:ID,jobId:ID,accountingCode:String,dateBasis:String,checklistId:ID,questionIds:[ID!],columns:[String!],limit:Int,offset:Int,includeAccountBenchmark:Boolean}
  input ReportFilters{from:String,to:String,clientId:ID,status:String,workerId:ID,jobId:ID,accountingCode:String,dateBasis:String,checklistId:ID,questionIds:[ID!],columns:[String!],limit:Int,offset:Int,includeAccountBenchmark:Boolean}
  extend type Mutation{exportReportOrDocument(input:ReportSelection!):Answers! setAnnualRevenueGoal(year:Int!,targetMinor:String!):Answers!}
  type ReportFieldHeading{key:String!,heading:String!}
@@ -96,7 +96,7 @@ export function registerReportDownloads(
     return reply
       .header('cache-control', 'no-store')
       .header('content-disposition', 'attachment; filename="' + file.name + '"')
-      .type('text/csv; charset=utf-8')
+      .type(file.mime)
       .send(file.bytes);
   });
 }

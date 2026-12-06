@@ -398,6 +398,18 @@ reportDatasets.push(
     ['speed', 'instantFeeMinor', 'components'],
     ['instantFeeMinor', 'components']
   ),
+  pieces('commissions',
+    `SELECT e.id,coalesce(j.client_id,i.client_id) client_id,m.display_name label,e.status,e.earned_on event_date,
+     e.currency,e.commission_amount_minor amount_minor,e.rule_id "ruleId",e.member_id "memberId",e.job_id "jobId",e.invoice_id "invoiceId"
+     FROM commission_entries e JOIN members m ON(m.tenant_id,m.id)=(e.tenant_id,e.member_id)
+     LEFT JOIN jobs j ON(j.tenant_id,j.id)=(e.tenant_id,e.job_id)
+     LEFT JOIN invoices i ON(i.tenant_id,i.id)=(e.tenant_id,e.invoice_id) WHERE e.tenant_id=$1`,
+    'OPS105',['commissions','pricing'],['ruleId','memberId','jobId','invoiceId']),
+  pieces('memberships',
+    `SELECT m.id,m.client_id,o.name label,m.state status,m.starts_on event_date,o.currency,o.fee_minor amount_minor,
+     m.offer_id "offerId",m.renews_on::text "renewsOn",m.auto_renew "autoRenew"
+     FROM service_memberships m JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id) WHERE m.tenant_id=$1`,
+    'OPS105',['clients','memberships','pricing'],['offerId','renewsOn','autoRenew']),
   pieces(
     'deletions',
     `SELECT d.id,NULL::uuid client_id,d.deleted_label label,a.object_type status,${tenantDate('a.happened_at')} event_date,NULL::text currency,NULL::numeric amount_minor,a.object_id "objectId",a.actor_id "actorId",a.event_type "eventType" FROM deletion_events d JOIN audit_events a ON(a.tenant_id,a.id)=(d.tenant_id,d.audit_id) WHERE d.tenant_id=$1`,

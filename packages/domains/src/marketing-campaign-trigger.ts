@@ -24,7 +24,17 @@ export async function configureTrigger(
   }
 ) {
   const t = c.actor.tenantId;
-  retentionGuard(c, 'AP-012', 'write', undefined, addressPermission(true, quoteSenderAvailable(t, 'email')));
+  const draft = (
+    await db.query('SELECT channel FROM campaign_drafts WHERE tenant_id=$1 AND id=$2', [t, uuid(i.id)])
+  ).rows[0];
+  if (!draft) fail('NOT_FOUND', 'Campaign unavailable.');
+  retentionGuard(
+    c,
+    'AP-012',
+    'write',
+    undefined,
+    addressPermission(true, draft.channel === 'postcard' || quoteSenderAvailable(t, draft.channel))
+  );
   if (
     !['inactive_client', 'lost_lead', 'awaiting_quote', 'referral'].includes(i.kind) ||
     !Number.isInteger(i.delayDays) ||
@@ -39,7 +49,7 @@ export async function configureTrigger(
       'AP-028',
       'write',
       undefined,
-      addressPermission(true, quoteSenderAvailable(t, 'email'))
+      addressPermission(true, draft.channel==='postcard' || quoteSenderAvailable(t,draft.channel))
     );
   return fieldCommand(db, c, i.commandId, 'marketing.campaign.trigger', i, async () => {
     const row = (
@@ -99,7 +109,7 @@ export async function matchCampaign(db: PoolClient, t: string) {
  SELECT 'referral' kind,id,client_id,at FROM close_times UNION ALL SELECT 'inactive_client',id,client_id,at FROM (SELECT DISTINCT ON(client_id) id,client_id,at FROM close_times ORDER BY client_id,at DESC,id) recent
  UNION ALL SELECT 'lost_lead',id,client_id,closed_at FROM pipeline_opportunities WHERE tenant_id=$1 AND outcome='lost' AND closed_at IS NOT NULL
  UNION ALL SELECT 'awaiting_quote',q.id,q.client_id,max(d.sent_at) FROM quotes q JOIN quote_deliveries d ON(d.tenant_id,d.quote_id)=(q.tenant_id,q.id) WHERE q.tenant_id=$1 AND q.status='awaiting_response' AND d.sent_at IS NOT NULL GROUP BY q.id,q.client_id)
- SELECT tr.id trigger,tr.campaign_id,tr.sponsor_id,tr.trigger_kind,signals.at,signals.id source_id,signals.client_id FROM campaign_triggers tr JOIN campaign_drafts d ON(d.tenant_id,d.id,d.revision)=(tr.tenant_id,tr.campaign_id,tr.revision) JOIN signals ON tr.trigger_kind=signals.kind
+ SELECT d.channel,tr.id trigger,tr.campaign_id,tr.sponsor_id,tr.trigger_kind,signals.at,signals.id source_id,signals.client_id FROM campaign_triggers tr JOIN campaign_drafts d ON(d.tenant_id,d.id,d.revision)=(tr.tenant_id,tr.campaign_id,tr.revision) JOIN signals ON tr.trigger_kind=signals.kind
  WHERE tr.tenant_id=$1 AND tr.disabled_at IS NULL AND d.state='running' AND signals.at+make_interval(days=>tr.delay_days)>tr.activated_at AND signals.at+make_interval(days=>tr.delay_days)<=$2 AND NOT EXISTS(SELECT FROM campaign_matches m WHERE(m.tenant_id,m.trigger_id,m.client_id,m.source_id)=(tr.tenant_id,tr.id,signals.client_id,signals.id))
  ORDER BY signals.at,tr.id,signals.id LIMIT 1 FOR UPDATE OF tr SKIP LOCKED`,
       [t, now]
@@ -120,7 +130,7 @@ export async function matchCampaign(db: PoolClient, t: string) {
         'write',
         client.target,
         r.trigger + '/' + r.source_id,
-        addressPermission(true, quoteSenderAvailable(t, 'email'))
+        addressPermission(true, r.channel==='postcard' || quoteSenderAvailable(t,r.channel))
       );
       const audience = await campaignAudience(db, sponsor, r.campaign_id, r.client_id);
       if (audience.length) {

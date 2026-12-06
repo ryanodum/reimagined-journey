@@ -1,3 +1,4 @@
+import { date as calendarDate } from './jobs-access.ts';
 import type { PoolClient } from 'pg';
 import {
   authorize,
@@ -10,7 +11,7 @@ import { clientPolicyTarget, CrmError, crmMutation } from './crm.ts';
 import type { IdentityPrincipal } from './identity.ts';
 
 export type EntityKind = 'client' | 'property' | 'quote' | 'job' | 'invoice' | 'member';
-export type FieldType = 'text' | 'numeric' | 'area' | 'dropdown' | 'boolean';
+export type FieldType = 'text' | 'numeric' | 'area' | 'date' | 'dropdown' | 'boolean';
 type Db = PoolClient;
 type Context = { actor: IdentityPrincipal; policy: TrustedPolicyContext };
 export type RecordKey = { entityKind: EntityKind; entityId: string };
@@ -203,7 +204,7 @@ export async function defineCustomField(db: Db, ctx: Context, input: DefineInput
   config(ctx, true, input);
   validateRevision(input.expectedRevision);
   kind(input.entityKind);
-  if (!['text', 'numeric', 'area', 'dropdown', 'boolean'].includes(input.fieldType))
+  if (!['text', 'numeric', 'area', 'date', 'dropdown', 'boolean'].includes(input.fieldType))
     invalid('Unknown field type.');
   const name = input.name?.trim();
   if (!name || name.length > 255 || name.includes('\0'))
@@ -301,6 +302,7 @@ export interface ValueInput extends RecordKey {
   definitionId: string;
   expectedRevision: number;
   text?: string | null;
+  date?: string | null;
   decimal?: string | null;
   boolean?: boolean | null;
   unit?: string | null;
@@ -335,9 +337,10 @@ export async function setCustomFieldValue(db: Db, ctx: Context, input: ValueInpu
         input.decimal.length <= 512 &&
         /^[+-]?\d+(?:\.\d+)?$/.test(input.decimal);
       if (
-        [input.text, input.decimal, input.boolean].filter((x) => x != null).length !== 1 ||
+        [input.text, input.decimal, input.boolean, input.date].filter((x) => x != null).length !== 1 ||
         ((type === 'text' || type === 'dropdown') && !validText) ||
         ((type === 'numeric' || type === 'area') && !validDecimal) ||
+        (type === 'date' && typeof input.date !== 'string') ||
         (type === 'boolean' && typeof input.boolean !== 'boolean') ||
         (type === 'dropdown' && !def.options?.includes(input.text!)) ||
         (type === 'area'
@@ -358,8 +361,8 @@ export async function setCustomFieldValue(db: Db, ctx: Context, input: ValueInpu
         conflict('This value changed. Reload before saving.');
       return (
         await db.query<{ id: string; revision: number }>(
-          `INSERT INTO custom_field_values(tenant_id,definition_id,entity_kind,entity_id,field_type,text_value,numeric_value,boolean_value,area_unit)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(tenant_id,definition_id,entity_id) DO UPDATE SET text_value=EXCLUDED.text_value,numeric_value=EXCLUDED.numeric_value,boolean_value=EXCLUDED.boolean_value,area_unit=EXCLUDED.area_unit RETURNING id,revision`,
+          `INSERT INTO custom_field_values(tenant_id,definition_id,entity_kind,entity_id,field_type,text_value,numeric_value,boolean_value,area_unit,date_value)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(tenant_id,definition_id,entity_id) DO UPDATE SET text_value=EXCLUDED.text_value,numeric_value=EXCLUDED.numeric_value,boolean_value=EXCLUDED.boolean_value,area_unit=EXCLUDED.area_unit,date_value=EXCLUDED.date_value RETURNING id,revision`,
           [
             t,
             def.id,
@@ -370,6 +373,7 @@ export async function setCustomFieldValue(db: Db, ctx: Context, input: ValueInpu
             input.decimal ?? null,
             input.boolean ?? null,
             input.unit?.trim() ?? null,
+            type === 'date' ? calendarDate(input.date!) : null,
           ],
         )
       ).rows[0]!;

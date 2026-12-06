@@ -1,3 +1,4 @@
+import { financePdf } from './financial-exports.ts';
 import { exportScope, originalRecordsStillVisible } from './report-export-scope.ts';
 import { scheduledDeliveryAllowed } from './report-schedule-scope.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -20,6 +21,9 @@ function csvCell(v: unknown) {
   return '"' + text.replaceAll('"', '""') + '"';
 }
 export async function createReportExport(db: PoolClient, p: TrustedPolicyContext, input: ReportInput, captureProvenance = false, externalRecipientId?:string) {
+  const format=input.format ?? 'csv';
+  if(!['csv','pdf'].includes(format)) throw new TeamError('INVALID_INPUT','Choose CSV or PDF.');
+  const pdfRows:string[][]=[];
   const source = await exportScope(db, p, input);
   const row = (
     await db.query('SELECT policy_epoch,fsm.report_recipient(id,$2) recipient FROM tenants WHERE id=$1', [
@@ -49,9 +53,9 @@ export async function createReportExport(db: PoolClient, p: TrustedPolicyContext
       const next = await db.query('FETCH FORWARD 1000 FROM report_rows');
       if (!next.rowCount) break;
       if (captured) captured.push(...next.rows.map(row => row.id));
-      const block = Buffer.from(
-        next.rows.map((r) => [...ordinary.map(k=>r[k]),...questions.map(q=>r.answers?.[q.id])].map(csvCell).join(',') + '\r\n').join('')
-      );
+      const values=next.rows.map(r=>[...ordinary.map(k=>r[k]),...questions.map(q=>r.answers?.[q.id])]);
+      if(format==='pdf') for(const cells of values) pdfRows.push(cells.map(v=>v==null?'':typeof v==='object'?JSON.stringify(v):String(v)));
+      const block = Buffer.from(values.map(cells=>cells.map(csvCell).join(',')+'\r\n').join(''));
       bytes += block.length;
       count += next.rowCount;
       if (bytes > 18_000_000)
@@ -59,34 +63,42 @@ export async function createReportExport(db: PoolClient, p: TrustedPolicyContext
           'INVALID_INPUT',
           'The file exceeds the email attachment limit. Narrow the date range.'
         );
-      parts.push(block);
+      if(format==='csv') parts.push(block);
     }
   } finally {
     await db.query('CLOSE report_rows');
   }
   const id = randomUUID(),
-    body = Buffer.concat(parts);
+    body = format==='csv'?Buffer.concat(parts):await financePdf(input.dataset,doc=>{
+      doc.fontSize(18).text(input.dataset[0].toUpperCase()+input.dataset.slice(1)).moveDown();
+      pdfRows.forEach(cells=>{
+        if(doc.y>650) doc.addPage();
+        cells.forEach((value,n)=>doc.fontSize(10).text(headings[n]+': '+value));
+        doc.moveDown();
+      });
+    });
+  if(body.length>18_000_000) throw new TeamError('INVALID_INPUT','Narrow the date range to fit the attachment limit.');
   await db.query(
-    "INSERT INTO report_exports(tenant_id,id,requested_by,report_key,selection,format,destination,status,expires_at) VALUES($1,$2,$3,$4,$5,'csv',$6,'queued',now()+interval '7 days')",
-    [p.account.id, id, p.principal.memberId, input.dataset, input, row.recipient]
+    "INSERT INTO report_exports(tenant_id,id,requested_by,report_key,selection,format,destination,status,expires_at) VALUES($1,$2,$3,$4,$5,$7,$6,'queued',now()+interval '7 days')",
+    [p.account.id, id, p.principal.memberId, input.dataset, input, row.recipient,format]
   );
   await db.query(
     'INSERT INTO report_export_files(tenant_id,id,body,sha256,row_count,policy_epoch,authorized_record_ids) VALUES($1,$2,$3,$4,$5,$6,$7)',
     [p.account.id, id, body, createHash('sha256').update(body).digest(), count, row.policy_epoch, captured]
   );
-  return { id, rows: count, destination: row.recipient, status: 'queued' };
+  return { id, format, rows: count, destination: row.recipient, status: 'queued' };
 }
 export async function reportFile(db: PoolClient, p: TrustedPolicyContext, id: string) {
   const r = (
     await db.query(
-      `SELECT f.body,f.authorized_record_ids,e.report_key,e.selection FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) JOIN tenants t ON t.id=e.tenant_id WHERE e.tenant_id=$1 AND e.id=$2 AND e.requested_by=$3 AND f.policy_epoch=t.policy_epoch AND e.expires_at>now()`,
+      `SELECT f.body,f.authorized_record_ids,e.format,e.report_key,e.selection FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) JOIN tenants t ON t.id=e.tenant_id WHERE e.tenant_id=$1 AND e.id=$2 AND e.requested_by=$3 AND f.policy_epoch=t.policy_epoch AND e.expires_at>now()`,
       [p.account.id, id, p.principal.memberId]
     )
   ).rows[0];
   if (!r) throw new TeamError('NOT_FOUND', 'This report is unavailable.');
   if (!(await originalRecordsStillVisible(db, p, r.selection, r.authorized_record_ids)) || !(await scheduledDeliveryAllowed(db,p.account.id,id,r.selection,r.authorized_record_ids)))
     throw new TeamError('NOT_FOUND', 'This report is unavailable.');
-  return { bytes: r.body as Buffer, name: r.report_key + '.csv' };
+  return { bytes: r.body as Buffer, name: r.report_key + '.'+r.format, mime:r.format==='pdf'?'application/pdf':'text/csv; charset=utf-8' };
 }
 export async function drainReportExport(pool: Pool, t: string) {
   return recurringTransaction(pool, t, async (db) => {
@@ -95,7 +107,7 @@ export async function drainReportExport(pool: Pool, t: string) {
     if(!pending.rowCount) return false;
     const row = (
       await db.query(
-        `SELECT e.id,e.requested_by,e.report_key,e.selection,e.destination,e.expires_at>now() unexpired,f.body,f.attempts,f.policy_epoch,f.authorized_record_ids FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) WHERE e.tenant_id=$1 AND e.status='queued' AND f.retry_at<=now() ORDER BY f.retry_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
+        `SELECT e.id,e.requested_by,e.format,e.report_key,e.selection,e.destination,e.expires_at>now() unexpired,f.body,f.attempts,f.policy_epoch,f.authorized_record_ids FROM report_exports e JOIN report_export_files f ON(f.tenant_id,f.id)=(e.tenant_id,e.id) WHERE e.tenant_id=$1 AND e.status='queued' AND f.retry_at<=now() ORDER BY f.retry_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
         [t]
       )
     ).rows[0];
@@ -133,8 +145,8 @@ export async function drainReportExport(pool: Pool, t: string) {
       channel: 'email' as const,
       recipient: row.destination,
       subject: 'Your ' + row.report_key + ' report',
-      body: 'Your requested CSV report is attached.',
-      files: [{ name: row.report_key + '.csv', mime: 'text/csv', bytes: row.body as Buffer }]
+      body: 'Your requested '+row.format.toUpperCase()+' report is attached.',
+      files: [{ name: row.report_key + '.'+row.format, mime: row.format==='pdf'?'application/pdf':'text/csv', bytes: row.body as Buffer }]
     };
     const local =
       (process.env.FSM_QUOTE_MESSAGES_MODE ?? 'simulator') === 'simulator' &&

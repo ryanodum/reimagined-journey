@@ -41,7 +41,7 @@ export function BoundaryEditor({boundary,onChange}:{boundary:Boundary|null;onCha
  function applyGeo(){try{const data=JSON.parse(raw) as Boundary;if(!['Polygon','MultiPolygon'].includes(data.type)||!Array.isArray(data.coordinates)||!data.coordinates.length)throw new Error();
   onChange(data);setEditing(false);setError('');}catch{setError('Enter valid Polygon or MultiPolygon GeoJSON.');}}
  return <div className="builder-block"><div className="builder-section-title"><h3>Service area</h3><button type="button" className="text-button" onClick={()=>{setRaw(boundary?JSON.stringify(boundary,null,2):'');setEditing(!editing);}}>{editing?'Close boundary editor':boundary?'Edit boundary':'Set boundary'}</button></div>
-  <p>{boundary?'Customers must book inside the saved boundary.':'All service addresses are eligible.'}</p>
+  <p>{boundary?'Customers must book inside the saved boundary.':'No map boundary configured.'}</p>
   {editing&&<><div className="builder-columns">{[[south,setSouth,'South latitude'],[west,setWest,'West longitude'],[north,setNorth,'North latitude'],[east,setEast,'East longitude']].map(([v,set,label])=>
     <label key={String(label)}>{String(label)}<input type="number" step="any" value={String(v)} onChange={e=>(set as (s:string)=>void)(e.target.value)}/></label>)}</div>
     <button type="button" className="secondary" onClick={bounds}>Use rectangular boundary</button>
@@ -67,5 +67,8 @@ export function FormBuilderScheduling({form,update,services,workers,currency,onS
     <label>From<input type="time" required value={w.localStart} onChange={e=>patch(i,{localStart:e.target.value})}/></label><label>Until<input type="time" required value={w.localEnd} onChange={e=>patch(i,{localEnd:e.target.value})}/></label>
     <button type="button" className="text-button" onClick={()=>update({workWindows:windows.filter((_,n)=>n!==i)})}>Remove</button></div>)}
    <button type="button" className="secondary" disabled={!workers.length} onClick={()=>update({workWindows:[...windows,{memberId:workers[0].id,isoWeekday:1,localStart:'09:00',localEnd:'17:00'}]})}>Add availability window</button></div>
+   <label>Allowed postal codes (one per line)
+     <textarea defaultValue={(form.allowedPostalCodes ?? []).join('\n')} onChange={e=>update({allowedPostalCodes:e.target.value.split(/\r?\n/).map(code=>code.trim().toUpperCase()).filter(Boolean)})}/>
+   </label>
    <BoundaryEditor boundary={form.serviceArea} onChange={serviceArea=>update({serviceArea})}/></>;
 }

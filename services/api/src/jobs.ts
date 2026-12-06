@@ -54,7 +54,7 @@ input JobCsvInput {requestId:ID!,csv:String!}
 type WorkCounts {jobs:Int!,quotes:Int,invoices:Int}
 type JobWorkspaceAccess {createJobs:Boolean!,imports:Boolean!,rounds:Boolean!,manageArrivalWindow:Boolean!}
 type JobTeamChoice {id:ID!,name:String!}
-input ServiceJobLineInput {id:ID,description:String!,quantity:String,discountBps:Int,discountFixedMinor:String,unitPriceMinor:String,unitCostMinor:String}
+input ServiceJobLineInput {id:ID,catalogItemId:ID,description:String!,quantity:String,discountBps:Int,discountFixedMinor:String,unitPriceMinor:String,unitCostMinor:String}
 input ServiceJobVisitInput {day:String,localTime:String,tzid:String,durationMinutes:Int!,memberIds:[ID!]}
 input ServiceJobPatternInput {frequency:String!,interval:Int,weekdays:[Int!],startsOn:String!,endsOn:String,through:String!,localTime:String,durationMinutes:Int!,tzid:String}
 input ServiceJobBillingInput {mode:String!,fixedAmountMinor:String,anchorDate:String!,tzid:String,frequency:String,interval:Int,autocollect:Boolean}
@@ -68,7 +68,7 @@ input ConfigureJobPatternInput {${key},pattern:ServiceJobPatternInput!}
 input ExtendRecurringJobInput {${key},through:String!,endsOn:String}
 input ConfigureBillingScheduleInput {${key},billing:ServiceJobBillingInput!}
 input VisitInstructionsInput {${key},visitId:ID!,instructions:String}
-input CompleteJobVisitInput {requestId:ID!,visitId:ID!,expectedVersion:Int!,acceptWarnings:Boolean}
+input CompleteJobVisitInput {requestId:ID!,visitId:ID!,expectedVersion:Int!,benefitId:ID,acceptWarnings:Boolean}
 input ServiceRoundInput {requestId:ID!,name:String!,jobIds:[ID!]!,visit:ServiceJobVisitInput!}
 extend type Query {defaultArrivalWindow:Int,fieldWorkspace(search:String!,limit:Int=30):FieldSearchPage!,visitNavigation(visitId:ID!):VisitNavigation!,mobileItinerary(day:String!):[VisitNavigation!]!,fieldItinerary(day:String!):[VisitNavigation!]!,jobs(search:String,queue:String,limit:Int=50,offset:Int=0):[JobSummary!]!,job(id:ID!):ServiceJob!,jobQueues(queue:String!,limit:Int=50,offset:Int=0):[JobSummary!]!,workCounts:WorkCounts!,jobTeamChoices:[JobTeamChoice!]!,jobWorkspaceAccess:JobWorkspaceAccess!}
 type EquipmentServiceEvent { id:ID!,equipmentId:ID!,performedOn:String! }

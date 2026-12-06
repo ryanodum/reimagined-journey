@@ -7,6 +7,7 @@ export interface BookConnection {
   provider: Provider;
   account: string;
   access: string;
+  syncDirection?:'two_way'|'one_way_push';
 }
 export interface Tokens {
   access: string;
@@ -73,6 +74,7 @@ export interface BookObject {
 export interface RemoteAck {
   id: string;
   version: string;
+  invoiceEvidence?: Record<string, unknown>;
 }
 export interface DirectoryEntry {
   id: string;
@@ -89,7 +91,24 @@ export class BookError extends Error {
     this.code = code;
   }
 }
+export interface RemoteChange {
+  kind: 'customer' | 'item' | 'invoice' | 'payment' | 'refund';
+  id: string;
+  version: string;
+  title?: string;
+  email?: string;
+  priceMinor?: string;
+  amountMinor?: string;
+  invoiceRef?: string;
+  customerRef?: string;
+  inactive?: boolean;
+  invoiceEvidence?: Record<string, unknown>;
+  currency?: string;
+  day?: string;
+  raw?: Record<string, unknown>;
+}
 export interface BookRail {
+  pullChanges(db: PoolClient, c: BookConnection, cursor: string | null, since: Date): Promise<{cursor:string; changes:RemoteChange[]}>;
   directory(db: PoolClient, c: BookConnection, kind: 'customer' | 'item'): Promise<DirectoryEntry[]>;
   send(
     db: PoolClient,
@@ -468,7 +487,150 @@ const qboBase = (account: string) => {
     '/'
   );
 };
+// Keep the billed content from the provider acknowledgment. A later payment may
+// update balance, status and version without amending the original invoice.
+function invoiceEvidence(provider: Provider, row: Json) {
+  if (!(provider === 'qbo' ? row.Line : row.LineItems)?.length) return undefined;
+  const fields =
+    provider === 'qbo'
+      ? [
+          'DocNumber',
+          'TxnDate',
+          'DueDate',
+          'CustomerRef',
+          'CurrencyRef',
+          'ExchangeRate',
+          'TotalAmt',
+          'Line',
+          'TxnTaxDetail',
+          'PrivateNote',
+          'CustomerMemo',
+          'BillAddr',
+          'ShipAddr',
+          'SalesTermRef',
+          'GlobalTaxCalculation',
+        ]
+      : [
+          'InvoiceNumber',
+          'Reference',
+          'DateString',
+          'DueDateString',
+          'Contact',
+          'CurrencyCode',
+          'CurrencyRate',
+          'Total',
+          'LineItems',
+          'LineAmountTypes',
+          'SubTotal',
+          'TotalTax',
+          'Type',
+        ];
+  const evidence: Record<string, unknown> = {};
+  for (const field of fields) if (row[field] != null) evidence[field] = row[field];
+  if (provider === 'xero') evidence.status = row.Status === 'PAID' ? 'AUTHORISED' : row.Status;
+  return evidence;
+}
+
 class LiveBooks implements BookRail {
+  async pullChanges(db: PoolClient, c: BookConnection, cursor: string | null, since: Date) {
+    const start = new Date(cursor ?? since).toISOString();
+    const until = new Date().toISOString();
+    const changes: RemoteChange[] = [];
+    const qbo = c.provider === 'qbo';
+    const { currency: homeCurrency } = (
+      await db.query('SELECT currency FROM tenants WHERE id=$1', [c.tenant])
+    ).rows[0];
+    const journalRefunds = qbo
+      ? new Set(
+          (
+            await db.query(
+              "SELECT external_id FROM accounting_mappings WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='refund'",
+              [c.tenant, c.id],
+            )
+          ).rows.map((r) => r.external_id),
+        )
+      : new Set<string>();
+    for (const [kind, entity, collection, key] of [
+      ['customer', 'Customer', 'Contacts', 'ContactID'],
+      ['item', 'Item', 'Items', 'ItemID'],
+      ['invoice', 'Invoice', 'Invoices', 'InvoiceID'],
+      ['payment', 'Payment', 'Payments', 'PaymentID'],
+      ['refund', 'RefundReceipt', 'CreditNotes', 'CreditNoteID'],
+      ['refund', 'JournalEntry', '', ''],
+    ] as const) {
+      if (entity === 'JournalEntry' && (!qbo || !journalRefunds.size)) continue;
+      for (let page = 1; ; page++) {
+        const url = new URL(
+          qbo ? qboBase(c.account) + 'query' : 'https://api.xero.com/api.xro/2.0/' + collection,
+        );
+        const headers: Record<string, string> = {
+          Authorization: 'Bearer ' + c.access,
+          Accept: 'application/json',
+        };
+        if (qbo) {
+          const activeFilter = kind === 'customer' || kind === 'item' ? ' AND Active IN (true,false)' : '';
+          url.searchParams.set(
+            'query',
+            `SELECT * FROM ${entity} WHERE Metadata.LastUpdatedTime >= '${start}' AND Metadata.LastUpdatedTime <= '${until}'${activeFilter} ORDERBY Metadata.LastUpdatedTime STARTPOSITION ${1 + (page - 1) * 500} MAXRESULTS 500`,
+          );
+        } else {
+          headers['Xero-tenant-id'] = c.account;
+          headers['If-Modified-Since'] = start.replace('T', ' ').slice(0, 19);
+          if (kind !== 'item') url.searchParams.set('page', String(page));
+        }
+        const response = await jsonFetch(url, { headers });
+        const rows: Json[] = qbo ? (response.QueryResponse?.[entity] ?? []) : response[collection];
+        if (!Array.isArray(rows)) throw new BookError('temporary', 'Invalid provider change page.');
+        for (const r of rows) {
+          if (
+            !qbo &&
+            ((kind === 'invoice' && r.Type !== 'ACCREC') ||
+              (kind === 'payment' && r.PaymentType !== 'ACCRECPAYMENT') ||
+              (kind === 'refund' && r.Type !== 'ACCRECCREDIT'))
+          )
+            continue;
+          if (entity === 'JournalEntry' && !journalRefunds.has(String(r.Id))) continue;
+          const remoteId = qbo ? r.Id : r[key],
+            version = qbo ? r.SyncToken : r.UpdatedDateUTC;
+          if (!remoteId || version == null)
+            throw new BookError('temporary', 'Provider change has no identifier or version.');
+          const currency = r.CurrencyRef?.value ?? r.Invoice?.CurrencyCode ?? r.CurrencyCode ?? homeCurrency;
+          const minor = (v: unknown) =>
+            v == null ? undefined : String(Math.round(Number(v) * 10 ** places(currency)));
+          const line = r.Line?.length === 1 ? r.Line[0] : undefined;
+          const link = line?.LinkedTxn?.length === 1 ? line.LinkedTxn[0] : undefined;
+          const invoiceRef = qbo
+            ? link?.TxnType === 'Invoice' &&
+              Number(line.Amount) === Number(r.TotalAmt) &&
+              Number(r.UnappliedAmt ?? 0) === 0
+              ? link.TxnId
+              : undefined
+            : r.Invoice?.InvoiceID;
+          const date = r.TxnDate ?? r.DateString ?? r.Date;
+          const xeroDate = typeof date === 'string' && /\/Date\((\d+)/.exec(date);
+          changes.push({
+            kind,
+            id: qbo && entity === 'RefundReceipt' ? 'receipt/' + remoteId : String(remoteId),
+            version: String(version),
+            title: r.DisplayName ?? r.Name,
+            email: r.PrimaryEmailAddr?.Address ?? r.EmailAddress,
+            priceMinor: minor(r.UnitPrice ?? r.SalesDetails?.UnitPrice),
+            amountMinor: minor(r.TotalAmt ?? r.Amount ?? r.Total),
+            currency,
+            invoiceRef,
+            customerRef: r.CustomerRef?.value ?? r.Invoice?.Contact?.ContactID,
+            inactive:
+              r.Active === false || ['VOIDED', 'DELETED', 'ARCHIVED'].includes(r.Status ?? r.ContactStatus),
+            invoiceEvidence: kind === 'invoice' ? invoiceEvidence(c.provider, r) : undefined,
+            day: xeroDate ? new Date(Number(xeroDate[1])).toISOString().slice(0, 10) : date?.slice(0, 10),
+            raw: r,
+          });
+        }
+        if ((!qbo && kind === 'item') || rows.length < (qbo ? 500 : 100)) break;
+      }
+    }
+    return { cursor: until, changes };
+  }
   async directory(_db: PoolClient, c: BookConnection, kind: 'customer' | 'item') {
     if (c.provider !== 'qbo') throw new BookError('validation', 'Xero has no initial directory import.');
     const name = kind === 'customer' ? 'Customer' : 'Item',
@@ -480,7 +642,8 @@ class LiveBooks implements BookRail {
         headers: { Authorization: 'Bearer ' + c.access, Accept: 'application/json' },
       });
       const rows = (r.QueryResponse?.[name] ?? []) as Json[];
-      if (!Array.isArray(rows)) throw new BookError('temporary', 'Provider returned an invalid directory page.');
+      if (!Array.isArray(rows))
+        throw new BookError('temporary', 'Provider returned an invalid directory page.');
       for (const x of rows) {
         if (!x?.Id || !(x.Name ?? x.DisplayName))
           throw new BookError('validation', 'Provider returned an invalid directory row.');
@@ -519,9 +682,14 @@ class LiveBooks implements BookRail {
           original.JournalEntry) as Json;
         if (String(unchanged?.Id ?? '') !== m.id || unchanged.SyncToken == null)
           throw new BookError('validation', 'The mapped QuickBooks record is no longer available.');
-        Object.assign(req.body, { SyncToken: String(unchanged.SyncToken), ...(d.lifecycle === 'void' ? {} : {sparse:true}) });
+        if (c.syncDirection === 'two_way' && String(unchanged.SyncToken) !== m.version)
+          throw new BookError('temporary', 'Pull the changed QuickBooks record before pushing local edits.');
+        Object.assign(req.body, {
+          SyncToken: String(unchanged.SyncToken),
+          ...(d.lifecycle === 'void' ? {} : { sparse: true }),
+        });
       }
-      if (d.lifecycle === 'void') url.searchParams.set('operation','void');
+      if (d.lifecycle === 'void') url.searchParams.set('operation', 'void');
       url.searchParams.set('requestid', key);
       url.searchParams.set('minorversion', '75');
       const res = await jsonFetch(url, {
@@ -535,9 +703,17 @@ class LiveBooks implements BookRail {
       });
       const obj = (res.Customer ?? res.Item ?? res.Invoice ?? res.Payment ?? res.JournalEntry) as Json;
       if (!obj?.Id) throw new BookError('temporary', 'Missing QuickBooks acknowledgment.');
-      if (d.lifecycle === 'void' && (String(obj.Id)!==m?.id || obj.TotalAmt == null || Number(obj.TotalAmt)!==0))
-        throw new BookError('manual','QuickBooks did not confirm the mapped invoice was voided.');
-      return { id: String(obj.Id), version: String(obj.SyncToken ?? '0') };
+      if (
+        d.lifecycle === 'void' &&
+        (String(obj.Id) !== m?.id || obj.TotalAmt == null || Number(obj.TotalAmt) !== 0)
+      )
+        throw new BookError('manual', 'QuickBooks did not confirm the mapped invoice was voided.');
+      const evidence = d.kind === 'invoice' && invoiceEvidence('qbo', obj);
+      return {
+        id: String(obj.Id),
+        version: String(obj.SyncToken ?? '0'),
+        ...(evidence && { invoiceEvidence: evidence }),
+      };
     }
     const req = xeroRequest(d, a, m),
       url = new URL('https://api.xero.com/api.xro/2.0/' + req.path);
@@ -549,21 +725,41 @@ class LiveBooks implements BookRail {
       Accept: 'application/json',
       'Idempotency-Key': key,
     };
+    if (c.syncDirection === 'two_way' && m && ['customer', 'item', 'invoice', 'payment'].includes(d.kind)) {
+      const existing = await jsonFetch(
+        new URL('https://api.xero.com/api.xro/2.0/' + req.key + '/' + encodeURIComponent(m.id)),
+        { headers: head },
+      );
+      if (String(existing[req.key]?.[0]?.UpdatedDateUTC) !== m.version)
+        throw new BookError('temporary', 'Pull the changed Xero record before pushing local edits.');
+    }
     if (d.kind === 'refund') return sendXeroRefund(d, a, key, head, req.body, m);
     const res = await jsonFetch(url, {
-      method: d.lifecycle==='void' ? 'POST' : 'PUT',
+      method: d.lifecycle === 'void' || (m && ['customer','item','invoice'].includes(d.kind)) ? 'POST' : 'PUT',
       headers: head,
       body: JSON.stringify({ [req.key]: [req.body] }),
     });
     const row = res[req.key]?.[0];
     if (!row?.[req.idField] || row.HasValidationErrors)
       throw new BookError('validation', 'Xero rejected the accounting object.');
-    if (d.lifecycle === 'void' && (String(row.InvoiceID)!==m?.id || row.Status!=='VOIDED'))
-      throw new BookError('manual','Xero did not confirm the mapped invoice was voided.');
-    return { id: row[req.idField], version: String(row.UpdatedDateUTC ?? key) };
+    if (d.lifecycle === 'void' && (String(row.InvoiceID) !== m?.id || row.Status !== 'VOIDED'))
+      throw new BookError('manual', 'Xero did not confirm the mapped invoice was voided.');
+    const evidence = d.kind === 'invoice' && invoiceEvidence('xero', row);
+    return {
+      id: row[req.idField],
+      version: String(row.UpdatedDateUTC ?? key),
+      ...(evidence && { invoiceEvidence: evidence }),
+    };
   }
 }
 class LocalBooks implements BookRail {
+  async pullChanges(db: PoolClient, c: BookConnection, cursor: string | null) {
+    const rows=(await db.query(`SELECT entity,external_ref,remote_version,change_sequence,data FROM accounting_sim_objects
+      WHERE tenant_id=$1 AND connection_id=$2 AND change_sequence>$3 ORDER BY change_sequence`,[c.tenant,c.id,cursor ?? '0'])).rows;
+    return {cursor:String(rows.at(-1)?.change_sequence ?? cursor ?? '0'), changes:rows.map(r=>({
+      ...r.data,kind:r.entity,id:r.external_ref,version:String(r.remote_version)
+    }) as RemoteChange)};
+  }
   async directory(db: PoolClient, c: BookConnection, kind: 'customer' | 'item') {
     if (c.provider !== 'qbo') throw new BookError('validation', 'Xero has no initial directory import.');
     return (
@@ -607,15 +803,16 @@ class LocalBooks implements BookRail {
             .slice(0, 16));
     const failed = (
       await db.query(
-        'SELECT fail_next FROM accounting_sim_objects WHERE tenant_id=$1 AND connection_id=$2 AND entity=$3 AND external_ref=$4',
+        'SELECT fail_next,remote_version FROM accounting_sim_objects WHERE tenant_id=$1 AND connection_id=$2 AND entity=$3 AND external_ref=$4',
         [c.tenant, c.id, d.kind, id],
       )
-    ).rows[0]?.fail_next;
-    if (failed) throw new BookError('validation', String(failed));
+    ).rows[0];
+    if (failed?.fail_next) throw new BookError('validation', String(failed.fail_next));
+    if(c.syncDirection==='two_way' && m && String(failed?.remote_version)!==m.version) throw new BookError('temporary','Pull the changed remote record before pushing local edits.');
     const row = (
       await db.query(
         `INSERT INTO accounting_sim_objects(tenant_id,connection_id,entity,external_ref,data) VALUES($1,$2,$3,$4,$5)
-   ON CONFLICT(tenant_id,connection_id,entity,external_ref) DO UPDATE SET data=excluded.data,remote_version=accounting_sim_objects.remote_version+1 RETURNING remote_version`,
+   ON CONFLICT(tenant_id,connection_id,entity,external_ref) DO UPDATE SET data=excluded.data,change_sequence=NULL,remote_version=accounting_sim_objects.remote_version+1 RETURNING remote_version`,
         [c.tenant, c.id, d.kind, id, { ...d, wire: rendered }],
       )
     ).rows[0];
@@ -626,6 +823,23 @@ class LocalBooks implements BookRail {
     );
     return reply;
   }
+}
+export async function injectSimulatedBookChange(
+  db: PoolClient,
+  c: BookConnection,
+  change: Omit<RemoteChange, 'version'>,
+  error?: string | null,
+) {
+  if (process.env.NODE_ENV === 'production' || c.access)
+    throw new BookError('authentication', 'Local simulator controls are unavailable.');
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [c.id]);
+  const { kind, id, ...data } = change;
+  await db.query(
+    `INSERT INTO accounting_sim_objects(tenant_id,connection_id,entity,external_ref,data,fail_next,change_sequence)
+    VALUES($1,$2,$3,$4,$5,$6,nextval('accounting_sim_change_sequence')) ON CONFLICT(tenant_id,connection_id,entity,external_ref)
+    DO UPDATE SET data=excluded.data,change_sequence=excluded.change_sequence,fail_next=excluded.fail_next,remote_version=accounting_sim_objects.remote_version+1`,
+    [c.tenant, c.id, kind, id, data, error?.slice(0, 200) ?? null],
+  );
 }
 export function bookRail(sim: boolean): BookRail {
   if (sim && process.env.NODE_ENV === 'production')

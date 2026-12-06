@@ -4,7 +4,7 @@ import { graph, message, titleCase } from '../lib/staff';
 import { Alert, Feedback } from './ui';
 import { RecordCustomFields, type FieldEntity, type FieldType } from './RecordCustomFields';
 const kinds: FieldEntity[] = ['client', 'property', 'quote', 'job', 'invoice', 'member'];
-const types: FieldType[] = ['text', 'numeric', 'area', 'dropdown', 'boolean'];
+const types: FieldType[] = ['text', 'numeric', 'area', 'date', 'dropdown', 'boolean'];
 type Definition = {
   id: string;
   name: string;

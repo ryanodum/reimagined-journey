@@ -20,6 +20,9 @@ const plain = (v: unknown): ObjectValue =>
 function number(value: unknown, max: number): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max ? value : null;
 }
+function squareMetres(squareFeet: number | null) {
+  return squareFeet === null ? null : Math.round(squareFeet * 0.09290304 * 100) / 100;
+}
 function us(address: ParcelAddress) {
   if (address.countryCode !== 'US')
     throw new ProviderIssue('Property data is available for US properties only.');
@@ -43,6 +46,7 @@ export function simulatedPropertyData(): PropertyDataPort {
         provider: this.provider,
         reference: 'fixture-' + fingerprint.slice(0, 20),
         homeValueMinor: String((180000 + (index % 780000)) * 100),
+        livingAreaSqm: squareMetres(600 + (index % 4000)),
         builtYear: 1940 + (index % 75),
         lotAreaSqm: Math.round((300 + (index % 5000)) * 100) / 100,
         observedAt: now.toISOString(),
@@ -92,13 +96,15 @@ export function rentCastPropertyData(apiKey: string, send: Transport = fetch): P
         now.getUTCFullYear() + 1
       );
       const sqft = number(record.lotSize ?? (canUseEstimate ? subject.lotSize : null), 1e12);
-      if (price === null && year === null && sqft === null) return null;
+      const living = number(record.squareFootage ?? (canUseEstimate ? subject.squareFootage : null), 1e12);
+      if (price === null && year === null && sqft === null && living === null) return null;
       return {
         provider: this.provider,
         reference,
         homeValueMinor: price === null ? null : String(Math.round(price * 100)),
         builtYear: year && year >= 1400 && Number.isInteger(year) ? year : null,
-        lotAreaSqm: sqft === null ? null : Math.round(sqft * 0.09290304 * 100) / 100,
+        lotAreaSqm: squareMetres(sqft),
+        livingAreaSqm: squareMetres(living),
         observedAt: now.toISOString(),
       };
     },
@@ -124,9 +130,11 @@ export function simulatedPropertyResearch(): PropertyResearchPort {
         values.push('The reported construction year is ' + facts.builtYear + '.');
       if (/area|lot|land|size|yard/.test(terms) && facts.lotAreaSqm !== null)
         values.push('The recorded lot area is ' + facts.lotAreaSqm.toLocaleString('en-US') + ' m².');
+      if (/square feet|square foot|sq\.?\s*ft|living area|floor area/i.test(terms) && facts.livingAreaSqm != null)
+        values.push('The recorded living area is ' + Math.round(facts.livingAreaSqm / 0.09290304).toLocaleString('en-US') + ' sq ft.');
       if (!values.length)
         values.push(
-          'The available record covers construction year, estimated value and lot area. It does not establish the requested detail.'
+          'The available record covers construction year, estimated value, living area and lot area. It does not establish the requested detail.'
         );
       return {
         text: values.join(' '),
@@ -152,6 +160,7 @@ export function openAiPropertyResearch(
           estimatedValueMinorUSD: facts.homeValueMinor,
           builtYear: facts.builtYear,
           lotAreaSqm: facts.lotAreaSqm,
+          livingAreaSqm: facts.livingAreaSqm,
           observedAt: facts.observedAt,
         },
       };

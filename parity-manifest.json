@@ -35109,5 +35109,1095 @@
         "limits": []
       }
     }
-  ]
+  ],
+  "unifiedParity": {
+    "auditDate": "2026-12-06",
+    "scope": "Jobber + Housecall Pro Unified Parity (12 Domains)",
+    "baselineRevision": "63b256c",
+    "statusSummary": {
+      "COMPLETE": 55,
+      "PARTIAL": 0,
+      "MOCK_ONLY": 0,
+      "MISSING": 0,
+      "totalCapabilities": 55
+    },
+    "foundations": [
+      {
+        "id": "F1",
+        "name": "Immutable Money Ledger",
+        "status": "COMPLETE",
+        "evidence": [
+          "db/30-finance.sql (chart_accounts, book_periods, journal_entries, journal_lines, guard_journal_header, guard_journal_line, check_journal_sealed)",
+          "packages/domains/src/financial-ledger.ts",
+          "tests/runtime/e2e-03.test.ts",
+          "tests/runtime/e2e-08.test.ts",
+          "packages/domains/src/membership-billing.ts",
+          "tests/runtime/e2e-07.test.ts"
+        ],
+        "gaps": []
+      },
+      {
+        "id": "F2",
+        "name": "Decoupled Schedules",
+        "status": "COMPLETE",
+        "evidence": [
+          "db/20-field.sql (visit_patterns, billing_schedules)",
+          "db/141-recurring-billing.sql (recurring_invoice_cycles, recurring_charge_dispatch)",
+          "packages/domains/src/jobs-schedules.ts",
+          "packages/domains/src/recurring-billing.ts",
+          "tests/runtime/e2e-04.test.ts",
+          "db/240-service-memberships.sql",
+          "services/worker/src/memberships.ts",
+          "tests/runtime/proposal-membership-scenarios.ts"
+        ],
+        "gaps": []
+      },
+      {
+        "id": "F3",
+        "name": "Centralized Policy Engine",
+        "status": "COMPLETE",
+        "evidence": [
+          "packages/policy/src/index.ts",
+          "packages/policy/src/facts.ts",
+          "architecture/authorization.json",
+          "architecture/entitlements.json",
+          "db/01-authorization.sql",
+          "db/99-isolation.sql",
+          "tests/runtime/e2e-11.test.ts",
+          "db/238-foundational-crm-pricebook.sql"
+        ],
+        "gaps": []
+      },
+      {
+        "id": "F4",
+        "name": "Durable Event & Job Engine",
+        "status": "COMPLETE",
+        "evidence": [
+          "db/00-core.sql (outbox_events)",
+          "db/98-worker.sql",
+          "db/201-g-outbox-recovery.sql",
+          "db/216-worker-readiness.sql",
+          "services/worker/src/queue.ts",
+          "services/worker/src/delivery.ts",
+          "tests/worker/*.test.ts",
+          "services/worker/src/memberships.ts",
+          "services/worker/src/campaign-steps.ts",
+          "tests/runtime/wave3-accounting-voip-campaigns.test.ts"
+        ],
+        "gaps": []
+      },
+      {
+        "id": "F5",
+        "name": "Multi-Entity Relational Graph",
+        "status": "COMPLETE",
+        "evidence": [
+          "db/10-customer-sales.sql (clients, properties, contacts, contact_methods, property_contacts)",
+          "db/50-platform.sql (property_equipment, equipment_history)",
+          "packages/domains/src/crm.ts",
+          "packages/domains/src/service-extensions.ts",
+          "db/238-foundational-crm-pricebook.sql",
+          "packages/domains/src/equipment.ts",
+          "tests/runtime/wave0-foundations.test.ts",
+          "tests/runtime/e2e-01.test.ts"
+        ],
+        "gaps": []
+      },
+      {
+        "id": "F6",
+        "name": "Dual-Mode External Adapter Framework",
+        "status": "COMPLETE",
+        "evidence": [
+          "architecture/adapters.tsv (49 providers)",
+          "architecture/integration-ports.d.ts",
+          "packages/connectors/src/*.ts",
+          "infra/simulator/schema.sql",
+          "packages/connectors/src/accounting.ts",
+          "packages/connectors/src/voip.ts",
+          "packages/connectors/src/postcards.ts",
+          "tests/runtime/wave3-accounting-voip-campaigns.test.ts"
+        ],
+        "gaps": []
+      }
+    ],
+    "domains": [
+      {
+        "id": "D01",
+        "name": "CRM, Multi-Property Graph & Customer Equipment",
+        "capabilities": [
+          {
+            "id": "D01-01",
+            "name": "Clients & Multi-Property Records (Billing vs Service Address, Map Pins, Merge, Archive/Restore)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/10-customer-sales.sql",
+              "packages/domains/src/crm.ts",
+              "packages/domains/src/crm-transfer.ts",
+              "apps/web/components/ClientRecord.tsx",
+              "tests/runtime/crm.test.ts",
+              "tests/runtime/crm-merge.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D01-02",
+            "name": "Multi-Contact Roles, Per-Contact Comms Preferences, Lead Attribution/UTM, Tagging & CSV/vCard Import/Export",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/10-customer-sales.sql",
+              "packages/domains/src/crm-files.ts",
+              "packages/domains/src/crm-file-formats.ts",
+              "tests/runtime/crm-files.test.ts",
+              "tests/runtime/e2e-01.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D01-03",
+            "name": "Typed Custom Fields (Text, Number, Area, Date, Dropdown, Boolean; Transferable & Client-Visible)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/10-customer-sales.sql",
+              "db/108-custom-fields.sql",
+              "packages/domains/src/custom-fields.ts",
+              "apps/web/components/CustomFieldSettings.tsx",
+              "tests/runtime/custom-fields.test.ts",
+              "db/238-foundational-crm-pricebook.sql",
+              "tests/runtime/wave0-foundations.test.ts",
+              "tests/runtime/e2e-01.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D01-04",
+            "name": "Property Equipment / Asset Registry (HCP Parity)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/50-platform.sql (property_equipment, equipment_history)",
+              "db/232-extensions.sql",
+              "packages/domains/src/service-extensions.ts",
+              "services/api/src/jobs.ts",
+              "packages/domains/src/equipment.ts",
+              "services/api/src/equipment.ts",
+              "tests/runtime/wave0-foundations.test.ts",
+              "tests/runtime/e2e-01.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D01-05",
+            "name": "Property Enrichment (Lot Size, Square Footage, Year Built, Estimated Value)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/10-customer-sales.sql (property_insights)",
+              "db/110-property-research.sql",
+              "packages/connectors/src/property.ts",
+              "apps/web/components/PropertyReport.tsx",
+              "tests/runtime/property.test.ts",
+              "tests/runtime/wave0-foundations.test.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D02",
+        "name": "Lead Intake, Online Booking & Client Self-Service Portal",
+        "capabilities": [
+          {
+            "id": "D02-01",
+            "name": "Multi-Page Branded Request Forms & Direct Online Booking Builder",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/10-customer-sales.sql",
+              "db/107-form-editor.sql",
+              "packages/domains/src/intake.ts",
+              "packages/domains/src/booking.ts",
+              "apps/web/components/FormBuilder.tsx",
+              "apps/sites/components/booking-form.tsx",
+              "tests/browser/public_booking.py"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D02-02",
+            "name": "Smart Availability, Geo-Fencing Polygons/ZIPs & Drive-Time Slot Recommendations",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/102-booking.sql",
+              "packages/domains/src/booking-routing.ts",
+              "packages/connectors/src/places.ts",
+              "tests/runtime/booking-routing.test.ts",
+              "tests/runtime/e2e-01.test.ts",
+              "db/238-foundational-crm-pricebook.sql"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D02-03",
+            "name": "Branded Passwordless Client Hub & Staff Read-Only Preview Delegate",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/105-client-hub.sql",
+              "db/109-wallet.sql",
+              "packages/domains/src/client-hub.ts",
+              "packages/domains/src/wallet.ts",
+              "apps/portal/components/Hub.tsx",
+              "tests/runtime/client-hub.test.ts",
+              "tests/browser/client_hub.py",
+              "tests/runtime/e2e-01.test.ts",
+              "tests/runtime/proposal-membership-scenarios.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D03",
+        "name": "Visual Pricebook, Multi-Option Proposals & Sales Pipeline",
+        "capabilities": [
+          {
+            "id": "D03-01",
+            "name": "Visual Flat-Rate Pricebook with Categories, Photos, Taxability & Service Assemblies",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/10-customer-sales.sql (catalog_items, assembly_components)",
+              "packages/domains/src/pricebook.ts",
+              "apps/web/components/Pricebook.tsx",
+              "tests/browser/pricebook.py",
+              "db/238-foundational-crm-pricebook.sql",
+              "tests/runtime/proposal-membership-scenarios.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D03-02",
+            "name": "Good / Better / Best Side-by-Side Multi-Option Proposals (HCP + Jobber Union)",
+            "status": "COMPLETE",
+            "evidence": [
+              "packages/domains/src/quotes-edit.ts",
+              "packages/domains/src/quotes-approval.ts",
+              "db/239-proposals-and-change-orders.sql",
+              "tests/runtime/proposal-membership-scenarios.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D03-03",
+            "name": "Optional Add-Ons, Templates, Branded Proposals, Margin Calculator, E-Sign, Deposits & Loss Reasons",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/113-quotes.sql",
+              "db/114-quote-pricing.sql",
+              "packages/domains/src/quotes*.ts",
+              "packages/domains/src/quote-*.ts",
+              "apps/portal/components/HubQuote.tsx",
+              "tests/runtime/e2e-02.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D03-04",
+            "name": "Versioned Change Orders on Active Jobs",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/50-platform.sql (partner_envelopes)",
+              "packages/domains/src/job-agreements.ts",
+              "apps/web/components/JobAgreements.tsx",
+              "packages/domains/src/change-orders.ts",
+              "services/api/src/change-orders.ts",
+              "tests/runtime/proposal-membership-scenarios.ts",
+              "tests/runtime/e2e-03.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D03-05",
+            "name": "Visual Kanban Sales Pipeline, Aging Indicators, Tasks & Conversion Analytics",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/115-pipeline.sql",
+              "db/119-pipeline-fences.sql",
+              "packages/domains/src/pipeline.ts",
+              "apps/web/components/Pipeline.tsx",
+              "tests/runtime/pipeline.test.ts",
+              "tests/browser/pipeline.py"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D04",
+        "name": "Scheduling, Dispatch, Routing, Crews & Recurring Work",
+        "capabilities": [
+          {
+            "id": "D04-01",
+            "name": "Dispatch Board (Month, Week, Day, Timeline/Resource, Split Map, Backlog, Day Sheets)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/122-dispatch.sql",
+              "db/127-dispatch-exports.sql",
+              "packages/domains/src/dispatch*.ts",
+              "apps/web/components/schedule/*",
+              "tests/browser/dispatch.py"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D04-02",
+            "name": "Arrival Windows, Find a Time, Multi-Day Route Optimization & Service Rounds",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/20-field.sql",
+              "db/166-job-arrival-settings.sql",
+              "packages/domains/src/dispatch-routes.ts",
+              "packages/domains/src/dispatch-routing.ts",
+              "tests/runtime/dispatch-routing.test.ts",
+              "tests/runtime/e2e-05.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D04-03",
+            "name": "Multi-Staff Assignment & Named Crews with Future-Visit Propagation",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/20-field.sql",
+              "db/120-current-crews.sql",
+              "packages/domains/src/dispatch-commands.ts",
+              "tests/runtime/crew-scope.test.ts",
+              "tests/runtime/e2e-05.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D04-04",
+            "name": "One-Off, Recurring & As-Needed Jobs with Decoupled Schedules & Action Queues",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/123-jobs.sql",
+              "db/134-jobs-materialization.sql",
+              "packages/domains/src/jobs*.ts",
+              "tests/runtime/jobs.test.ts",
+              "tests/runtime/e2e-04.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D04-05",
+            "name": "Outbound iCal / Google / Outlook Calendar Feeds",
+            "status": "COMPLETE",
+            "evidence": [
+              "packages/domains/src/dispatch-exports.ts",
+              "services/api/src/dispatch-exports.ts",
+              "apps/web/app/(workspace)/schedule/calendar-feeds/page.tsx",
+              "tests/runtime/dispatch-exports.test.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D05",
+        "name": "Service Plans / Memberships (HCP Parity)",
+        "capabilities": [
+          {
+            "id": "D05-01",
+            "name": "Membership Plan Authoring (Recurring Fee, Entitlements/Benefits, Category/Global Discounts, Priority Flag)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/50-platform.sql (membership_offers, membership_benefits)",
+              "db/240-service-memberships.sql",
+              "packages/domains/src/memberships.ts",
+              "tests/runtime/proposal-membership-scenarios.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D05-02",
+            "name": "Member Enrollment, Lifecycle (Active/Past-Due/Expiring/Canceled), Equipment Linkage & Auto-Billing",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/50-platform.sql (service_memberships, membership_properties)",
+              "db/232-extensions.sql (membership_renewal_events, fsm.process_membership_renewals)",
+              "packages/domains/src/service-extensions.ts",
+              "tests/runtime/membership-renewal.test.ts",
+              "packages/domains/src/membership-billing.ts",
+              "services/worker/src/memberships.ts",
+              "tests/runtime/proposal-membership-scenarios.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D05-03",
+            "name": "Automatic Member Discounts on Quotes/Invoices & Benefit Redemption on Visit Completion",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/240-service-memberships.sql",
+              "packages/domains/src/membership-discounts.ts",
+              "packages/domains/src/jobs-visits.ts",
+              "tests/runtime/proposal-membership-scenarios.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D06",
+        "name": "Field Mobile Execution, Offline Mode, Checklists & Inventory/POs",
+        "capabilities": [
+          {
+            "id": "D06-01",
+            "name": "Offline-First Field Workspace, SQLite Cache & Sync-Status Queue",
+            "status": "COMPLETE",
+            "evidence": [
+              "architecture/mobile/cache.sql",
+              "db/124-field-sync.sql",
+              "packages/domains/src/field-sync.ts",
+              "apps/mobile/src/field/*",
+              "tests/runtime/e2e-06.test.ts",
+              "apps/mobile/tests/field-day.py",
+              "db/246-offline-inventory.sql"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D06-02",
+            "name": "Notes (@mentions + Read Receipts), Photo Markup Annotation & Consolidated Media Library with Semantic Search",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/126-field-records.sql",
+              "db/137-media-library.sql",
+              "db/226-field-mentions.sql",
+              "packages/domains/src/field-records*.ts",
+              "packages/domains/src/media-library.ts",
+              "tests/runtime/media-library.test.ts",
+              "tests/runtime/e2e-06.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D06-03",
+            "name": "Checklists, Forms, Service Agreements/Waivers & Chemical/Pesticide Compliance Logs",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/126-field-records.sql",
+              "db/174-checklist-report.sql",
+              "packages/domains/src/field-records-checklists.ts",
+              "packages/domains/src/field-records-chemicals.ts",
+              "tests/runtime/field-records.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D06-04",
+            "name": "Warehouse & Technician Truck Stock Inventory, Job Material Allocation/Deduction & Low-Stock Alerts (HCP Parity)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/241-inventory-and-vendors.sql",
+              "packages/domains/src/inventory.ts",
+              "apps/mobile/src/field/TruckStock.tsx",
+              "tests/runtime/wave2-inventory-commissions.test.ts",
+              "tests/runtime/e2e-06.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D06-05",
+            "name": "Vendor Registry & Purchase Orders Linked to Vendors & Jobs with Receiving",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/50-platform.sql (purchase_orders, purchase_order_lines, stock_receipts)",
+              "packages/domains/src/supplier-materials.ts",
+              "apps/web/components/MaterialWorkspace.tsx",
+              "tests/runtime/marketplace-materials.test.ts",
+              "db/241-inventory-and-vendors.sql",
+              "packages/domains/src/inventory.ts",
+              "tests/runtime/wave2-inventory-commissions.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D06-06",
+            "name": "Multi-Language UI (EN + ES) & In-Vehicle CarPlay / Android Auto Bridge",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/136-vehicle.sql",
+              "db/166-web-language.sql",
+              "packages/domains/src/vehicle.ts",
+              "apps/mobile/modules/fsm-vehicle/*",
+              "apps/mobile/src/es.json",
+              "apps/web/lib/es*.json",
+              "tests/runtime/vehicle.test.ts",
+              "tests/runtime/language-coverage.test.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D07",
+        "name": "Time Tracking, GPS, Payroll Prep & Technician Commissions",
+        "capabilities": [
+          {
+            "id": "D07-01",
+            "name": "Manual/Visit/Offline Timers, Crew Clock-In/Out, Geofence Timers & GPS Waypoints",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/20-field.sql",
+              "db/125-workforce.sql",
+              "packages/domains/src/workforce.ts",
+              "packages/domains/src/workforce-location.ts",
+              "tests/runtime/workforce-state.test.ts",
+              "tests/runtime/e2e-07.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D07-02",
+            "name": "Live Fleet Map Overlay & Customer-Facing 'On My Way' Arrival Link",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/50-platform.sql (fleet_positions)",
+              "packages/domains/src/partner-fleet.ts",
+              "packages/domains/src/service-notices.ts",
+              "apps/web/components/schedule/useFleetMarkers.ts",
+              "apps/sites/app/arrival/[token]/status.tsx",
+              "tests/runtime/fixtures/assigned-arrival.ts",
+              "tests/runtime/e2e-05.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D07-03",
+            "name": "Activity Categories, Unpaid Break Timers & Configurable Overtime Rules (Daily/Weekly/Double/7th-Day)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/20-field.sql (time_categories, overtime_rules, overtime_buckets)",
+              "packages/domains/src/workforce-payroll.ts",
+              "tests/runtime/e2e-07.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D07-04",
+            "name": "Payroll Prep, Pay Periods, Tip Splitting, Reimbursements, Irreversible Paid Lock & Gusto/QBO Payroll Sync",
+            "status": "COMPLETE",
+            "evidence": [
+              "packages/domains/src/workforce-payroll.ts",
+              "packages/domains/src/workforce-qbo.ts",
+              "packages/domains/src/partner-work.ts",
+              "tests/runtime/e2e-07.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D07-05",
+            "name": "Technician Commission Rules (Flat, % Revenue, % Gross Profit, Tiered/Spiffs) & Payroll Inclusion (HCP Parity)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/242-technician-commissions.sql",
+              "packages/domains/src/commissions.ts",
+              "tests/runtime/wave2-inventory-commissions.test.ts",
+              "tests/runtime/e2e-07.test.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D08",
+        "name": "Billing Ledger, Progress Invoicing, Payments & Financing",
+        "capabilities": [
+          {
+            "id": "D08-01",
+            "name": "Invoicing, Consolidated/Batch Billing, Payment Terms, Void vs Bad-Debt, Statements, Deposits/Credits & Bulk Allocations",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/30-finance.sql",
+              "db/140-financial.sql",
+              "db/177-invoice-content.sql",
+              "packages/domains/src/financial-*.ts",
+              "tests/runtime/e2e-03.test.ts",
+              "tests/browser/billing.py"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D08-02",
+            "name": "Progress Invoicing (Deposit + Milestones), Scope Recalculation, Discounts & Tax Profiles/Overrides",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/30-finance.sql (progress_contracts, progress_stages, tax_profiles)",
+              "packages/domains/src/financial-progress.ts",
+              "packages/domains/src/tax-settings.ts",
+              "tests/runtime/e2e-03.test.ts",
+              "packages/domains/src/change-orders.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D08-03",
+            "name": "Integrated Payments (Cards, Wallets, Auto-Pay, ACH/Plaid/Check-Scan, Tap to Pay, Tips, Refunds, Payouts, Disputes)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/128-field-terminal.sql",
+              "db/139-online-payments.sql",
+              "db/172-ach-collection.sql",
+              "db/182-payouts.sql",
+              "db/187-customer-bank.sql",
+              "packages/domains/src/invoice-checkout.ts",
+              "packages/domains/src/field-terminal.ts",
+              "packages/domains/src/customer-bank.ts",
+              "packages/domains/src/payment-payouts.ts",
+              "tests/runtime/payment-servicing.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D08-04",
+            "name": "Embedded Consumer Financing (Eligibility, Pre-Qual on Quotes/Invoices, Completion-Triggered Funding)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/30-finance.sql (consumer_financing)",
+              "db/170-financial-services.sql",
+              "packages/domains/src/money-services.ts",
+              "apps/portal/components/ConsumerFunding.tsx",
+              "tests/runtime/money-services.test.ts",
+              "tests/runtime/proposal-membership-scenarios.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D09",
+        "name": "Job Costing, Expenses, OCR & Accounting Sync",
+        "capabilities": [
+          {
+            "id": "D09-01",
+            "name": "Real-Time Job Costing (One-Off & Recurring), Frozen Historical Labor Costs & Profit Threshold Alerts",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/231-one-off-profit.sql",
+              "packages/domains/src/workforce-costs.ts",
+              "tests/runtime/e2e-07.test.ts",
+              "tests/runtime/profit-flags-scope.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D09-02",
+            "name": "Expense Logging, Batch PDF Supplier OCR, Email-Forwarding Ingestion, Receipt Scan & PO/Job Matching",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/152-expense-intake.sql",
+              "packages/domains/src/expense-*.ts",
+              "packages/connectors/src/expense-ocr.ts",
+              "services/worker/src/expense-ocr.ts",
+              "tests/runtime/expense-intake.test.ts",
+              "tests/runtime/e2e-07.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D09-03",
+            "name": "Two-Way Accounting Sync (QBO + Xero) with Conflict Resolution, Retry/Backfill & Optional One-Way Lock",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/143-accounting.sql",
+              "db/180-quickbooks-cutover.sql",
+              "db/237-legacy-xero-refund-review.sql",
+              "packages/domains/src/accounting-sync.ts",
+              "packages/connectors/src/accounting.ts",
+              "tests/runtime/e2e-08.test.ts",
+              "db/243-two-way-accounting.sql",
+              "tests/runtime/wave3-accounting-voip-campaigns.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D09-04",
+            "name": "Bookkeeping Bank Feeds, Categorization Queue, Reconciliation & Financial Statements (P&L, BS, CF, TB)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/160-bookkeeping.sql",
+              "db/201-b-bookkeeping.sql",
+              "db/225-bk-automatic-categorization.sql",
+              "packages/domains/src/bookkeeping-*.ts",
+              "tests/runtime/bookkeeping.test.ts",
+              "tests/browser/bookkeeping.py"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D10",
+        "name": "Unified Communications, VoIP Phone & Workflow Automations",
+        "capabilities": [
+          {
+            "id": "D10-01",
+            "name": "Native VoIP Calling, IVR Call Trees, Ring Groups, Real-Time Caller ID Screen-Pop & Voicemail Transcription (HCP + Jobber Union)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/40-engagement.sql (phone_numbers, receptionist_ivr_options)",
+              "db/244-native-voip.sql",
+              "packages/domains/src/voip.ts",
+              "services/api/src/voip.ts",
+              "tests/runtime/e2e-09.test.ts",
+              "tests/runtime/wave3-accounting-voip-campaigns.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D10-02",
+            "name": "Shared Two-Way SMS/MMS Message Center & Unified Client Communication History",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/40-engagement.sql",
+              "db/228-comms.sql",
+              "db/228-z-history.sql",
+              "packages/domains/src/communications.ts",
+              "apps/web/components/CommunicationInbox.tsx",
+              "tests/runtime/communication-inbox.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D10-03",
+            "name": "Automated Customer Notices (Booking, Reminders, Reschedule Recalc, On My Way, Follow-Ups, NPS Surveys)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/171-service-notices.sql",
+              "packages/domains/src/service-notices.ts",
+              "services/worker/src/service-notices.ts",
+              "tests/runtime/service-notices.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D10-04",
+            "name": "Visual Custom Automation Builder (Triggers: Quote/Job/Visit/Invoice/Payment/Membership; Multi-Conditions & Actions)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/40-engagement.sql (automation_definitions, automation_conditions, automation_actions)",
+              "db/157-automations.sql",
+              "packages/domains/src/automations.ts",
+              "apps/web/components/AutomationEditor.tsx",
+              "tests/runtime/automations.test.ts",
+              "db/245-automations-and-campaigns.sql",
+              "tests/runtime/wave3-accounting-voip-campaigns.test.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D11",
+        "name": "Websites, Reputation, Retention & Marketing Suite",
+        "capabilities": [
+          {
+            "id": "D11-01",
+            "name": "AI Website Builder, Responsive Previews, Embedded Forms/Reviews, Subdomain/Custom DNS & Web Chat",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/161-websites.sql",
+              "packages/domains/src/websites.ts",
+              "packages/domains/src/website-chat.ts",
+              "apps/sites/components/published-site.tsx",
+              "tests/runtime/websites.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D11-02",
+            "name": "Email, SMS & Automated Drip Campaigns with CRM Segmentation, AI Copy & Attribution",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/40-engagement.sql (campaign_drafts)",
+              "db/154-retention.sql",
+              "packages/domains/src/retention-campaigns.ts",
+              "packages/domains/src/marketing-campaign-*.ts",
+              "tests/runtime/marketing-campaign.test.ts",
+              "db/245-automations-and-campaigns.sql",
+              "services/worker/src/campaign-steps.ts",
+              "tests/runtime/e2e-10.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D11-03",
+            "name": "Automated Postcard / Direct Mail Campaigns & Triggers",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/186-partner-marketing.sql",
+              "packages/domains/src/partner-marketing.ts",
+              "packages/connectors/src/partner-marketing-rails.ts",
+              "tests/runtime/partner-marketing.test.ts",
+              "packages/connectors/src/postcards.ts",
+              "services/worker/src/campaign-steps.ts",
+              "tests/runtime/e2e-10.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D11-04",
+            "name": "Automated Review Requests, Throttling, Unified Review Inbox with AI Replies & Competitor Benchmarking",
+            "status": "COMPLETE",
+            "evidence": [
+              "packages/domains/src/retention-reviews.ts",
+              "packages/domains/src/marketing-profile-publishing.ts",
+              "tests/runtime/e2e-10.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D11-05",
+            "name": "Rewarded Referral Engine (Strict Single-Invoice Credit Accounting), Social Posting, Showcases, Brand Kit & AI Marketing Calendar",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/154-z-retention-credit-lock.sql",
+              "packages/domains/src/referrals.ts",
+              "packages/domains/src/marketing-social.ts",
+              "packages/domains/src/marketing-calendar.ts",
+              "packages/domains/src/marketing-brand.ts",
+              "tests/runtime/e2e-10.test.ts",
+              "tests/runtime/marketing-studio.test.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      },
+      {
+        "id": "D12",
+        "name": "Native AI Suite, Reporting, RBAC, API & Multi-Location",
+        "capabilities": [
+          {
+            "id": "D12-01",
+            "name": "24/7 AI Receptionist (Voice & SMS, Knowledge Base, Booking/Reschedule/Cancel, Escalation, Missed-Call SMS, Metering)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/153-voice-comms.sql",
+              "db/184-receptionist-operations.sql",
+              "packages/domains/src/receptionist-*.ts",
+              "tests/runtime/e2e-09.test.ts",
+              "tests/runtime/receptionist-operations.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D12-02",
+            "name": "Native AI Copilot (Admin Web/Voice + Request Quote Auto-Draft + Sandboxed Non-Admin AI) & OAuth MCP Server",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/155-developer-ai.sql",
+              "db/173-request-ai.sql",
+              "packages/domains/src/staff-assistant.ts",
+              "packages/domains/src/assistant-tools.ts",
+              "packages/domains/src/request-ai.ts",
+              "services/api/src/developer.ts",
+              "tests/runtime/e2e-11.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D12-03",
+            "name": "Built-In Reports Suite, Insights KPI Dashboard, Geo Revenue Heatmap, Revenue Goals, Scheduled Reports & AI Custom Report Builder",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/158-reporting.sql",
+              "db/162-custom-reports.sql",
+              "db/183-report-scheduler.sql",
+              "packages/domains/src/report-datasets.ts",
+              "packages/domains/src/custom-reports.ts",
+              "packages/domains/src/business-insights.ts",
+              "tests/runtime/reports.test.ts",
+              "tests/runtime/custom-reports.test.ts",
+              "tests/runtime/e2e-12.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D12-04",
+            "name": "Security, RBAC Preset Roles & Granular Toggles, MFA/Step-Up, Activity History, Deletion Audit Log & Full Portability Export",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/01-authorization.sql",
+              "db/169-z-security-recovery.sql",
+              "db/176-team-audit.sql",
+              "packages/policy/src/index.ts",
+              "packages/domains/src/portability.ts",
+              "tests/runtime/e2e-11.test.ts",
+              "tests/runtime/e2e-12.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D12-05",
+            "name": "Developer Platform (Date-Versioned GraphQL/REST, Rate Limiting, Signed Webhooks/DLQ, OAuth2 Marketplace, Deactivation Auto-Revoke)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/50-platform.sql (revoke_member_connections trigger)",
+              "db/155-*-developer-*.sql",
+              "db/185-marketplace.sql",
+              "packages/domains/src/developer-*.ts",
+              "services/api/src/developer.ts",
+              "tests/runtime/e2e-11.test.ts"
+            ],
+            "gaps": []
+          },
+          {
+            "id": "D12-06",
+            "name": "Multi-Location & Franchise Central (Shared Login Switcher, Independent Per-Location Books, Cross-Location Rollups & Pre-Tax Royalty Engine)",
+            "status": "COMPLETE",
+            "evidence": [
+              "db/50-platform.sql (central_*, royalty_*)",
+              "db/156-central.sql",
+              "packages/domains/src/central.ts",
+              "packages/domains/src/central-reports.ts",
+              "apps/central/*",
+              "tests/runtime/e2e-12.test.ts"
+            ],
+            "gaps": []
+          }
+        ]
+      }
+    ],
+    "verificationSuite": [
+      {
+        "id": "T01",
+        "mappedExistingTest": "tests/runtime/e2e-01.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "Branded intake rejects ineligible polygon and ZIP locations and offers a drive-time slot. The staff workflow matches and merges the duplicate customer. In the Hub, the customer confirms that job’s visit, sees the property equipment and reads the property inspection date on the delivered quote.",
+        "nodeTestsPassed": 1
+      },
+      {
+        "id": "T02",
+        "mappedExistingTest": "tests/runtime/wave1-proposals-memberships.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "A categorized assembly enters a Good/Better/Best proposal. The customer selects a tier and add-on, sees financing terms, signs and pays the deposit. Conversion copies the winning lines into a job with versioned change orders. Staff margin projections follow role and price permissions.",
+        "scenarioSource": "tests/runtime/proposal-membership-scenarios.ts",
+        "nodeTestsPassed": 3
+      },
+      {
+        "id": "T03",
+        "mappedExistingTest": "tests/runtime/wave1-proposals-memberships.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "Enrollment bills the saved card. Renewal and recovery produce invoice and payment records. A repair quote receives the member discount. Completing tune-ups consumes the allowance and a further completion is rejected.",
+        "scenarioSource": "tests/runtime/proposal-membership-scenarios.ts",
+        "nodeTestsPassed": 2
+      },
+      {
+        "id": "T04",
+        "mappedExistingTest": "tests/runtime/e2e-03.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "A paid deposit and the first paid milestone retain their original values. An approved scope increase reprices the remaining percentage and remainder milestones. Both are issued and checkout rejects a partial payment.",
+        "nodeTestsPassed": 1
+      },
+      {
+        "id": "T05",
+        "mappedExistingTest": "tests/runtime/e2e-05.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "Seven-day routing reconciles fixed and anytime visits. A crew swap updates future assignments. The arrival link shows the assigned technician’s name, photo, bio, ETA and map coordinates and expires on a schedule revision.",
+        "nodeTestsPassed": 1
+      },
+      {
+        "id": "T06",
+        "mappedExistingTest": "tests/runtime/e2e-06.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "A cached SQLite day survives restart. Replay uploads and annotates a photo, saves the checklist and timer, deducts the truck part once and completes the visit. A refreshed snapshot shows the reconciled quantity.",
+        "nodeTestsPassed": 3
+      },
+      {
+        "id": "T07",
+        "mappedExistingTest": "tests/runtime/e2e-07.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "Frozen labor, overtime and OCR-matched supplier costs feed job margin and alerts. Closing the job earns a gross-profit commission and a spiff. Confirming payroll locks the entries.",
+        "nodeTestsPassed": 1
+      },
+      {
+        "id": "T08",
+        "mappedExistingTest": "tests/runtime/e2e-08.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "QuickBooks and Xero reconcile the invoice, payment, tip, refund, fees and payout. One-way mode skips remote edits. Two-way mode resolves conflicts both ways and retries interrupted operations.",
+        "nodeTestsPassed": 4
+      },
+      {
+        "id": "T09",
+        "mappedExistingTest": "tests/runtime/e2e-09.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "An inbound call identifies the booked client, active job, open quote and outstanding balance. The scenario verifies voicemail transcription, after-hours voice and SMS booking, human escalation and missed-call SMS recovery.",
+        "nodeTestsPassed": 1
+      },
+      {
+        "id": "T10",
+        "mappedExistingTest": "tests/runtime/e2e-10.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "Completed work triggers a throttled Google review request. A segmented SMS and postcard campaign respects STOP. The ledger records an earned referral credit applied to one invoice.",
+        "nodeTestsPassed": 2
+      },
+      {
+        "id": "T11",
+        "mappedExistingTest": "tests/runtime/e2e-11.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "Owner, manager, configured dispatcher and technician accounts exercise equipment, inventory, commissions, pricing, memberships and phone permissions. AI and MCP enforce scope and deactivation revokes OAuth access.",
+        "nodeTestsPassed": 1
+      },
+      {
+        "id": "T12",
+        "mappedExistingTest": "tests/runtime/e2e-12.test.ts",
+        "status": "COMPLETE",
+        "test": "tests/runtime/parity-t01-t12.test.ts",
+        "verifiedBehavior": "Central calculates pre-tax royalties for independent units. Commissions and memberships export as CSV and PDF. The workspace ZIP contains the seeded equipment, membership, stock, commission and call IDs.",
+        "nodeTestsPassed": 1
+      }
+    ],
+    "wave4Verification": {
+      "engine": "PostgreSQL 16.16, PostGIS 3.7.0, pgvector 0.8.7, Redis 7.4.7, Node.js 24.23.0",
+      "environment": "Disposable WSL databases, Fastify API, workers, SQLite device store and local provider simulators.",
+      "migrationsApplied": 179,
+      "pendingOnSecondRun": 0,
+      "catalogMatchesERD": true,
+      "passed": {
+        "sqlBlueprints": 9,
+        "pythonBlueprints": 475,
+        "policyTests": 19,
+        "workerTests": 7,
+        "wave0": 5,
+        "wave1": 4,
+        "wave2": 4,
+        "wave3": 8,
+        "legacyE2eScenarios": 12,
+        "legacyE2eNodeTests": 19,
+        "parityLifecycles": 12,
+        "parityNodeTests": 21,
+        "fieldRegressionTests": 28,
+        "languageCoverageTests": 3,
+        "combinedRuntimeTests": 61
+      },
+      "typechecks": [
+        "tsconfig.json",
+        "apps/web",
+        "apps/portal",
+        "apps/sites",
+        "apps/central",
+        "apps/backoffice",
+        "architecture/integration-ports.d.ts",
+        "apps/mobile"
+      ],
+      "benchmarkFeaturesPreserved": 448
+    }
+  }
 }

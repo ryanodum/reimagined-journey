@@ -25,7 +25,7 @@ export const voiceProfiles: Record<string, { flite: string; rate: number; carrie
   marin: { flite: 'slt', rate: 1, carrier: 'Polly.Joanna' },
   cedar: { flite: 'rms', rate: 0.96, carrier: 'Polly.Matthew' }
 };
-function linear(u: number) {
+export function linear(u: number) {
   const b = ~u & 255,
     mag = (((b & 15) << 3) + 132) << ((b >> 4) & 7);
   return b & 128 ? 132 - mag : mag - 132;

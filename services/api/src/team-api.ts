@@ -4,13 +4,15 @@ import { withStaffContext } from './staff-context.ts';
 import type { ApiContext } from './staff-context.ts';
 export type { ApiContext } from './staff-context.ts';
 import type { IdentityPrincipal } from '../../../packages/domains/src/identity.ts';
-import { assignTeamRole, deactivateTeamMember, getRegionalSettings, listTeamMembers, reactivateTeamMember,
+import { updateTechnicianProfile, assignTeamRole, deactivateTeamMember, getRegionalSettings, listTeamMembers, reactivateTeamMember,
   memberPermissionOptions, setMemberPermission, TeamError, updateRegionalSettings } from '../../../packages/domains/src/team.ts';
 
 import { commercialAccount, changeCommercialAccount } from '../../../packages/domains/src/commercial.ts';
 export const typeDefs = `
+  type TechnicianProfile {id:ID!,technicianBio:String,avatarAssetId:ID}
+  input TechnicianProfileInput {requestId:ID!,memberId:ID!,technicianBio:String,avatarAssetId:ID}
   type Viewer { sessionId: ID!, memberId: ID!, identityId: ID!, tenantId: ID!, roleKey: String! }
-  type TeamMember { id: ID!, displayName: String!, role: String!, state: String!, preferredLocale: String! }
+  type TeamMember { id: ID!, displayName: String!, role: String!, state: String!, preferredLocale: String!,technicianBio:String,avatarAssetId:ID }
   type RegionalSettings { country: String!, currency: String!, timezone: String!, weekStart: Int!, dateFormat: String!, hourCycle: Int! }
   type MemberPermissionOption { capability:String!,action:String!,effect:String!,scope:String,presetScope:String,canAllow:Boolean! }
   type PermissionSelection { memberId: ID!, capability: String!, action: String!, effect: String!, scope: String }
@@ -33,6 +35,7 @@ export const typeDefs = `
     assignTeamRole(input: AssignTeamRoleInput!): TeamMember!
     deactivateTeamMember(input: TeamStateInput!): TeamMember!
     reactivateTeamMember(input: TeamStateInput!): TeamMember!
+    updateTechnicianProfile(input:TechnicianProfileInput!):TechnicianProfile!
     setMemberPermission(input: MemberPermissionInput!): PermissionSelection!
     updateRegionalSettings(input: RegionalSettingsInput!): RegionalSettings!
   }
@@ -71,12 +74,13 @@ export const resolvers = {
   Query: {
     commercialAccount: (_:unknown,_args:unknown,ctx:ApiContext)=>withStaffContext(ctx,false,db=>commercialAccount(db,ctx.actor)),
     viewer: (_:unknown,_args:unknown,ctx:ApiContext) => ctx.actor,
-    teamMembers: permitted({feature:'OPS124',write:false,inputs:['limit','afterId'],fields:teamFields},listTeamMembers),
+    teamMembers: permitted({feature:'OPS124',write:false,inputs:['limit','afterId'],fields:[...teamFields,'technicianBio','avatarAssetId']},listTeamMembers),
     memberPermissionOptions: permitted({feature:'OPS124',write:false,inputs:['memberId'],fields:['capability','action','effect','scope','presetScope','canAllow']},memberPermissionOptions),
     regionalSettings: permitted({feature:'OPS124',write:false,inputs:[],fields:regionalFields},getRegionalSettings)
   },
   Mutation: {
     changeCommercialAccount: (_:unknown,{input}:{input:Parameters<typeof changeCommercialAccount>[2]},ctx:ApiContext)=>withStaffContext(ctx,true,db=>changeCommercialAccount(db,ctx.actor,input)),
+    updateTechnicianProfile: permitted({...teamWrite,inputs:[...teamWrite.inputs,'technicianBio','avatarAssetId'],fields:['id','technicianBio','avatarAssetId']},updateTechnicianProfile),
     assignTeamRole: permitted({...teamWrite,inputs:[...teamWrite.inputs,'role']},assignTeamRole),
     deactivateTeamMember: permitted(teamWrite,deactivateTeamMember),
     reactivateTeamMember: permitted(teamWrite,reactivateTeamMember),

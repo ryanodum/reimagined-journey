@@ -6,7 +6,7 @@ export async function updateCampaignRun(db: PoolClient, t: string, recipientId: 
     [t, recipientId]
   );
   await db.query(
-    `UPDATE campaign_drafts d SET state=CASE WHEN EXISTS(SELECT FROM campaign_recipients recipient JOIN retention_deliveries m ON(m.tenant_id,m.campaign_recipient_id)=(recipient.tenant_id,recipient.id) WHERE recipient.tenant_id=run.tenant_id AND recipient.run_id=run.id AND m.state IN('queued','submitting','uncertain')) THEN 'running' ELSE 'complete' END FROM campaign_runs run JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) WHERE(d.tenant_id,d.id)=(run.tenant_id,run.campaign_id) AND NOT run.automated AND r.tenant_id=$1 AND r.id=$2`,
+    `UPDATE campaign_drafts d SET state=CASE WHEN EXISTS(SELECT FROM campaign_recipients recipient JOIN retention_deliveries m ON(m.tenant_id,m.campaign_recipient_id)=(recipient.tenant_id,recipient.id) WHERE recipient.tenant_id=run.tenant_id AND recipient.run_id=run.id AND m.state IN('queued','submitting','uncertain')) THEN 'running' ELSE 'complete' END FROM campaign_runs run JOIN campaign_recipients r ON(r.tenant_id,r.run_id)=(run.tenant_id,run.id) WHERE(d.tenant_id,d.id)=(run.tenant_id,run.campaign_id) AND NOT run.automated AND NOT EXISTS(SELECT FROM campaign_drip_steps s WHERE s.tenant_id=d.tenant_id AND s.campaign_id=d.id) AND r.tenant_id=$1 AND r.id=$2`,
     [t, recipientId]
   );
   await db.query(
@@ -70,8 +70,8 @@ export async function receiveRetentionEvent(
     }
     if (i.event === 'unsubscribed')
       await db.query(
-        "INSERT INTO channel_suppressions(tenant_id,address,channel,scope,suppressed_at,reason) VALUES($1,$2,'email','marketing',$3,'Provider unsubscribe') ON CONFLICT DO NOTHING",
-        [t, d.address, i.at]
+        "INSERT INTO channel_suppressions(tenant_id,address,channel,scope,suppressed_at,reason) VALUES($1,$2,$4,'marketing',$3,'Provider unsubscribe') ON CONFLICT DO NOTHING",
+        [t, d.address, i.at,d.channel]
       );
     if (i.event === 'delivered' || i.event === 'failed') await updateCampaignRun(db,t,d.campaign_recipient_id);
   } else if (d.review_ask_id && i.event === 'delivered' && d.reminder_no > 0)

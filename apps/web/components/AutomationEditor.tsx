@@ -5,16 +5,26 @@ import { graph, message, titleCase } from '../lib/staff';
 import { Alert, Feedback } from './ui';
 import './workforce/workforce.css';
 const transitions = {
+  job: ['active', 'action_required', 'requires_invoicing', 'closed', 'archived'],
+  visit: ['scheduled', 'completed'],
+  payment: ['received'],
+  membership: ['active', 'past_due', 'paused', 'expired', 'canceled'],
   quote: ['draft', 'awaiting_response', 'changes_requested', 'approved', 'converted', 'archived'],
   invoice: ['draft', 'issued', 'paid', 'written_off', 'void', 'reverted']
 };
 type Condition = { field: string; comparison: string; operand: string };
-type Action = { action: string; tag?: string; subject?: string; body?: string };
+type Action = {
+  action: string;
+  tag?: string;
+  subject?: string;
+  body?: string;
+  payload?: { title?: string; dueOffsetDays?: number; systemKey?: string; stageId?: string; body?: string };
+};
 type Rule = {
   stableKey: string;
   version: number;
   name: string;
-  objectKind: 'quote' | 'invoice';
+  objectKind: keyof typeof transitions;
   trigger: string;
   days: number;
   localHour: number | null;
@@ -156,7 +166,7 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                     }}
                   >
                     <option value="quote">Quote</option>
-                    <option value="invoice">Invoice</option>
+                    {['invoice','job','visit','payment','membership'].map(kind=><option key={kind} value={kind}>{titleCase(kind)}</option>)}
                   </select>
                 </label>
                 <label>
@@ -199,8 +209,8 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                     <legend>Condition {i + 1}</legend>
                     <label>
                       Field
-                      <select aria-label="Field" value={c.field} onChange={(e) => condition(i, { field: e.target.value })}>
-                        {['status', 'client_tag', 'line_item'].map((v) => (
+                      <select aria-label="Field" value={c.field} onChange={(e) => condition(i, { field: e.target.value,comparison:'equals' })}>
+                        {['status', 'client_tag', 'line_item','value_minor'].map((v) => (
                           <option key={v} value={v}>
                             {titleCase(v)}
                           </option>
@@ -213,7 +223,7 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                         value={c.comparison}
                         onChange={(e) => condition(i, { comparison: e.target.value })}
                       >
-                        {['equals', 'includes', 'excludes'].map((v) => (
+                        {(c.field==='value_minor'?['equals','gte','lte','gt','lt']:['equals', 'includes', 'excludes']).map((v) => (
                           <option key={v} value={v}>
                             {titleCase(v)}
                           </option>
@@ -256,12 +266,57 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                     <label>
                       Action type
                       <select aria-label="Action type" value={a.action} onChange={(e) => action(i, { action: e.target.value })}>
+                        {['send_sms','remove_tag','create_task','update_stage','archive_stale'].map(value=><option value={value} key={value}>{titleCase(value)}</option>)}
                         <option value="add_tag">Add client tag</option>
                         <option value="send_notice">Send notice on original channel</option>
                         {rule.objectKind === 'quote' && <option value="archive_quote">Archive quote</option>}
                       </select>
                     </label>
-                    {a.action === 'add_tag' && (
+                    {a.action === 'send_sms' && (
+                      <label>
+                        SMS message
+                        <textarea
+                          required
+                          value={a.payload?.body ?? ''}
+                          onChange={(e) => action(i, { ...a, payload: { body: e.target.value } })}
+                        />
+                      </label>
+                    )}
+                    {a.action === 'create_task' && (
+                      <>
+                        <label>
+                          Task title
+                          <input
+                            required
+                            value={a.payload?.title ?? ''}
+                            onChange={(e) => action(i, { ...a, payload: { ...a.payload, title: e.target.value } })}
+                          />
+                        </label>
+                        <label>
+                          Days until due
+                          <input
+                            type="number"
+                            min="0"
+                            max="365"
+                            value={a.payload?.dueOffsetDays ?? 0}
+                            onChange={(e) =>
+                              action(i, { ...a, payload: { ...a.payload, dueOffsetDays: Number(e.target.value) } })
+                            }
+                          />
+                        </label>
+                      </>
+                    )}
+                    {a.action === 'update_stage' && (
+                      <label>
+                        Pipeline stage key
+                        <input
+                          required
+                          value={a.payload?.systemKey ?? ''}
+                          onChange={(e) => action(i, { ...a, payload: { systemKey: e.target.value } })}
+                        />
+                      </label>
+                    )}
+                    {['add_tag', 'remove_tag'].includes(a.action) && (
                       <label>
                         Tag name
                         <input

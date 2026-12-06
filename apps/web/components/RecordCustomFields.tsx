@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react';
 import { graph, message } from '../lib/staff';
 import { Alert, Feedback } from './ui';
 export type FieldEntity = 'client' | 'property' | 'job' | 'quote' | 'invoice' | 'member';
-export type FieldType = 'text' | 'numeric' | 'area' | 'boolean' | 'dropdown';
+export type FieldType = 'text' | 'numeric' | 'area' | 'date' | 'boolean' | 'dropdown';
 type Cell = {
   definitionId: string;
   name: string;
@@ -153,7 +153,7 @@ function FieldEditor({
               ? { decimal: value }
               : cell.fieldType === 'area'
                 ? { decimal: value, unit }
-                : { text: value };
+                : cell.fieldType === 'date' ? { date: value } : { text: value };
         try {
           await graph(
             'mutation SaveValue($input:SetCustomFieldValueInput!){setCustomFieldValue(input:$input){id revision}}',
@@ -192,6 +192,7 @@ function FieldEditor({
             <input
               required
               value={value}
+              type={cell.fieldType === 'date' ? 'date' : 'text'}
               inputMode={cell.fieldType === 'area' || cell.fieldType === 'numeric' ? 'decimal' : 'text'}
               onChange={(e) => setValue(e.target.value)}
             />

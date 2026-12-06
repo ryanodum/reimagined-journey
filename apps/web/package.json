@@ -9,6 +9,7 @@
     "@fsm/i18n": "workspace:*",
     "@fsm/policy": "workspace:*",
     "@fsm/ui": "workspace:*",
+    "@twilio/voice-sdk": "^2.19.1",
     "graphiql": "^6.0.1",
     "graphql": "^16.15.0",
     "graphql-ws": "^6.4.3",

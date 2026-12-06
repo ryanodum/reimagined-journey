@@ -37,6 +37,7 @@ function initial(quote: StaffQuote) {
     showTotal: quote.showTotal,
     salespersonId: quote.salespersonId ?? '',
     lines: quote.lines.map((l) => toLine(l, quote.currency)),
+    options:(quote.options ?? []).map(({id,name,summary,position,isRecommended})=>({id,name,summary,position,isRecommended})),
     sections: quote.sections,
     reviews: quote.reviews
   };
@@ -58,7 +59,7 @@ function payload(draft: Draft, quote: StaffQuote): QuoteDraftInput {
     showTotal: draft.showTotal,
     salespersonId: draft.salespersonId || null,
     lines: wireLines(draft.lines, quote.currency, quote.canEditCosts, quote.canEditPrices),
-    sections: draft.sections,
+    options:draft.options, sections: draft.sections,
     reviewIds: draft.reviews.map((r) => r.id)
   };
 }
@@ -146,7 +147,7 @@ export function QuoteEditor({ id }: { id: string }) {
       const p = payload(draft, quote);
       prices = priceQuote(
         (p.lines ?? []).map((l) => ({
-          id: l.id!,
+          id: l.id!, optionId:l.optionId,
           quantity: l.quantity!,
           unitPriceMinor: l.unitPriceMinor ?? '0',
           unitCostMinor: l.unitCostMinor ?? '0',
@@ -157,7 +158,7 @@ export function QuoteEditor({ id }: { id: string }) {
           isPreselected: !!l.preselected,
           isSelected: !l.optional || !!l.preselected
         })),
-        {...p,discountOrder:quote.discountOrder}
+        {...p,selectedOptionId:draft.options.find(o=>o.isRecommended)?.id ?? draft.options[0]?.id,discountOrder:quote.discountOrder}
       );
     } catch {
       /* While a money field is being edited, wait for a complete amount. */
@@ -262,6 +263,15 @@ export function QuoteEditor({ id }: { id: string }) {
             ))}
           </div>
           <fieldset disabled={!editable || busy || !!latest} className="quote-edit-fields">
+            {tab === 'Items' && editable && <fieldset><legend>Proposal options</legend>
+              {draft.options.map((o,i)=><div key={o.id}><label>Option name<input value={o.name} onChange={e=>update({options:draft.options.map(x=>x.id===o.id?{...x,name:e.target.value}:x)})}/></label>
+                <label>Summary<input value={o.summary ?? ''} onChange={e=>update({options:draft.options.map(x=>x.id===o.id?{...x,summary:e.target.value}:x)})}/></label>
+                <label><input type="radio" name="recommended" checked={!!o.isRecommended} onChange={()=>update({options:draft.options.map(x=>({...x,isRecommended:x.id===o.id}))})}/>Recommended</label>
+                <button type="button" onClick={()=>update({options:draft.options.filter((_,n)=>n!==i).map((x,n)=>({...x,position:n+1})),lines:draft.lines.map(l=>l.optionId===o.id?{...l,optionId:null}:l)})}>Remove option</button></div>)}
+              {admin && quote.options?.map(o=>o.marginMinor!=null && <p key={o.id}>{o.name} &middot; Cost {money(o.costMinor ?? null,quote.currency)} &middot; Gross margin {money(o.marginMinor,quote.currency)} ({(o.marginBps ?? 0)/100}%)</p>)}
+              {draft.options.length<10 && <button type="button" onClick={()=>update({options:[...draft.options,{id:crypto.randomUUID(),name:['Good','Better','Best'][draft.options.length] ?? 'New option',summary:'',position:draft.options.length+1,isRecommended:false}]})}>Add proposal option</button>}
+              {!!draft.options.length && draft.lines.map(l=><label key={l.id}>{l.name} belongs to<select value={l.optionId ?? ''} onChange={e=>update({lines:draft.lines.map(x=>x.id===l.id?{...x,optionId:e.target.value || null,...(e.target.value?{optional:false,preselected:false}:{})}:x)})}><option value="">All proposals</option>{draft.options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>)}
+            </fieldset>}
             {tab === 'Items' && (
               <QuoteItems
                 id={id}

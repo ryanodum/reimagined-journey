@@ -29,7 +29,7 @@ export function canExportWorkspace(db: PoolClient, p: CentralContext['policy'], 
   if (!['owner', 'admin'].includes(p.principal.role ?? '')) return false;
   const policy = { ...p, transaction: db },
     target = { tenantId: p.account.id, id: key, collection: true, ownerId: p.principal.memberId! };
-  const sources = ['clients', 'jobs', 'schedule', 'quotes', 'invoices', 'ledger', 'pricing'];
+  const sources = ['clients', 'jobs', 'schedule', 'quotes', 'invoices', 'ledger', 'pricing','equipment','memberships','inventory','commissions','voip'];
   const requiredChecks = sources.map(() => ({ kind: 'export' as const, featureId: 'OPS001', targetId: key }));
   const nestedChecks = sources.map((source) => ({
     kind: 'export' as const,
@@ -75,6 +75,26 @@ async function cipherKey(db: PoolClient, t: string, key: string) {
   );
 }
 const extracts: Record<string, { fields: string[]; query: string }> = {
+  property_equipment: {
+    fields: ['id', 'property_id', 'catalog_item_id', 'equipment_type', 'manufacturer', 'model', 'serial_number', 'installed_on', 'warranty_expires_on', 'retired_on', 'notes'],
+    query: 'SELECT id,property_id,catalog_item_id,equipment_type,manufacturer,model,serial_number,installed_on,warranty_expires_on,retired_on,notes FROM property_equipment',
+  },
+  service_memberships: {
+    fields: ['id', 'client_id', 'offer_id', 'starts_on', 'renews_on', 'auto_renew', 'state'],
+    query: 'SELECT id,client_id,offer_id,starts_on,renews_on,auto_renew,state FROM service_memberships',
+  },
+  inventory_stock_levels: {
+    fields: ['id', 'location_id', 'catalog_item_id', 'quantity_on_hand', 'quantity_allocated', 'reorder_point', 'reorder_quantity', 'updated_at'],
+    query: 'SELECT id,location_id,catalog_item_id,quantity_on_hand,quantity_allocated,reorder_point,reorder_quantity,updated_at FROM inventory_stock_levels',
+  },
+  commission_entries: {
+    fields: ['id', 'rule_id', 'member_id', 'job_id', 'invoice_id', 'payment_id', 'currency', 'basis_amount_minor', 'commission_amount_minor', 'earned_on', 'status', 'pay_period_id'],
+    query: 'SELECT id,rule_id,member_id,job_id,invoice_id,payment_id,currency,basis_amount_minor,commission_amount_minor,earned_on,status,pay_period_id FROM commission_entries',
+  },
+  voip_calls: {
+    fields: ['id', 'phone_number_id', 'ring_group_id', 'call_tracking_source_id', 'provider_call_sid', 'direction', 'from_e164', 'to_e164', 'state', 'answered_by_member_id', 'initiated_by_member_id', 'client_id', 'contact_id', 'request_id', 'duration_seconds', 'started_at', 'answered_at', 'ended_at'],
+    query: 'SELECT id,phone_number_id,ring_group_id,call_tracking_source_id,provider_call_sid,direction,from_e164,to_e164,state,answered_by_member_id,initiated_by_member_id,client_id,contact_id,request_id,duration_seconds,started_at,answered_at,ended_at FROM voip_calls',
+  },
   quotes: {
     fields: ['id', 'client_id', 'property_id', 'number', 'status', 'currency'],
     query: 'SELECT id,client_id,property_id,quote_number AS number,status,currency FROM quotes',

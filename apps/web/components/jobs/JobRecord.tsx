@@ -9,6 +9,7 @@ import { RecurringCollections } from './RecurringCollections';
 import { RecordCustomFields } from '../RecordCustomFields';
 import { major, minor } from '../quotes/model';
 import { readJob, writeJob, localDate, cadence, today, type Job } from './model';
+import { ChangeOrdersPanel } from './ChangeOrdersPanel';
 import JobOverview from './JobOverview';
 import './jobs.css';
 
@@ -659,6 +660,7 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
             {section === 'details' ? (
               <>
                 <JobOverview job={job} />
+                <ChangeOrdersPanel job={job} reloadJob={async () => setJob(await readJob(id))} />
                 <details className="job-edit-disclosure">
                   <summary>{t(job.canEdit ? 'Edit job details' : 'Additional job details')}</summary>
                   <Basics key={job.version} job={job} save={save} />

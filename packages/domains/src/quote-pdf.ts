@@ -94,11 +94,24 @@ export async function renderSignedQuotePdf(
         pdf.moveDown();
       }
     }
+    const tiers = snapshot.options ?? [];
+    for (let offset=0;offset<tiers.length;offset+=3) {
+      space(120);
+      const y=pdf.y;
+      for (const [column,o] of tiers.slice(offset,offset+3).entries()) {
+        const x=52+column*170;
+        pdf.font('Helvetica-Bold').fontSize(12).text(o.name+(signature && snapshot.selectedOptionId===o.id?' (approved)':''),x,y,{width:158,height:30});
+        pdf.font('Helvetica').fontSize(10).text(o.summary ?? '',x,y+32,{width:158,height:46,ellipsis:true});
+        if(snapshot.showTotal && o.totalMinor) pdf.text(formatMinor(o.totalMinor,snapshot.currency),x,y+82,{width:158});
+      }
+      pdf.x=52; pdf.y=y+108;
+    }
     for (const line of snapshot.lines) {
+      if(line.optionId && signature && !chosen.has(line.id)) continue;
       if (line.optional && !chosen.has(line.id) && signature) continue;
       space();
       paragraph(
-        line.name + (line.optional ? (chosen.has(line.id) ? ' (selected option)' : ' (optional)') : ''),
+        (line.optionId ? (tiers.find(o=>o.id===line.optionId)?.name ?? '')+' - ' : '') + line.name + (line.optional ? (chosen.has(line.id) ? ' (selected option)' : ' (optional)') : ''),
         12,
         true
       );

@@ -1,3 +1,7 @@
+import { CrmError } from './crm.ts';
+import { estimateFinancingOptions, financingEnabled } from './money-services.ts';
+import { readChangeOrders, transitionChangeOrder } from './change-orders.ts';
+import { membershipDetails } from './memberships.ts';
 import { readBrandLogo } from './brand-logo.ts';
 import { renderHubDocument } from './client-hub-pdf.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -567,6 +571,32 @@ async function withHub<T>(
   });
 }
 
+export async function listHubMemberships(pool:Pool,token:string) {
+  return withHub(pool,token,'CC-001',false,(db,c)=>c.quoteScope ? Promise.resolve([]):membershipDetails(db,c.tenantId,c.clientId,c.contactId));
+}
+async function customerOrders(db:PoolClient,c:Principal) {
+  if(c.quoteScope) return [];
+  const jobs=(await db.query(`SELECT DISTINCT j.id FROM jobs j JOIN job_change_orders o ON(o.tenant_id,o.job_id)=(j.tenant_id,j.id)
+    WHERE j.tenant_id=$1 AND j.client_id=$2 AND ${propertyScope('j.property_id')} AND o.status IN ('sent','approved','declined')`,identity(c))).rows;
+  const orders=[];
+  for(const j of jobs) orders.push(...await readChangeOrders(db,c.tenantId,j.id,true));
+  return orders;
+}
+export function hubChangeOrders(pool:Pool,token:string) {
+  return withHub(pool,token,'CC-003',false,customerOrders);
+}
+export function answerHubChangeOrder(pool:Pool,token:string,i:{id:string;action:'approved'|'declined';name?:string;signature?:string;consent?:boolean;reason?:string}) {
+  return withHub(pool,token,'CC-003',false,async(db,c)=>{
+    if(c.preview || c.quoteScope) throw new HubError('FORBIDDEN','Use your customer session to respond.');
+    const job=(await db.query(`SELECT j.id FROM jobs j JOIN job_change_orders o ON(o.tenant_id,o.job_id)=(j.tenant_id,j.id)
+      WHERE j.tenant_id=$1 AND j.client_id=$2 AND ${propertyScope('j.property_id')} AND o.id=$4 AND o.status='sent'`,
+      [...identity(c),uuid(i.id)])).rows[0];
+    if(!job) throw new HubError('NOT_FOUND','Sent change order unavailable.');
+    await checkPolicy(db,c,i.action==='approved'?'FIN-009':'FIN-010',true,{expected:i.id,current:i.id,permitted:true},i.id);
+    try { return await transitionChangeOrder(db,c.tenantId,job.id,i.id,i.action,'portal',i); }
+    catch(error) { if(error instanceof CrmError) throw new HubError(error.code,error.message); throw error; }
+  },true);
+}
 function propertyScope(expr: string) {
   return `(NOT EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=$1 AND pc.contact_id=$3::uuid)
  OR EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=$1 AND pc.contact_id=$3::uuid AND pc.property_id=${expr}))`;
@@ -577,6 +607,7 @@ interface HubProperty {
   label: string;
   address: string;
   line: string;
+  postalCode: string | null;
   city: string;
   country: string;
   latitude: number | null;
@@ -586,12 +617,28 @@ async function properties(db: PoolClient, c: Principal): Promise<HubProperty[]> 
   return (
     await db.query<HubProperty>(
       `SELECT p.id,coalesce(p.label,p.address_line) AS label,
-   concat_ws(', ',p.address_line,p.city,p.region,p.postal_code) AS address,p.address_line AS line,p.city,p.country_code AS country,
+   concat_ws(', ',p.address_line,p.city,p.region,p.postal_code) AS address,p.address_line AS line,p.postal_code AS "postalCode",p.city,p.country_code AS country,
    ST_Y(p.location::geometry) AS latitude,ST_X(p.location::geometry) AS longitude FROM properties p
    WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.merged_into IS NULL AND ${propertyScope('p.id')} ORDER BY label,p.id`,
       identity(c)
     )
   ).rows;
+}
+async function customerEquipment(db: PoolClient, c: Principal) {
+  if (c.quoteScope || c.preview) return [];
+  return (
+    await db.query(
+      `SELECT e.id,e.property_id AS "propertyId",e.model,e.manufacturer,e.equipment_type AS "equipmentType",
+    e.serial_number AS "serialNumber",e.installed_on::text AS "installedOn",e.warranty_expires_on::text AS "warrantyExpiresOn"
+    FROM property_equipment e JOIN properties p ON (p.tenant_id,p.id)=(e.tenant_id,e.property_id)
+    WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.merged_into IS NULL AND e.retired_on IS NULL AND ${propertyScope('p.id')}
+    ORDER BY p.address_line,e.model,e.serial_number,e.id`,
+      identity(c),
+    )
+  ).rows;
+}
+export function listHubEquipment(pool: Pool, token: string) {
+  return withHub(pool, token, 'CC-001', false, (db, c) => customerEquipment(db, c));
 }
 interface HubForm {
   id: string;
@@ -718,7 +765,7 @@ async function documents(
       number: string;
       status: string;
       currency: string;
-      totalMinor: string | null;
+      totalMinor: string | null; outstandingMinor?:string|null;
     }>(select, docId ? [...params, uuid(docId)] : params)
   ).rows;
 }
@@ -901,6 +948,8 @@ export async function hubDocument(
       kind === 'receipt'
         ? []
         : await customerDocumentCustomFields(db, c.tenantId, c.clientId, kind, item.id, c.contactId, c.email);
+    if(kind==='invoice' && item.outstandingMinor != null) return {...item,customFields,
+      financingPreview:estimateFinancingOptions(item.outstandingMinor,item.currency,await financingEnabled(db,c.tenantId,c.clientId))};
     return { ...item, customFields };
   });
 }
@@ -999,6 +1048,7 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
         sharedQuoteId: c.quoteScope,
         walletAvailable: false,
         expiresAt: c.expiresAt,
+        equipment: [],
         properties: [],
         forms: [],
         requests: [],
@@ -1064,12 +1114,15 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
       client: { id: c.clientId, name: c.clientName },
       contact: { id: c.contactId, name: c.contactName },
       preview: c.preview,
+      memberships:c.quoteScope?[]:await membershipDetails(db,c.tenantId,c.clientId,c.contactId),
+      changeOrders:await customerOrders(db,c),
       consumerFinancing: c.preview ? [] : (await db.query(`SELECT f.id,j.title,f.state,f.offer_minor::text AS "amountMinor"
         FROM consumer_financing f JOIN jobs j ON(j.tenant_id,j.id)=(f.tenant_id,f.job_id)
         JOIN financial_service_agreements a ON a.tenant_id=f.tenant_id AND a.product='wisetack' AND a.effective_at<=now() AND (a.expires_at IS NULL OR a.expires_at>now())
         WHERE f.tenant_id=$1 AND f.client_id=$2 AND ${propertyScope('j.property_id')} ORDER BY f.offered_on DESC`,identity(c))).rows,
       walletAvailable: !c.preview && !!(await eligibleWalletMerchant(db, c.tenantId)),
       expiresAt: c.expiresAt,
+      equipment: await customerEquipment(db,c),
       properties: (await properties(db, c)).map(({ id, label, address }) => ({ id, label, address })),
       forms: await forms(db, c.tenantId),
       requests,
@@ -1127,7 +1180,11 @@ export async function hubBookingSlots(
     if (!form || !prop) throw new HubError('NOT_FOUND', 'Form or property unavailable');
     if (prop.latitude === null || prop.longitude === null)
       throw new HubError('INVALID_INPUT', 'This address needs a map pin for online scheduling');
-    return customerBookingSlots(db, c.tenantId, { ...input, latitude: prop.latitude, longitude: prop.longitude });
+    const slots=await customerBookingSlots(db,c.tenantId,{...input,postalCode:prop.postalCode,latitude:prop.latitude,longitude:prop.longitude});
+    const priority=(await db.query(`SELECT FROM service_memberships m JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
+      JOIN tenants n ON n.id=m.tenant_id WHERE m.tenant_id=$1 AND m.client_id=$2 AND m.state='active' AND o.priority_booking
+      AND (now() AT TIME ZONE n.timezone)::date BETWEEN m.starts_on AND m.renews_on-1 LIMIT 1`,[c.tenantId,c.clientId])).rowCount;
+    return priority ? slots.map(s=>({...s,priorityBooking:true})) : slots;
   });
 }
 export async function authorizeHubSubmission(pool: Pool, token: string) {
@@ -1191,6 +1248,7 @@ export async function submitHubRequest(pool: Pool, token: string, input: HubSubm
     if (
       !(await bookingAreaEligibility(db, c.tenantId, {
         formId: form.id,
+        postalCode: prop.postalCode,
         longitude: prop.longitude,
         latitude: prop.latitude
       }))
@@ -1201,7 +1259,7 @@ export async function submitHubRequest(pool: Pool, token: string, input: HubSubm
         ...input,
         name: c.contactName,
         email: c.email,
-        address: { ...prop, latitude: prop.latitude, longitude: prop.longitude }
+        address: { ...prop, postalCode: prop.postalCode ?? undefined, latitude: prop.latitude, longitude: prop.longitude }
       },
       form.pages
     );

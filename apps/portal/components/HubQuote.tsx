@@ -55,8 +55,8 @@ export default function HubQuote({ document, preview }: { document: DocumentSumm
       assetUrl={(asset) => '/api/hub/quoteMedia' + suffix + '&asset=' + encodeURIComponent(asset)}
       logoUrl={'/api/hub/quoteLogo' + suffix}
       pdfUrl={'/api/hub/pdf?kind=quote&id=' + encodeURIComponent(id)}
-      loadSelection={(selectedIds) =>
-        hubApi<PublicQuote>('quoteSelection' + suffix, { expectedRevision: quote.revision, selectedIds })
+      loadSelection={(selectedIds,selectedOptionId) =>
+        hubApi<PublicQuote>('quoteSelection' + suffix, { expectedRevision: quote.revision, selectedIds,selectedOptionId })
       }
       approve={async (input) => {
         const approved=await hubApi<QuoteActionResult>('quoteApprove' + suffix, input);

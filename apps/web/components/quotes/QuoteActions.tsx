@@ -106,6 +106,15 @@ export function QuoteActions({
       {conversion?.quoteId === quote.id && <Link href={'/jobs/' + conversion.jobId}>Open created job</Link>}
       {dirty && <p>Save your changes to use these actions.</p>}
       <fieldset disabled={busy || dirty} className="quote-action-list">
+        {quote.availableFeatures.includes('FIN-011') && <details><summary>Capture customer approval</summary>
+          <form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget),name=String(f.get('signer') ?? '').trim();
+            void run('captureOnsiteApproval','ApproveQuoteInput',{selectedOptionId:f.get('optionId') || null,selectedIds:f.getAll('addon'),
+              consent:true,...(name?{signature:{method:'typed',name,consent:true}}:{})},'Customer approval recorded.');}}>
+            {!!quote.options?.length && <label>Proposal<select name="optionId" required defaultValue=""><option value="" disabled>Choose one</option>{quote.options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}
+            {quote.lines.filter(l=>l.optional).map(l=><label key={l.id}><input type="checkbox" name="addon" value={l.id} defaultChecked={l.preselected}/>{l.name}</label>)}
+            <label>Customer signature<input name="signer" required={quote.signatureRequired}/></label>
+            <label><input type="checkbox" required/>Customer approves this proposal and its terms</label><button>Record approval</button>
+          </form></details>}
         {editable && (
           <>
             <details hidden={!quote.availableFeatures.includes('FIN-003')}>

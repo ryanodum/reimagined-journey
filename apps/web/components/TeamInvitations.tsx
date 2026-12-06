@@ -10,6 +10,8 @@ type Member = {
   role: string;
   state: string;
   preferredLocale: string;
+  technicianBio: string|null;
+  avatarAssetId: string|null;
 };
 export function TeamInvitations() {
   const { role } = useWorkspace();
@@ -32,7 +34,7 @@ export function TeamInvitations() {
     let after: string | null = null;
     for (;;) {
       const res: { teamMembers: Member[] } = await graph(
-        'query($after:ID){teamMembers(limit:100,afterId:$after){id displayName role state preferredLocale}}',
+        'query($after:ID){teamMembers(limit:100,afterId:$after){id displayName role state preferredLocale technicianBio avatarAssetId}}',
         { after }
       );
       rows.push(...res.teamMembers);

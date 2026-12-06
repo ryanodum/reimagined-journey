@@ -24,6 +24,7 @@ import { snapshot, transport, collectible, collect, type CollectibleInvoice } fr
 import { photo } from './photo';
 import { ChecklistForm, checklistValues } from './ChecklistForm';
 import { JobReceipt } from '../Expenses';
+import { TruckStock } from './TruckStock';
 import { VisitRecords } from './VisitRecords';
 import { CrewClock } from './CrewClock';
 import { VehicleControls } from '../vehicle/VehicleControls';
@@ -349,6 +350,7 @@ export function FieldDay({
         <Visit
           key={visit.id}
           v={visit}
+          truckStock={snap.truckStock ?? []}
           ops={ops.filter((o) => o.visitId === visit.id)}
           deviceId={snap.deviceId}
           online={online}
@@ -422,7 +424,7 @@ export function FieldDay({
                 visibleOps.map((o) => (
                   <View key={o.id} style={s.line}>
                     <View style={f.listRow}>
-                      <FieldIcon name={o.body.kind} />
+                      <FieldIcon name={o.body.kind === 'deduct_stock' ? 'Done' : o.body.kind} />
                       <View style={f.details}>
                         <Text style={s.strong}>
                           {t(
@@ -434,7 +436,7 @@ export function FieldDay({
                                 ? 'Visit completion'
                                 : o.kind === 'save_checklist'
                                   ? 'Checklist saved'
-                                  : 'Visit note saved',
+                                  : o.kind === 'deduct_stock' ? 'Truck stock used' : 'Visit note saved',
                           )}
                         </Text>
                         <Text style={s.small}>{visits.find((v) => v.id === o.visitId)?.title}</Text>
@@ -621,6 +623,7 @@ export function FieldDay({
 
 function Visit({
   v,
+  truckStock,
   ops,
   deviceId,
   online,
@@ -640,6 +643,7 @@ function Visit({
   initiallyNotify: boolean;
   outerNotice: string;
   v: DayVisit;
+  truckStock: NonNullable<FieldSnapshot['truckStock']>;
   ops: QueueEntry[];
   deviceId: string;
   online: boolean;
@@ -651,6 +655,7 @@ function Visit({
   const [wrap, setWrap] = useState(false);
   const [note, setNote] = useState(''),
     [files, setFiles] = useState<StoredPhoto[]>([]),
+    [captions, setCaptions] = useState<Record<string, string>>({}),
     [warn, setWarn] = useState(false),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
@@ -834,6 +839,16 @@ function Visit({
                   value={note}
                   onChangeText={updateNote}
                 />
+                {files.map(file => (
+                  <Input
+                    key={file.hash}
+                    label={t('Photo annotation') + ' · ' + file.name}
+                    value={captions[file.hash] ?? ''}
+                    editable={!completed && !busy}
+                    maxLength={250}
+                    onChangeText={value => setCaptions(previous => ({ ...previous, [file.hash]: value }))}
+                  />
+                ))}
                 {oversizedNote && <Notice text={t(fieldNoteLimitMessage)} error />}
                 <Text style={s.small}>
                   {files.length}
@@ -867,7 +882,23 @@ function Visit({
                   disabled={!draftReady || busy || completed || oversizedNote || (!note.trim() && !files.length)}
                   onPress={() =>
                     run(async () => {
-                      await queue(v.id, { kind: 'add_note', body: note, assetIds: [] }, files);
+                      const marks = files
+                        .filter((file) => captions[file.hash]?.trim())
+                        .map((file) => ({
+                          assetId: 'local:' + file.hash,
+                          text: captions[file.hash].trim(),
+                        }));
+                      await queue(
+                        v.id,
+                        {
+                          kind: 'add_note',
+                          body: note,
+                          assetIds: [],
+                          ...(marks.length > 0 && { captions: marks }),
+                        },
+                        files,
+                      );
+                      setCaptions({});
                       text.current='';setNote('');
                       setFiles([]);
                     })
@@ -878,6 +909,8 @@ function Visit({
               </View>
             )}
             <CachedRecords visit={v} online={online} store={cache.store}/>
+            {!completed && truckStock.length > 0 && <TruckStock levels={truckStock} record={(level, quantity) =>
+              queue(v.id, { kind: 'deduct_stock', locationId: level.locationId, catalogItemId: level.catalogItemId, quantity })} />}
             <Directions stop={v} />
             {online && (
               <>

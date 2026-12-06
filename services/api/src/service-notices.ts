@@ -17,7 +17,7 @@ import { providerVerified, telephonyMode } from '../../../packages/connectors/sr
 import { admit } from './budget.ts';
 import { requestSource } from './source.ts';
 export const serviceNoticeSchema = `type NoticeResult{id:ID!,state:String!} type NoticePreview{body:String!,subject:String!,callback:String!,linkEnabled:Boolean!,recipient:String!}
-input NoticeInput{commandId:ID!,scheduleId:ID!,contactId:ID!,channel:String!,expectedRevision:Int!,body:String,subject:String,etaMinutes:Int,decision:String,replyMemberId:ID}
+input NoticeInput{commandId:ID!,scheduleId:ID!,contactId:ID!,channel:String!,expectedRevision:Int!,body:String,subject:String,etaMinutes:Int,decision:String,replyMemberId:ID,trackingMemberId:ID}
 input NoticeRule {slot:Int!,channel:String!,offsetMinutes:Int!,localTime:String,enabled:Boolean!}
 input NoticeRules{commandId:ID!,kind:String!,rules:[NoticeRule!]!}
 input NoticeConfig{commandId:ID!,suppress:Boolean!,confirmAssessments:Boolean!,automaticFollowup:Boolean!,includeSurvey:Boolean!,companyEmail:String!,officePhone:String}
@@ -131,7 +131,15 @@ export const serviceNoticeResolvers = {
     confirmScheduledBooking: queue('booking'),
     sendAppointmentReminder: queue('reminder'),
     rescheduleVisitNotice: queue('reschedule'),
-    sendOnMyWay: queue('on_my_way'),
+    sendOnMyWay: (_:unknown,{input}:{input:N.NoticeInput},c:ApiContext)=>staff(c,true,async(db,p)=>{
+      if(!input.trackingMemberId) return N.queueAppointment(db,p,input,'on_my_way');
+      if(input.channel!=='sms') return N.deny('INVALID_INPUT','Live arrival links require an SMS notice.');
+      const slot=await N.appointment(db,c.actor.tenantId,input.scheduleId);
+      if(!slot.visit) return N.deny('INVALID_INPUT','Choose a scheduled visit.');
+      const {shareArrival}=await import('../../../packages/domains/src/partner-fleet.ts');
+      return shareArrival(db,{actor:c.actor,policy:p},{commandId:input.commandId,visitId:slot.visit,contactId:input.contactId,
+        memberId:input.trackingMemberId,revision:input.expectedRevision,etaMinutes:input.etaMinutes??0});
+    }),
     setServiceNoticeTemplate: write(N.saveNoticeTemplate),
     setServiceCallbackPhone: (_: unknown, a: { number: string }, c: ApiContext) =>
       staff(c, true, (db, p) => N.updateCallbackPhone(db, p, a.number)),

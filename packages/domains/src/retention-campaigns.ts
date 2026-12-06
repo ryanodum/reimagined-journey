@@ -18,7 +18,9 @@ export type Filter = {
   op: 'is' | 'is_not' | 'contains' | 'before' | 'after';
   value: string;
 };
+export type DripStep={channel:'email'|'sms'|'postcard'; delayDays:number;subject?:string;body:string;postcardTemplate?:{frontHeadline:string;backMessage:string}};
 type Campaign = {
+  channel?:DripStep['channel']; smsBody?:string; postcardTemplate?:DripStep['postcardTemplate'];steps?:DripStep[];
   id?: string;
   commandId: string;
   expectedRevision: number;
@@ -120,6 +122,59 @@ export async function saveCampaign(db: PoolClient, c: FieldRecordContext, i: Cam
         [t, key, name, subject, body, c.actor.memberId]
       );
     }
+    if (i.channel !== undefined || i.steps !== undefined) {
+      const channel = i.steps?.[0]?.channel ?? i.channel ?? 'email';
+      if (!['email', 'sms', 'postcard'].includes(channel))
+        fail('INVALID_INPUT', 'Choose a campaign channel.');
+      const steps = i.steps?.length
+        ? i.steps
+        : channel === 'email'
+          ? []
+          : [
+              {
+                channel,
+                delayDays: 0,
+                subject: i.subject,
+                body: channel === 'sms' ? (i.smsBody ?? i.body) : i.body,
+                postcardTemplate: i.postcardTemplate
+              }
+            ];
+      if (steps.length > 100) fail('INVALID_INPUT', 'Choose up to 100 campaign steps.');
+      await db.query(
+        'UPDATE campaign_drafts SET channel=$3,sms_body=$4,postcard_template=$5 WHERE tenant_id=$1 AND id=$2',
+        [
+          t,
+          key,
+          channel,
+          channel === 'sms' ? steps[0]?.body : null,
+          i.postcardTemplate ?? steps[0]?.postcardTemplate
+        ]
+      );
+      await db.query('DELETE FROM campaign_drip_steps WHERE tenant_id=$1 AND campaign_id=$2', [t, key]);
+      for (const [n, s] of steps.entries()) {
+        if (
+          !['sms', 'email', 'postcard'].includes(s.channel) ||
+          !Number.isInteger(s.delayDays) ||
+          s.delayDays < 0 ||
+          s.delayDays > 3650
+        )
+          fail('INVALID_INPUT', 'Invalid campaign step.');
+        await db.query(
+          `INSERT INTO campaign_drip_steps(tenant_id,campaign_id,step_position,delay_days,channel,subject,body,postcard_template)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            t,
+            key,
+            n + 1,
+            s.delayDays,
+            s.channel,
+            s.subject ?? i.subject,
+            label(s.body, s.channel === 'sms' ? 1300 : 50000),
+            s.postcardTemplate
+          ]
+        );
+      }
+    }
     await db.query('DELETE FROM campaign_filters WHERE tenant_id=$1 AND campaign_id=$2', [t, key]);
     await db.query('DELETE FROM campaign_exceptions WHERE tenant_id=$1 AND campaign_id=$2', [t, key]);
     for (const f of rule)
@@ -153,6 +208,7 @@ export async function campaignAudience(
       .rowCount
   )
     fail('NOT_FOUND', 'Campaign unavailable.');
+  const drip=!!(await db.query('SELECT FROM campaign_drip_steps WHERE tenant_id=$1 AND campaign_id=$2 LIMIT 1',[t,campaignId])).rowCount;
   const records = (
     await db.query<Filter>(
       'SELECT field,predicate op,operand value FROM campaign_filters WHERE tenant_id=$1 AND campaign_id=$2 ORDER BY id',
@@ -195,11 +251,13 @@ export async function campaignAudience(
     const only = before + 1;
     const rows: Recipient[] = (
       await db.query<Recipient>(
-        `SELECT cl.id,ct.contact_id "contactId",cl.display_name name,ct.address email FROM clients cl JOIN tenants ten ON ten.id=cl.tenant_id
-   JOIN fsm.retention_contacts ct ON(ct.tenant_id,ct.client_id)=(cl.tenant_id,cl.id) AND ct.kind='email'
+        `SELECT cl.id,ct.contact_id "contactId",cl.display_name name,coalesce(ct.address,'') email FROM clients cl JOIN tenants ten ON ten.id=cl.tenant_id
+   ${drip?`JOIN LATERAL(SELECT c.id contact_id,c.communication_preferences,(SELECT normalized_value FROM contact_methods m WHERE m.tenant_id=c.tenant_id AND m.contact_id=c.id AND m.kind='email' AND is_primary LIMIT 1) address
+     FROM contacts c LEFT JOIN retention_primary_contacts pc ON(pc.tenant_id,pc.client_id)=(c.tenant_id,c.client_id)
+     WHERE c.tenant_id=cl.tenant_id AND c.client_id=cl.id AND (c.id=pc.contact_id OR (pc.contact_id IS NULL AND NOT EXISTS(SELECT FROM contacts other WHERE other.tenant_id=c.tenant_id AND other.client_id=c.client_id AND other.id<>c.id))) LIMIT 1) ct ON true`:"JOIN fsm.retention_contacts ct ON(ct.tenant_id,ct.client_id)=(cl.tenant_id,cl.id) AND ct.kind='email'"}
    LEFT JOIN campaign_exceptions e ON(e.tenant_id,e.client_id,e.campaign_id)=(cl.tenant_id,cl.id,$2)
-   WHERE cl.tenant_id=$1 AND ($${only}::uuid IS NULL OR cl.id=$${only}) AND ($${before}::uuid IS NULL OR cl.id>$${before}) AND coalesce((ct.communication_preferences->>'emailAllowed')::boolean,true) AND coalesce((ct.communication_preferences->>'marketingAllowed')::boolean,false)
-   AND NOT EXISTS(SELECT FROM channel_suppressions s WHERE s.tenant_id=cl.tenant_id AND s.channel='email' AND lower(s.address)=lower(ct.address) AND s.resumed_at IS NULL)
+   WHERE cl.tenant_id=$1 AND ($${only}::uuid IS NULL OR cl.id=$${only}) AND ($${before}::uuid IS NULL OR cl.id>$${before}) AND cl.archived_at IS NULL AND cl.merged_into IS NULL AND ${drip?'true':"coalesce((ct.communication_preferences->>'emailAllowed')::boolean,true)"} AND coalesce((ct.communication_preferences->>'marketingAllowed')::boolean,false)
+   AND ${drip?'true':"NOT EXISTS(SELECT FROM channel_suppressions s WHERE s.tenant_id=cl.tenant_id AND s.channel='email' AND lower(s.address)=lower(ct.address) AND s.resumed_at IS NULL)"}
    AND (e.include_client IS TRUE OR(e.include_client IS NULL AND ${clauses.join(' AND ') || 'true'})) ORDER BY cl.id LIMIT 256`,
         [...args, after, onlyClient ? uuid(onlyClient) : null]
       )
@@ -264,7 +322,7 @@ export async function decideCampaign(
       'AP-011',
       'write',
       undefined,
-      addressPermission(true, quoteSenderAvailable(t, 'email'))
+      addressPermission(true, campaign.channel==='postcard' || quoteSenderAvailable(t,campaign.channel==='sms'?'sms':'email'))
     );
     const run = randomUUID(),
       asof = await retentionNow(db),

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { Pool } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
+import { drainQuoteDelivery } from '../../services/worker/src/quote-delivery.ts';
 import { drainRequestAi } from '../../services/worker/src/request-ai.ts';
 
 interface Published {
@@ -36,7 +37,11 @@ interface IntakeDetail {
   uploads: { assetId: string; questionId: string; mimeType: string; byteCount: number }[];
   duplicateCandidateIds: string[];
 }
-const day = '2027-02-01'; // Monday. Booking time is pinned on the service pool, independent of login/session expiry.
+// A future Monday keeps the real-time Hub and the pinned booking clock on the same appointment.
+const monday = new Date();
+monday.setUTCDate(monday.getUTCDate() + 8 - ((monday.getUTCDay() + 6) % 7) - 1);
+const offsetDay = (days: number) => new Date(monday.getTime() + days * 86400000).toISOString().slice(0, 10);
+const day = offsetDay(0);
 const time = (hhmm: string) => day + 'T' + hhmm + ':00.000Z';
 const confirmationFields = 'requestId status jobId visitId assessmentId scheduleItemId';
 
@@ -51,6 +56,10 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
   const appPool = new Pool({
     connectionString: url('FSM_DATABASE_URL'),
     options: '-c fsm.booking_as_of=' + time('07:00')
+  });
+  const workerPool = new Pool({
+    connectionString: process.env.FSM_WORKER_DATABASE_URL ?? url('FSM_TEST_DATABASE_URL'),
+    options: '-c role=fsm_worker_runtime',
   });
   const identityPool = new Pool({ connectionString: url('FSM_IDENTITY_DATABASE_URL') });
   const tenant = randomUUID(),
@@ -151,6 +160,7 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
         kind: 'person',
         lifecycle: 'lead',
         contact: {
+          hubAccess: true,
           displayName: 'Confidential Billing Contact',
           billingContact: true,
           methods: [{ kind: 'email', value: leadEmail, primary: true }]
@@ -223,6 +233,7 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
         ...common,
         commandId: randomUUID(),
         name: 'Garden service',
+        allowedPostalCodes: ['10001'],
         slug: 'garden-service',
         bookingType: 'service',
         approvalRequired: false,
@@ -373,10 +384,29 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     assert.equal(published.rows[0].payload.revision, matchedRevision);
 
 
+    const priorStop = await mutate<{ id: string }>(
+      'createProperty',
+      'CreatePropertyInput',
+      {
+        requestId: randomUUID(),
+        clientId: lead.id,
+        addressLine: 'Previous stop',
+        city: 'Test',
+        countryCode: 'US',
+        latitude: 0.51,
+        longitude: 0.5,
+      },
+      'id',
+    );
+    await fixture.query(
+      "UPDATE schedule_items SET property_id=$2, ends_at=$3, duration_minutes=55 WHERE tenant_id=$1 AND title='Preexisting task'",
+      [tenant, priorStop.id, time('09:55')],
+    );
     const services = [{ serviceId: service.id, quantity: 1 }];
-    const slots = await body<{ slots: { startsAt: string; endsAt: string; memberId: string }[] }>(
+    const slots = await body<{ slots: { startsAt: string; endsAt: string; memberId: string; travelSeconds:number|null }[] }>(
       await post(page(direct) + '/slots', {
         fromDay: day,
+        postalCode: address.postalCode,
         days: 1,
         latitude: 0.5,
         longitude: 0.5,
@@ -391,6 +421,19 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
       )
     );
     assert(!slots.slots.some((s) => s.startsAt === time('11:00')));
+    assert.ok((slots.slots.find((s) => s.startsAt === time('10:00'))?.travelSeconds ?? 0) > 0);
+    const far = await body<{ slots: { startsAt: string }[] }>(
+      await post(page(direct) + '/slots', {
+        fromDay: day,
+        days: 1,
+        latitude: 0.8,
+        longitude: 0.5,
+        postalCode: address.postalCode,
+        services,
+      }),
+      200,
+    );
+    assert.ok(!far.slots.some((s) => s.startsAt === time('10:00')));
     assert.equal(new Set(slots.slots.map(s => s.startsAt)).size, slots.slots.length);
     assert(slots.slots.every(s => !('memberId' in s)));
     const directInput = (submissionKey: string) => ({
@@ -413,6 +456,14 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
       422
     );
     assert.equal(rejected.error.code, 'OUTSIDE_AREA');
+    const wrongZip = await body<{ error: { code: string } }>(
+      await post(page(direct) + '/requests', {
+        ...outside,
+        address: { ...address, postalCode: '10002' },
+      }),
+      422,
+    );
+    assert.equal(wrongZip.error.code, 'OUTSIDE_AREA');
     const count = async (table: 'jobs' | 'requests' | 'visits' | 'outbox_events') =>
       Number(
         (
@@ -538,11 +589,12 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
       client_id: string;
       request_id: string;
       property_id: string;
+      schedule_id: string;
       content: Buffer;
       starts_at: Date;
     }>(
       `
-      SELECT j.client_id,j.request_id,j.property_id,i.content,s.starts_at FROM jobs j
+      SELECT j.client_id,j.request_id,j.property_id,s.id AS schedule_id,i.content,s.starts_at FROM jobs j
       JOIN visits v ON (v.tenant_id,v.job_id)=(j.tenant_id,j.id) JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
       JOIN request_uploads u ON (u.tenant_id,u.request_id)=(j.tenant_id,j.request_id)
       JOIN intake_image_content i ON (i.tenant_id,i.id)=(u.tenant_id,u.asset_id)
@@ -555,6 +607,129 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     assert.equal(persisted.rows[0].property_id, linked.propertyId);
     assert.equal(persisted.rows[0].starts_at.toISOString(), time('12:00'));
     assert.deepEqual(persisted.rows[0].content, photo);
+    const duplicate = await mutate<{ id: string; revision: number }>(
+      'createClient',
+      'CreateClientInput',
+      {
+        requestId: randomUUID(),
+        displayName: 'Private Verified Garden Owner',
+        kind: 'person',
+      },
+      'id revision',
+    );
+    const merged = await mutate<{ primaryId: string; secondaryId: string }>(
+      'mergeClients',
+      'MergeClientsInput',
+      {
+        requestId: randomUUID(),
+        primaryClientId: lead.id,
+        secondaryClientId: duplicate.id,
+        expectedPrimaryRevision: Number((await lifecycle()).revision),
+        expectedSecondaryRevision: duplicate.revision,
+      },
+      'primaryId secondaryId',
+    );
+    assert.deepEqual(merged, { primaryId: lead.id, secondaryId: duplicate.id });
+    const field = await mutate<{ id: string }>(
+      'defineCustomField',
+      'DefineCustomFieldInput',
+      {
+        requestId: randomUUID(),
+        expectedRevision: 0,
+        entityKind: 'property',
+        name: 'Last inspection',
+        fieldType: 'date',
+        clientVisible: true,
+        reportVisible: true,
+        transferable: true,
+      },
+      'id',
+    );
+    await mutate(
+      'setCustomFieldValue',
+      'SetCustomFieldValueInput',
+      {
+        requestId: randomUUID(),
+        definitionId: field.id,
+        entityKind: 'property',
+        entityId: linked.propertyId,
+        expectedRevision: 0,
+        date: '2024-02-29',
+      },
+      'id',
+    );
+    const fields = await graph<{ recordCustomFields: { value: string }[] }>(
+      'query($p:ID!){recordCustomFields(entityKind:property,entityId:$p){value}}',
+      { p: linked.propertyId },
+    );
+    assert.deepEqual(fields.recordCustomFields, [{ value: '2024-02-29' }]);
+    const equipment = await mutate<{ id: string }>(
+      'createPropertyEquipment',
+      'CreatePropertyEquipmentInput',
+      {
+        requestId: randomUUID(),
+        propertyId: linked.propertyId,
+        equipmentType: 'Pump',
+        model: 'Irrigation pump',
+        serialNumber: 'P-001',
+      },
+      'id',
+    );
+    await body(await post('/hub/access/request', { tenantId: tenant, email: leadEmail }), 202);
+    const message = await fixture.query(
+      'SELECT body_text FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND recipient=$2 ORDER BY delivered_at DESC LIMIT 1',
+      [tenant, leadEmail],
+    );
+    const proof = /#verify=([^\s]+)/.exec(message.rows[0]?.body_text)?.[1];
+    assert.ok(proof);
+    const { sessionToken } = await body<{ sessionToken: string }>(
+      await post('/hub/access/exchange', { token: proof }),
+      200,
+    );
+    const hub = (path: string) =>
+      fetch(origin + '/hub/' + path, { headers: { authorization: 'Bearer ' + sessionToken } });
+    const overview = await body<{ upcoming: { id: string; revision: number; kind: string }[] }>(
+      await hub('overview'),
+      200,
+    );
+    const appointment = overview.upcoming.find((x) => x.kind === 'visit' && x.id === persisted.rows[0].schedule_id);
+    assert.ok(appointment);
+    assert.deepEqual(
+      await body(
+        await post(
+          '/hub/appointments/confirm',
+          { id: appointment.id, revision: appointment.revision },
+          sessionToken,
+        ),
+        200,
+      ),
+      { confirmed: true },
+    );
+    assert.ok(
+      (await body<{ id: string }[]>(await hub('equipment'), 200)).some((row) => row.id === equipment.id),
+    );
+    const inspectionQuote = await mutate<{ id: string; revision: number }>(
+      'createQuote', 'CreateQuoteInput', {
+        requestId: randomUUID(), clientId: lead.id, propertyId: linked.propertyId,
+        lines: [{ name: 'Pump inspection', unitPriceMinor: '4500' }],
+      }, 'id revision',
+    );
+    const recipient = await fixture.query<{ id: string }>(
+      `SELECT c.id FROM contacts c JOIN contact_methods m ON (m.tenant_id,m.contact_id)=(c.tenant_id,c.id)
+       WHERE c.tenant_id=$1 AND c.client_id=$2 AND c.hub_access AND m.kind='email' AND m.normalized_value=$3`,
+      [tenant, lead.id, leadEmail],
+    );
+    assert.equal(recipient.rowCount, 1);
+    await mutate('sendQuote', 'SendQuoteInput', {
+      commandId: randomUUID(), quoteId: inspectionQuote.id, expectedRevision: inspectionQuote.revision,
+      contactId: recipient.rows[0].id, channel: 'email', includePdf: false, attachmentIds: [],
+      reminderDays: [], internalReminderDays: [],
+    }, 'id');
+    await drainQuoteDelivery(workerPool, tenant);
+    const document = await body<{ customFields: { name: string; value: string; unit: string | null }[] }>(
+      await hub('documents/quote/' + inspectionQuote.id), 200,
+    );
+    assert.deepEqual(document.customFields, [{ name: 'Last inspection', value: '2024-02-29', unit: null }]);
     const fetchPhoto = await fetch(
       origin + '/v1/requests/' + receipt.requestId + '/uploads/' + initial.uploads[0].assetId,
       { headers: { authorization: 'Bearer ' + accessToken } }
@@ -638,20 +813,12 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     const inquiry = await mutate<{id:string}>('recordInquiry', 'RecordInquiryInput', {
       commandId: randomUUID(), clientId: lead.id, propertyId: linked.propertyId, summary: 'Inspect garden drainage'
     }, 'id');
-    const workerPool = new Pool({
-      connectionString: process.env.FSM_WORKER_DATABASE_URL ?? url('FSM_TEST_DATABASE_URL'),
-      options: '-c role=fsm_worker_runtime'
-    });
-    try {
-      assert(await drainRequestAi(workerPool, tenant));
-    } finally {
-      await workerPool.end();
-    }
+    assert(await drainRequestAi(workerPool, tenant));
     const generated = await opportunity(inquiry.id);
     assert.equal(generated.workflowStage, 'draft');
     assert.ok(generated.quoteId);
     const branch = await mutate<{targetId:string}>('convertRequest', 'ConvertRequestInput', {
-      requestId: inquiry.id, target: 'job', startsAt: '2027-02-08T11:00:00.000Z', formId: assessment.formId,
+      requestId: inquiry.id, target: 'job', startsAt: offsetDay(7) + 'T11:00:00.000Z', formId: assessment.formId,
       memberId: worker, commandId: randomUUID()
     }, 'targetId');
     assert.equal((await opportunity(inquiry.id)).workflowStage, 'won');
@@ -673,7 +840,10 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
       [tenant,serviceReceipt.requestId]
     )).rows[0];
     assert.equal((await opportunity(serviceReceipt.requestId)).valueMinor, null);
-    const reconcile = await readFile(new URL('../../db/201-a-booking-pipeline.sql', import.meta.url), 'utf8');
+    const historicalMigration = await readFile(new URL('../../db/201-a-booking-pipeline.sql', import.meta.url), 'utf8');
+    // Run the historical backfill against the currently installed projection function.
+    const reconcile = historicalMigration.match(/^DO \$\$[\s\S]*?END \$\$;/m)?.[0];
+    assert.ok(reconcile, 'The booking pipeline migration must contain its repair block.');
     await fixture.query(reconcile);
     assert.deepEqual(await opportunity(serviceReceipt.requestId), directCard, 'reconciliation repairs the missing historical value on the same card');
     assert.deepEqual(await bookedOutcome(), {won:1,totals:[{currency:'USD',wonMinor:'4500'}]});
@@ -704,8 +874,18 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     // Two workers can serve this time. Old clients pin the same worker in every submission.
     // Both bookings must succeed, with one assignment each, and a third must lose only after capacity is full.
     await fixture.query("INSERT INTO booking_work_windows(tenant_id,form_id,member_id,iso_weekday,local_start,local_end) VALUES($1,$2,$3,1,'09:00','13:00')",[tenant,direct.formId,owner]);
-    const raceTime='2027-02-15T10:00:00.000Z';
-    const offered=await body<{slots:{startsAt:string}[]}>(await post(page(direct)+'/slots',{fromDay:'2027-02-15',days:1,latitude:0.5,longitude:0.5,services}),200);
+    const raceTime = offsetDay(14) + 'T10:00:00.000Z';
+    const offered = await body<{ slots: { startsAt: string }[] }>(
+      await post(page(direct) + '/slots', {
+        fromDay: offsetDay(14),
+        days: 1,
+        latitude: 0.5,
+        longitude: 0.5,
+        postalCode: address.postalCode,
+        services,
+      }),
+      200,
+    );
     assert.equal(offered.slots.filter(s=>s.startsAt===raceTime).length,1);
     const racers=Array.from({length:3},()=>({...directInput(randomUUID()),booking:{startsAt:raceTime,memberId:worker}}));
     const raceResponses=await Promise.all(racers.map(input=>post(page(direct)+'/requests',input)));
@@ -717,9 +897,9 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     }
     assert.deepEqual((await fixture.query('SELECT member_id FROM schedule_assignments WHERE tenant_id=$1 AND schedule_item_id=ANY($2::uuid[])',[tenant,assignedItems])).rows.map(r=>r.member_id).sort(),[worker,owner].sort());
     // A cached slot loses eligibility when its service is withdrawn, even without a new form revision.
-    const scan={fromDay:'2027-02-02',days:30,firstAvailableDay:true,latitude:0.5,longitude:0.5,services};
+    const scan={fromDay:offsetDay(1),days:30,firstAvailableDay:true,latitude:0.5,longitude:0.5,postalCode:address.postalCode,services};
     const next=await body<{slots:{startsAt:string;memberId:string}[]}>(await post(page(direct)+'/slots',scan),200);
-    assert(next.slots.length>0 && next.slots.every(s=>s.startsAt.startsWith('2027-02-08')));
+    assert(next.slots.length>0 && next.slots.every(s=>s.startsAt.startsWith(offsetDay(7))));
     await mutate('setBookableService','SetBookableServiceInput',{
       commandId:randomUUID(),serviceId:service.id,name:'Updated service name',durationMinutes:60,
       quantityAllowed:true,published:false,unitPriceMinor:'9900'
@@ -736,6 +916,6 @@ test('E2E-01 • Lead to scheduled work via staff GraphQL and the published cust
     assert.deepEqual(lookup.services,serviceReceipt.services,'Receipt lookup uses the originally submitted prices and names.');
   } finally {
     await server?.close();
-    await Promise.all([fixture.end(), appPool.end(), identityPool.end()]);
+    await Promise.all([fixture.end(), appPool.end(), identityPool.end(), workerPool.end()]);
   }
 });

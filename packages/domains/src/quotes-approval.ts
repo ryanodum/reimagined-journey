@@ -95,17 +95,19 @@ export async function portalQuoteProposal(
   p: PortalQuotePrincipal,
   id: string,
   selectedIds?: string[],
+  optionId?: string,
 ) {
   const row = await customerRevision(db, p, id);
   let selection = selectedIds;
   if (['approved', 'converted'].includes(row.status)) {
-    const accepted = await db.query<{ ids: string[] }>(
-      'SELECT selected_optional_ids ids FROM quote_acceptances WHERE tenant_id=$1 AND quote_id=$2 AND revision=$3',
+    const accepted = await db.query<{ ids: string[]; option: string }>(
+      'SELECT selected_option_id AS option, selected_optional_ids ids FROM quote_acceptances WHERE tenant_id=$1 AND quote_id=$2 AND revision=$3',
       [p.tenantId, id, row.revision],
     );
+    optionId = accepted.rows[0]?.option;
     selection = accepted.rows[0]?.ids ?? [];
   }
-  return { ...presentSnapshot(row.snapshot, selection), status: row.status };
+  return { ...presentSnapshot(row.snapshot, selection, true, optionId), status: row.status };
 }
 async function contactCommand(
   db: PoolClient,
@@ -152,9 +154,11 @@ async function accept(
   if (input.consent === false || (!sig && input.consent !== true)) {
     invalid('Customer acceptance is required.');
   }
+  if (snapshot.options?.length ? !snapshot.options.some(o=>o.id===input.selectedOptionId) : input.selectedOptionId != null)
+    invalid('Choose one of the proposal options.');
   const price = priceQuote(
     snapshot.lines.map((l) => ({ ...l, isOptional: l.optional, isSelected: l.selected })),
-    { ...snapshot, selectedOptionalIds: input.selectedIds ?? undefined },
+    { ...snapshot, selectedOptionId:input.selectedOptionId, selectedOptionalIds: input.selectedIds ?? undefined },
   );
   validateQuoteInstallments(price.totalMinor, price.depositMinor, snapshot.installmentTerms ?? []);
   const ids = price.lines.filter((l, i) => l.selected && snapshot.lines[i].optional).map((l) => l.id),
@@ -180,7 +184,9 @@ async function accept(
   const pdf = await renderSignedQuotePdf(
     db,
     t,
-    snapshot,
+    {...snapshot,selectedOptionId:input.selectedOptionId,
+      options:presentSnapshot(snapshot,input.selectedIds ?? undefined,true,input.selectedOptionId ?? undefined).options,
+      lines:snapshot.lines.map((l,n)=>({...l,totalMinor:price.lines[n].totalMinor,selected:price.lines[n].selected}))},
     {
       lineIds: price.lines.filter((l) => l.selected).map((l) => l.id),
       totalMinor: price.totalMinor,
@@ -206,9 +212,9 @@ async function accept(
     consent: 'I approve this quote and agree to its terms.',
     signedPdfSha256: pdfDigest.toString('hex'),
     documentDigest: canonicalDigest(snapshot).toString('hex'),
-    selectedOptionalIds: ids,
+    selectedLineIds:price.lines.filter(l=>l.selected).map(l=>l.id), selectedOptionalIds: ids, selectedOptionId:input.selectedOptionId ?? null,
     totalMinor: price.totalMinor,
-    depositMinor: price.depositMinor,
+    depositMinor: price.depositMinor, membershipId:price.membershipId,memberDiscountMinor:price.memberDiscountMinor,
   };
   const asset = randomUUID(),
     note = randomUUID(),
@@ -242,8 +248,8 @@ async function accept(
     [t, asset, actor.clientId, actor.propertyId, note, actor.id],
   );
   await db.query(
-    `INSERT INTO quote_acceptances(tenant_id,id,quote_id,revision,contact_id,staff_member_id,channel,selected_optional_ids,total_minor,deposit_minor,payload,digest,signed_pdf,note_id,accepted_at,pdf_asset_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+    `INSERT INTO quote_acceptances(tenant_id,id,quote_id,revision,contact_id,staff_member_id,channel,selected_optional_ids,total_minor,deposit_minor,payload,digest,signed_pdf,note_id,accepted_at,pdf_asset_id,selected_option_id)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
     [
       t,
       acceptance,
@@ -260,7 +266,7 @@ async function accept(
       pdf,
       note,
       acceptedAt,
-      asset,
+      asset, input.selectedOptionId ?? null,
     ],
   );
   await db.query(
@@ -280,8 +286,8 @@ async function accept(
     ],
   );
   await db.query(
-    'UPDATE quote_lines SET is_selected=(NOT is_optional OR id=ANY($3::uuid[])) WHERE tenant_id=$1 AND quote_id=$2',
-    [t, q, ids],
+    'UPDATE quote_lines SET is_selected=id=ANY($3::uuid[]) WHERE tenant_id=$1 AND quote_id=$2',
+    [t, q, price.lines.filter(l=>l.selected).map(l=>l.id)],
   );
   await db.query("UPDATE quotes SET status='approved',approved_at=$3 WHERE tenant_id=$1 AND id=$2", [
     t,

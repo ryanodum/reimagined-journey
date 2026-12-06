@@ -63,7 +63,7 @@ export const financialSchema = `
  input InvoiceAllocation{invoiceId:ID!,amountMinor:String!}
  input InvoicePaymentBatchInput{commandId:ID!,clientId:ID!,currency:String!,principalMinor:String!,tipMinor:String,method:String!,receivedOn:String!,reference:String,allocations:[InvoiceAllocation!]!}
  input StatementExportInput{commandId:ID!,clientId:ID!,currency:String!,from:String!,to:String!,contactId:ID}
- input FinancialLine{description:String!,quantity:String!,unitPriceMinor:String!,unitCostMinor:String,taxable:Boolean!,taxRateBps:Int,discountMinor:String,discountBps:Int}
+ input FinancialLine{catalogItemId:ID,description:String!,quantity:String!,unitPriceMinor:String!,unitCostMinor:String,taxable:Boolean!,taxRateBps:Int,discountMinor:String,discountBps:Int}
  input InvoiceTerm{mode:String!,days:Int}
  input FinancialIssue{commandId:ID!,clientId:ID!,jobId:ID,propertyId:ID,issuedOn:String!,dueOn:String,term:InvoiceTerm,currency:String!,lines:[FinancialLine!],taxProfileId:ID,discountMinor:String,discountBps:Int,allowPartial:Boolean,allowCard:Boolean,allowAch:Boolean}
  input FinancialDeposit{commandId:ID!,clientId:ID!,jobId:ID,quoteId:ID,amountMinor:String!,currency:String!,receivedOn:String!,method:String!,reference:String}

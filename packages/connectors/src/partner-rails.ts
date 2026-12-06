@@ -120,6 +120,7 @@ export interface PayrollEmployee {
   hours: { regular: number; overtime: number; double: number };
   reimbursements: { id: string; amount: string }[];
   tips: string;
+  commissions?: string;
 }
 export interface PayrollInput {
   payrollId: string;
@@ -612,6 +613,11 @@ export class Gusto implements PayrollPort {
       }
       const fixed = list(current.fixed_compensations).map((a) => ({ ...a }));
       const tip = fixed.find((x) => x.name === 'Paycheck Tips');
+      const commission=fixed.find(v=>v.name==='Commission');
+      if(e.commissions && e.commissions!=='0.00'){
+        if(commission) commission.amount=e.commissions??'0.00';
+        else fixed.push({name:'Commission',amount:e.commissions});
+      }
       if (tip || e.tips !== '0.00') {
         if (tip) tip.amount = e.tips;
         else fixed.push({ name: 'Paycheck Tips', amount: e.tips });

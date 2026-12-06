@@ -83,7 +83,7 @@ export default function PayrollPanel({
                 {summary.extras.map((e) => (
                   <li key={e.memberId + e.kind}>
                     {home.members.find((m) => m.id === e.memberId)?.name} ·{' '}
-                    {e.kind === 'invoice_tip' ? 'Tip' : 'Reimbursement'} ·{' '}
+                    {e.kind === 'commission' ? 'Commission' : e.kind === 'invoice_tip' ? 'Tip' : 'Reimbursement'} ·{' '}
                     {amount(e.amountMinor, home.currency)}
                   </li>
                 ))}
@@ -129,16 +129,20 @@ export default function PayrollPanel({
                     key={q.id}
                     onClick={() =>
                       void action(
-                        () =>
-                          mutate('exportWorkPayrollToQbo', 'WorkQboExport', {
-                            connectionId: q.id,
-                            periodId: period,
-                          }),
+                        async () => {
+                          const result=await mutate<{commissions?:{employeeRef:string;employee:string;sourceId:string;earnedOn:string;currency:string;amountMinor:string}[]}>('exportWorkPayrollToQbo','WorkQboExport',{connectionId:q.id,periodId:period});
+                          if(result.commissions?.length){
+                            const cell=(v:string)=>'"'+(/^[=+@\-\t\r]/.test(v)?"'":'')+v.replaceAll('"','""')+'"';
+                            const rows=result.commissions.map(e=>[e.employeeRef,e.employee,e.sourceId,e.earnedOn,'Commission',e.amountMinor,e.currency]);
+                            const url=URL.createObjectURL(new Blob([[['QBO employee ID','Employee','Commission entry','Earned date','Pay type','Amount (minor units)','Currency'],...rows].map(row=>row.map(cell).join(',')).join('\r\n')],{type:'text/csv'}));
+                            const link=document.createElement('a');link.href=url;link.download='payroll-commissions-'+period+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+                          }
+                        },
                         'Payroll export submitted.'
                       )
                     }
                   >
-                    Export approved time to QuickBooks
+                    Export QuickBooks time and commission detail
                   </button>
                 ))}
             </div>

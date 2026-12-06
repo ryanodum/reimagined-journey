@@ -28,8 +28,14 @@ export interface PublishFormInput {
   commandId:string;formId?:string;expectedVersion?:number;name:string;slug:string;
   bookingType:'request'|'assessment'|'service';approvalRequired?:boolean;accentColor?:string;logoUpload?:string|null;
   timezone:string;pages:IntakePage[];serviceIds?:string[];workWindows?:Window[];
+  allowedPostalCodes?: string[] | null;
   serviceArea?:{type:string;coordinates:unknown}|null;leadMinutes?:number;slotIntervalMinutes?:number;
   isDefault?:boolean;visibleInHub?:boolean;
+}
+export function normalizePostalCodes(codes: string[] | null) {
+  if (codes == null) return [];
+  if (!Array.isArray(codes)) invalid('Expected a list of postal codes.');
+  return [...new Set(codes.map(code => text(code,32,'postal code').toUpperCase()))];
 }
 export function validatePublication(input:PublishFormInput) {
   uuid(input.commandId);

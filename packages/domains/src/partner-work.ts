@@ -230,6 +230,7 @@ async function payroll(db: PoolClient, c: WorkContext, x: Installed, i: Wire): P
       reimbursements: e
         .filter((v) => v.kind === 'expense_reimbursement')
         .map((v) => ({ id: v.source_id, amount: money(v.amount) })),
+      commissions: money(e.filter(v=>v.kind==='commission').reduce((n,v)=>n+BigInt(v.amount),0n).toString()),
       tips: money(
         e
           .filter((v) => v.kind === 'invoice_tip')

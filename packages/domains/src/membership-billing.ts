@@ -1,0 +1,208 @@
+import { CrmError } from './crm.ts';
+import { WorkError } from './workforce-access.ts';
+import { randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import { invoicePaymentRail } from '../../connectors/src/invoice-payments.ts';
+import { issueInvoiceDocument, readInvoiceMoney } from './financial-invoices.ts';
+import { financeTenant } from './financial-ledger.ts';
+import { reserveInvoiceCharge } from './financial-payments.ts';
+import { loadInvoiceOrder, receiveInvoiceCharge } from './invoice-checkout.ts';
+import { conflict, date, missing, type JobContext } from './jobs-access.ts';
+import { membershipAccess } from './memberships.ts';
+
+async function reserve(
+  db: PoolClient,
+  t: string,
+  cycle: string,
+  m: { client_id: string; payment_method_id: string },
+  invoice: string,
+) {
+  const method =
+    (
+      await db.query(
+        `SELECT gateway_id FROM payment_methods WHERE tenant_id=$1 AND id=$2 AND client_id=$3
+    AND disabled_at IS NULL AND consented_at IS NOT NULL`,
+        [t, m.payment_method_id, m.client_id],
+      )
+    ).rows[0] ?? missing();
+  const balance = await readInvoiceMoney(db, t, invoice);
+  const attempt = await reserveInvoiceCharge(db, {
+    tenantId: t,
+    invoiceId: invoice,
+    clientId: m.client_id,
+    gatewayId: method.gateway_id,
+    methodId: m.payment_method_id,
+    commandId: randomUUID(),
+    amountMinor: balance.outstandingMinor,
+    initiator: 'autopay',
+    channel: 'autopay',
+  });
+  await db.query(
+    'UPDATE membership_billing_cycles SET attempt_id=$3,next_attempt_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2',
+    [t, cycle, attempt.attemptId],
+  );
+}
+// Reserve in the issuing transaction. The worker dispatches the committed attempt ID to the gateway.
+export async function billMembershipCycle(db: PoolClient, t: string, id: string, cycleDate: string) {
+  const account = await financeTenant(db, t);
+  const prior = (
+    await db.query(
+      'SELECT id,status FROM membership_billing_cycles WHERE tenant_id=$1 AND membership_id=$2 AND cycle_date=$3',
+      [t, id, date(cycleDate)],
+    )
+  ).rows[0];
+  if (prior) return prior;
+  const m =
+    (
+      await db.query(
+        `SELECT m.*,o.name,o.fee_minor::text fee,o.currency FROM service_memberships m
+    JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id) WHERE m.tenant_id=$1 AND m.id=$2 AND m.state='active'
+    AND $3::date<=$4::date AND ($3=m.starts_on OR $3=m.renews_on OR EXISTS(SELECT FROM membership_renewal_events e
+      WHERE e.tenant_id=m.tenant_id AND e.membership_id=m.id AND e.billable AND e.renewal_date=$3)) FOR UPDATE OF m`,
+        [t, id, cycleDate, account.today],
+      )
+    ).rows[0] ?? conflict('Choose an active membership and a due cycle.');
+  const cycle = (
+    await db.query(
+      `INSERT INTO membership_billing_cycles(tenant_id,membership_id,cycle_date,amount_minor,status)
+    VALUES($1,$2,$3,$4,$5) RETURNING id,status`,
+      [t, id, cycleDate, m.fee, m.fee === '0' ? 'paid' : 'pending'],
+    )
+  ).rows[0];
+  if (m.fee === '0') return cycle;
+  const invoice = await issueInvoiceDocument(db, {
+    tenantId: t,
+    clientId: m.client_id,
+    sourceKey: 'membership/' + id + '/' + cycleDate,
+    issuedOn: cycleDate,
+    dueOn: cycleDate,
+    currency: m.currency,
+    lines: [{ description: m.name + ' membership', quantity: '1', unitPriceMinor: m.fee, taxable: false }],
+    allowCard: true,
+    allowAch: true,
+    allowPartial: false,
+  });
+  await db.query('UPDATE membership_billing_cycles SET invoice_id=$3 WHERE tenant_id=$1 AND id=$2', [
+    t,
+    cycle.id,
+    invoice.id,
+  ]);
+  if (m.auto_charge) {
+    try {
+      await reserve(db, t, cycle.id, m, invoice.id);
+    } catch (error) {
+      if (
+        !(error instanceof WorkError || error instanceof CrmError) ||
+        !['NOT_FOUND', 'CONFLICT'].includes(error.code)
+      )
+        throw error;
+      await db.query(
+        "UPDATE membership_billing_cycles SET status='failed',failure_reason=$3,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+        [t, cycle.id, error.message],
+      );
+      await db.query(
+        "UPDATE service_memberships SET state='past_due',past_due_since=$3,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+        [t, id, cycleDate],
+      );
+      return { id: cycle.id, status: 'failed' };
+    }
+  }
+  return cycle;
+}
+export async function collectMembershipCycle(db: PoolClient, t: string, id: string) {
+  await financeTenant(db, t);
+  const b =
+    (
+      await db.query(
+        `SELECT b.*,m.client_id,m.state,m.auto_charge,m.payment_method_id FROM membership_billing_cycles b
+    JOIN service_memberships m ON (m.tenant_id,m.id)=(b.tenant_id,b.membership_id)
+    WHERE b.tenant_id=$1 AND b.id=$2 FOR UPDATE OF b,m`,
+        [t, id],
+      )
+    ).rows[0] ?? missing();
+  if (b.status !== 'pending' || !b.attempt_id) return { id, status: b.status };
+  const order = await loadInvoiceOrder(db, t, b.attempt_id),
+    rail = invoicePaymentRail(order.merchant);
+  const method = (
+    await db.query(
+      `SELECT w.customer_ref,p.provider_token,p.type FROM payment_attempts a
+    JOIN payment_methods p ON(p.tenant_id,p.id)=(a.tenant_id,a.method_id)
+    JOIN wallet_customers w ON(w.tenant_id,w.client_id,w.gateway_id)=(p.tenant_id,p.client_id,p.gateway_id)
+    WHERE a.tenant_id=$1 AND a.id=$2 AND p.disabled_at IS NULL AND p.consented_at IS NOT NULL AND p.id=$3`,
+      [t, b.attempt_id, b.payment_method_id],
+    )
+  ).rows[0];
+  if (
+    !order.providerRef &&
+    (!method || !b.auto_charge || !['active', 'past_due'].includes(b.state) || order.old)
+  )
+    conflict('Review the saved payment authorization before collecting.');
+  const charge = order.providerRef
+    ? await rail.retrieveIntent(db, order, order.providerRef)
+    : await rail.chargeOffSession(db, order, {
+        customerRef: method.customer_ref,
+        methodRef: method.provider_token,
+        type: method.type,
+      });
+  await receiveInvoiceCharge(db, order, charge);
+  const status = charge.status === 'succeeded' ? 'paid' : charge.status === 'declined' ? 'failed' : 'pending';
+  await db.query(
+    `UPDATE membership_billing_cycles SET status=$3,updated_at=now(),next_attempt_at=now()+interval '1 minute',
+    failure_reason=CASE WHEN $3='failed' THEN 'Payment declined' END,payment_id=(SELECT id FROM payments WHERE tenant_id=$1 AND attempt_id=$4)
+    WHERE tenant_id=$1 AND id=$2`,
+    [t, id, status, b.attempt_id],
+  );
+  if (status === 'failed') {
+    await db.query(
+      `UPDATE service_memberships SET state='past_due',past_due_since=coalesce(past_due_since,$3),updated_at=now() WHERE tenant_id=$1 AND id=$2 AND state IN ('active','past_due')`,
+      [t, b.membership_id, b.cycle_date],
+    );
+  } else if (status === 'paid') {
+    await db.query(
+      `UPDATE service_memberships SET state='active',past_due_since=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2
+      AND state='past_due' AND NOT EXISTS(SELECT FROM membership_billing_cycles WHERE tenant_id=$1 AND membership_id=$2 AND status<>'paid')`,
+      [t, b.membership_id],
+    );
+  }
+  return { id, status };
+}
+export async function recoverPastDueMembership(
+  db: PoolClient,
+  c: JobContext,
+  i: { membershipId: string; paymentMethodId: string },
+) {
+  membershipAccess(c, 'edit');
+  const t = c.actor.tenantId;
+  await financeTenant(db, t);
+  const failed = (
+    await db.query(
+      "SELECT id FROM membership_billing_cycles WHERE tenant_id=$1 AND membership_id=$2 AND status='failed' FOR UPDATE",
+      [t, i.membershipId],
+    )
+  ).rows;
+  if (!failed.length)
+    return (
+      (
+        await db.query('SELECT id,state FROM service_memberships WHERE tenant_id=$1 AND id=$2', [
+          t,
+          i.membershipId,
+        ])
+      ).rows[0] ?? missing()
+    );
+  const m =
+    (
+      await db.query(
+        `UPDATE service_memberships m SET payment_method_id=$3,updated_at=now() WHERE m.tenant_id=$1 AND m.id=$2 AND m.state='past_due' AND m.auto_charge
+    AND EXISTS(SELECT FROM payment_methods p WHERE p.tenant_id=$1 AND p.client_id=m.client_id AND p.id=$3 AND p.disabled_at IS NULL AND p.consented_at IS NOT NULL) RETURNING *`,
+        [t, i.membershipId, i.paymentMethodId],
+      )
+    ).rows[0] ?? missing();
+  const cycles = (
+    await db.query(
+      `UPDATE membership_billing_cycles SET status='pending',failure_reason=NULL WHERE tenant_id=$1 AND membership_id=$2 AND status='failed' RETURNING id,invoice_id`,
+      [t, m.id],
+    )
+  ).rows;
+  for (const b of cycles) await reserve(db, t, b.id, m, b.invoice_id);
+  return { id: m.id, state: m.state };
+}

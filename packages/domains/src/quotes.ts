@@ -174,7 +174,7 @@ export async function convertQuoteToJob(
        WHERE q.tenant_id=$1 AND q.id=$2`,
       [t, q],
     )).rowCount) conflict('The source request already produced a job.');
-    const { quote, sections, lines } = await quoteRows(db, t, q);
+    const { quote, sections, lines, price, tiers } = await quoteRows(db, t, q);
     const prop = input.propertyId ?? quote.propertyId;
     if (
       !prop ||
@@ -195,12 +195,13 @@ export async function convertQuoteToJob(
       SELECT $1,$2,client_id,$4,id,(SELECT coalesce(max(job_number),0)+1 FROM jobs WHERE tenant_id=$1),'one_off',$5,'active',currency,salesperson_id,global_discount_bps,discount_fixed_minor,request_id FROM quotes WHERE tenant_id=$1 AND id=$3`,
       [t, job, q, prop, input.title ? str(input.title) : quote.number],
     );
+    const selected = new Set(price.lines.filter(l=>l.selected).map(l=>l.id));
     let pos = 0;
     async function addLines(sectionId: string | null) {
-      for (const l of lines.filter((l) => l.sectionId === sectionId && l.selected))
+      for (const l of lines.filter((l) => l.sectionId === sectionId && (tiers.length ? selected.has(l.id) : l.selected)))
         await db.query(
-          `INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,source_quote_line_id,quote_line_tax_bps,quote_line_discount_bps,tax_code,discount_fixed_minor)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          `INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,source_quote_line_id,quote_line_tax_bps,quote_line_discount_bps,tax_code,discount_fixed_minor,catalog_item_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
           [
             t,
             job,
@@ -213,7 +214,7 @@ export async function convertQuoteToJob(
             l.useDocumentTax ? null : l.taxBps,
             l.discountBps,
             l.useDocumentTax ? 'taxable' : null,
-            l.discountFixedMinor ?? '0',
+            (BigInt(l.discountFixedMinor ?? '0') + BigInt(price.lines.find(x=>x.id===l.id)!.memberDiscountMinor)).toString(), l.catalogItemId,
           ],
         );
     }
@@ -302,7 +303,7 @@ export async function saveQuoteTemplate(
     input.templateId ?? null,
     async () => {
       await version(db, t, input);
-      const { quote, lines, sections, reviews } = await quoteRows(db, t, input.quoteId);
+      const { quote, lines, sections, reviews, tiers } = await quoteRows(db, t, input.quoteId);
       const assembly = (
         await db.query<{ lineId: string; components: AssemblyComponent[] }>(
           `SELECT c.quote_line_id AS "lineId",jsonb_agg(jsonb_build_object('name',c.component_name,'kind',c.kind,'quantity',c.quantity::text,'unitCostMinor',c.unit_cost_minor::text,'markupBps',round(c.markup_rate*10000)::int) ORDER BY c.id) components
@@ -340,6 +341,7 @@ export async function saveQuoteTemplate(
           showTotal,
           lines,
           sections,
+          options:tiers.map(t=>t.option),
           reviewIds: reviews.map((r) => r.id),
         },
         assembly,
@@ -399,7 +401,9 @@ export async function applyQuoteTemplate(
           s.kind === 'gallery' ? 'gallery' : 'attachment',
         );
     }
+    const options = new Map((draft.options ?? []).map(o=>{ const old=o.id; o.id=randomUUID(); return [old,o.id]; }));
     for (const l of draft.lines ?? []) {
+      l.optionId=options.get(l.optionId ?? '') ?? null;
       const old = l.id,
         newId = randomUUID();
       l.id = newId;

@@ -14,6 +14,7 @@ type Candidate = {
   unitPriceMinor: string;
   unitCostMinor: string;
   taxBps: number;
+  useDocumentTax: boolean;
   discountBps: number;
   source: Source;
 };
@@ -33,6 +34,7 @@ interface Choice {
   unitPriceMinor: string;
   unitCostMinor?: string;
   taxBps?: number;
+  useDocumentTax?: boolean;
   discountBps?: number;
 }
 function entry(v: Choice, s: Source): Candidate | null {
@@ -54,6 +56,7 @@ function entry(v: Choice, s: Source): Candidate | null {
     unitPriceMinor: String(v.unitPriceMinor),
     unitCostMinor: String(v.unitCostMinor ?? '0'),
     taxBps: tax,
+    useDocumentTax: v.useDocumentTax ?? tax === 0,
     discountBps: discount,
     source: s
   };
@@ -63,7 +66,7 @@ async function candidates(db: PoolClient, c: FieldScopeContext, r: Request, temp
     list: Candidate[] = [];
   const requested = (
     await db.query(
-      `SELECT v.id,coalesce(v.service_name,p.name) name,coalesce(v.service_description,p.description,'') description,v.quantity::text quantity,v.unit_price_minor::text AS "unitPriceMinor",p.unit_cost_minor::text AS "unitCostMinor" FROM requested_services v JOIN services s ON(s.tenant_id,s.id)=(v.tenant_id,v.service_id) JOIN catalog_items p ON(p.tenant_id,p.id)=(s.tenant_id,s.catalog_item_id) WHERE v.tenant_id=$1 AND v.request_id=$2 AND v.currency=$3 ORDER BY s.slot`,
+      `SELECT v.id,coalesce(v.service_name,p.name) name,coalesce(v.service_description,p.description,'') description,v.quantity::text quantity,v.unit_price_minor::text AS "unitPriceMinor",p.unit_cost_minor::text AS "unitCostMinor",p.taxable AS "useDocumentTax" FROM requested_services v JOIN services s ON(s.tenant_id,s.id)=(v.tenant_id,v.service_id) JOIN catalog_items p ON(p.tenant_id,p.id)=(s.tenant_id,s.catalog_item_id) WHERE v.tenant_id=$1 AND v.request_id=$2 AND v.currency=$3 ORDER BY s.slot`,
       [t, r.id, r.currency]
     )
   ).rows;
@@ -106,7 +109,7 @@ async function candidates(db: PoolClient, c: FieldScopeContext, r: Request, temp
       }
       const items = (
         await db.query(
-          `SELECT name,description,quantity::text,unit_price_minor::text AS "unitPriceMinor",unit_cost_minor::text AS "unitCostMinor",tax_bps AS "taxBps",discount_bps AS "discountBps" FROM quote_lines WHERE tenant_id=$1 AND quote_id=$2 ORDER BY position LIMIT 100`,
+          `SELECT name,description,quantity::text,unit_price_minor::text AS "unitPriceMinor",unit_cost_minor::text AS "unitCostMinor",uses_document_tax AS "useDocumentTax",tax_bps AS "taxBps",discount_bps AS "discountBps" FROM quote_lines WHERE tenant_id=$1 AND quote_id=$2 ORDER BY position LIMIT 100`,
           [t, q.id]
         )
       ).rows;
@@ -265,7 +268,7 @@ export async function makeRequestDraft(
     total = priceQuote(amounts).totalMinor;
   for (const [i, x] of outcome.lines.entries())
     await db.query(
-      'INSERT INTO quote_lines(tenant_id,quote_id,position,name,description,quantity,unit_price_minor,unit_cost_minor,tax_bps,discount_bps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+      'INSERT INTO quote_lines(tenant_id,quote_id,position,name,description,quantity,unit_price_minor,unit_cost_minor,tax_bps,discount_bps,uses_document_tax) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
       [
         t,
         q,
@@ -276,7 +279,8 @@ export async function makeRequestDraft(
         x.unitPriceMinor,
         x.unitCostMinor,
         x.taxBps,
-        x.discountBps
+        x.discountBps,
+        x.useDocumentTax
       ]
     );
   const sources = [{ kind: 'request', id: ref }, ...outcome.lines.map((v) => v.source)];

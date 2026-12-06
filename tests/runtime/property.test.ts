@@ -33,7 +33,7 @@ test('RentCast transport checks the matched parcel, strips owner data, converts 
     calls.push(url.pathname);
     if (missing) return new Response(null, { status: 404 });
     if (url.pathname === '/v1/properties')
-      return Response.json([{ id: 'one', yearBuilt: 1995, lotSize: 1000, owner: 'Private Owner' }]);
+      return Response.json([{ id: 'one', yearBuilt: 1995, lotSize: 1000, squareFootage: 1500, owner: 'Private Owner' }]);
     return Response.json({ price: 600000.44, subjectProperty: { id: subject } });
   });
   const fact = await data.lookup(address, now);
@@ -43,6 +43,7 @@ test('RentCast transport checks the matched parcel, strips owner data, converts 
     reference: 'one',
     builtYear: 1995,
     lotAreaSqm: 92.9,
+    livingAreaSqm: 139.35,
     homeValueMinor: '60000044',
     observedAt: now.toISOString(),
   });
@@ -72,6 +73,7 @@ test('grounded research sends only known facts and returns provider provenance; 
     assert.deepEqual(Object.keys(question.source).sort(), [
       'builtYear',
       'estimatedValueMinorUSD',
+      'livingAreaSqm',
       'lotAreaSqm',
       'observedAt',
       'provider',

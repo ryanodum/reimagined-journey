@@ -9,7 +9,7 @@ import {
 import { TeamError } from '../../../packages/domains/src/team.ts';
 export const automationSchema = `
  input AutomationCondition{field:String!,comparison:String!,operand:String!}
- input AutomationAction{action:String!,tag:String,subject:String,body:String}
+ input AutomationAction{action:String!,tag:String,subject:String,body:String,payload:Answers}
  input AutomationRule{stableKey:ID!,expectedVersion:Int!,name:String!,objectKind:String!,trigger:String!,days:Int!,localHour:Int,enabled:Boolean!,conditions:[AutomationCondition!]!,actions:[AutomationAction!]!}
  type AutomationRevision{stableKey:ID!,version:Int!,id:ID!}
  extend type Query{automationWorkspace:Answers! automationAvailable:Boolean!}

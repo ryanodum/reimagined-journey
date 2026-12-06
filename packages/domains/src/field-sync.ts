@@ -22,6 +22,8 @@ import { appendFieldNote, listDayNotes, saveChecklistAnswers } from './field-rec
 import { listDayChecklists } from './field-records-checklists.ts';
 import { applyOfflineTimer } from './workforce.ts';
 import { completeJobVisit } from './jobs-visits.ts';
+import { deductJobMaterial, listStockLevels } from './inventory.ts';
+import { annotateFieldPhoto } from './field-records-markup.ts';
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -187,6 +189,23 @@ export async function fieldDaySnapshot(
     localDay: clock.localDay,
     timezone: clock.timezone,
     visits,
+    truckStock: authorizeNamed(ctx.policy, 'readInventory', {
+      featureId: 'OPS001',
+      surface: 'api',
+      operation: 'read',
+      target: { id: t, tenantId: t, collection: true },
+    }).allowed
+      ? (await listStockLevels(db, ctx, undefined, true)).map(
+          ({ id, locationId, catalogItemId, itemName, locationName, quantityOnHand }) => ({
+            id,
+            locationId,
+            catalogItemId,
+            itemName,
+            locationName,
+            quantityOnHand,
+          }),
+        )
+      : [],
   };
 }
 export async function replayFieldCommand(
@@ -250,7 +269,7 @@ export async function replayFieldCommand(
         ? 'OPS055'
         : body.kind === 'save_checklist'
           ? 'OPS075'
-          : 'OPS068';
+          : body.kind === 'deduct_stock' ? 'OPS001' : 'OPS068';
   const inherited =
     body.kind === 'timer_event'
       ? { ...live, evidence: { ...live.evidence, payroll: { locked: false, periodTenantId: t } } }
@@ -263,18 +282,36 @@ export async function replayFieldCommand(
           operation: 'write',
           target: bound.target,
         })
-      : body.kind === 'add_note'
+      : body.kind === 'deduct_stock'
+        ? authorizeNamed(inherited, 'editInventory', { featureId: child, surface: 'api', operation: 'write', target: bound.target })
+        : body.kind === 'add_note'
         ? fieldDecision({ ...bound, policy: inherited }, child)
         : allow(inherited, bound.target, child, 'write');
   must(nested(inherited, proof, child, bound.target));
   let id: string,
     revision: number | null = null;
   if (body.kind === 'add_note') {
+    const assetIds = [...body.assetIds];
+    for (const caption of body.captions ?? []) {
+      const index = assetIds.indexOf(caption.assetId);
+      if (index < 0) fail('INVALID_INPUT', 'Choose a photo attached to this note.');
+      const rendered = await annotateFieldPhoto(db, ctx, {
+        commandId: stepId(commandId + '/' + caption.assetId),
+        parent: bound.parent,
+        assetId: caption.assetId,
+        expectedRevision: 0,
+        purpose: 'note',
+        drawing: [
+          { kind: 'text', text: caption.text, points: [{ x: 0.05, y: 0.12 }], color: '#B8282F', width: 0.02 },
+        ],
+      });
+      assetIds[index] = rendered.renderedId;
+    }
     const result = await appendFieldNote(db, ctx, {
       commandId,
       parent: { kind: 'visit', id: visit },
       body: body.body,
-      assetIds: body.assetIds,
+      assetIds,
     });
     id = result.id;
     revision = result.revision;
@@ -305,6 +342,12 @@ export async function replayFieldCommand(
     });
     id = r.id;
     revision = r.version;
+  } else if (body.kind === 'deduct_stock') {
+    const movement = await deductJobMaterial(db, ctx, {
+      commandId, visitId: visit, jobId: bound.jobId!, locationId: body.locationId,
+      catalogItemId: body.catalogItemId, quantity: body.quantity,
+    });
+    id = movement.id;
   } else if (body.kind === 'complete_visit') {
     const r = await completeJobVisit(db, ctx, {
       requestId: commandId,

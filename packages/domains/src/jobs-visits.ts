@@ -1,3 +1,4 @@
+import { redeemMembershipBenefit } from './memberships.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { crmMutation } from './crm.ts';
@@ -130,7 +131,7 @@ export interface CompleteVisitInput {
   requestId: string;
   visitId: string;
   expectedVersion: number;
-  acceptWarnings?: boolean;
+  benefitId?: string; acceptWarnings?: boolean;
 }
 export async function completeJobVisit(db: PoolClient, initial: JobContext, input: CompleteVisitInput) {
   const ctx = await crewContext(db, initial),
@@ -214,6 +215,7 @@ export async function completeJobVisit(db: PoolClient, initial: JobContext, inpu
       WHERE(v.tenant_id,v.job_id)=(jobs.tenant_id,jobs.id) AND s.state='open')) THEN 'requires_invoicing' ELSE status END WHERE tenant_id=$1 AND id=$2`,
       [t, row.job_id, billing?.mode === 'per_visit', !billing || billing.mode === 'on_completion'],
     );
+    await redeemMembershipBenefit(db,t,visitId,input.benefitId);
     await jobEvent(db, t, 'visit.completed', 'visit', visitId, row.version + 1, input.requestId, {
       visitId,
       jobId: row.job_id,

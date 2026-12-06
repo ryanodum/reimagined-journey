@@ -12,11 +12,19 @@ function shape(properties: Record<string, unknown>, required = Object.keys(prope
 }
 const body = {
   oneOf: [
-    shape({
-      kind: { const: 'add_note' },
-      body: { type: 'string', maxLength: fieldNoteLimit },
-      assetIds: { type: 'array', maxItems: 25, items: id },
-    }),
+    shape(
+      {
+        kind: { const: 'add_note' },
+        body: { type: 'string', maxLength: fieldNoteLimit },
+        assetIds: { type: 'array', maxItems: 25, items: id },
+        captions: {
+          type: 'array',
+          maxItems: 25,
+          items: shape({ assetId: id, text: { type: 'string', minLength: 1, maxLength: 250 } }),
+        },
+      },
+      ['kind', 'body', 'assetIds'],
+    ),
     shape({
       kind: { const: 'save_checklist' },
       instanceId: id,
@@ -28,6 +36,12 @@ const body = {
       timerId: id,
       instant: { type: 'string', format: 'date-time' },
       action: { enum: ['start', 'stop'] },
+    }),
+    shape({
+      kind: { const: 'deduct_stock' },
+      locationId: id,
+      catalogItemId: id,
+      quantity: { type: 'string', pattern: '^[0-9]{1,12}([.][0-9]{1,4})?$' },
     }),
     shape({ kind: { const: 'complete_visit' }, acceptWarnings: { type: 'boolean' } }),
   ],

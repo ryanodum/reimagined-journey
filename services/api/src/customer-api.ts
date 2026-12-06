@@ -162,7 +162,7 @@ export const customerResolvers={
     saveLeadSource:staff(op('OPS011','tenant',['requestId','name'],['id','name','origin'],true),crm.saveLeadSource),
     setClientArchived:staff(op('OPS014','client',['requestId','clientId','archived','expectedRevision'],summary,true),crm.setClientArchived),
     bulkTagClients:staff(op('OPS013','clients',['requestId','clientIds','add','remove'],[],true),crm.bulkTagClients),
-    publishBookingForm:staff(op('OPS023','tenant',['commandId','formId','expectedVersion','name','slug','bookingType','approvalRequired','accentColor','logoUpload','timezone','pages','serviceIds','serviceArea','workWindows','leadMinutes','slotIntervalMinutes','isDefault','visibleInHub'],published,true),intake.publishIntakeForm),
+    publishBookingForm:staff(op('OPS023','tenant',['commandId','formId','expectedVersion','name','slug','bookingType','approvalRequired','accentColor','logoUpload','timezone','pages','serviceIds','serviceArea','allowedPostalCodes','workWindows','leadMinutes','slotIntervalMinutes','isDefault','visibleInHub'],published,true),intake.publishIntakeForm),
     setBookableService:staff(op('OPS029','tenant',['commandId','serviceId','name','description','unitPriceMinor','durationMinutes','quantityAllowed','published'],service,true),
       (db,a,i:booking.ServiceInput)=>booking.setBookableService(db,a.tenantId,i)),
     convertRequest:staff(op('OPS034','request',['requestId','target','startsAt','memberId','commandId','formId'],['requestId','targetId','target'],true),intake.convertIntakeRequest),

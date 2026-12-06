@@ -14,6 +14,7 @@ export function AppointmentFields({
   zone,
   latitude,
   longitude,
+  postalCode,
   services,
   day,
   onDayChange,
@@ -25,6 +26,7 @@ export function AppointmentFields({
   zone: string;
   latitude: number;
   longitude: number;
+  postalCode: string;
   services: { serviceId: string; quantity: number }[];
   day: string;
   onDayChange: (day: string) => void;
@@ -52,7 +54,7 @@ export function AppointmentFields({
     try {
       const fromDay = addDays(searchedThrough || day,1);
       const {slots: next} = await publicCommand<{slots:Slot[]}>(token,'slots',{
-        fromDay,days:30,firstAvailableDay:true,latitude,longitude,services
+        fromDay,days:30,firstAvailableDay:true,latitude,longitude,postalCode,services
       },controller.signal);
       if (controller.signal.aborted) return;
       if (next.length) onDayChange(today(zone,new Date(next[0].startsAt)));
@@ -76,7 +78,7 @@ export function AppointmentFields({
     publicCommand<{ slots: Slot[] }>(
       token,
       'slots',
-      { fromDay: day, days: 1, latitude, longitude, services },
+      { fromDay: day, days: 1, latitude, longitude, postalCode, services },
       controller.signal
     )
       .then((result) => {
@@ -89,7 +91,7 @@ export function AppointmentFields({
         if (!controller.signal.aborted) setLoadedDay(day);
       });
     return () => {controller.abort();scan.current?.abort();};
-  }, [token, day, latitude, longitude, services, refresh, retry, dayValid]);
+  }, [token, day, latitude, longitude, postalCode, services, refresh, retry, dayValid]);
   const fmt = new Intl.DateTimeFormat('en-US', {
     timeZone: zone,
     hour: 'numeric',

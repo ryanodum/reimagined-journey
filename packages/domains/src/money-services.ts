@@ -18,6 +18,25 @@ import { financialCommand, financeTenant, id, day, money, bad, lost, conflict } 
 import { deny, type WorkContext } from './workforce-access.ts';
 import { projectLines } from './financial-progress.ts';
 import { priceInvoice, readInvoiceMoney, type IssueInput } from './financial-invoices.ts';
+/** Monthly amortization, rounded once to the nearest minor unit. */
+export function estimateFinancingOptions(amountMinor: string, currency: string, tenantEnabled: boolean) {
+  const principal = BigInt(amountMinor);
+  const eligible = tenantEnabled && currency === 'USD' && principal >= 50000n && principal <= 6500000n;
+  const plans = eligible ? [[6, 0], [12, 799], [36, 999]].map(([months, aprBps]) => {
+    const n = BigInt(months), rate = BigInt(aprBps), base = 120000n;
+    const growth = (base + rate) ** n;
+    const numerator = rate ? principal * rate * growth : principal;
+    const denominator = rate ? base * (growth - base ** n) : n;
+    return { months, aprBps, monthlyMinor: ((numerator + denominator / 2n) / denominator).toString() };
+  }) : [];
+  return { eligible, minMinor: '50000', maxMinor: '6500000', plans };
+}
+export async function financingEnabled(db: PoolClient, tenant: string, client: string) {
+  return (await db.query<{ enabled: boolean }>(`SELECT EXISTS(SELECT FROM financial_service_agreements a
+    JOIN clients c ON c.tenant_id=a.tenant_id AND c.id=$2 AND c.kind='person'
+    WHERE a.tenant_id=$1 AND a.product='wisetack' AND a.effective_at<=now()
+    AND (a.expires_at IS NULL OR a.expires_at>now())) enabled`,[tenant,client])).rows[0].enabled;
+}
 export async function financeJob(db: PoolClient, t: string, jobId: string, when: string) {
   const row = (
     await db.query(

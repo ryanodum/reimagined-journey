@@ -41,7 +41,7 @@ const editableRoles = new Set(['field_crew', 'senior_field_crew', 'crew_lead', '
 const scopes = new Set(['all','assigned','own','crew']);
 const formats = new Set(['YYYY-MM-DD','MM/DD/YYYY','DD/MM/YYYY','DD.MM.YYYY','DD-MM-YYYY','MM-DD-YYYY']);
 const regionsProjection = 'country,currency,timezone,week_start AS "weekStart",date_format AS "dateFormat",hour_cycle AS "hourCycle"';
-const memberProjection = 'id,display_name AS "displayName",role_key AS role,state,preferred_locale AS "preferredLocale"';
+const memberProjection = 'id,display_name AS "displayName",role_key AS role,state,preferred_locale AS "preferredLocale",technician_bio AS "technicianBio",avatar_asset_id AS "avatarAssetId"';
 const uuidForm = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function uuid(value: string): string {
@@ -123,6 +123,16 @@ function projection(row: TeamMember): TeamMember {
   return {id:row.id,displayName:row.displayName,role:row.role,state:row.state,preferredLocale:row.preferredLocale};
 }
 
+export async function updateTechnicianProfile(db:PoolClient,actor:TeamActor,input:MemberCommand & {technicianBio?:string|null;avatarAssetId?:string|null}){
+  const member=uuid(input.memberId),bio=input.technicianBio?.trim()||null,avatar=input.avatarAssetId?uuid(input.avatarAssetId):null;
+  if(bio && bio.length>800) throw new TeamError('INVALID_INPUT','Use a technician bio of up to 800 characters.');
+  return teamCommand(db,actor,'team','member.arrival_profile_updated',input.requestId,'member',member,[input.technicianBio!==undefined,bio,input.avatarAssetId!==undefined,avatar],async()=>{
+    const photo=avatar?await (await import('./service-notices.ts')).arrivalAvatar(db,actor.tenantId,avatar):null;
+    const value=(await db.query('UPDATE members SET technician_bio=CASE WHEN $5 THEN $3 ELSE technician_bio END,avatar_asset_id=CASE WHEN $6 THEN $4 ELSE avatar_asset_id END,avatar_preview=CASE WHEN $6 THEN $7 ELSE avatar_preview END WHERE tenant_id=$1 AND id=$2 RETURNING id,technician_bio "technicianBio",avatar_asset_id "avatarAssetId"',[actor.tenantId,member,bio,avatar,input.technicianBio!==undefined,input.avatarAssetId!==undefined,photo])).rows[0];
+    if(!value) throw new TeamError('NOT_FOUND','Technician unavailable.');
+    return {value,diff:{profileUpdated:true}};
+  });
+}
 export async function listTeamMembers(db: PoolClient, actor: TeamActor, options: {limit?: number; afterId?: string | null} = {}): Promise<TeamMember[]> {
   await requireAdmin(db,actor,'team',false);
   const limit = options.limit ?? 50;

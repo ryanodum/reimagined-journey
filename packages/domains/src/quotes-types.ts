@@ -38,12 +38,15 @@ import type { QuoteKey } from '../../contracts/src/quote-editor.ts';
 /** Confidential internal costs are deliberately absent. This payload is kept within trusted services
  * until the verified recipient's price projection is applied, including mask-on-total/quantity. */
 export type PublicQuoteSnapshot = Omit<PublicQuote, 'lines' | 'totalMinor' | 'depositMinor'> & {
+  memberDiscount?: import('./membership-discounts.ts').DiscountRule[];
+  financingEnabled?: boolean;
   postalRecipient?:{name:string;lines:string[]};
   lines: (PublicLine & { quantity: string; unitPriceMinor: string; totalMinor: string })[];
   totalMinor: string;
   depositMinor: string;
 };
 export type ApproveQuoteInput = QuoteKey & {
+  selectedOptionId?: string | null;
   selectedIds?: string[] | null;
   consent?: boolean;
   signature?: AttachSignature | null;

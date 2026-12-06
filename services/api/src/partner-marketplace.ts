@@ -5,7 +5,7 @@ import {continuedMarketplace} from './continued-marketplace.ts';
 import {marketingPartnerResolvers,marketingPartnerSchema,registerMarketingForms} from './partner-marketing.ts';
 import {jobAgreements,draftJobAgreement,agreementKind} from '../../../packages/domains/src/job-agreements.ts';
 import {materialResolvers,materialSchema} from './supplier-materials.ts';
-import {fleetMarkers,shareArrival} from '../../../packages/domains/src/partner-fleet.ts';
+import {arrivalGraceMinutes,fleetMarkers,shareArrival} from '../../../packages/domains/src/partner-fleet.ts';
 import {hash} from '../../../packages/connectors/src/partner-rails.ts';
 import { GraphQLError } from 'graphql';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -184,9 +184,11 @@ export function registerPartnerMarketplace(
   registerZapier(app,pool);
   app.get<{Params:{token:string}}>('/public/arrival/:token',async(req,rep)=>{
     if(!/^[a-zA-Z0-9_-]{43}$/.test(req.params.token))return rep.code(404).send();
-    const view=(await pool.query('SELECT * FROM fsm.live_arrival($1)',[hash(req.params.token)])).rows[0];
+    const view=(await pool.query('SELECT * FROM fsm.arrival_status($1)',[hash(req.params.token)])).rows[0];
     rep.header('Cache-Control','no-store').header('Referrer-Policy','no-referrer');
-    return view??rep.code(404).send({error:{code:'NOT_AVAILABLE',message:'Live arrival information has expired.'}});
+    if(!view) return rep.code(404).send({error:{code:'NOT_AVAILABLE',message:'Live arrival information has expired.'}});
+    const estimatedArrivalAt=new Date(view.expiresAt.getTime()-arrivalGraceMinutes*60000).toISOString();
+    return {...view,estimatedArrivalAt};
   });
   app.register(async function partnerCallbacks(routes) {
     routes.addContentTypeParser(

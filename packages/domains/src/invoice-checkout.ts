@@ -1,3 +1,4 @@
+import { financingEnabled, estimateFinancingOptions } from './money-services.ts';
 import {simulateSettlement} from '../../connectors/src/settlements.ts';
 import type { Pool, PoolClient } from 'pg';
 import type { Merchant } from '../../connectors/src/wallet.ts';
@@ -107,6 +108,7 @@ export function hubPaymentOptions(pool: Pool, token: string, invoice: string) {
       )
     ).rows[0];
     return {
+      financingPreview:estimateFinancingOptions(inv.availableMinor,inv.currency,await financingEnabled(db,c.tenantId,c.clientId)),
       pending: pending ?? null,
       currency: inv.currency,
       outstandingMinor: inv.outstandingMinor,

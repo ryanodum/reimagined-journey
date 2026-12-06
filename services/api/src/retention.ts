@@ -41,7 +41,8 @@ export const retentionSchema = `
  type MarketingRecipient{id:ID!,contactId:ID!,name:String!,email:String!}
  input MarketingContactInput{commandId:ID!,clientId:ID!,contactId:ID!,optedIn:Boolean!,consentSource:String!}
  input RetentionFilter{field:String!,op:String!,value:String!}
- input RetentionCampaignInput{commandId:ID!,id:ID,expectedRevision:Int!,name:String!,subject:String!,body:String!,filters:[RetentionFilter!]!,includeIds:[ID!]!,excludeIds:[ID!]!}
+ input DripStepInput{channel:String!,delayDays:Int!,subject:String,body:String!,postcardTemplate:Answers}
+ input RetentionCampaignInput{channel:String,smsBody:String,postcardTemplate:Answers,steps:[DripStepInput!],commandId:ID!,id:ID,expectedRevision:Int!,name:String!,subject:String!,body:String!,filters:[RetentionFilter!]!,includeIds:[ID!]!,excludeIds:[ID!]!}
  input RetentionDecisionInput{commandId:ID!,campaignId:ID!,expectedRevision:Int!,approve:Boolean!,scheduledAt:String}
  input GoogleListingInput{commandId:ID!,locationId:String!}
  input RetentionReviewInput{commandId:ID!,event:String!,profileId:ID!,channel:String!,delayMinutes:Int!,followupDays:[Int!]!,message:String!,followupMessage:String!,enabled:Boolean!}
@@ -50,7 +51,7 @@ export const retentionSchema = `
  input ApplyReferralInput{commandId:ID!,creditId:ID!,invoiceId:ID!}
  input RemoveReferralInput{commandId:ID!,redemptionId:ID!,invoiceId:ID!}
  type AudienceFilter{field:String!,op:String!,value:String!}
- type SavedRetentionCampaign{id:ID!,name:String!,subject:String!,body:String!,revision:Int!,state:String!,filters:[AudienceFilter!]!,includeIds:[ID!]!,excludeIds:[ID!]!}
+ type SavedRetentionCampaign{channel:String,steps:Answers,id:ID!,name:String!,subject:String!,body:String!,revision:Int!,state:String!,filters:[AudienceFilter!]!,includeIds:[ID!]!,excludeIds:[ID!]!}
  extend type Query{retentionAvailable:Boolean!,retentionDashboard:RetentionDashboard!,retentionCampaign(id:ID!):SavedRetentionCampaign!,retentionAudience(campaignId:ID!):[MarketingRecipient!]!}
  extend type Mutation{saveMarketingContact(input:MarketingContactInput!):RetentionChange!,saveRetentionCampaign(input:RetentionCampaignInput!):RetentionChange!,decideRetentionCampaign(input:RetentionDecisionInput!):RetentionChange!,connectReviewListing(input:GoogleListingInput!):RetentionChange!,saveReviewRule(input:RetentionReviewInput!):RetentionChange!,configureReferralRewards(input:RetentionRewardInput!):RetentionChange!,linkReferrer(input:ReferrerInput!):RetentionChange!,applyReferralCredit(input:ApplyReferralInput!):RetentionChange!,removeReferralCredit(input:RemoveReferralInput!):RetentionChange!}
 `;
@@ -94,7 +95,7 @@ export const retentionResolvers = {
           id = uuid(i.id),
           r = (
             await db.query(
-              'SELECT id,name,subject,body_blocks,revision,state FROM campaign_drafts WHERE tenant_id=$1 AND id=$2',
+              'SELECT id,name,subject,body_blocks,revision,state,channel,(SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(\'channel\',channel,\'delayDays\',delay_days,\'subject\',subject,\'body\',body,\'postcardTemplate\',postcard_template)) ORDER BY step_position) FROM campaign_drip_steps WHERE tenant_id=$1 AND campaign_id=$2) steps FROM campaign_drafts WHERE tenant_id=$1 AND id=$2',
               [t, id]
             )
           ).rows[0];

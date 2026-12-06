@@ -6,6 +6,8 @@ import { detailFields } from '../lib/models';
 import { graph, message, titleCase } from '../lib/staff';
 import { ClientEditor, ContactEditor, PropertyEditor } from './RecordEditors';
 import { RecordForm, value } from './RecordForm';
+import { MembershipsPanel } from './MembershipsPanel';
+import { EquipmentPanel } from './EquipmentPanel';
 import { RecordCustomFields } from './RecordCustomFields';
 import { CustomerHistory } from './CustomerHistory';
 import { useWorkspace } from './WorkspaceContext';
@@ -322,6 +324,7 @@ export function ClientRecord({ id }: { id: string }) {
                   </div>
                 </div>
                 <div className="property-custom">
+                  <EquipmentPanel propertyId={p.id} clientId={id} />
                   <RecordCustomFields entityKind="property" entityId={p.id} />
                 </div>
               </div>
@@ -403,6 +406,7 @@ export function ClientRecord({ id }: { id: string }) {
           ))}
         </section>
       )}
+      <MembershipsPanel clientId={id} />
       <RecordCustomFields entityKind="client" entityId={id} />
       {client.contacts.some(contact=>contact.methods.some(m=>m.kind==='phone'))&&<Link href={'/clients/'+id+'/call'}>Call from Quo</Link>}
         {client.billingAddress && <section className="panel"><h2>Billing address</h2><address>

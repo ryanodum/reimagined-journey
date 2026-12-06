@@ -169,12 +169,13 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
       depositCreditId: credit.creditId,
       stages: [
         { label: 'Framing approved', kind: 'fixed', amountMinor: '30000' },
+        { label: 'Inspection passed', kind: 'percentage', basisPoints: 1000 },
         { label: 'Complete construction', kind: 'remainder' },
       ],
     });
     assert.deepEqual(
       plan.stages.map((s: { amountMinor: string }) => s.amountMinor),
-      ['20000', '30000', '50000']
+      ['20000', '30000', '10000', '40000']
     );
     assert.equal(plan.stages[0].status, 'paid');
     assert.equal(plan.stages[0].outstandingMinor, '0');
@@ -208,15 +209,49 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
     await json(await simulate(milestone.id, projectHub, first.attemptId));
     await json(await ack(milestone.id, projectHub, first.attemptId));
     assert.equal((await json(await options(milestone.id, projectHub))).outstandingMinor, '0');
-    const revised = await graph('reviseFinancialProgress', 'FinancialRevision', {
+    const intermediate = await graph('reviseFinancialProgress', 'FinancialRevision', {
       jobId: job,
       expectedVersion: 1,
-      changeMinor: '20000',
+      changeMinor: '10000',
       taxable: false,
       reason: 'Approved larger deck',
       approvedOn: when,
     });
-    assert.equal(revised.version, 2);
+    assert.equal(intermediate.version, 2);
+    const order = (
+      await read('mutation($i:CreateJobChangeOrderInput!){createJobChangeOrder(input:$i){id}}', {
+        i: {
+          requestId: uuid(),
+          jobId: job,
+          title: 'Stairs',
+          scopeSummary: 'Add deck steps',
+          lines: [{ action: 'add', description: 'Deck steps', quantity: '1', unitPriceMinor: '10000' }],
+        },
+      })
+    ).createJobChangeOrder;
+    await read('mutation($i:ChangeOrderActionInput!){sendJobChangeOrder(input:$i){id}}', {
+      i: { requestId: uuid(), jobId: job, changeOrderId: order.id },
+    });
+    await json(
+      await call(
+        '/hub/change-orders/respond',
+        {
+          id: order.id,
+          action: 'approved',
+          name: 'Project owner',
+          signature: 'Project owner',
+          consent: true,
+        },
+        projectHub,
+      ),
+    );
+    const revised = (await read('query($j:ID!){financialProgress(jobId:$j)}', { j: job })).financialProgress
+      .schedule;
+    assert.equal(revised.version, 3);
+    assert.deepEqual(
+      revised.stages.slice(2).map((stage: { amountMinor: string }) => stage.amountMinor),
+      ['12000', '58000'],
+    );
     assert.equal(revised.totalMinor, '120000');
     assert.deepEqual(revised.stages.slice(0, 2), [
       plan.stages[0],
@@ -229,12 +264,18 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
         outstandingMinor: '0',
       },
     ]);
-    const tail = await graph('issueFinancialStage', 'FinancialIssueStage', {
+    const inspection = await graph('issueFinancialStage', 'FinancialIssueStage', {
       jobId: job,
       stageId: revised.stages[2].id,
       issuedOn: when,
     });
-    assert.equal(tail.totalMinor, '70000');
+    assert.equal(inspection.totalMinor, '12000');
+    const tail = await graph('issueFinancialStage', 'FinancialIssueStage', {
+      jobId: job,
+      stageId: revised.stages[3].id,
+      issuedOn: when,
+    });
+    assert.equal(tail.totalMinor, '58000');
     assert.equal(tail.isProgress, true);
     const baseline = (await sql('SELECT count(*)::int n FROM invoice_sim_intents WHERE tenant_id=$1', [t]))
       .rows[0].n;
@@ -246,7 +287,7 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
     );
     assert.equal((await options(tail.id, ordinaryHub)).status, 404);
     const opts = await json(await options(tail.id, projectHub));
-    assert.equal(opts.outstandingMinor, '70000');
+    assert.equal(opts.outstandingMinor, '58000');
     assert.equal(opts.allowPartial, false);
     const opKey = uuid();
     const paid = await json(await checkout(full.id, ordinaryHub, '10000', opKey, '700'));

@@ -53,8 +53,8 @@ async function copyFields(
   // Keep existing destination values when both records have the same definition;
   // the conflicting source value remains on its immutable source identity.
   await db.query(
-    `INSERT INTO custom_field_values(tenant_id,definition_id,entity_kind,entity_id,field_type,text_value,numeric_value,boolean_value,area_unit,source_value_id)
-    SELECT tenant_id,definition_id,entity_kind,$4,field_type,text_value,numeric_value,boolean_value,area_unit,id
+    `INSERT INTO custom_field_values(tenant_id,definition_id,entity_kind,entity_id,field_type,text_value,numeric_value,boolean_value,area_unit,date_value,source_value_id)
+    SELECT tenant_id,definition_id,entity_kind,$4,field_type,text_value,numeric_value,boolean_value,area_unit,date_value,id
     FROM custom_field_values WHERE tenant_id=$1 AND entity_kind=$2 AND entity_id=$3
     ON CONFLICT(tenant_id,definition_id,entity_id) DO NOTHING`,
     [tenantId, kind, source, destination],

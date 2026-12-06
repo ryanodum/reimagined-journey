@@ -348,6 +348,7 @@ export async function receptionistSmsAction(
         if (
           !(await bookingAreaEligibility(db, t, {
             formId: form.id,
+            postalCode: d.data.postalCode,
             latitude: d.data.latitude!,
             longitude: d.data.longitude!
           }))

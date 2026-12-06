@@ -33,7 +33,7 @@ export function toLine(
 }
 export function wireLines(lines: Line[], currency: string, costs: boolean, prices: boolean): QuoteLineInput[] {
   return lines.map((l) => ({
-    id: l.id,
+    id: l.id, optionId:l.optionId,
     name: l.name,
     description: l.description,
     quantity: l.quantity,
@@ -137,6 +137,7 @@ export function QuoteItems({
         optional: false,
         preselected: false,
         catalogItemId: item?.id ?? null,
+        useDocumentTax: item?.taxable ?? true,
         taxBps: 0,
         discountBps: 0
       }
@@ -357,7 +358,7 @@ export function QuoteItems({
           onClick={async () => {
             try {
               const d = await graph<{ quoteCatalogChoices: CatalogItem[] }>(
-                'query($client:ID!){quoteCatalogChoices(clientId:$client){id name kind description unitPriceMinor currency ' +
+                'query($client:ID!){quoteCatalogChoices(clientId:$client){id name kind description taxable unitPriceMinor currency ' +
                   (costs ? 'unitCostMinor' : '') +
                   '}}',
                 { client: clientId }

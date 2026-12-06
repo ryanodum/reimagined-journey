@@ -113,6 +113,20 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
   const installKey = await store.installKey();
   const fresh = () =>
     http<FieldSnapshot>('/v1/field/snapshot', { installKey, platform: 'ios', locale: 'en' });
+  const truck = randomUUID(),
+    part = randomUUID();
+  await fixture.query(
+    "INSERT INTO inventory_locations(tenant_id,id,name,kind) VALUES($1,$2,'Van 1','truck')",
+    [tenant, truck],
+  );
+  await fixture.query(
+    "INSERT INTO catalog_items(tenant_id,id,kind,name,currency,unit_price_minor,unit_cost_minor) VALUES($1,$2,'material','Valve','USD',900,300)",
+    [tenant, part],
+  );
+  await fixture.query(
+    'INSERT INTO inventory_stock_levels(tenant_id,location_id,catalog_item_id,quantity_on_hand) VALUES($1,$2,$3,4)',
+    [tenant, truck, part],
+  );
   const snapshot = await fresh();
   assert.deepEqual(new Set(snapshot.visits.map((v) => v.id)), new Set([f.today.id, f.changed.id]));
   assert(!snapshot.visits.some((v) => v.id === f.tomorrow.id || v.id === f.other.id));
@@ -132,7 +146,10 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
     instant: t0,
     timerId: timer,
   });
-  await store.enqueue(visit.id, { kind: 'add_note', body: 'Flushed the valve.', assetIds: [] }, [
+  assert.equal((await store.snapshot())?.truckStock?.[0].catalogItemId, part);
+  await store.enqueue(visit.id, { kind: 'deduct_stock', locationId: truck, catalogItemId: part, quantity: '2' });
+  await store.enqueue(visit.id, { kind: 'add_note', body: 'Flushed the valve.', assetIds: [],
+    captions: [{ assetId: 'local:' + hash, text: 'Valve replaced' }] }, [
     picture,
   ]);
   await store.enqueue(
@@ -192,10 +209,11 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
   sqlite!.close();
   store = await openStore();
   assert.equal(await store.installKey(), installKey);
-  assert.equal((await store.queue()).length, 6);
+  assert.equal((await store.queue()).length, 7);
   assert.equal((await readFile(join(dir, hash))).length, bytes.length);
   online = true;
   let lostNote = true;
+  let stockCommand: Parameters<OfflineTransport['send']>[0] | undefined;
   const remote: OfflineTransport = {
     upload: async (v, p, file, key) => {
       const res = await fetch(origin + '/v1/field-records/visit/' + v + '/assets?purpose=' + p, {
@@ -215,6 +233,7 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
     },
     send: async (cmd) => {
       const ack = await http<FieldAck>('/v1/field/sync', cmd);
+      if (cmd.body.kind === 'deduct_stock') stockCommand = cmd;
       if (lostNote && cmd.body.kind === 'add_note' && cmd.visitId === visit.id) {
         lostNote = false;
         throw new Error('Connection dropped after commit');
@@ -260,11 +279,30 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
   );
   assert.equal(await store.cacheUsage(), 0);
   assert.equal((await spool.keys()).length, 0);
+  assert.ok(stockCommand);
+  await http<FieldAck>('/v1/field/sync', stockCommand);
+  assert.deepEqual(
+    (
+      await fixture.query(
+        "SELECT quantity_delta::int AS quantity FROM inventory_movements WHERE tenant_id=$1 AND visit_id=$2 AND catalog_item_id=$3 AND kind='deduct'",
+        [tenant, visit.id, part],
+      )
+    ).rows,
+    [{ quantity: -2 }],
+  );
   const refreshed = await fresh();
+  assert.equal(Number(refreshed.truckStock?.[0].quantityOnHand), 2);
   const finished = refreshed.visits.find((row) => row.id === visit.id)!;
   assert.equal(finished.completed, true);
   assert.equal(finished.allowComplete, false);
   assert.equal(finished.notes?.[0].body,'Flushed the valve.');
+  const marked = finished.notes?.[0].assets[0];
+  assert.ok(marked);
+  const annotation = await fixture.query(
+    'SELECT drawing FROM media_annotations WHERE tenant_id=$1 AND rendered_asset_id=$2',
+    [tenant, marked.id],
+  );
+  assert.equal(annotation.rows[0].drawing[0].text, 'Valve replaced');
   const attachment=finished.checklists[0].questions.find(q=>q.id===f.photoQuestion)!.assets[0];
   assert.equal(attachment.name,'valve.jpg');
   await store.saveSnapshot(refreshed);
@@ -331,7 +369,7 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
         tenant,
       ])
     ).rows[0].n,
-    6
+    7
   );
   const merchant = {
     id: randomUUID(),
@@ -509,7 +547,12 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
           { installKey: key, platform: 'android', locale: 'es' },
           person.token,
         );
+      await fixture.query('UPDATE inventory_locations SET member_id=$3 WHERE tenant_id=$1 AND id=$2', [
+        tenant, truck, first.member,
+      ]);
       const initial = await load(first, install);
+      assert.deepEqual(initial.truckStock?.map(level => level.locationId), [truck]);
+      assert.deepEqual((await load(second, nextInstall)).truckStock, []);
       const a = initial.visits.find((v) => v.id === route.today.id)!,
         b = initial.visits.find((v) => v.id === route.changed.id)!;
       assert.ok(a.allowNotes && a.allowComplete && b.allowNotes);
@@ -555,6 +598,9 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
         body: 'Second stop completed',
         assetIds: [],
       });
+      const partUsed = await store.enqueue(b.id, {
+        kind: 'deduct_stock', locationId: truck, catalogItemId: part, quantity: '1',
+      });
       await assign(route.today.item, revision, second.member);
       const before = await load(first, install);
       await store.saveSnapshot(before);
@@ -594,6 +640,8 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
       assert.equal(await state(rejected), 'conflict');
       assert.equal(await state(closing), 'pending');
       assert.equal(await state(unaffected), 'done');
+      assert.equal(await state(partUsed), 'done');
+      assert.equal(Number((await load(first, install)).truckStock?.[0].quantityOnHand), 1);
       await assert.rejects(store.rebase(rejected), /no longer assigned/);
       assert.equal(await store.cacheUsage(), bytes.length);
       assert.equal(

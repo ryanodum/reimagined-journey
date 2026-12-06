@@ -833,5 +833,15 @@
   "delivered": "Entregado",
   "failed": "Fallido",
   "bounced": "Rebotado",
-  "opened": "Abierto"
+  "opened": "Abierto",
+  "Close truck stock": "Cerrar inventario del vehículo",
+  "Truck stock": "Inventario del vehículo",
+  "Enter a positive quantity with up to four decimal places.": "Introduce una cantidad positiva con un máximo de cuatro decimales.",
+  "Part usage saved to the sync queue.": "El uso de la pieza se guardó en la cola de sincronización.",
+  "on hand at last sync": "disponibles en la última sincronización",
+  "Record part usage": "Registrar uso de pieza",
+  "No truck stock available.": "No hay existencias en el vehículo.",
+  "Quantity used": "Cantidad utilizada",
+  "Photo annotation": "Anotación de la foto",
+  "Truck stock used": "Uso de inventario del vehículo"
 }
