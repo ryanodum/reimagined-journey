@@ -433,8 +433,21 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   const note = await graph('owner', 'mutation{createDraftNote(body:"Temporary draft")}');
   assert.ok(note.id);
   await graph('owner', 'mutation($id:ID!){deleteDraftNote(id:$id)}', { id: note.id });
+  const automatedRecord = uuid();
+  await sql(`WITH event AS (
+    INSERT INTO audit_events(tenant_id,actor_type,event_type,object_type,object_id,request_id)
+    VALUES($1,'worker','deleted','note',$2,$3) RETURNING tenant_id,id
+  ) INSERT INTO deletion_events(tenant_id,audit_id,deleted_label) SELECT tenant_id,id,'Expired note' FROM event`,
+    [tenant,automatedRecord,uuid()]);
   const deleted = await graph('owner', '{deletedRecords}');
-  assert.ok(deleted.find((x: any) => x.recordId === note.id && x.actorId === members.owner.id));
+  const human = deleted.find((x: any) => x.recordId === note.id);
+  assert.equal(human.actorId, members.owner.id);
+  assert.equal(human.actorName, 'owner');
+  assert.equal(human.actorType, 'member');
+  const automation = deleted.find((x: any) => x.recordId === automatedRecord);
+  assert.equal(automation.actorName, null);
+  assert.equal(automation.actorId, null);
+  assert.equal(automation.actorType, 'worker');
   await graph('field_crew', '{deletedRecords}', {}, true);
   const dev = (query: string, variables = {}, bearer = access) =>
     http('/api/developer/graphql/2026-11-01', { query, variables }, bearer);

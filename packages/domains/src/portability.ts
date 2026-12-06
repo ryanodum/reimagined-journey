@@ -25,10 +25,10 @@ const deny = () => {
     'An administrator with full export, reporting, pricing and work-record access is required.',
   );
 };
-async function permitted(db: PoolClient, c: CentralContext, key: string) {
-  if (!['owner', 'admin'].includes(c.actor.roleKey)) deny();
-  const policy = { ...c.policy, transaction: db },
-    target = { tenantId: c.actor.tenantId, id: key, collection: true, ownerId: c.actor.memberId };
+export function canExportWorkspace(db: PoolClient, p: CentralContext['policy'], key: string) {
+  if (!['owner', 'admin'].includes(p.principal.role ?? '')) return false;
+  const policy = { ...p, transaction: db },
+    target = { tenantId: p.account.id, id: key, collection: true, ownerId: p.principal.memberId! };
   const sources = ['clients', 'jobs', 'schedule', 'quotes', 'invoices', 'ledger', 'pricing'];
   const requiredChecks = sources.map(() => ({ kind: 'export' as const, featureId: 'OPS001', targetId: key }));
   const nestedChecks = sources.map((source) => ({
@@ -44,25 +44,22 @@ async function permitted(db: PoolClient, c: CentralContext, key: string) {
     nestedChecks.some((n) => !n.decision.allowed || n.decision.scope !== 'all') ||
     grantedScope(policy.grants, 'reports', 'read') !== 'all'
   )
-    deny();
+    return false;
   const evidence = {
     ...policy.evidence,
     transition: { current: '1', expected: '1', permitted: true },
     requiredChecks,
     nestedChecks,
     exportTicket: {
-      requesterId: c.actor.memberId,
+      requesterId: p.principal.memberId!,
       targetId: key,
-      expiresAt: new Date(Date.parse(c.policy.asOf) + 60000).toISOString(),
+      expiresAt: new Date(Date.parse(p.asOf) + 60000).toISOString(),
     },
   };
-  if (
-    !authorize(
-      { ...policy, evidence },
-      { featureId: 'GAP-007', operation: 'write', surface: 'api', target: { ...target, collection: false } },
-    ).allowed
-  )
-    deny();
+  return authorize(
+    { ...policy, evidence },
+    { featureId: 'GAP-007', operation: 'write', surface: 'api', target: { ...target, collection: false } },
+  ).allowed;
 }
 async function cipherKey(db: PoolClient, t: string, key: string) {
   const v = process.env.FSM_EXPORT_ENCRYPTION_KEY;
@@ -152,7 +149,7 @@ const extracts: Record<string, { fields: string[]; query: string }> = {
 export async function requestDataExport(db: PoolClient, c: CentralContext, input: { commandId: string }) {
   const t = c.actor.tenantId,
     key = id(input.commandId);
-  await permitted(db, c, key);
+  if (!canExportWorkspace(db, c.policy, key)) deny();
   await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
   const prior = (
     await db.query(
@@ -298,7 +295,7 @@ export async function requestDataExport(db: PoolClient, c: CentralContext, input
 }
 export async function readExportPart(db: PoolClient, c: CentralContext, key: string, part: number) {
   key = id(key);
-  await permitted(db, c, key);
+  if (!canExportWorkspace(db, c.policy, key)) deny();
   const record = (
     await db.query(
       "SELECT FROM data_exports WHERE tenant_id=$1 AND id=$2 AND requester_id=$3 AND state='ready' AND expires_at>now()",

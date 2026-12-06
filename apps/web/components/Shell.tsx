@@ -5,10 +5,24 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { graph, message, staffPost, titleCase } from '../lib/staff';
 import { WorkspaceContext } from './WorkspaceContext';
 import { useWebLocale } from './WebLocale';
-import { officeContext, type StaffCard } from './workspace/OfficeContext';
+import { officeContext, type StaffCard, type ReportTools } from './workspace/OfficeContext';
 import { initials, OfficeBrand, OfficeIcon, type OfficeGlyph } from './workspace/OfficeIcon';
 
 type Page = { href: string; label: string; icon: OfficeGlyph; area?: string };
+type Gate = { title: string; reason: string; allow: (card: StaffCard) => boolean | undefined };
+const gatedPages: Record<string, Gate> = {
+  '/quotes/new': { title: 'New quote', reason: 'Creating quotes requires quote creation permission.', allow: c => c.actions.includes('quotes') },
+  '/clients/new': { title: 'New client', reason: 'Creating clients requires client creation permission.', allow: c => c.actions.includes('clients') },
+  '/reports': { title: 'Reports', reason: 'Your role needs permission to view reports.', allow: c => c.areas.includes('reports') },
+  '/clients': { title: 'Clients', reason: 'Your role needs permission to view the client directory.', allow: c => c.areas.includes('clients') },
+  '/billing': { title: 'Invoices', reason: 'Your role needs permission to view invoices.', allow: c => c.areas.includes('invoices') },
+  '/settings/exports': { title: 'Data exports', reason: 'Workspace exports require administrator access and full access to the records being exported.', allow: c => c.tools.includes('workspaceExport') },
+  '/settings/security': { title: 'Account security', reason: 'Account security requires administrator access.', allow: c => c.tools.includes('accountSecurity') },
+  '/reports/insights': { title: 'Business insights', reason: 'Business insights requires access to payments, invoices, requests, quotes and jobs.', allow: c => c.reportTools?.insights },
+  '/reports/geography': { title: 'Revenue by postal area', reason: 'The revenue map requires access to invoice amounts and reporting.', allow: c => c.reportTools?.geography },
+  '/reports/schedules': { title: 'Scheduled report emails', reason: 'Scheduled report emails require access to the report scheduler in the App Marketplace.', allow: c => c.reportTools?.schedules },
+  '/reports/custom': { title: 'Custom reports', reason: 'Custom reports require access to the report builder and its source records.', allow: c => c.reportTools?.custom },
+};
 const primary: Page[] = [
   { href: '/today', label: 'Today', icon: 'today' },
   { href: '/schedule', label: 'Schedule', icon: 'schedule', area: 'schedule' },
@@ -48,6 +62,9 @@ export function Shell({
     path = usePathname(),
     router = useRouter();
   const [card, setCard] = useState<StaffCard | null>(null),
+    [checkedPath, setCheckedPath] = useState(''),
+    [identityError, setIdentityError] = useState(''),
+    [accessRetry, retryAccess] = useState(0),
     [access, setAccess] = useState<Access | null>(null),
     [expenses, setExpenses] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null),
@@ -60,14 +77,23 @@ export function Shell({
   const has = (area?: string) => !area || Boolean(card?.areas.includes(area));
   useEffect(() => {
     let live = true;
-    graph<{ staffWorkspaceIdentity: StaffCard }>(
-      'query WorkspaceIdentity{staffWorkspaceIdentity{memberName businessName region timezone actions areas}}'
+    setIdentityError('');
+    graph<{ staffWorkspaceIdentity: StaffCard; staffReportingTools?: ReportTools }>(
+      'query WorkspaceIdentity($reports:Boolean!){staffWorkspaceIdentity{memberName businessName region timezone actions areas tools} staffReportingTools @include(if:$reports){insights geography schedules custom}}',
+      { reports: path === '/reports' || path.startsWith('/reports/') }
     )
       .then((r) => {
-        if (live) setCard(r.staffWorkspaceIdentity);
+        if (live) {
+          setCard({ ...r.staffWorkspaceIdentity, reportTools: r.staffReportingTools });
+          setCheckedPath(path);
+        }
       })
       .catch((e) => {
-        if (live) setError(message(e));
+        if (live) {
+          setCard(null);
+          setIdentityError(message(e));
+          setError(message(e));
+        }
       });
     graph<Access>(
       'query WorkspaceTools{pipelineAccess terminalEnrollmentAccess automationAvailable marketingAvailable websiteAccess communicationAccess{receptionist human history}}'
@@ -87,7 +113,7 @@ export function Shell({
     return () => {
       live = false;
     };
-  }, [role, path]);
+  }, [role, path, accessRetry]);
   useEffect(() => {
     setPanel(null);
     setSearch('');
@@ -145,9 +171,9 @@ export function Shell({
   tool(admin, '/forms', 'Booking forms');
   tool(admin, '/settings/team', 'Team invitations', 'team');
   tool(admin, '/settings/custom-fields', 'Custom fields');
-  tool(admin, '/settings/exports', 'Data exports');
+  tool(card?.tools.includes('workspaceExport'), '/settings/exports', 'Data exports');
   tool(admin, '/settings/client-hub', 'Client Hub settings');
-  tool(admin, '/settings/security', 'Account security');
+  tool(card?.tools.includes('accountSecurity'), '/settings/security', 'Account security');
   tool(admin && access?.terminalEnrollmentAccess, '/settings/imports/invoices', 'Invoice imports');
   tool(admin && access?.terminalEnrollmentAccess, '/settings/field-terminals', 'Field terminals');
   tool(admin, '/settings/accounting', 'Accounting connections');
@@ -165,6 +191,8 @@ export function Shell({
   if (card?.actions.includes('quotes'))
     create.push({ href: '/quotes/new', label: 'New quote', icon: 'quotes' });
   if (card?.actions.includes('jobs')) create.push({ href: '/jobs/new', label: 'New job', icon: 'jobs' });
+  const gate = gatedPages[path.startsWith('/reports/custom/') ? '/reports/custom' : path];
+  const accessDecision = card && gate && checkedPath === path ? gate.allow(card) : undefined;
   const active = (href: string) => path === href || path.startsWith(href + '/');
   function link(p: Page) {
     return (
@@ -264,7 +292,20 @@ export function Shell({
             className={'office-main' + (path.startsWith('/today') ? ' office-home-main' : '')}
             id="office-main"
           >
-            {children}
+            {gate && accessDecision !== true ? (
+              <section className="wf-page">
+                <h1>{t(gate.title)}</h1>
+                {accessDecision === false ? <>
+                  <p role="alert">{t(gate.reason)}</p>
+                  <Link href={path.startsWith('/reports/') && has('reports') ? '/reports' : '/today'}>
+                    {t(path.startsWith('/reports/') && has('reports') ? 'Back to reports' : 'Back to Today')}
+                  </Link>
+                </> : identityError ? <>
+                  <p role="alert">{t(identityError)}</p>
+                  <button type="button" onClick={() => retryAccess(v => v + 1)}>{t('Retry')}</button>
+                </> : <p role="status">{t('Checking access…')}</p>}
+              </section>
+            ) : children}
           </main>
           <nav className="office-dock" aria-label={t('Mobile navigation')}>
             {primary.filter((p) => has(p.area)).map(link)}

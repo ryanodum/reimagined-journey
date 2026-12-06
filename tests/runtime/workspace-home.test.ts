@@ -59,7 +59,8 @@ test('Office Today uses the active tenant, local day, invoice balance and curren
       headers: { authorization: 'Bearer ' + token },
       payload: {
         query: `{
-      staffWorkspaceIdentity{businessName memberName areas actions}
+      staffWorkspaceIdentity{businessName memberName areas actions tools}
+      staffReportingTools{insights geography schedules custom}
       staffWorkspaceHome{day tomorrowDay requests overdue money{currency invoiced collected owed} setup{clients quote crew} work{upcoming tomorrow}}
     }`,
       },
@@ -72,7 +73,23 @@ test('Office Today uses the active tenant, local day, invoice balance and curren
   const owner = await signin(tenant, 'owner', 'Amelia Shaw'),
     foreign = await signin(other, 'owner', 'Other owner'),
     crew = await signin(tenant, 'field_crew', 'Crew member');
+  const manager = await signin(tenant, 'manager', 'Dispatcher');
+  const dispatch = await read(manager.token);
+  assert.deepEqual(dispatch.staffReportingTools, { insights: false, geography: true, schedules: false, custom: false });
+  assert.ok(dispatch.staffWorkspaceIdentity.actions.includes('quotes'));
+  assert.deepEqual(dispatch.staffWorkspaceIdentity.tools, []);
+  const crewAccess = await read(crew.token);
+  assert.deepEqual(crewAccess.staffWorkspaceIdentity.tools, []);
+  assert.ok(!crewAccess.staffWorkspaceIdentity.actions.includes('quotes'));
+  assert.ok(!crewAccess.staffWorkspaceIdentity.areas.includes('clients'));
+  assert.ok(!crewAccess.staffWorkspaceIdentity.areas.includes('invoices'));
+  const security = await app.inject({ method: 'POST', url: '/api/graphql/2026-11-01',
+    headers: { authorization: 'Bearer ' + manager.token }, payload: { query: '{securityStatus}' } });
+  assert.equal(security.json().errors?.[0]?.extensions.code, 'FORBIDDEN');
   const first = await read(owner.token);
+  assert.deepEqual(first.staffReportingTools, { insights: true, geography: true, schedules: true, custom: true });
+  assert.ok(first.staffWorkspaceIdentity.tools.includes('accountSecurity'));
+  assert.ok(first.staffWorkspaceIdentity.tools.includes('workspaceExport'));
   assert.equal(first.staffWorkspaceIdentity.memberName, 'Amelia Shaw');
   assert.equal(first.staffWorkspaceIdentity.businessName, 'Evergreen workshop');
   assert.equal(first.staffWorkspaceHome.setup.clients, false);
@@ -189,7 +206,12 @@ test('Office Today uses the active tenant, local day, invoice balance and curren
     "INSERT INTO member_permissions(tenant_id,member_id,capability,action,effect,changed_by) VALUES($1,$2,'pricing','read','deny',$2)",
     [tenant, owner.member]
   );
-  const reduced = (await read(owner.token)).staffWorkspaceHome;
+  const limited = await read(owner.token);
+  assert.equal(limited.staffReportingTools.insights, false);
+  assert.equal(limited.staffReportingTools.geography, false);
+  assert.ok(!limited.staffWorkspaceIdentity.tools.includes('workspaceExport'));
+  assert.ok(limited.staffWorkspaceIdentity.tools.includes('accountSecurity'));
+  const reduced = limited.staffWorkspaceHome;
   assert.equal(reduced.money, null);
   assert.equal(reduced.setup, null);
 });

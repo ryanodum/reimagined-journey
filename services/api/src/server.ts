@@ -1,3 +1,4 @@
+import { expectedWorkspaceHeader, workspaceActorKey } from '../../../packages/contracts/src/workspace-actor.ts';
 import {registerOfficeOperations} from './office-operations.ts';
 import {workspaceHomeSchema,workspaceHomeResolvers} from './workspace-home.ts';
 import {webLanguageSchema,webLanguageResolvers} from './web-language.ts';
@@ -85,6 +86,8 @@ function failure(reply: FastifyReply, status: number, code: string, message: str
   if (status === 401) reply.header('www-authenticate','Bearer realm="fsm"');
   return reply.code(status).send({error:{code,message}});
 }
+class WorkspaceChanged extends Error {}
+
 function bearer(request: FastifyRequest): string {
   const match = /^Bearer ([A-Za-z0-9._-]{1,160})$/i.exec(request.headers.authorization ?? '');
   if (!match) throw new IdentityError();
@@ -138,6 +141,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     }
   });
   app.setErrorHandler((err, request, reply) => {
+    if (err instanceof WorkspaceChanged) return failure(reply,409,'WORKSPACE_CHANGED',err.message);
     if(err instanceof WorkError)return failure(reply,{INVALID_INPUT:400,NOT_FOUND:404,FORBIDDEN:403,CONFLICT:409}[err.code],err.code,err.message);
     if(err instanceof InvoiceRailError)return failure(reply,503,'PROCESSOR_UNAVAILABLE',err.message);
     if(err instanceof CollectionError)return failure(reply,err.status,'TERMINAL_COLLECTION',err.message);
@@ -180,7 +184,15 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   registerCustomerBanks(app,appPool);
   registerInvoiceCheckout(app,appPool);
   registerRecurringHubRoutes(app,appPool);
-  const staffSession=async(request:FastifyRequest):Promise<ApiContext>=>({actor:await authenticate(identityPool,bearer(request)),appPool,transport:tls(request)?'tls':'authenticated_service'});
+  async function staffActor(request: FastifyRequest) {
+    const actor = await authenticate(identityPool, bearer(request));
+    const expected = request.headers[expectedWorkspaceHeader];
+    if (expected !== undefined && expected !== workspaceActorKey(actor)) {
+      throw new WorkspaceChanged('Your active workspace or team member changed. Reload this page before continuing.');
+    }
+    return actor;
+  }
+  const staffSession=async(request:FastifyRequest):Promise<ApiContext>=>({actor:await staffActor(request),appPool,transport:tls(request)?'tls':'authenticated_service'});
   registerQuoteMedia(app,staffSession);
   registerFieldSync(app,staffSession);
   registerStaffInvitations(app,appPool,identityPool,staffSession);
@@ -244,7 +256,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     return reply.code(204).send();
   });
   app.post<{Body:GraphBody}>(GRAPHQL_PATH,{schema:{body:graphSchema},bodyLimit:3500000},async (request,reply) => {
-    const actor = await authenticate(identityPool,bearer(request));
+    const actor = await staffActor(request);
     let cost=1;
     let documentError: unknown;
     try { cost=documentCost(request.body); } catch (err) { documentError=err; }

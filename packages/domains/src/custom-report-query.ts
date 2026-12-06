@@ -7,9 +7,10 @@ import type {
 } from '../../contracts/src/custom-reports.ts';
 import { authorizeNamed, authorize } from '../../policy/src/index.ts';
 import type { PolicyDecision, TrustedPolicyContext } from '../../policy/src/types.ts';
-import { buildScopedReportSource, reportCatalog } from './reporting.ts';
+import { buildScopedReportSource, reportCatalog, reportSourcePermissions } from './reporting.ts';
 import { reportDatasets } from './report-datasets.ts';
-import { deny } from './workforce-access.ts';
+import { WorkError } from './workforce-access.ts';
+const deny = (): never => { throw new WorkError('FORBIDDEN', 'Custom reports require access to the report builder and its source records.'); };
 import { grantedScope } from '../../policy/src/facts.ts';
 import { validateReportPlan } from './custom-report-plan.ts';
 type Proof = Extract<PolicyDecision, { allowed: true }>;
@@ -232,16 +233,19 @@ export async function compileCustomReport(
     .digest('hex');
   return { sql, values, columns: cols, plan, scopeDigest: digest, provenance };
 }
-export async function checkCustomCatalog(db: PoolClient, p: TrustedPolicyContext) {
-  const catalog = await accessibleReportSchema(db, p);
-  for (const d of catalog)
+export function canReadCustomReports(db: PoolClient, p: TrustedPolicyContext) {
+  return reportDatasets.some(d => {
     try {
-      const src = await buildScopedReportSource(db, p, { dataset: d.key, columns: ['id'] });
-      const proofs = src.proofs.filter((s): s is Proof => s.allowed);
+      const { proofs } = reportSourcePermissions(db, p, d);
       permit(db, p, p.account.id, 'OPS119', proofs, false);
-      return catalog;
+      return true;
     } catch (e) {
-      if ((e as { code: string }).code !== 'FORBIDDEN') throw e;
+      if ((e as {code?: string}).code === 'FORBIDDEN') return false;
+      throw e;
     }
-  return deny();
+  });
+}
+export async function checkCustomCatalog(db: PoolClient, p: TrustedPolicyContext) {
+  if (!canReadCustomReports(db, p)) deny();
+  return accessibleReportSchema(db, p);
 }

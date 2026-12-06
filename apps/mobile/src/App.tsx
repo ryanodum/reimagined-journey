@@ -381,7 +381,7 @@ function Frame() {
                 <Directory open={open} />
               ) : workspace === 'invoices' ? (
                 <>
-                  <SignInvoice />
+                  <SignInvoice viewer={viewer} />
                   {!online && <Button onPress={() => {setFieldStart('Today');setWorkspace('field');}}>
                     {t('Return to assigned visits')}
                   </Button>}

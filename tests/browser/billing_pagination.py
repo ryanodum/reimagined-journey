@@ -168,6 +168,9 @@ with sync_playwright() as playwright:
     observed_search=page.evaluate('window.deliverySearchState')
     assert observed_search=={'cursorEnabled':False,'selectableRows':0}, f'Stale invoice delivery controls after filter input: {observed_search}'
     expect(delivery.get_by_label(unrelated['number'], exact=False)).to_have_count(0)
+    first_row = delivery.get_by_label(first, exact=False).locator('xpath=../..')
+    expect(first_row).to_contain_text('Email delivery needs a billing contact')
+    expect(first_row.get_by_role('link', name='Review client contacts')).to_have_attribute('href', f'/clients/{client_id}#contacts')
     delivery.get_by_label(first, exact=False).check()
     with page.expect_response(lambda response: scoped_delivery(response,True)) as second_delivery:
         delivery.get_by_role('button', name='Next', exact=True).click()

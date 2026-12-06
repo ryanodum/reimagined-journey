@@ -9,6 +9,8 @@ import { Platform, ScrollView, View } from 'react-native';
 import { useFieldConnection } from './connection';
 import { CachedRecords } from './CachedRecords';
 import { randomUUID } from 'expo-crypto';
+import { fieldNoteLimitMessage, fieldNoteTooLong } from '../../../../packages/contracts/src/field-offline';
+import { QueuedNoteRepair } from './QueuedNoteRepair';
 import type {
   FieldSnapshot,
   ValidatedFieldDay,
@@ -128,7 +130,7 @@ export function FieldDay({
     [discardId, setDiscardId] = useState<string | null>(null),
     [noteReview, setNoteReview] = useState<QueuedNoteReview | null>(null),
     [selected, setSelected] = useState<string | null>(null);
-  const [firstView, setFirstView] = useState(false);
+  const [freshness, setFreshness] = useState<'checking' | 'current' | 'stale'>('checking');
   const active = useRef(online);
   active.current = online;
   const [syncRound, setSyncRound] = useState(0);
@@ -189,7 +191,6 @@ export function FieldDay({
           const fresh = await refreshDay(cache);
           if (!cached) {
             // The route can render now. Keep visit writes behind reconciliation on cold entry.
-            setFirstView(true);
             setSnap(await cache.store.snapshot());
           }
           const channel = transport(cache.spool);
@@ -224,6 +225,7 @@ export function FieldDay({
           }
         }
       } catch (e) {
+        if (active.current) setFreshness('stale');
         setError(describe(e));
       } finally {
         try {
@@ -232,7 +234,7 @@ export function FieldDay({
           setError(describe(e));
         }
         running.current = false;
-        if (confirmed) setFirstView(false);
+        if (confirmed && active.current) setFreshness('current');
         setBusy(false);
         if (rerun.current) {
           rerun.current = false;
@@ -243,6 +245,7 @@ export function FieldDay({
     [cache, reload],
   );
   useEffect(() => {
+    if (!online) setFreshness('checking');
     void synchronize();
   }, [cache, online, synchronize, syncRound]);
   useEffect(() => {
@@ -294,8 +297,8 @@ export function FieldDay({
     : [];
   const next = visits.find((v) => !completed.has(v.id));
   const day = snap?.localDay ?? dayAt(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone);
-  const badge = <SyncBadge online={online} pending={pending} busy={busy} onPress={queuePage} />;
-  if (visit && firstView && online && !showQueue) {
+  const badge = <SyncBadge online={online} pending={pending} busy={busy} freshness={freshness} onPress={queuePage} />;
+  if (visit && freshness !== 'current' && online && !showQueue) {
     return (
       <View style={[f.canvas, f.body]}>
         <FieldBack label={t('Back to assigned visits')} title={t('Today')} onPress={() => setSelected(null)} />
@@ -350,6 +353,8 @@ export function FieldDay({
           {!showQueue && tab === 'Today' && badge}
         </View>
         <Notice text={error} error />
+        {online && freshness === 'stale' && !showQueue && tab === 'Today' &&
+          <Button disabled={busy} onPress={() => void synchronize(true)}>{t('Try again')}</Button>}
         <Notice text={notice} />
         {busy && !snap && <Loading />}
         {!snap && !busy && tab === 'Today' && (
@@ -404,7 +409,18 @@ export function FieldDay({
                     {!!o.error && <Text style={s.small}>{t(o.error)}</Text>}
                     {o.status === 'conflict' && (
                       <View style={s.stack}>
-                        <Button
+                        {o.body.kind === 'add_note' && fieldNoteTooLong(o.body.body) ? (
+                          visits.some((v) => v.id === o.visitId && v.allowNotes && !v.completed) &&
+                          (!online || freshness === 'current') &&
+                          <QueuedNoteRepair original={o.body.body} hasPhotos={!!o.photoHashes.length} busy={busy} save={async (value) => {
+                            if (!cache) return;
+                            try {
+                              await cache.store.correctOversizedNote(o.id, value);
+                              await reload();
+                              if (active.current) void synchronize(true);
+                            } catch (e) { setError(describe(e)); }
+                          }} />
+                        ) : <Button
                           disabled={!online || busy}
                           onPress={async () => {
                             try {
@@ -427,7 +443,7 @@ export function FieldDay({
                           }}
                         >
                           {review?.notes[0].id === o.id ? t('Retry this note only') : t('Retry against current visit')}
-                        </Button>
+                        </Button>}
                         {review?.notes[0].id === o.id && (
                           <View style={s.stack}>
                             <Text style={s.strong}>{t('Review queued notes for this visit')}</Text>
@@ -597,6 +613,23 @@ function Visit({
     [busy, setBusy] = useState(false),
     [invoices, setInvoices] = useState<CollectibleInvoice[] | null>(null),
     [paymentNotice, setPaymentNotice] = useState('');
+  const [paymentEligible, setPaymentEligible] = useState(false);
+  const [invoiceLookupError, setInvoiceLookupError] = useState('');
+  const [invoiceLookupRound, setInvoiceLookupRound] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setInvoices(null);
+    setInvoiceLookupError('');
+    if (wrap && online) {
+      void collectible(v.id, deviceId, () => current && online)
+        .then((available) => {
+          if (!current) return;
+          setPaymentEligible(available.eligible);
+          setInvoices(available.invoices);
+        }).catch((e) => { if (current) setInvoiceLookupError(describe(e)); });
+    }
+    return () => { current = false; };
+  }, [v.id, deviceId, wrap, online, invoiceLookupRound]);
   const [draftReady, setDraftReady] = useState(false);
   const text = useRef('');
   useEffect(() => {
@@ -612,6 +645,7 @@ function Visit({
     });
     return () => { live = false; };
   }, [cache, v.id]);
+  const oversizedNote = fieldNoteTooLong(note);
   const updateNote = (value: string) => {
     text.current = value;
     setNote(value);
@@ -697,6 +731,10 @@ function Visit({
           <Heading>{wrap ? t('Wrap up') : v.title}</Heading>
           <Text style={s.p}>{wrap ? v.title : v.clientName}</Text>
           <Text style={s.small}>{v.address}</Text>
+          {!wrap && !completed && !timer && v.allowComplete && <Text style={s.small}>{v.allowTimer
+            ? t('Start the visit timer when work begins. Choose Finish visit when the work is complete.')
+            : t('Choose Finish visit when the work is complete. A visit timer is unavailable for your current access.')
+          }</Text>}
         </View>
         <Notice text={error} error />
         <Notice text={outerNotice} />
@@ -753,6 +791,7 @@ function Visit({
                   value={note}
                   onChangeText={updateNote}
                 />
+                {oversizedNote && <Notice text={t(fieldNoteLimitMessage)} error />}
                 <Text style={s.small}>
                   {files.length}
                   {t(' photos selected')}
@@ -782,7 +821,7 @@ function Visit({
                   )}
                 </View>
                 <Button
-                  disabled={!draftReady || busy || completed || (!note.trim() && !files.length)}
+                  disabled={!draftReady || busy || completed || oversizedNote || (!note.trim() && !files.length)}
                   onPress={() =>
                     run(async () => {
                       await queue(v.id, { kind: 'add_note', body: note, assetIds: [] }, files);
@@ -862,27 +901,32 @@ function Visit({
             <Heading small>{t('Payment')}</Heading>
             {!online && (
               <Text style={s.small}>
-                {t('Connect to review outstanding invoices and collect a card payment.')}
+                {t('Connect to check for an issued invoice. The office can review billing after you complete the visit.')}
               </Text>
             )}
           </View>
         )}
-        <Button
-          disabled={!online || busy}
-          onPress={() =>
-            run(async () => {
-              const r = await collectible(v.id, deviceId, connected);
-              setInvoices(r.eligible ? r.invoices : []);
-            })
-          }
-        >
-          {t('Collect payment')}
-        </Button>
+        {!wrap && (
+          <Button disabled={!online || busy} onPress={() => run(async () => {
+            const available = await collectible(v.id, deviceId, connected);
+            setPaymentEligible(available.eligible);
+            setInvoices(available.invoices);
+          })}>{t('Collect payment')}</Button>
+        )}
+        {wrap && online && invoices === null && (
+          invoiceLookupError ? <>
+            <Notice text={invoiceLookupError} error />
+            <Button onPress={() => setInvoiceLookupRound((n) => n + 1)}>{t('Check invoices again')}</Button>
+          </> : <Text style={s.small}>{t('Checking outstanding invoices…')}</Text>
+        )}
         <Notice text={paymentNotice} />
         {online &&
           invoices &&
           (!invoices.length ? (
-            <Text style={s.small}>{t('No eligible outstanding invoices.')}</Text>
+            <Text style={s.small}>{paymentEligible
+              ? t('No payable invoice for this visit. The office can issue an invoice if billing is due.')
+              : t('Payment collection is unavailable on this device or for your role. The office can review billing.')
+            }</Text>
           ) : (
             invoices.map((inv) => (
               <Button

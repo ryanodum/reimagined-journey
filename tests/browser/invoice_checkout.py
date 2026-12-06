@@ -23,14 +23,28 @@ def main():
     issued=gql('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',{'i':new_invoice})
     invoice=issued['issueFinancialInvoice']['id']
     invoice_number=issued['issueFinancialInvoice']['number']
-    post('/hub/access/request',{'tenantId':TENANT,'email':EMAIL})
-    mail=subprocess.check_output(['bash',str(ROOT/'tools/local-hub-mail.sh'),os.environ['FSM_TEST_MAIL_CONTAINER'],EMAIL],text=True)
-    secret=re.search(r'#verify=([^\s]+)',mail).group(1)
+    batch = gql('mutation($i:InvoiceEmailInput!){emailInvoiceBatch(input:$i)}', {'i': {
+        'commandId':str(uuid4()),'invoiceIds':[invoice],'includePdf':True}})
+    assert batch['emailInvoiceBatch'][0]['contacts'] > 0
+    def latest_mail():
+        return subprocess.check_output(['bash',str(ROOT/'tools/local-hub-mail.sh'),os.environ['FSM_TEST_MAIL_CONTAINER'],EMAIL],text=True)
+    invoice_link = re.search(r'https?://\S+',latest_mail()).group()
+    assert invoice_link.startswith(PORTAL + '/?') and invoice in invoice_link
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'))
+        # A customer can start at a batch link, then open the verification email in a fresh browser context.
+        entry=browser.new_page()
+        entry.goto(invoice_link)
+        entry.get_by_label('Email address').fill(EMAIL)
+        entry.get_by_role('button',name='Email my sign-in link').click()
+        expect(entry.get_by_role('status')).to_contain_text('on its way')
+        entry.close()
         page=browser.new_page(viewport={'width':420,'height':850})
         expect.set_options(timeout=15000)
-        page.goto(PORTAL+'/#verify='+secret)
+        page.goto(re.search(r'https?://\S+', latest_mail()).group())
+        expect(page.get_by_role('region',name='Invoice details')).to_contain_text('Pump service')
+        expect(page).to_have_url(re.compile(invoice))
+        page.goto(PORTAL)
         pay_from_home=page.get_by_role('button',name='Pay $80.00',exact=True)
         expect(pay_from_home).to_be_visible()
         pay_from_home.click()

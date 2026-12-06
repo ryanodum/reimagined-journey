@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import type { StaffQuote } from './model';
@@ -30,6 +31,7 @@ export function QuoteActions({
     [template, setTemplate] = useState(''),
     [lost, setLost] = useState(''),
     [busy, setBusy] = useState(false);
+  const [conversion, setConversion] = useState<{ quoteId: string; jobId: string }>();
   const attempt = useRef({ key: '', id: '' });
   const editable = quote.availableFeatures.includes('FIN-002');
   async function fetchTemplates() {
@@ -83,7 +85,12 @@ export function QuoteActions({
         ...input,
         [action === 'sendQuote' ? 'commandId' : 'requestId']: attempt.current.id
       };
-      await graph(`mutation($input:${type}!){${action}(input:$input){id}}`, { input: payload });
+      const fields = action === 'convertQuoteToJob' ? 'id jobId' : 'id';
+      const result = await graph<Record<string, { id: string; jobId?: string }>>(
+        `mutation($input:${type}!){${action}(input:$input){${fields}}}`, { input: payload }
+      );
+      const jobId = result[action].jobId;
+      if (jobId) setConversion({ quoteId: quote.id, jobId });
       await reload();
       if (after) await after();
       notify(label);
@@ -96,6 +103,7 @@ export function QuoteActions({
   return (
     <section className="quote-panel">
       <h2>Quote actions</h2>
+      {conversion?.quoteId === quote.id && <Link href={'/jobs/' + conversion.jobId}>Open created job</Link>}
       {dirty && <p>Save your changes to use these actions.</p>}
       <fieldset disabled={busy || dirty} className="quote-action-list">
         {editable && (

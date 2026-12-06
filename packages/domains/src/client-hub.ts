@@ -129,23 +129,26 @@ async function staffScope(db: PoolClient, actor: Staff, clientId: string, resour
   }
   throw new HubError('FORBIDDEN', 'Portal administration is unavailable for this client');
 }
-async function challenge(db: PoolClient, t: string, c: Contact) {
+async function challenge(db: PoolClient, t: string, c: Contact, requestedInvoiceId?: string) {
   if (!c.email || !c.hub_access)
     throw new HubError('INVALID_INPUT', 'The selected contact needs an email address and portal access');
+  const returnInvoiceId = requestedInvoiceId && (await documents(
+    db, {...c, tenantId: t, quoteScope: null}, 'invoice', uuid(requestedInvoiceId)
+  ))[0]?.id;
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [t + '/hub-mail/' + c.contactId]);
   const recent = await db.query(
     `SELECT 1 FROM portal_grants WHERE tenant_id=$1 AND contact_id=$2 AND address_digest=$3
-    AND issued_at>now()-interval '60 seconds' AND redeemed_at IS NULL AND revoked_at IS NULL`,
-    [t, c.contactId, sha(c.email)]
+    AND document_id IS NULL AND return_invoice_id IS NOT DISTINCT FROM $4::uuid AND issued_at>now()-interval '60 seconds' AND redeemed_at IS NULL AND revoked_at IS NULL`,
+    [t, c.contactId, sha(c.email), returnInvoiceId ?? null]
   );
   if (recent.rowCount) return;
   const grant = randomUUID(),
     token = makeToken('hi1', t, grant);
   await db.query(
-    `INSERT INTO portal_grants(tenant_id,id,client_id,contact_id,token_digest,address_digest) VALUES($1,$2,$3,$4,$5,$6)`,
-    [t, grant, c.clientId, c.contactId, sha(token), sha(c.email)]
+    `INSERT INTO portal_grants(tenant_id,id,client_id,contact_id,token_digest,address_digest,return_invoice_id) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+    [t, grant, c.clientId, c.contactId, sha(token), sha(c.email), returnInvoiceId ?? null]
   );
-  await sendHubMail(db, t, c.contactId, c.email, token);
+  await sendHubMail(db, t, c.contactId, c.email, token, returnInvoiceId);
 }
 export async function issueHubInvitation(db: PoolClient, actor: Staff, input: Invite) {
   await staffScope(db, actor, uuid(input.clientId), 'clients', 'edit');
@@ -161,7 +164,7 @@ export async function issueHubInvitation(db: PoolClient, actor: Staff, input: In
   await challenge(db, actor.tenantId, c);
   return { accepted: true };
 }
-export async function requestHubLogin(pool: Pool, input: { tenantId: string; email: string }) {
+export async function requestHubLogin(pool: Pool, input: { tenantId: string; email: string; returnInvoiceId?: string }) {
   if (typeof input.email !== 'string' || input.email.length > 254) return { accepted: true };
   const normalized = input.email.trim().toLowerCase();
   return tx(pool, uuid(input.tenantId), async (db) => {
@@ -176,7 +179,7 @@ export async function requestHubLogin(pool: Pool, input: { tenantId: string; ema
     if (found.rowCount === 1) {
       const row = found.rows[0],
         c = await contact(db, input.tenantId, row.client_id, row.id);
-      if (c?.email === normalized) await challenge(db, input.tenantId, c);
+      if (c?.email === normalized) await challenge(db, input.tenantId, c, input.returnInvoiceId);
     }
     return { accepted: true };
   });
@@ -380,7 +383,7 @@ async function principal(db: PoolClient, token: string, allowExpired = false): P
     delegateSession: session.delegate_session_id
   };
 }
-export async function requestHubReverification(pool: Pool, token: string) {
+export async function requestHubReverification(pool: Pool, token: string, returnInvoiceId?: string) {
   try {
     const p = parts('hs1', token);
     return await tx(pool, p.tenant, async (db) => {
@@ -401,7 +404,7 @@ export async function requestHubReverification(pool: Pool, token: string) {
         );
         return { accepted: true };
       }
-      await challenge(db, c.tenantId, c);
+      await challenge(db, c.tenantId, c, returnInvoiceId);
       return { accepted: true };
     });
   } catch (error) {
@@ -568,7 +571,7 @@ function propertyScope(expr: string) {
   return `(NOT EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=$1 AND pc.contact_id=$3::uuid)
  OR EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=$1 AND pc.contact_id=$3::uuid AND pc.property_id=${expr}))`;
 }
-const identity = (c: Principal) => [c.tenantId, c.clientId, c.contactId];
+const identity = (c: Pick<Principal, 'tenantId' | 'clientId' | 'contactId'>) => [c.tenantId, c.clientId, c.contactId];
 interface HubProperty {
   id: string;
   label: string;
@@ -662,7 +665,7 @@ function appointmentsSql(filter: string) {
 const future = `o.state='open' AND (CASE WHEN o.starts_at IS NULL THEN o.local_day>=(now() AT TIME ZONE o.tzid)::date ELSE o.starts_at>=now() END)`;
 async function documents(
   db: PoolClient,
-  c: Principal,
+  c: Pick<Principal,'tenantId'|'clientId'|'contactId'|'email'|'quoteScope'>,
   kind: 'quote' | 'invoice' | 'receipt',
   docId?: string
 ) {

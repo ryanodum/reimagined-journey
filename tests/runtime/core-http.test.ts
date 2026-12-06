@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { Pool } from 'pg';
+import { expectedWorkspaceHeader, workspaceActorKey } from '../../packages/contracts/src/workspace-actor.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
 import { buildServer } from '../../services/api/src/server.ts';
 
@@ -203,6 +204,49 @@ describe('Core HTTP service with isolated PostgreSQL roles', () => {
     assert.equal(calendar.dispatchResources.weekStart,7);
     assert.equal((await graph(crew,read)).errors?.[0]?.extensions?.code,'FORBIDDEN');
     assert.deepEqual(otherRead.regionalSettings, before.regionalSettings);
+
+    // Both editors loaded saved. A change to a different field can merge; changing the
+    // same field based on an obsolete value must report a conflict without writing.
+    const clockEdit = { requestId: randomUUID(), hourCycle: 12, expected: { hourCycle: 24 } };
+    const weekEdit = { requestId: randomUUID(), weekStart: 1, expected: { weekStart: 7 } };
+    const merged = await Promise.all([clockEdit, weekEdit].map(input => graph(owner, change, { input })));
+    for (const response of merged) assert.equal(response.errors, undefined);
+    const after = data(await graph<{ regionalSettings: RegionalSettings }>(owner, read)).regionalSettings;
+    assert.equal(after.hourCycle,12);
+    assert.equal(after.weekStart,1);
+    const stale = await graph(owner,change,{input:{requestId:randomUUID(),weekStart:2,expected:{weekStart:7}}});
+    assert.equal(stale.errors?.[0]?.extensions?.code,'CONFLICT');
+    const replay = await graph(owner,change,{input:weekEdit});
+    assert.deepEqual(replay,merged[1]);
+    assert.equal((await graph(owner,change,{input:{...weekEdit, expected:{weekStart:1}}})).errors?.[0]?.extensions?.code,'CONFLICT');
+    assert.equal((await graph(owner,change,{input:{requestId:randomUUID(),hourCycle:24,expected:{}}})).errors?.[0]?.extensions?.code,'INVALID_INPUT');
+    assert.equal(data(await graph<{regionalSettings:RegionalSettings}>(owner,read)).regionalSettings.weekStart,1);
+  });
+
+  it('checks the workspace and team member attached to a rendered command before executing it', async () => {
+    const owner = await login(south, south.ownerEmail);
+    const saved = '{ regionalSettings { weekStart } }';
+    const prior = data(await graph<{regionalSettings:{weekStart:number}}>(owner,saved)).regionalSettings.weekStart;
+    const update = {
+      query: 'mutation($i:RegionalSettingsInput!){updateRegionalSettings(input:$i){weekStart}}',
+      variables: { i: { requestId: randomUUID(), weekStart: prior === 7 ? 1 : 7, expected: { weekStart: prior } } },
+    };
+    for (const actor of [{tenantId:north.id,memberId:north.ownerId},{tenantId:south.id,memberId:south.crewId}]) {
+      const headers = { [expectedWorkspaceHeader]: workspaceActorKey(actor) };
+      const replies = await Promise.all([
+        post(staffGraph,update,owner,headers),
+        post('/v1/staff-operations/'+randomUUID(),{kind:'invoice-revert',batchId:randomUUID()},owner,headers),
+      ]);
+      for (const reply of replies) {
+        assert.equal(reply.status,409);
+        assert.equal((await reply.json() as {error:{code:string}}).error.code,'WORKSPACE_CHANGED');
+      }
+    }
+    const current = { [expectedWorkspaceHeader]: workspaceActorKey({tenantId:south.id,memberId:south.ownerId}) };
+    const checked = await post(staffGraph,{query:saved},owner,current);
+    assert.equal(checked.status,200);
+    assert.deepEqual((await checked.json() as {data:unknown}).data,{regionalSettings:{weekStart:prior}});
+    assert.equal((await post(staffGraph,update,undefined,current)).status,401);
   });
 
   it('revokes a deactivated member, preserves paid seats and other-location sessions, and requires fresh login after reactivation', async () => {

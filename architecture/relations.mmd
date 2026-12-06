@@ -961,6 +961,7 @@ erDiagram
   invoices ||..o{ lender_disclosures : "tenant_id,invoice_id"
   invoices ||..o{ payment_allocations : "tenant_id,invoice_id,client_id,currency"
   invoices |o..o{ payment_attempts : "tenant_id,invoice_id"
+  invoices |o..o{ portal_grants : "tenant_id,return_invoice_id"
   invoices ||..o{ portal_invoice_presentations : "tenant_id,invoice_id"
   invoices ||..o{ recurring_invoice_cycles : "tenant_id,invoice_id"
   invoices ||..o{ referral_redemptions : "tenant_id,invoice_id"

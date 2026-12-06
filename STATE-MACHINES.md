@@ -2,6 +2,20 @@
 
 This audit follows commands from staff, portal and mobile clients through PostgreSQL, the offline SQLite store, workers and provider callbacks. The comparison point is commit `b9f27e40669c7905afbfbdabfea4ea1029ea68ac`. Issue IDs below refer to this audit.
 
+## December 6 cross-role QA fixes
+
+| Workflow | Transition | Invariant |
+| --- | --- | --- |
+| Office money command | Submit → response lost → retry the same input → acknowledgement | The same staff actor and intent reuse the pending command ID in the originating tab. A confirmed success releases the ID for the next intentional operation. |
+| Field cash payment | Record → acknowledgement lost → reopen on the same device → confirm existing recording → acknowledged | An unresolved payment is bound to its tenant, member and invoice. A new identical payment is a separate, intentional operation. |
+| Booking | Resolve location → edit address → verify new coordinates → select appointment → submit → refresh receipt | The appointment uses the current property's service-area decision. A restored submission can recover its receipt without a second booking. |
+| Field day | Previously synced → connected refresh fails → cached and out of date → successful refresh | The operator sees freshness separately from the pending write count. A locally rejected note remains repairable before replay. |
+| Regional settings | Load → edit selected fields → save | Changed fields must still have their expected values when written. Simultaneous changes to separate fields can both commit. |
+| Invoice delivery | Missing recipient → designate billing contact → deliver → sign in → view invoice | A skipped draft stays a draft. A delivered invoice has a tenant-scoped destination and the Hub checks current document access. |
+| Reporting | Applied filters → edit draft → export or apply | Export and pagination use the applied selection until a new report load succeeds. |
+
+The [QA fix register](audits/DECEMBER-6-QA-FIXES.md) maps the 19 findings to their regression checks.
+
 ## December 2 functional parity revisions
 
 | Workflow | State and transition | Invariant and regression |

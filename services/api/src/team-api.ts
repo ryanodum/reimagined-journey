@@ -19,7 +19,8 @@ export const typeDefs = `
   input AssignTeamRoleInput { memberId: ID!, role: String!, requestId: ID! }
   input TeamStateInput { memberId: ID!, requestId: ID! }
   input MemberPermissionInput { memberId: ID!, capability: String!, action: String!, effect: String!, scope: String, requestId: ID! }
-  input RegionalSettingsInput { country: String, currency: String, timezone: String, weekStart: Int, dateFormat: String, hourCycle: Int, requestId: ID! }
+  input RegionalBaseline { country: String, currency: String, timezone: String, weekStart: Int, dateFormat: String, hourCycle: Int }
+  input RegionalSettingsInput { expected: RegionalBaseline, country: String, currency: String, timezone: String, weekStart: Int, dateFormat: String, hourCycle: Int, requestId: ID! }
   type Query {
     commercialAccount:Answers!
     viewer: Viewer!
@@ -80,6 +81,6 @@ export const resolvers = {
     deactivateTeamMember: permitted(teamWrite,deactivateTeamMember),
     reactivateTeamMember: permitted(teamWrite,reactivateTeamMember),
     setMemberPermission: permitted({feature:'OPS123',write:true,inputs:[...permissionFields,'requestId'],fields:permissionFields},setMemberPermission),
-    updateRegionalSettings: permitted({feature:'GAP-005',write:true,inputs:[...regionalFields,'requestId'],fields:regionalFields},updateRegionalSettings)
+    updateRegionalSettings: permitted({feature:'GAP-005',write:true,inputs:[...regionalFields,'expected','requestId'],fields:regionalFields},updateRegionalSettings)
   }
 };

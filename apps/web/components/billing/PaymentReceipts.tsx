@@ -1,6 +1,7 @@
 'use client';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { graph, message } from '../../lib/staff';
+import { useBillingMutation } from './commands';
 import { amount } from './model';
 type Receipt = {
   id: string;
@@ -11,7 +12,7 @@ type Receipt = {
   recipients: { id: string; name: string; email: string }[];
 };
 export function PaymentReceipts({ invoice, refresh }: { invoice: string; refresh: number }) {
-  const pending = useRef<{ id: string; key: string } | null>(null);
+  const mutate = useBillingMutation();
   const [rows, setRows] = useState<Receipt[]>([]),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false),
@@ -41,13 +42,8 @@ export function PaymentReceipts({ invoice, refresh }: { invoice: string; refresh
     setBusy(true);
     setError('');
     setNotice('');
-    const key = receipt.id + '-' + String(contactId);
-    if (pending.current?.key !== key) pending.current = { id: crypto.randomUUID(), key };
     try {
-      await graph('mutation($input:ReceiptDeliveryInput!){deliverPaymentReceipt(input:$input){id}}', {
-        input: { commandId: pending.current.id, receiptId: receipt.id, contactId },
-      });
-      pending.current = null;
+      await mutate('deliverPaymentReceipt', 'ReceiptDeliveryInput', { receiptId: receipt.id, contactId }, '{id}');
       setNotice('Receipt queued for email.');
     } catch (unexpected) {
       setError(message(unexpected));

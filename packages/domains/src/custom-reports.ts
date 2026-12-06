@@ -7,7 +7,7 @@ import type {
 } from '../../contracts/src/custom-reports.ts';
 import type { TrustedPolicyContext } from '../../policy/src/types.ts';
 import { checkCustomCatalog, compileCustomReport } from './custom-report-query.ts';
-import { command, conflict, deny, id, lost, note, type WorkContext } from './workforce-access.ts';
+import { command, conflict, WorkError, id, lost, note, type WorkContext } from './workforce-access.ts';
 import { digest } from './intake-validation.ts';
 export const reportRecord =
   'id,title,owner_id AS "ownerId",visibility,revision,published_revision AS "publishedRevision",invalidated_at AS "invalidatedAt"';
@@ -43,7 +43,7 @@ export async function getReportRecord(db: PoolClient, c: WorkContext, key: strin
     ).rows[0];
   if (!r || (r.ownerId !== c.actor.memberId && (r.visibility !== 'all_admins' || !r.publishedRevision)))
     return lost('Report unavailable.');
-  if (ownerOnly && r.ownerId !== c.actor.memberId) return deny();
+  if (ownerOnly && r.ownerId !== c.actor.memberId) throw new WorkError('FORBIDDEN', 'Only the report owner can change this custom report.');
   return r;
 }
 export async function reportRevision(db: PoolClient, t: string, key: string, n: number) {

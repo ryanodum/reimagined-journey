@@ -64,27 +64,67 @@ def staff_preview():
 def browser_flow():
     with sync_playwright() as runner:
         browser = runner.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
-        page = browser.new_page(viewport={'width': 1340, 'height': 900}, timezone_id='America/New_York')
+        account_context = browser.new_context(viewport={'width': 1340, 'height': 900}, timezone_id='America/New_York')
+        page = account_context.new_page()
         page.set_default_timeout(30000)
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        # The sign-in form is usable in the initial HTML, before loading any app scripts.
+        # Visitors can see the signed-out page and type before the application downloads.
         without_js = browser.new_page(java_script_enabled=False)
         without_js.goto(PORTAL + '/?tenant=' + TENANT)
         expect(without_js.get_by_label('Email address')).to_be_visible()
+        assert 'Enable JavaScript to request a sign-in link and open your Client Hub.' in without_js.locator('body').inner_text()
         without_js.close()
         no_session = page.request.get(PORTAL + '/api/hub/overview')
         assert no_session.status == 401 and no_session.json()['error']['code'] == 'UNAUTHORIZED'
-        page.goto(PORTAL + '/?tenant=' + TENANT)
-        page.get_by_label('Email address').fill(EMAIL)
-        page.get_by_role('button', name='Email my sign-in link').click()
+        # Independently delay hydration and the initial real anonymous overview.
+        chunks,overview,invitations=[],[],[]
+        pause_chunks=True
+        def intercept_script(route):
+            if pause_chunks: chunks.append(route)
+            else: route.continue_()
+        page.route('**/_next/static/**/*.js',intercept_script)
+        page.route('**/api/hub/overview?*',lambda route:overview.append(route),times=1)
+        page.on('request',lambda r:invitations.append(r.post_data_json) if r.url.endswith('/api/hub/invite') else None)
+        page.goto(PORTAL + '/?tenant=' + TENANT,wait_until='commit')
+        address=page.get_by_label('Email address')
+        send=page.get_by_role('button',name='Email my sign-in link')
+        expect(address).to_be_visible()
+        expect(send).to_be_disabled()
+        address.fill(EMAIL)
+        address.press('Enter')
+        assert len(invitations)==0 and '?tenant='+TENANT in page.url
+        pause_chunks=False
+        for chunk in chunks: chunk.continue_()
+        expect(send).to_be_enabled()
+        expect(address).to_have_value(EMAIL)
+        assert overview, 'The initial session check should be waiting on its actual response'
+        anonymous=overview[0].fetch()
+        assert anonymous.status==401
+        with page.expect_response(lambda r:'/api/hub/overview?' in r.url) as initial:
+            overview[0].fulfill(response=anonymous)
+        assert initial.value.json()['error']['code']=='UNAUTHORIZED'
+        page.evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))')
+        expect(address).to_have_value(EMAIL)
+        send.click()
         expect(page.get_by_text('If your email is on file, your sign-in link is on its way.')).to_be_visible()
+        assert invitations==[{'tenantId':TENANT,'email':EMAIL}]
         mail = subprocess.check_output(['bash', str(ROOT / 'tools/local-hub-mail.sh'),
                                         os.environ['FSM_TEST_MAIL_CONTAINER'], EMAIL], text=True)
+        assert '?tenant='+TENANT in mail
         fragment = re.search(r'#verify=([^\s]+)', mail).group(1)
         page.goto(PORTAL + '/#verify=' + fragment)
         expect(page.get_by_role('heading', name='Hi Avery')).to_be_visible()
         assert '#verify' not in page.url
+        other=browser.new_context()
+        legacy=other.new_page();legacy.goto(PORTAL+'/#verify='+fragment)
+        expect(legacy.get_by_text('This sign-in link or session is unavailable')).to_be_visible()
+        expect(legacy.get_by_label('Email address')).to_be_visible()
+        assert 'tenant='+TENANT in legacy.url and '#verify' not in legacy.url
+        legacy.get_by_label('Email address').fill(EMAIL)
+        legacy.get_by_role('button',name='Email my sign-in link').click()
+        expect(legacy.get_by_text('If your email is on file, your sign-in link is on its way.')).to_be_visible()
+        other.close()
         # Existing signed-in browsers may have only the original path-scoped session.
         cookies = page.context.cookies()
         assert any(c['name'] == 'fsm_client_hub' and c['path'] == '/api/hub' and c['httpOnly'] for c in cookies)
@@ -110,6 +150,15 @@ def browser_flow():
         expect(page.get_by_text('Your request was sent.')).to_be_visible()
         expect(page.get_by_text(SUMMARY, exact=True)).to_be_visible()
         page.get_by_role('button', name='Appointments', exact=True).click()
+        page.reload()
+        expect(page.get_by_role('heading',name='Appointments',exact=True)).to_be_visible()
+        page.get_by_role('button',name='Requests',exact=True).click()
+        expect(page.get_by_role('heading',name='Requests',exact=True)).to_be_visible()
+        page.go_back()
+        expect(page.get_by_role('heading',name='Appointments',exact=True)).to_be_visible()
+        page.go_forward()
+        expect(page.get_by_role('heading',name='Requests',exact=True)).to_be_visible()
+        page.go_back()
         confirm = page.get_by_role('button', name='Confirm appointment', exact=True).first
         expect(confirm).to_be_enabled()
         confirm.click()
@@ -147,6 +196,8 @@ def browser_flow():
         expect(page.get_by_text('Your card was removed.')).to_be_visible()
         owner, preview, form_name = staff_preview()
         page.reload()
+        expect(page.get_by_role('heading',name='Wallet',exact=True)).to_be_visible()
+        page.get_by_role('button',name='Overview',exact=True).click()
         page.get_by_role('button', name='Request service', exact=True).click()
         page.get_by_label('Request type').select_option(label=form_name)
         page.get_by_role('button', name='Next page').click()
@@ -161,8 +212,20 @@ def browser_flow():
         page.get_by_label('What work do you need?').fill('Include access details in appointment')
         page.get_by_role('button', name='Send request').click()
         expect(page.get_by_text('Your request was sent.')).to_be_visible()
+        stale=account_context.new_page()
+        stale.goto(PORTAL+'/?tenant='+TENANT)
+        expect(stale.get_by_role('heading',name='Hi Avery')).to_be_visible()
+        stale.get_by_role('button',name='Appointments',exact=True).click()
+        stale.get_by_role('button',name='Requests',exact=True).click()
         page.get_by_role('button', name='Sign out', exact=True).click()
         expect(page.get_by_text('You are signed out.')).to_be_visible()
+        with stale.expect_response(lambda r:'/api/hub/overview' in r.url) as after_logout:
+            stale.go_back()
+        assert after_logout.value.status==401
+        expect(stale.get_by_role('heading',name='Welcome to your client hub.')).to_be_visible()
+        expect(stale.get_by_role('heading',name='Past appointments')).to_have_count(0)
+        expect(stale.get_by_text(SUMMARY,exact=True)).to_have_count(0)
+        stale.close()
         assert not any(c['name'] in ('fsm_client_hub', 'fsm_hub_present') for c in page.context.cookies())
         page.context.add_cookies([{'name':'fsm_hub_present','value':'1','url':PORTAL}])
         response = page.request.get(PORTAL + '/api/hub/overview')

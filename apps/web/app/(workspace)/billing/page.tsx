@@ -7,7 +7,7 @@ export default async function BillingPage({
 }) {
   const p = await searchParams;
   const invoice = p.invoice ?? p.invoiceId;
-  const allowed = ['all', 'issued', 'partially paid', 'past due', 'paid', 'written_off', 'void'];
+  const allowed = ['all', 'draft', 'issued', 'partially paid', 'past due', 'paid', 'written_off', 'void'];
   return (
     <Billing
       initial={{

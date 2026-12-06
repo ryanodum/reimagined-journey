@@ -70,7 +70,7 @@ def run():
             env['FSM_CHROMIUM']=shutil.which('chromium')
         log=work/'private-startup.log'
         with log.open('w') as output:
-            backend=subprocess.Popen(['bash','tools/core-database.sh','serve'],cwd=ROOT,env=env,
+            backend=subprocess.Popen((['bash','tools/core-database.sh','serve','money'] if external_payments else ['bash','tools/core-database.sh','serve']),cwd=ROOT,env=env,
                                      stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
             try:
                 deadline=time.monotonic()+240
@@ -105,6 +105,8 @@ def run():
                         if frontend.poll() is not None:
                             raise RuntimeError('Mobile web server exited early.')
                         time.sleep(.1)
+                    if field:
+                        subprocess.run([sys.executable,ROOT/'tests/browser/app_icons.py',env['FSM_MOBILE_ORIGIN']],check=True)
                     deadline=time.monotonic()+120
                     while staff is not None:
                         try:

@@ -588,6 +588,34 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
         includePdf: true,
         message: 'Thank you for choosing us.',
       };
+    const canBatchEmail = async () => (await read(
+      'query($id:ID!){financialInvoiceDetail(invoiceId:$id,delivery:true)}', { id: merged.id }
+    )).financialInvoiceDetail.hasBillingEmail;
+    await sql('UPDATE contacts SET billing_contact=false WHERE tenant_id=$1 AND id=$2', [t, ordinary.contact]);
+    assert.equal(await canBatchEmail(), false);
+    const noRecipient = await graph('emailInvoiceBatch', 'InvoiceEmailInput', {
+      invoiceIds: [merged.id], includePdf: true
+    });
+    assert.deepEqual(noRecipient, [{ invoiceId: merged.id, state: 'no_billing_contact', contacts: 0 }]);
+    assert.equal((await sql('SELECT state FROM invoices WHERE tenant_id=$1 AND id=$2', [t, merged.id])).rows[0].state, 'draft');
+    await sql('UPDATE contacts SET billing_contact=true WHERE tenant_id=$1 AND id=$2', [t, ordinary.contact]);
+    await sql(`UPDATE contacts SET communication_preferences='{"emailAllowed":false}' WHERE tenant_id=$1 AND id=$2`, [t, ordinary.contact]);
+    assert.equal(await canBatchEmail(), false);
+    await sql("UPDATE contacts SET communication_preferences='{}',hub_access=false WHERE tenant_id=$1 AND id=$2", [t, ordinary.contact]);
+    const emailOnly = await read('query($id:ID!){financialInvoiceDetail(invoiceId:$id,delivery:true)}', { id: otherInv });
+    assert.equal(emailOnly.financialInvoiceDetail.hasEmailOnlyRecipient, true);
+    await graph('emailInvoiceBatch', 'InvoiceEmailInput', {
+      invoiceIds: [otherInv], includePdf: true, message: 'Billing copy only'
+    });
+    const billingCopy = (await sql(
+      "SELECT body_text,attachments FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND recipient=$2 AND body_text LIKE 'Billing copy only%'",
+      [t, ordinary.mail]
+    )).rows[0];
+    assert.equal(billingCopy.attachments.length, 1);
+    assert.match(billingCopy.body_text, /arrange payment/);
+    assert.doesNotMatch(billingCopy.body_text, /https?:\/\//);
+    await sql("UPDATE contacts SET hub_access=true WHERE tenant_id=$1 AND id=$2", [t, ordinary.contact]);
+    assert.equal(await canBatchEmail(), true);
     const sent = await graph('emailInvoiceBatch', 'InvoiceEmailInput', dispatchInput);
     assert.equal(sent.filter((r: { state: string }) => r.state === 'sent').length, 2);
     assert.equal(sent.find((r: { invoiceId: string }) => r.invoiceId === milestone.id).state, 'skipped');
@@ -601,6 +629,22 @@ test('E2E-03 | Progress scope revision, isolated deposit credit, customer partia
       ).rows[0].n,
       2
     );
+    const batchEmails = (await sql(
+      "SELECT body_text FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND recipient=$2 AND body_text LIKE 'Thank you for choosing us.%'",
+      [t, ordinary.mail]
+    )).rows;
+    const documents = new Set();
+    for (const mail of batchEmails) {
+      const link = new URL(mail.body_text.match(/https?:\/\/\S+/)[0]);
+      assert.equal(link.searchParams.get('tenant'), t);
+      assert.equal(link.searchParams.get('kind'), 'invoice');
+      const doc = link.searchParams.get('document');
+      assert(doc);
+      documents.add(doc);
+      assert.equal((await call('/hub/documents/invoice/' + doc, undefined, ordinaryHub)).status, 200);
+      assert.equal((await call('/hub/documents/invoice/' + doc, undefined, projectHub)).status, 404);
+    }
+    assert.deepEqual(documents, new Set([merged.id, otherInv]));
     const printed = await graph('printInvoiceBatch', 'InvoicePrintInput', {
       invoiceIds: [merged.id, otherInv, milestone.id],
       labels: true,

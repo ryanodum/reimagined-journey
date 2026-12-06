@@ -3,7 +3,8 @@ import { useWebLocale } from '../WebLocale';
 import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
-import { mutate, val } from './model';
+import { val } from './model';
+import { useBillingMutation } from './commands';
 
 export function downloadPdf(base64: string, filename: string) {
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)),
@@ -23,6 +24,7 @@ export default function StatementExport({
   currency: string;
   today: string;
 }) {
+  const mutate = useBillingMutation();
   const { t } = useWebLocale();
   const [contacts, setContacts] = useState<{ id: string; name: string; email: string }[]>(),
     [error, setError] = useState(''),

@@ -3,6 +3,7 @@ import '../operations.css';
 import { useWebLocale } from '../WebLocale';
 import { InvoiceTaxSelect } from '../TaxSettings';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { CashEntry, type CashDraft } from './CashEntry';
 import { useEffect, useRef, useState } from 'react';
 import { graph, message } from '../../lib/staff';
@@ -13,7 +14,8 @@ import ProgressBilling from './ProgressBilling';
 import StatementExport from './StatementExport';
 import InvoiceHistory from './InvoiceHistory';
 import InvoiceBatches from './InvoiceBatches';
-import { amount, minor, mutate, val, type Invoice, type Run, type Statement } from './model';
+import { amount, minor, val, type Invoice, type Run, type Statement } from './model';
+import { useBillingMutation } from './commands';
 import {
   BillingPager,
   BillingPicker,
@@ -31,6 +33,14 @@ import {
   type InvoiceTotals,
 } from './billing-pages';
 
+const billingSections = {
+  invoices: 'Invoices',
+  progress: 'Progress billing',
+  statements: 'Statements',
+  batches: 'Batches',
+} as const;
+type BillingSection = keyof typeof billingSections;
+
 export type BillingLink = { invoice: string; search: string; status: string };
 function updateLink(changes: Partial<BillingLink>) {
   const url = new URL(window.location.href);
@@ -43,8 +53,10 @@ function updateLink(changes: Partial<BillingLink>) {
 }
 export default function Billing({ initial }: { initial: BillingLink }) {
   const { t } = useWebLocale();
-  const [section, setSection] = useState('Invoices'),
-    [busy, setBusy] = useState(false),
+  const requested = useSearchParams().get('section') ?? 'invoices';
+  const selected = Object.hasOwn(billingSections, requested) ? requested as BillingSection : 'invoices';
+  const section = billingSections[selected];
+  const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [ok, setOk] = useState(''),
     [rev, setRev] = useState(0),
@@ -74,6 +86,14 @@ export default function Billing({ initial }: { initial: BillingLink }) {
   function changed(values: Partial<BillingLink>) {
     setLink((current) => ({ ...current, ...values }));
     updateLink(values);
+  }
+  function openSection(key: string) {
+    if (key === selected) return;
+    const url = new URL(window.location.href);
+    if (key === 'invoices') url.searchParams.delete('section');
+    else url.searchParams.set('section', key);
+    url.hash = '';
+    window.history.pushState(null, '', url);
   }
   const run: Run = async (fn, m) => {
     setBusy(true);
@@ -108,9 +128,9 @@ export default function Billing({ initial }: { initial: BillingLink }) {
             <a href="/billing/payouts">{t('Payouts')}</a>
             <a href="/invoice-content">{t('Invoice attachments')}</a>
             <a href="/invoice-delivery">{t('Delivery and payment terms')}</a>
-            {['Invoices', 'Progress billing', 'Statements', 'Batches'].map((s) => (
-              <button key={s} aria-current={section === s ? 'page' : undefined} onClick={() => setSection(s)}>
-                {t(s)}
+            {Object.entries(billingSections).map(([key, label]) => (
+              <button key={key} aria-current={selected === key ? 'page' : undefined} onClick={() => openSection(key)}>
+                {t(label)}
               </button>
             ))}
           </nav>
@@ -159,6 +179,7 @@ function Invoices({
   link: BillingLink;
   changed: (values: Partial<BillingLink>) => void;
 }) {
+  const mutate = useBillingMutation();
   const { t, systemValue } = useWebLocale();
   const cashDrafts = useRef(new Map<string, CashDraft>());
   const [source, setSource] = useState('manual');
@@ -632,17 +653,22 @@ function Invoices({
           className="wf-card"
           onSubmit={(e) => {
             e.preventDefault();
-            const f = new FormData(e.currentTarget);
+            const form = e.currentTarget;
+            const f = new FormData(form);
             void run(
-              () =>
-                mutate('recordFinancialDeposit', 'FinancialDeposit', {
+              async () => {
+                await mutate('recordFinancialDeposit', 'FinancialDeposit', {
                   clientId: val(f, 'client'),
                   method: val(f, 'method'),
                   currency: h.currency,
                   receivedOn: val(f, 'day'),
                   amountMinor: minor(val(f, 'amount'), h.currency),
                   reference: val(f, 'reference'),
-                }),
+                });
+                // Keep the selected customer and receipt method for the next entry.
+                (form.elements.namedItem('amount') as HTMLInputElement).value = '';
+                (form.elements.namedItem('reference') as HTMLInputElement).value = '';
+              },
               t('Deposit recorded.')
             );
           }}

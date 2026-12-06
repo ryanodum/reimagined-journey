@@ -26,6 +26,10 @@ export function ClientRecord({ id }: { id: string }) {
   const [actions, setActions] = useState<string[]>([]),
     [hubBusy, setHubBusy] = useState(false);
   const editor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (client?.id === id && window.location.hash === '#contacts')
+      document.getElementById('contacts')?.scrollIntoView();
+  }, [id, client?.id]);
   const propertyVersions = client?.properties.map((p) => p.id + '-' + p.revision).join(',') ?? '';
   useEffect(() => {
     let live = true;
@@ -327,7 +331,7 @@ export function ClientRecord({ id }: { id: string }) {
           )}
         </div>
       </section>
-      <section className="record-section">
+      <section id="contacts" className="record-section">
         <div className="split">
           <h2>Contacts</h2>
           {actions.includes('createClientContact') && (

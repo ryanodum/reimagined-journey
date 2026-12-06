@@ -1,4 +1,13 @@
 import type { FieldChecklist, FieldNote } from './field-records.ts';
+// JSON Schema maxLength counts Unicode code points, including a single point for each emoji.
+export const fieldNoteLimit = 20000;
+export const fieldNoteLimitMessage = 'Shorten the visit note to 20,000 characters or fewer.';
+export function fieldNoteTooLong(text: string) {
+  if (text.length <= fieldNoteLimit) return false;
+  let count = 0;
+  for (const _ of text) if (++count > fieldNoteLimit) return true;
+  return false;
+}
 export interface DayVisit {
   id: string;
   jobId: string;

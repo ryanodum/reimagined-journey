@@ -1,13 +1,17 @@
 import type { PoolClient } from 'pg';
 import { authorize, type TrustedPolicyContext } from '../../policy/src/index.ts';
 import { buildScopedReportSource, type ReportInput } from './reporting.ts';
+import { reportDatasets } from './report-datasets.ts';
+import { reportSourcePermissions } from './reporting.ts';
+import { canReadCustomReports } from './custom-report-query.ts';
+import { marketplaceAuthority } from './report-schedule-scope.ts';
 import { TeamError } from './team.ts';
 type Filters = Pick<ReportInput, 'from' | 'to' | 'clientId' | 'status'>;
 function scope(
   p: TrustedPolicyContext,
   db: PoolClient,
   featureId: string,
-  source: Awaited<ReturnType<typeof buildScopedReportSource>>,
+  source: Pick<Awaited<ReturnType<typeof buildScopedReportSource>>, 'proofs'>,
   write = false
 ) {
   const proofs = source.proofs;
@@ -30,11 +34,34 @@ function scope(
   )
     throw new TeamError('FORBIDDEN', 'Your role cannot access these business metrics.');
 }
+const invoiceColumns = ['id', 'currency', 'amountMinor', 'taxMinor', 'status'];
+const cashColumns = ['currency', 'amountMinor', 'tipMinor', 'feeMinor'];
+const activityDatasets = ['requests', 'quote-conversion', 'one-off-jobs', 'recurring-jobs'];
+export function reportingTools(db: PoolClient, p: TrustedPolicyContext) {
+  function permitted(check: () => boolean) {
+    try { return check(); } catch (error) {
+      if (error instanceof TeamError && error.code === 'FORBIDDEN') return false;
+      throw error;
+    }
+  }
+  function source(key: string, columns: string[], feature?: string) {
+    const access = reportSourcePermissions(db, p, reportDatasets.find(d => d.key === key)!);
+    if (feature) scope(p, db, feature, access);
+    return columns.every(column => access.columns.includes(column));
+  }
+  return {
+    insights: permitted(() => source('invoices', invoiceColumns, 'OPS116') &&
+      source('payment-transactions', cashColumns) && activityDatasets.every(key => source(key, ['id']))),
+    geography: permitted(() => source('invoices', invoiceColumns, 'OPS117')),
+    schedules: permitted(() => marketplaceAuthority(db, p, false).allowed),
+    custom: canReadCustomReports(db, p),
+  };
+}
 export async function businessInsights(db: PoolClient, p: TrustedPolicyContext, input: Filters) {
   const invoice = await buildScopedReportSource(db, p, {
     ...input,
     dataset: 'invoices',
-    columns: ['id', 'currency', 'amountMinor', 'taxMinor', 'status']
+    columns: invoiceColumns
   });
   scope(p, db, 'OPS116', invoice);
   const financial = (
@@ -47,7 +74,7 @@ export async function businessInsights(db: PoolClient, p: TrustedPolicyContext, 
     ...input,
     status: null,
     dataset: 'payment-transactions',
-    columns: ['currency', 'amountMinor', 'tipMinor', 'feeMinor']
+    columns: cashColumns
   });
   const cash = (
     await db.query(
@@ -56,7 +83,7 @@ export async function businessInsights(db: PoolClient, p: TrustedPolicyContext, 
     )
   ).rows;
   const activity: Record<string, number> = {};
-  for (const dataset of ['requests', 'quote-conversion', 'one-off-jobs', 'recurring-jobs']) {
+  for (const dataset of activityDatasets) {
     const src = await buildScopedReportSource(db, p, { ...input, status: null, dataset, columns: ['id'] });
     activity[dataset] = (
       await db.query(`SELECT count(*)::int count FROM (${src.sql}) r`, src.values)
@@ -68,7 +95,7 @@ export async function revenueHeatmap(db: PoolClient, p: TrustedPolicyContext, in
   const src = await buildScopedReportSource(db, p, {
     ...input,
     dataset: 'invoices',
-    columns: ['id', 'currency', 'amountMinor', 'taxMinor', 'status']
+    columns: invoiceColumns
   });
   scope(p, db, 'OPS117', src);
   return (

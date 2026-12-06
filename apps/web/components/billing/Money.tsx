@@ -1,6 +1,9 @@
 'use client';
+import { useWorkspaceGraph } from '../WorkspaceActor';
 import { useEffect, useState, type FormEvent } from 'react';
-import { graph, message, titleCase } from '../../lib/staff';
+import { message, titleCase } from '../../lib/staff';
+import { useFinancialRefresh } from './FinancialRefresh';
+import { useBillingMutation } from './commands';
 type Product = 'wisetack' | 'capital' | 'treasury' | 'fundbox' | 'alternative';
 interface MoneyHome {
   products: { product: Product; mode: string; partner: string }[];
@@ -58,6 +61,8 @@ const amount = (f: FormData, name: string) => {
   return (BigInt(m[1]) * 100n + BigInt((m[2] ?? '').padEnd(2, '0'))).toString();
 };
 export default function Money() {
+  const graph = useWorkspaceGraph();
+  const mutate = useBillingMutation();
   const [home, setHome] = useState<MoneyHome>(),
     [tab, setTab] = useState<Product>(),
     [busy, setBusy] = useState(false),
@@ -68,6 +73,7 @@ export default function Money() {
     setHome(v.moneyServicesWorkspace);
     setTab((old) => old ?? v.moneyServicesWorkspace.products[0]?.product);
   }
+  const activity = useFinancialRefresh(refresh);
   useEffect(() => {
     refresh().catch((e) => setFailure(message(e)));
   }, []);
@@ -79,37 +85,31 @@ export default function Money() {
     success: string
   ) {
     e.preventDefault();
+    if (busy || activity.stale) return;
     const form = e.currentTarget,
-      f = new FormData(form),
-      key = form.dataset.command ?? crypto.randomUUID();
-    form.dataset.command = key;
+      f = new FormData(form);
     setBusy(true);
     setFailure('');
     setNotice('');
     try {
-      const r = await graph<Record<string, { href?: string }>>(`mutation($i:${kind}!){${name}(input:$i)}`, {
-        i: { commandId: key, ...build(f) },
-      });
-      delete form.dataset.command;
-      if (r[name]?.href) window.open(r[name].href, '_blank', 'noopener,noreferrer');
-      await refresh();
+      const r = await mutate<{ href?: string }>(name, kind, build(f));
       form.reset();
       setNotice(success);
+      if (r?.href) window.open(r.href, '_blank', 'noopener,noreferrer');
+      await activity.refresh();
     } catch (err) {
       setFailure(message(err));
     } finally {
       setBusy(false);
     }
   }
-  const resetKey = (e: FormEvent<HTMLFormElement>) => {
-    delete e.currentTarget.dataset.command;
-  };
   return (
     <section className="wf-page">
       <header>
         <h1>Financial services</h1>
         <a href="/billing">Back to billing</a>
       </header>
+      {activity.recovery}
       {failure && <p role="alert">{failure}</p>}
       {notice && <p role="status">{notice}</p>}
       {!home && !failure && <p role="status">Loading financial services…</p>}
@@ -137,7 +137,6 @@ export default function Money() {
                 <h2>Offer financing</h2>
                 {home.eligibleJobs.length ? (
                   <form
-                    onInput={resetKey}
                     onSubmit={(e) =>
                       act(
                         e,
@@ -170,7 +169,7 @@ export default function Money() {
                       <input name="residential" type="checkbox" required />
                       This is residential, one-off work.
                     </label>
-                    <button disabled={busy}>Create financing application</button>
+                    <button disabled={busy || activity.stale}>Create financing application</button>
                   </form>
                 ) : (
                   <p>No eligible uninvoiced jobs.</p>
@@ -195,14 +194,15 @@ export default function Money() {
             <section className="book-card">
               <h2>Capital offers</h2>
               <button
-                disabled={busy}
+                disabled={busy || activity.stale}
                 onClick={async () => {
                   setBusy(true);
                   try {
                     await graph('mutation($id:ID!){refreshCapitalOffers(commandId:$id)}', {
                       id: crypto.randomUUID(),
                     });
-                    await refresh();
+                    setNotice('Lender offers checked.');
+                    await activity.refresh();
                   } catch (e) {
                     setFailure(message(e));
                   } finally {
@@ -228,7 +228,6 @@ export default function Money() {
                   )}
                   {o.status === 'offered' && (
                     <form
-                      onInput={resetKey}
                       onSubmit={(e) =>
                         act(
                           e,
@@ -253,12 +252,11 @@ export default function Money() {
                         Confirm owner password
                         <input name="password" type="password" autoComplete="current-password" required />
                       </label>
-                      <button disabled={busy}>Continue with lender</button>
+                      <button disabled={busy || activity.stale}>Continue with lender</button>
                     </form>
                   )}
                   {o.status === 'funded' && (
                     <form
-                      onInput={resetKey}
                       onSubmit={(e) =>
                         act(
                           e,
@@ -281,7 +279,7 @@ export default function Money() {
                         Confirm owner password
                         <input name="password" type="password" autoComplete="current-password" required />
                       </label>
-                      <button disabled={busy}>Request repayment</button>
+                      <button disabled={busy || activity.stale}>Request repayment</button>
                     </form>
                   )}
                   {home.repayments
@@ -306,7 +304,6 @@ export default function Money() {
                       Balance {usd(x.balanceMinor)} · Available {usd(x.availableMinor)}
                     </p>
                     <form
-                      onInput={resetKey}
                       onSubmit={(e) =>
                         act(
                           e,
@@ -342,7 +339,7 @@ export default function Money() {
                         Confirm owner password
                         <input name="password" type="password" autoComplete="current-password" required />
                       </label>
-                      <button disabled={busy}>Request transfer</button>
+                      <button disabled={busy || activity.stale}>Request transfer</button>
                     </form>
                   </article>
                 ))}
@@ -356,7 +353,6 @@ export default function Money() {
                 <h2>Spend cards</h2>
                 {home.cardholders.length > 0 && (
                   <form
-                    onInput={resetKey}
                     onSubmit={(e) =>
                       act(
                         e,
@@ -381,13 +377,12 @@ export default function Money() {
                       Confirm owner password
                       <input name="password" type="password" autoComplete="current-password" required />
                     </label>
-                    <button disabled={busy}>Issue physical card</button>
+                    <button disabled={busy || activity.stale}>Issue physical card</button>
                   </form>
                 )}
                 {home.cards.map((c) => (
                   <form
                     key={c.id}
-                    onInput={resetKey}
                     onSubmit={(e) =>
                       act(
                         e,
@@ -443,7 +438,7 @@ export default function Money() {
                       Confirm owner password
                       <input type="password" name="password" autoComplete="current-password" required />
                     </label>
-                    <button disabled={busy}>Save card controls</button>
+                    <button disabled={busy || activity.stale}>Save card controls</button>
                   </form>
                 ))}
               </section>
@@ -453,7 +448,6 @@ export default function Money() {
             <section className="book-card">
               <h2>Invoice financing application</h2>
               <form
-                onInput={resetKey}
                 onSubmit={(e) =>
                   act(
                     e,
@@ -477,7 +471,7 @@ export default function Money() {
                   <input name="consent" type="checkbox" required />I authorize sharing these invoice balances
                   and dates with Fundbox for underwriting.
                 </label>
-                <button disabled={busy || !home.openInvoices.length}>Submit application</button>
+                <button disabled={busy || activity.stale || !home.openInvoices.length}>Submit application</button>
               </form>
               {home.applications.map((f) => (
                 <p key={f.id}>
@@ -490,7 +484,6 @@ export default function Money() {
             <section className="book-card">
               <h2>Online payment gateway</h2>
               <form
-                onInput={resetKey}
                 onSubmit={(e) =>
                   act(
                     e,
@@ -515,7 +508,7 @@ export default function Money() {
                   Signed support reference
                   <input name="reference" required />
                 </label>
-                <button disabled={busy}>Activate gateway</button>
+                <button disabled={busy || activity.stale}>Activate gateway</button>
               </form>
             </section>
           )}

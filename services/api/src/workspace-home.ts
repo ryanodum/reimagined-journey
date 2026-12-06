@@ -2,6 +2,9 @@ import { getNamedType, isObjectType, type GraphQLResolveInfo } from 'graphql';
 import { collectFields, collectSubfields } from 'graphql/execution/collectFields.js';
 import type { PoolClient } from 'pg';
 import { GraphQLError } from 'graphql';
+import { clientDirectoryScope } from '../../../packages/domains/src/staff-directory.ts';
+import { canExportWorkspace } from '../../../packages/domains/src/portability.ts';
+import { canReadSecurityStatus } from '../../../packages/domains/src/account-security.ts';
 import { liveProfitFlags } from '../../../packages/domains/src/workforce-costs.ts';
 import { validHomePage, type HomePage } from './workspace-home-page.ts';
 import { dispatchAccess, dispatchResources, schedule } from '../../../packages/domains/src/dispatch.ts';
@@ -12,7 +15,7 @@ import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 
 export const workspaceHomeSchema = `
- type StaffIdentityCard { memberName:String!,businessName:String!,region:String!,timezone:String!,actions:[String!]!,areas:[String!]! }
+ type StaffIdentityCard { memberName:String!,businessName:String!,region:String!,timezone:String!,actions:[String!]!,tools:[String!]!,areas:[String!]! }
  type WorkspaceCrewRow {id:ID!,name:String!,current:String,status:String!,done:Int!,total:Int!}
  type WorkspaceDay {done:Int!,inProgress:Int!,late:Int!,upcoming:Int!,people:Int!,crew:[WorkspaceCrewRow!]!,tomorrow:Int!,unassigned:Int!,showTimers:Boolean!}
  type WorkspaceMoney {currency:String!,invoiced:String!,collected:String!,owed:String!}
@@ -32,10 +35,14 @@ async function identity(db: PoolClient, p: TrustedPolicyContext) {
   ).rows[0];
   const grants = (resource: string, action: string) => Boolean(grantedScope(p.grants, resource, action));
   const areas = ['clients', 'requests', 'quotes', 'jobs', 'invoices', 'timesheets', 'reports'].filter(
-    (area) => grants(area, 'read')
+    (area) => area === 'clients' ? !!clientDirectoryScope(p) : grants(area, 'read')
   );
   if (dispatchAccess(p).schedule) areas.push('schedule');
-  return { ...row, areas, actions: ['clients', 'jobs', 'quotes'].filter((r) => grants(r, 'create')) };
+  const actions = ['clients', 'jobs', 'quotes'].filter((r) => grants(r, 'create'));
+  const tools: string[] = [];
+  if (canExportWorkspace(db, p, p.account.id)) tools.push('workspaceExport');
+  if (canReadSecurityStatus(p)) tools.push('accountSecurity');
+  return { ...row, areas, actions, tools };
 }
 async function scopedReport(
   db: PoolClient,

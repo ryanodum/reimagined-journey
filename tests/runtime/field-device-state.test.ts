@@ -563,3 +563,51 @@ test('grouped review binds the current visit and exact unsent append-only notes 
   ]);
   assert.equal(await store.cacheUsage(), photo.size);
 });
+
+test('oversized field notes stay editable and older rejected notes can be repaired without blocking later work', async (t) => {
+  const { db, store, visit, transport, files } = await device(t);
+  const oversized = '🌿'.repeat(20001);
+  const boundary = '🌿'.repeat(20000);
+  const photo = { hash: 'a'.repeat(64), size: 128, name: 'valve.jpg', mimeType: 'image/jpeg' };
+  const note = (body: string) => ({ kind: 'add_note' as const, body, assetIds: [] });
+  await store.saveDraft(visit.id, oversized, photo);
+  await assert.rejects(store.enqueue(visit.id, note(oversized), [photo]), /20,000/);
+  assert.equal((await store.draft(visit.id)).body, oversized);
+  assert.equal((await store.queue()).length, 0);
+  // Seed the exact retry state and attachment links left on disk by the older app.
+  const first = await store.enqueue(visit.id, note(boundary), [photo]);
+  const next = await store.enqueue(visit.id, note('Following valid work'));
+  db.prepare("UPDATE field_ops SET body=?,status='retry',attempts=2 WHERE id=?").run(JSON.stringify(note(oversized)), first);
+  await store.open();
+  assert.deepEqual((await store.queue()).map((op) => op.status), ['conflict', 'pending']);
+  await assert.rejects(store.correctOversizedNote(first, oversized), /20,000/);
+  await assert.rejects(store.rebase(first), /20,000/);
+  const sent: { id: string; text: string; images: number }[] = [];
+  const remote = { ...transport, async send(command: Parameters<OfflineTransport['send']>[0]) {
+    if (command.body.kind === 'add_note') sent.push({id: command.operationId, text: command.body.body, images: command.body.assetIds.length});
+    return transport.send(command);
+  }};
+  await store.sync(remote, () => true, true);
+  assert.equal(sent.length, 0);
+  await store.correctOversizedNote(first, boundary);
+  await store.sync(remote, () => true);
+  assert.deepEqual(sent, [{ id: first, text: boundary, images: 1 }, { id: next, text: 'Following valid work', images: 0 }]);
+  await store.sync(remote, () => true, true);
+  assert.equal(sent.length, 2);
+  assert.deepEqual((await store.queue()).map((op) => op.status), ['done','done']);
+  assert.equal(files.has(photo.hash), true, 'the unsubmitted draft still references its picture');
+});
+
+test('permanent wire validation rejections can be discarded while a transient error stays retryable', async (t) => {
+  const { store, visit, transport } = await device(t);
+  const first = await store.enqueue(visit.id, {kind:'add_note', body:'old incompatible payload', assetIds:[]});
+  await store.enqueue(visit.id, {kind:'add_note', body:'following', assetIds:[]});
+  const remote = (code: string) => ({ ...transport, async send() { throw new SyncIssue(code, 'Request failed'); } });
+  await store.sync(remote('503'), () => true);
+  assert.equal((await store.queue())[0].status, 'retry');
+  await store.sync(remote('invalid_request'), () => true, true);
+  assert.equal((await store.queue())[0].status, 'conflict');
+  await store.discardConflict(first);
+  await store.sync(transport, () => true);
+  assert.deepEqual((await store.queue()).map((x) => x.status), ['superseded', 'done']);
+});

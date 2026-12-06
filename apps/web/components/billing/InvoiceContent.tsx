@@ -1,6 +1,8 @@
 'use client';
+import { useWorkspaceGraph, useWorkspaceActor } from '../WorkspaceActor';
+import { expectedWorkspaceHeader } from '../../../../packages/contracts/src/workspace-actor';
 import { useRef, useState, type FormEvent } from 'react';
-import { graph, message } from '../../lib/staff';
+import { message } from '../../lib/staff';
 import { BillingPicker, useInvoiceChoice } from './billing-pages';
 type Candidate = { id: string; originKey: string; name: string; source?: string };
 type Editor = {
@@ -10,6 +12,8 @@ type Editor = {
   suggestions: Candidate[];
 };
 export default function InvoiceContent() {
+  const graph = useWorkspaceGraph();
+  const actor = useWorkspaceActor();
   const docs = useInvoiceChoice({ status: 'all' });
   const choice = docs.id,
     selected = docs.selected;
@@ -88,6 +92,7 @@ export default function InvoiceContent() {
         {
           method: 'POST',
           headers: {
+            [expectedWorkspaceHeader]: actor,
             'content-type': 'application/octet-stream',
             'x-command-id': (form.dataset.command ??= crypto.randomUUID()),
             'x-field-filename': encodeURIComponent(file.name),

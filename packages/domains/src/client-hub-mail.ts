@@ -26,6 +26,7 @@ export async function sendHubMail(
   contact: string,
   email: string,
   challenge: string,
+  returnInvoiceId?: string,
 ) {
   const production = process.env.FSM_HUB_MAIL_MODE === 'production';
   if (process.env.NODE_ENV === 'production' && !production)
@@ -38,7 +39,13 @@ export async function sendHubMail(
     (origin.protocol !== 'https:' || !(process.env.FSM_HUB_ORIGIN || process.env.FSM_PORTAL_ORIGIN))
   )
     throw new Error('A secure portal origin is required');
-  const link = new URL('/#verify=' + challenge, origin.origin);
+  const link = new URL('/', origin.origin);
+  link.searchParams.set('tenant', t);
+  if (returnInvoiceId) {
+    link.searchParams.set('kind','invoice');
+    link.searchParams.set('document',returnInvoiceId);
+  }
+  link.hash = new URLSearchParams({ verify: challenge }).toString();
   const mail: Mail = {
     recipient: email,
     subject: 'Your secure Client Hub sign-in link',

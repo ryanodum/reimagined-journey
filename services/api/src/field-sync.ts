@@ -1,3 +1,4 @@
+import { fieldNoteLimit } from '../../../packages/contracts/src/field-offline.ts';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { FieldCommand, FieldSnapshot, ValidatedFieldDay, UnchangedFieldDay } from '../../../packages/contracts/src/field-offline.ts';
@@ -13,7 +14,7 @@ const body = {
   oneOf: [
     shape({
       kind: { const: 'add_note' },
-      body: { type: 'string', maxLength: 20000 },
+      body: { type: 'string', maxLength: fieldNoteLimit },
       assetIds: { type: 'array', maxItems: 25, items: id },
     }),
     shape({

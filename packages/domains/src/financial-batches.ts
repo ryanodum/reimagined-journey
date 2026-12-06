@@ -1,3 +1,5 @@
+import { batchInvoiceRecipients } from './invoice-batch-recipients.ts';
+import { invoiceHubLink } from './invoice-notices.ts';
 import { mailingLines } from './postal-address.ts';
 import { nextBillingDay } from './recurring-billing-worker.ts';
 import {resolveInvoiceTerms} from './invoice-terms.ts';
@@ -377,10 +379,7 @@ export async function emailInvoiceBatch(
 ) {
   const t = c.actor.tenantId,
     requested = keys(i.invoiceIds),
-    custom = note(i.message, 1600),
-    origin = new URL(process.env.FSM_HUB_ORIGIN ?? process.env.FSM_PORTAL_ORIGIN ?? 'http://localhost:3102');
-  if (process.env.NODE_ENV === 'production' && origin.protocol !== 'https:')
-    return bad('A secure Client Hub URL is required.');
+    custom = note(i.message, 1600);
   for (const inv of requested)
     financialPermission(c, 'FIN-033', await financialInvoiceTarget(db, c, inv), true);
   return financialCommand(db, c, 'batch.email', i, async () => {
@@ -393,9 +392,9 @@ export async function emailInvoiceBatch(
       }
       const candidates = (
         await db.query(
-          `SELECT c.id,cm.normalized_value email FROM contacts c JOIN LATERAL(SELECT normalized_value FROM contact_methods m WHERE(m.tenant_id,m.contact_id)=(c.tenant_id,c.id) AND m.kind='email' ORDER BY m.is_primary DESC,m.id LIMIT 1) cm ON true
-     WHERE c.tenant_id=$1 AND c.client_id=$2 AND (c.billing_contact OR EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=$1 AND pc.contact_id=c.id AND pc.billing_contact)) AND coalesce(c.communication_preferences->>'billingEmail','true')<>'false' AND fsm.invoice_property_scope($1,$3,c.id)`,
-          [t, old.clientId, inv]
+          `SELECT r.id,r.email,r.hub_access FROM invoices i CROSS JOIN LATERAL (${batchInvoiceRecipients}) r
+           WHERE i.tenant_id=$1 AND i.id=$2`,
+          [t, inv]
         )
       ).rows;
       if (!candidates.length) {
@@ -437,8 +436,9 @@ export async function emailInvoiceBatch(
               copy.number +
               ' · ' +
               formatMinor(copy.total, copy.currency) +
-              '\nView your invoice in the Client Hub: ' +
-              origin.origin,
+              (contact.hub_access
+                ? '\nView your invoice in the Client Hub: ' + invoiceHubLink(inv, t)
+                : '\nPlease contact ' + copy.business + ' to arrange payment or request Client Hub access.'),
             attachments: pdf
               ? [{ filename: copy.number + '.pdf', content: pdf.toString('base64') }]
               : undefined,

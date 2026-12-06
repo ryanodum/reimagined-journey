@@ -52,6 +52,8 @@ pnpm test:browser
 
 The same gate exercises passwordless Client Hub access, staff quote authoring and preview, customer selection and e-signature, the Sales Pipeline board, Pricebook imports and document settings. To run the cross-device quote test, use `pnpm --filter @fsm/mobile test:browser`. It opens the same quote in the React Native web renderer and the staff workspace and checks that a revision change requires fresh consent.
 
+Run `pnpm test:service-lifecycle` to follow one assessment through customer approval, dispatch, field completion and payment. It builds the staff, booking, Client Hub and Expo web apps, provisions an isolated database with dispatcher, technician and administrator logins, and verifies the resulting payment and ledger. It uses the same Docker, Playwright and Chromium setup as the browser gate.
+
 Run `pnpm dev:field` for a disposable workspace with visits, a field checklist and a labor rate. The staff workspace exposes Schedule, Jobs, Field records, Workforce and Field terminals. Select a visit in the Expo Field day screen to cache the assigned day and inspect queued changes. Run `pnpm test:field-mobile` for a Chromium field day with the network disabled during data entry and reload. The mobile package also exports Hermes bundles for iOS and Android.
 
 The [staff browser test](apps/web/tests/staff-browser.py) exercises authenticated customer editing and request conversion. It reads the disposable test identity and origin from the environment variables listed at the top of the script.

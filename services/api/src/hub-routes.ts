@@ -18,13 +18,16 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
     const result=await admit(pool,'login_source','hub-login|'+ip,1);
     if(!result.allowed) throw new PublicLimit(result.wait_seconds);
   };
-  app.post<{Body:{tenantId:string;email:string}}>('/hub/access/request',{
-    schema:{body:object({tenantId:id,email:{...text,maxLength:320}},['tenantId','email'])}
+  app.post<{Body:{tenantId:string;email:string;returnInvoiceId?:string}}>('/hub/access/request',{
+    schema:{body:object({tenantId:id,email:{...text,maxLength:320},returnInvoiceId:id},['tenantId','email'])}
   },async(req,reply)=>{await throttle(requestSource(req));await hub.requestHubLogin(pool,req.body);return reply.code(202).send({accepted:true});});
   app.post<{Body:{token:string}}>('/hub/access/exchange',{schema:{body:object({token:text},['token'])}},
     async req=>{await throttle(requestSource(req));return hub.exchangeHubLink(pool,req.body.token);});
-  app.post('/hub/access/reverify',async(req,reply)=>{
-    await throttle(requestSource(req));await hub.requestHubReverification(pool,bearer(req));return reply.code(202).send({accepted:true});
+  app.post<{Body:{returnInvoiceId?:string}}>('/hub/access/reverify',{
+    preValidation:async req=>{req.body ??= {};},
+    schema:{body:object({returnInvoiceId:id},[])}
+  },async(req,reply)=>{
+    await throttle(requestSource(req));await hub.requestHubReverification(pool,bearer(req),req.body?.returnInvoiceId);return reply.code(202).send({accepted:true});
   });
   app.post('/hub/access/logout',async(req,reply)=>{await hub.revokeHubSession(pool,bearer(req));return reply.code(204).send();});
   app.get<{Querystring:{pastOffset?:string}}>('/hub/overview',{

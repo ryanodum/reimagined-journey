@@ -1,4 +1,5 @@
 'use client';
+import { useOffice } from './workspace/OfficeContext';
 import Link from 'next/link';
 import ReportClientFilter from './ReportClientFilter';
 import { useEffect, useRef, useState } from 'react';
@@ -96,6 +97,7 @@ function RevenueMap({ buckets }: { buckets: Bucket[] }) {
   );
 }
 export default function BusinessInsights({ geography = false }: { geography?: boolean }) {
+  const tools = useOffice().card?.reportTools;
   const [year, setYear] = useState(new Date().getFullYear()),
     [from, setFrom] = useState(''),
     [to, setTo] = useState(''),
@@ -160,9 +162,9 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
         <h1>{geography ? 'Revenue by postal area' : 'Business insights'}</h1>
         <nav className="wf-tabs">
           <Link href="/reports">Report catalog</Link>
-          <Link href={geography ? '/reports/insights' : '/reports/geography'}>
+          {(geography ? tools?.insights : tools?.geography) && <Link href={geography ? '/reports/insights' : '/reports/geography'}>
             {geography ? 'Business insights' : 'Revenue by postal area'}
-          </Link>
+          </Link>}
         </nav>
       </header>
       <Alert>{error}</Alert>

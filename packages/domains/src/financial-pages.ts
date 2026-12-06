@@ -1,3 +1,4 @@
+import { batchInvoiceRecipients } from './invoice-batch-recipients.ts';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { grantedScope } from '../../policy/src/facts.ts';
@@ -244,11 +245,15 @@ export async function financialInvoicePage(
       clientId: string;
       createdBy: string | null;
       clientName: string | null;
+      delivery?: { hasBillingEmail: boolean; hasEmailOnlyRecipient: boolean };
       issued: string;
       number: string;
     }>(
       `
     SELECT i.id,i.client_id AS "clientId",i.created_by AS "createdBy",${f.clientName} AS "clientName",${issued}::text issued,i.number
+    ${f.status === 'delivery' ? `,(SELECT json_build_object('hasBillingEmail',count(*) > 0,
+      'hasEmailOnlyRecipient',coalesce(bool_or(NOT recipient.hub_access),false))
+      FROM (${batchInvoiceRecipients}) recipient) AS delivery` : ''}
     ${f.from} WHERE ${f.predicate} AND ${page.predicate}${partial}
     ORDER BY ${page.order} LIMIT ${p.add(page.first + 1)}`,
       p.values,
@@ -271,11 +276,15 @@ export async function financialInvoicePage(
     c,
     ids.map((r) => ({ ...r, recentPaidMinor: paid.get(r.id) ?? '0' })),
   );
-  const names = new Map(ids.map((r) => [r.id, r.clientName]));
+  const details = new Map(ids.map((r) => [r.id, r]));
   const last = ids.at(-1);
   return {
     ...cfg,
-    items: data.map((r) => ({ ...r, clientName: names.get(r.id) ?? null })),
+    items: data.map((r) => ({
+      ...r,
+      clientName: details.get(r.id)?.clientName ?? null,
+      ...details.get(r.id)?.delivery,
+    })),
     nextCursor: rows.length > page.first && last ? page.token([last.issued, last.number, last.id]) : null,
   };
 }

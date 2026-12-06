@@ -44,6 +44,57 @@ def staff_graph(page, query, variables):
     assert not result.get('errors'), result.get('errors')
     return result['data']
 
+def restricted_navigation(browser):
+    # One independent workspace per role keeps the signed-in member's grants unchanged during navigation.
+    for manage, finance, mobile in [(False, True, True), (True, False, False)]:
+        tenant = str(uuid4())
+        sql("""
+          BEGIN;
+          INSERT INTO tenants(id,display_name,country,currency,channel)
+            VALUES(:'tenant','Scope review','US','USD','franchise');
+          INSERT INTO subscriptions(tenant_id,plan,state,commitment,valid_during,included_seats,regular_monthly_equivalent)
+            VALUES(:'tenant','Plus','paid','month_to_month',tstzrange(now()-interval '1 day',NULL),5,49000);
+          INSERT INTO policy_grant_scopes(tenant_id,contract_ref,capability,effective_during)
+            SELECT :'tenant',:'tenant',capability,tstzrange(now()-interval '1 day',NULL)
+            FROM (VALUES('central'),('linked_accounts')) grants(capability);
+          WITH added AS (
+            INSERT INTO members(tenant_id,identity_id,role_key,state,display_name)
+              SELECT :'tenant',id,'manager','active','Scope reviewer' FROM identities WHERE lower(email)=lower(:'email')
+              RETURNING id,tenant_id
+          )
+          INSERT INTO central_memberships(tenant_id,member_id,invited_by,state,can_manage_units,can_view_finances)
+            SELECT tenant_id,id,id,'active',:'manage',:'finance' FROM added;
+          COMMIT;
+        """, tenant=tenant, email=os.environ['FSM_TEST_EMAIL'], manage=manage, finance=finance)
+        ctx = browser.new_context(viewport={'width':390 if mobile else 1365,'height':844})
+        page = ctx.new_page()
+        page.set_default_navigation_timeout(90000)
+        page.goto(ORIGIN+'/overview', wait_until='domcontentloaded')
+        login(page, tenant)
+        expect(page.get_by_role('heading',name='Operating locations')).to_be_visible()
+        if mobile:
+            page.get_by_role('button',name='Menu',exact=True).click()
+        nav = page.get_by_role('navigation',name='Head-office navigation')
+        expect(nav.get_by_role('link',name='Locations',exact=True)).to_be_visible()
+        permitted = 'Network invoices' if finance else 'Member access'
+        forbidden = 'Member access' if finance else 'Network invoices'
+        expect(nav.get_by_role('link',name=permitted,exact=True)).to_be_visible()
+        expect(nav.get_by_role('link',name=forbidden,exact=True)).to_have_count(0)
+        expect(nav.get_by_role('link',name='Royalty rules')).to_have_count(0)
+        nav.get_by_role('link',name=permitted,exact=True).click()
+        if finance:
+            expect(page.get_by_role('button',name='Run report')).to_be_visible()
+        else:
+            expect(page.get_by_text('Scope reviewer',exact=True)).to_be_visible()
+        paths = ['members','royalties/rules'] if finance else ['invoices','royalties/rules','royalties/source']
+        for path in paths:
+            page.goto(ORIGIN+'/'+path, wait_until='domcontentloaded')
+            denied = page.get_by_role('region',name='Access required')
+            expect(denied).to_contain_text('manage locations and members' if finance else 'view financials and royalties')
+            denied.get_by_role('link',name='Return to overview').click()
+            expect(page.get_by_role('heading',name='Operating locations')).to_be_visible()
+        ctx.close()
+
 def run():
     fixture()
     with sync_playwright() as p:
@@ -138,6 +189,7 @@ def run():
         expect(head.get_by_role('columnheader',name='Average rating')).to_be_visible()
         head.get_by_role('button',name='Email CSV to me').click()
         expect(head.get_by_text('Report queued for your account email.')).to_be_visible()
+        restricted_navigation(browser)
         browser.close()
 
 if __name__=='__main__':run()

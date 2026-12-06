@@ -1,5 +1,6 @@
 """Run against the disposable workspace started by pnpm dev:workspace."""
 import asyncio
+import base64
 import os
 import shutil
 import unittest
@@ -76,6 +77,9 @@ class BookingBrowser(unittest.IsolatedAsyncioTestCase):
                     await advance.click()
                 self.assertEqual((await pending.value).status, 200)
                 date_field = page.get_by_label("Appointment date")
+                await date_field.fill('')
+                await expect(page.get_by_text('Choose today or a later appointment date to see available times.')).to_be_visible()
+                await expect(page.get_by_role('button',name='Find next available day')).to_have_count(0)
                 await date_field.fill((opening_day-timedelta(days=1)).isoformat())
                 await page.get_by_role("button",name="Find next available day").click()
                 await expect(date_field).to_have_value(opening_day.isoformat())
@@ -86,7 +90,101 @@ class BookingBrowser(unittest.IsolatedAsyncioTestCase):
                 for text in ("Lawn care × 1 · $90.00","Garden maintenance × 1 · $145.00",
                              "150 minutes","$235.00","1 Main Street","Request reference"):
                     await expect(receipt).to_contain_text(text)
+                reference = await receipt.locator('dd').last.inner_text()
+                writes = []
+                page.on('request',lambda request:writes.append(request.url) if request.url.endswith('/requests') else None)
+                await page.reload()
+                await expect(page.get_by_role('heading',name='Appointment booked')).to_be_visible()
+                await expect(page.locator('main dl.review')).to_contain_text(reference)
+                await expect(page.locator('main dl.review')).to_contain_text('$235.00')
+                self.assertEqual(writes,[])
+                await page.get_by_role('button',name='Book another service').click()
+                await expect(page.get_by_role('heading',name='Choose your service')).to_be_visible()
+                await expect(page.get_by_role('checkbox',name='Lawn care',exact=False)).not_to_be_checked()
                 self.assertTrue(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+            finally:
+                await browser.close()
+
+    async def test_request_with_photo_survives_reload_and_recovers_the_original_receipt(self):
+        api = os.environ['FSM_API_ORIGIN'].rstrip('/')
+        sites = os.environ['FSM_SITES_ORIGIN'].rstrip('/')
+        self.assertIn(urlparse(api).hostname, ('localhost','127.0.0.1','::1'))
+        self.assertIn(urlparse(sites).hostname, ('localhost','127.0.0.1','::1'))
+        async with async_playwright() as pw:
+            client = await pw.request.new_context(base_url=api)
+            login = await client.post('/v1/session/login',data={
+                'tenantId':os.environ['FSM_TEST_TENANT'],'email':os.environ['FSM_TEST_EMAIL'],'password':os.environ['FSM_TEST_PASSWORD']})
+            headers = {'Authorization':'Bearer '+(await login.json())['accessToken']}
+            try:
+                published = await client.post('/api/graphql/2026-11-01',headers=headers,data={
+                    'query':'mutation($i:PublishBookingFormInput!){publishBookingForm(input:$i){token}}',
+                    'variables':{'i':{'commandId':str(uuid4()),'slug':'garden-photo-'+uuid4().hex[:8],
+                        'name':'Garden repair assessment','bookingType':'request','timezone':'America/New_York',
+                        'pages':[{'heading':'Garden photo','questions':[{'id':str(uuid4()),'label':'Site photo','kind':'images','required':True}]}]}}})
+                body=await published.json();self.assertFalse(body.get('errors'),body.get('errors'))
+                token=body['data']['publishBookingForm']['token']
+            finally:
+                await client.post('/v1/session/logout',headers=headers,data={});await client.dispose()
+            browser=await pw.chromium.launch(executable_path=shutil.which('chromium'))
+            try:
+                context=await browser.new_context();page=await context.new_page();await page.goto(sites+'/book/'+token)
+                await page.get_by_label('Full name').fill('Photo request verification')
+                await page.get_by_label('Email',exact=True).fill('photo-'+uuid4().hex[:8]+'@example.test')
+                await page.get_by_label('Search for your address').fill('1 Main')
+                await page.get_by_role('button',name='1 Main Street',exact=False).click()
+                await page.get_by_role('button',name='Continue').click()
+                photo=page.get_by_label('Site photo')
+                await photo.set_input_files({'name':'garden.png','mimeType':'image/png','buffer':base64.b64decode(
+                    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAFElEQVR4nGPkUpZmgAEmBiSAmwMADwMAULKkKnEAAAAASUVORK5CYII=')})
+                await expect(page.get_by_text('garden.png',exact=False)).to_be_visible()
+                await page.get_by_role('button',name='Continue').click()
+                await page.reload()
+                await expect(page.get_by_role('heading',name='Review your request')).to_be_visible()
+                # window.open copies sessionStorage like a duplicated browser tab.
+                async def duplicate():
+                    async with page.expect_popup() as opened:
+                        await page.evaluate("window.open(location.href, '_blank'); void 0")
+                    tab=await opened.value
+                    await expect(tab.get_by_role('heading',name='Review your request')).to_be_visible()
+                    return tab
+                edited=await duplicate()
+                untouched=await duplicate()
+                await edited.get_by_role('button',name='← Back').click()
+                alternate=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAYAAAAHCAIAAACk8qu6AAAAFElEQVR4nGOUc6tgQAVMDBiAxkIAdGIA6owI+VMAAAAASUVORK5CYII=')
+                await edited.get_by_label('Site photo').set_input_files({'name':'shed.png','mimeType':'image/png','buffer':alternate})
+                await edited.get_by_role('button',name='Continue').click()
+                await expect(edited.get_by_role('heading',name='Review your request')).to_be_visible()
+                await page.reload()
+                await page.get_by_role('button',name='← Back').click()
+                await expect(page.get_by_text('garden.png',exact=False)).to_be_visible()
+                await page.get_by_role('button',name='Continue').click()
+                submitted=[]
+                async def drop_ack(route):
+                    response=await route.fetch();submitted.append((response.status,await response.json(),route.request.post_data_json['submissionKey']))
+                    await route.abort()
+                await page.route('**/requests',drop_ack,times=1)
+                await page.get_by_role('button',name='Send request').click()
+                await expect(page.locator('main').get_by_role('alert')).to_be_visible()
+                self.assertEqual(submitted[0][0],201,submitted[0][1])
+                await page.reload()
+                async with page.expect_response(lambda r:r.url.endswith('/requests')) as ack:
+                    await page.get_by_role('button',name='Send request').click()
+                recovered=await ack.value
+                self.assertEqual((await recovered.json())['requestId'],submitted[0][1]['requestId'])
+                self.assertEqual(recovered.request.post_data_json['submissionKey'],submitted[0][2])
+                await expect(page.get_by_role('heading',name='Request received')).to_be_visible()
+                for tab, filename in ((untouched,'garden.png'), (edited,'shed.png')):
+                    await tab.reload()
+                    await expect(tab.get_by_role('heading',name='Review your request')).to_be_visible()
+                    await tab.get_by_role('button',name='← Back').click()
+                    await expect(tab.get_by_text(filename,exact=False)).to_be_visible()
+                await edited.get_by_role('button',name='Continue').click()
+                async with edited.expect_response(lambda r:r.url.endswith('/requests')) as second_ack:
+                    await edited.get_by_role('button',name='Send request').click()
+                second=await second_ack.value
+                assert second.status==201 and (await second.json())['requestId']!=submitted[0][1]['requestId']
+                assert base64.b64decode(second.request.post_data_json['photos'][0]['base64'])==alternate
+
             finally:
                 await browser.close()
 
@@ -125,6 +223,20 @@ class BookingBrowser(unittest.IsolatedAsyncioTestCase):
                     await expect(page.get_by_role("alert").filter(has_text="outside our service area")).to_be_visible()
                     await page.get_by_role("button", name="Search again").click()
                 await choose_address("1 Main", "1 Main Street")
+                if outside:
+                    await page.get_by_label('Street address',exact=True).fill('115 State Street')
+                    await page.get_by_label('City',exact=True).fill('Montpelier')
+                    await page.get_by_label('Postal code',exact=True).fill('05602')
+                    await expect(page.get_by_label('Latitude')).to_have_value('')
+                    await expect(page.get_by_label('Longitude')).to_have_value('')
+                    await page.get_by_role('button',name='Continue').click()
+                    await expect(page.get_by_role('heading',name='Your property and contact details')).to_be_visible()
+                    await page.get_by_role('button',name='Search again').click()
+                    await choose_address('1 Main','1 Main Street')
+                    await page.reload()
+                    await expect(page.get_by_role('heading',name='Your property and contact details')).to_be_visible()
+                    await expect(page.get_by_label('Full name')).to_have_value('Booking verification')
+                    await expect(page.get_by_label('Street address',exact=True)).to_have_value('1 Main Street')
                 async with page.expect_response(lambda r: r.url.endswith("/eligibility")) as eligibility:
                     await page.get_by_role("button", name="Continue").click()
                 self.assertEqual((await eligibility.value).status, 200)

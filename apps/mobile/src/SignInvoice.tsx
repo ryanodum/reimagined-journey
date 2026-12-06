@@ -4,7 +4,7 @@ import {useFieldConnection} from './field/connection';
 import { FieldText as Text } from './FieldText';
 import { TextInput, Switch, View, ScrollView } from 'react-native';
 import * as Crypto from 'expo-crypto';
-import { graph, describe } from './transport';
+import { graph, describe, type Viewer } from './transport';
 import { Button, Heading, Input, Loading, s } from './ui';
 import { SignaturePad, type Point } from './Signature';
 import {money} from './quotes';
@@ -21,7 +21,7 @@ type Invoice = {
 };
 type InvoicePage = { items: Invoice[]; nextCursor: string | null; today: string };
 const invoicePage = 'query SignableInvoices($input:BillingInvoicePageInput!){page:financialInvoicePage(input:$input)}';
-export function SignInvoice() {
+export function SignInvoice({viewer}: {viewer: Viewer}) {
   const { language } = useLanguage(),
     es = language === 'es',
     tx = (en: string, sp: string) => (es ? sp : en),
@@ -182,7 +182,18 @@ export function SignInvoice() {
       ) : (
         <View style={{ gap: 12 }}>
           <Heading small>{invoice.number}</Heading>
-          {online && !checkingInvoice && <RecordedPayment key={invoice.id} invoice={invoice} today={today} onRecorded={next=>{setInvoice({...invoice,...next});setInvoices(list=>list.map(row=>row.id===invoice.id?{...row,...next}:row));}}/>}
+          {online && !checkingInvoice && <RecordedPayment key={viewer.tenantId + viewer.memberId + invoice.id} viewer={viewer} invoice={invoice} today={today}
+            onRecorded={next => {
+              setInvoice(current => current?.id === invoice.id ? {...current, ...next} : current);
+              setInvoices(list => list.map(row => row.id === invoice.id ? {...row, ...next} : row));
+            }}
+            refreshInvoice={async () => {
+              const {row} = await graph<{row: Invoice | null}>(
+                'query MobilePaymentBalance($id:ID!){row:financialInvoiceDetail(invoiceId:$id)}', {id:invoice.id},
+              );
+              setInvoice(current => current?.id === invoice.id ? row ?? undefined : current);
+              setInvoices(list => row ? list.map(item => item.id === invoice.id ? row : item) : list.filter(item => item.id !== invoice.id));
+            }}/>}
           <Text>
             {tx('Total', 'Total') +
               ' ' +

@@ -10,9 +10,10 @@ import {
 } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { authorize, type TrustedPolicyContext } from '../../policy/src/index.ts';
-import { checkMember, inTenant, uuid, stop } from './developer-oauth.ts';
+import { inTenant, uuid, stop } from './developer-oauth.ts';
 import { authenticate, verifyPassword, type IdentityPrincipal } from './identity.ts';
 import { enqueueEncryptedMail } from './client-hub-mail.ts';
+import { TeamError } from './team.ts';
 import { ownerSmsRail } from '../../connectors/src/owner-verification.ts';
 import { connectedStripe } from '../../connectors/src/stripe-connect.ts';
 import type { Merchant } from '../../connectors/src/wallet.ts';
@@ -327,8 +328,13 @@ export async function confirmLogin(pool: Pool, i: Confirm) {
   if (split.length !== 3 || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(split[0]!)) return denied;
   return inTenant(pool, uuid(split[0]), (db) => verify(db, split[0], i, 'login', null));
 }
+export function canReadSecurityStatus(p: TrustedPolicyContext) {
+  return authorize(p, {
+    featureId: 'AP-146', operation: 'read', surface: 'api', target: { id: p.account.id, tenantId: p.account.id },
+  }).allowed;
+}
 export async function status(db: PoolClient, p: TrustedPolicyContext, a: IdentityPrincipal) {
-  checkMember(p, 'AP-146');
+  if (!canReadSecurityStatus(p)) throw new TeamError('FORBIDDEN', 'Account security requires administrator access.');
   const m = await merchant(db, a.tenantId),
     phone = await factor(db, a);
   return {

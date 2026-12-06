@@ -26,6 +26,7 @@ async function forward(req: NextRequest, ctx: Params) {
     for (const key of [
       'content-type',
       'content-length',
+      'x-fieldwork-expected-actor',
       'x-field-filename',
       'x-command-id',
       'x-field-mime'

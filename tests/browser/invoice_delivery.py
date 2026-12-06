@@ -1,7 +1,7 @@
 """Apply account terms, issue an invoice, deliver it and enable the two overdue rules."""
 import os
 from uuid import uuid4
-from staff_transport import staff_graph
+from staff_transport import staff_graph, drop_read_after_commit
 from playwright.sync_api import expect, sync_playwright
 
 origin = os.environ["FSM_WEB_ORIGIN"]
@@ -56,8 +56,16 @@ with sync_playwright() as p:
     contacts.select_option(value)
     owner.get_by_label("Customer message").fill("Your irrigation inspection is complete.")
     owner.get_by_label("Attach a PDF copy").check()
-    owner.get_by_role("button", name="Send invoice", exact=True).click()
+    calls, intercept = drop_read_after_commit(owner, "deliverInvoice", "invoiceDeliveryWorkspace(")
+    send = owner.get_by_role("button", name="Send invoice", exact=True)
+    send.click()
     expect(owner.get_by_role("status")).to_have_text("Invoice queued for delivery.")
-    expect(owner.locator('td').filter(has_text=recipient)).to_be_visible()
+    expect(owner.get_by_role("alert").filter(has_text="latest financial activity")).to_be_visible()
+    expect(send).to_be_disabled()
+    expect(contacts).to_have_value("")
+    owner.get_by_role("button",name="Refresh financial activity").click()
+    expect(owner.locator('td').filter(has_text=recipient)).to_have_count(1)
+    assert calls == {"writes": 1, "reads": 2}, calls
+    owner.unroute("**/api/staff/graphql",intercept)
     browser.close()
 print("Owner configured terms, issued a standalone invoice, queued a customized PDF delivery and set two reminders.")

@@ -364,14 +364,26 @@ test('Partner agreement revisions, scoped delivery and signed change-order trace
   assert.ok(rotated.data.rotateZapierKey.key);
   assert.equal((await zap('/me')).status, 403);
 
+  // The second address has no other work. Archiving its inspection pauses photo delivery.
+  const inspection = await graph('mutation($i:CreateJobInput!){createJob(input:$i){id}}', {
+    i: {
+      requestId: randomUUID(),
+      clientId: create.id,
+      propertyId: propertyTwo,
+      kind: 'one_off',
+      title: 'Roof inspection',
+    },
+  });
+  assert.equal(inspection.errors, undefined, JSON.stringify(inspection.errors));
+  const inspectionId = inspection.data.createJob.id;
   const camera = await install('companycam');
-  async function photoView() {
-    const data = await graph('query($j:ID){companyCamera(jobId:$j)}', { j: seed.job });
+  async function photoView(jobId: string | null = inspectionId) {
+    const data = await graph('query($j:ID){companyCamera(jobId:$j)}', { j: jobId });
     assert.equal(data.errors, undefined, JSON.stringify(data.errors));
     return data.data.companyCamera;
   }
   await value('syncCompanyCamPhoto', 'CameraSyncInput', {
-    propertyId: seed.property,
+    propertyId: propertyTwo,
     commandId: randomUUID(),
   });
   async function cameraDrain() {
@@ -384,7 +396,9 @@ test('Partner agreement revisions, scoped delivery and signed change-order trace
     if (due) await drain(due.id);
   }
   await cameraDrain();
-  const cameraProject = (await photoView()).projects[0].remoteId;
+  const projects = (await photoView()).projects;
+  assert.deepEqual(projects.map((p: { id: string }) => p.id), [propertyTwo]);
+  const cameraProject = projects[0].remoteId;
   assert.ok(cameraProject);
   const capture = {
     project: cameraProject,
@@ -421,11 +435,11 @@ test('Partner agreement revisions, scoped delivery and signed change-order trace
     ).rows[0].n,
     1,
   );
-  await fixtures.query("UPDATE jobs SET status='archived' WHERE tenant_id=$1 AND id=$2", [tenant, seed.job]);
+  await fixtures.query("UPDATE jobs SET status='archived' WHERE tenant_id=$1 AND id=$2", [tenant, inspectionId]);
   await cameraDrain();
   await photo({ ...capture, photoId: 'inspection-c', capturedAt: '2026-11-22T12:00:00Z' });
   assert.equal((await photoView()).files.length, 2);
-  await fixtures.query("UPDATE jobs SET status='active' WHERE tenant_id=$1 AND id=$2", [tenant, seed.job]);
+  await fixtures.query("UPDATE jobs SET status='active' WHERE tenant_id=$1 AND id=$2", [tenant, inspectionId]);
   await cameraDrain();
   gallery = (await photoView()).files;
   assert.equal(gallery.length, 3);
@@ -438,6 +452,22 @@ test('Partner agreement revisions, scoped delivery and signed change-order trace
     ).rows[0].n,
     2,
   );
+  // A newer open inquiry at the same property receives the next photo, while the job keeps its prior three.
+  const inquiry = await graph('mutation($i:RecordInquiryInput!){recordInquiry(input:$i){id}}', {
+    i: {
+      commandId: randomUUID(),
+      clientId: create.id,
+      propertyId: propertyTwo,
+      summary: 'Inspect the roof leak',
+    },
+  });
+  assert.equal(inquiry.errors, undefined, JSON.stringify(inquiry.errors));
+  await cameraDrain();
+  await photo({ ...capture, photoId: 'leak-detail', annotated: false });
+  const routed = (await photoView(null)).files.find((file: { id: string }) => file.id === 'leak-detail');
+  assert.equal(routed?.kind, 'request');
+  assert.equal(routed.parentId, inquiry.data.recordInquiry.id);
+  assert.equal((await photoView()).files.length, 3);
   const foreign = await fetch(host + '/v1/partner-callbacks/' + tenant + '/companycam/' + camera.id, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-fieldwork-signature': 'bad' },

@@ -1,4 +1,3 @@
-import { graph } from '../../lib/staff';
 export { amount, minor, val } from '../workforce/model';
 export interface Invoice {
   id: string;
@@ -70,9 +69,3 @@ export interface Statement {
   lines: { id: string; date: string; event: string; memo: string; changeMinor: string; balanceMinor: string }[];
 }
 export type Run = (work: () => Promise<unknown>, msg: string) => Promise<void>;
-export async function mutate<T>(name: string, type: string, input: Record<string, unknown>): Promise<T> {
-  const r = await graph<Record<string, T>>('mutation($i:' + type + '!){' + name + '(input:$i)}', {
-    i: { commandId: crypto.randomUUID(), ...input },
-  });
-  return r[name];
-}

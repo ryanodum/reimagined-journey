@@ -1,7 +1,8 @@
 'use client';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { brandColor } from './brand-color';
 import type { CSSProperties, FormEvent } from 'react';
+import { loadProgress, restorePhotos, saveProgress, storePhotos, type BookingProgress} from './booking-progress';
 import { AddressFields } from './address-fields';
 import { AppointmentFields } from './appointment-fields';
 import { QuestionField } from './question-fields';
@@ -70,6 +71,41 @@ export function BookingForm({
       ? [{ kind: 'review' as const, label: 'Review' }]
       : [{ kind: 'appointment' as const, label: 'Appointment' }])
   ];
+  const storageKey = submitRequest ? '' : 'fieldwork.booking.' + token + '.' +
+    JSON.stringify([referralCode ?? '', ...Object.entries(utm).sort()]);
+  const [ready, setReady] = useState(false);
+  const photoKey = useRef<string | undefined>(undefined);
+  const [receiptContext, setReceiptContext] = useState<{booked: boolean; timezone: string} | null>(null);
+  useEffect(() => {
+    let active = true;
+    const saved = storageKey ? loadProgress(storageKey) : null;
+    async function restore() {
+      if (saved && (saved.receipt || saved.version === form.version)) {
+        setName(saved.name); setEmail(saved.email); setPhone(saved.phone); setSummary(saved.summary);
+        setAddress(saved.address); setAnswers(saved.answers); setSelected(saved.selected);
+        setDay(saved.day); setSlot(saved.slot); setReceipt(saved.receipt);
+        if (saved.receipt) setReceiptContext({booked:saved.booked,timezone:saved.timezone});
+        let step = Math.max(0, Math.min(saved.page, steps.length-1));
+        attempt.current = saved.attempt;
+        photoKey.current = saved.photoKey;
+        if (saved.photoPages.length) {
+          let files: Record<string,File[]> = {};
+          if (saved.photoKey) try { files = await restorePhotos(saved.photoKey); } catch {}
+          if (!active) return;
+          setPhotos(files);
+          const missing = steps.findIndex(s => s.page?.questions.some(q => saved.photoPages.includes(q.id) && !files[q.id]?.length));
+          if (missing >= 0) {
+            step = missing;
+            setError('Your other answers have been restored. Reattach the photos for this question to continue.');
+          }
+        }
+        setPage(step);
+      }
+      if (active) setReady(true);
+    }
+    void restore();
+    return () => { active = false; };
+  }, [storageKey, form.version]);
   const stage = steps[page];
   const selectedNames = choices
     .map(
@@ -79,8 +115,17 @@ export function BookingForm({
     .join(', ');
   const final = page === steps.length - 1;
   const serviceRequired = form.bookingType === 'service';
-  const booked =
-    form.bookingType === 'service' || (form.bookingType === 'assessment' && !form.approvalRequired);
+  const booked = receiptContext?.booked ?? (form.bookingType === 'service' || (form.bookingType === 'assessment' && !form.approvalRequired));
+  const receiptZone = receiptContext?.timezone ?? form.timezone;
+  function progress(): BookingProgress {
+    return {version:form.version,page,name,email,phone,summary,address,selected,answers,day,slot,attempt:attempt.current,
+      photoPages:Object.keys(photos).filter(id => photos[id].length),photoKey:photoKey.current,receipt,booked,timezone:receiptZone};
+  }
+  useEffect(() => {
+    if (!ready || !storageKey || receipt) return;
+    saveProgress(storageKey, progress());
+  }, [ready,storageKey,receipt,page,name,email,phone,summary,address,selected,answers,day,slot,photos]);
+
   function move(next: number) {
     setError('');
     setPage(next);
@@ -179,8 +224,13 @@ export function BookingForm({
       const fingerprint = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('');
       if (attempt.current.fingerprint !== fingerprint)
         attempt.current = { fingerprint, key: crypto.randomUUID() };
+      if (storageKey) saveProgress(storageKey, progress());
       const submission={...data,submissionKey:attempt.current.key};
       const saved=submitRequest?await submitRequest(submission):await publicCommand<Receipt>(token,'requests',submission);
+      if (storageKey) {
+        saveProgress(storageKey, {...progress(),receipt:saved,name:'',email:'',phone:'',answers:{},summary:'',photoPages:[],photoKey:undefined,
+          attempt:{fingerprint:'',key:''}});
+      }
       setReceipt(saved);
       if(saved.receiptToken){
         const detail={type:'fieldwork-booking-receipt',formToken:token,requestId:saved.requestId,receiptToken:saved.receiptToken};
@@ -208,7 +258,6 @@ export function BookingForm({
       )
     ) {
       setError('Use JPG, PNG or HEIC photos up to 10 MB each.');
-      setPhotos({ ...photos, [question]: [] });
       return false;
     }
     if (
@@ -217,11 +266,17 @@ export function BookingForm({
         .reduce((n, [, f]) => n + f.length, files.length) > 10
     ) {
       setError('A request can include up to 10 photos.');
-      setPhotos({ ...photos, [question]: [] });
       return false;
     }
     setError('');
-    setPhotos({ ...photos, [question]: files });
+    const next = { ...photos, [question]: files };
+    if (storageKey) {
+      // Duplicating a tab copies sessionStorage, so previous snapshots can still
+      // belong to another active draft. Retire those only through expiration.
+      photoKey.current = Object.values(next).some(list => list.length) ? crypto.randomUUID() : undefined;
+      if (photoKey.current) void storePhotos(photoKey.current, next).catch(() => {});
+    }
+    setPhotos(next);
     return true;
   }
   const title = receipt
@@ -245,7 +300,7 @@ export function BookingForm({
     new Intl.DateTimeFormat('en-US', {
       dateStyle: 'long',
       timeStyle: 'short',
-      timeZone: form.timezone
+      timeZone: receiptZone
     }).format(new Date(start));
   const receiptLines = receipt?.services ?? [];
   const estimate = new Map<string,bigint>();
@@ -323,7 +378,7 @@ export function BookingForm({
                   <>
                     <dt>{booked ? 'Appointment' : 'Requested time'}</dt>
                     <dd>
-                      {appointment} ({form.timezone})
+                      {appointment} ({receiptZone})
                     </dd>
                   </>
                 )}
@@ -339,6 +394,10 @@ export function BookingForm({
                 <dt>Request reference</dt>
                 <dd>{receipt.requestId}</dd>
               </dl>
+              {storageKey && <button type="button" className="link" onClick={() => {
+                try { sessionStorage.removeItem(storageKey); } catch {}
+                window.location.reload();
+              }}>{booked ? 'Book another service' : 'Start another request'}</button>}
             </>
           ) : (
             <form onSubmit={submit}>
@@ -401,6 +460,7 @@ export function BookingForm({
                     token={token}
                     address={address}
                     selecting={resolvingAddress}
+                    checkingArea={busy}
                     setSelecting={setResolvingAddress}
                     onChange={(a) => {
                       setAddress(a);
@@ -532,7 +592,7 @@ export function BookingForm({
                     ← Back
                   </button>
                 )}
-                <button className="primary fw-button fw-button--brand" disabled={busy || resolvingAddress} type="submit">
+                <button className="primary fw-button fw-button--brand" disabled={!ready || busy || resolvingAddress} type="submit">
                   {busy
                     ? 'Please wait…'
                     : final

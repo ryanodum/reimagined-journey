@@ -9,7 +9,7 @@ import type { Home, Invoice } from './model';
 export type BillingClient = Home['clients'][number];
 export type BillingJob = Home['jobs'][number];
 export type BillingCredit = Home['credits'][number];
-export type BillingInvoice = Invoice & { clientName: string | null };
+export type BillingInvoice = Invoice & { clientName: string | null; hasBillingEmail?: boolean; hasEmailOnlyRecipient?: boolean };
 export type BillingMeta = Pick<Home, 'today' | 'currency'>;
 type ChoiceKind = 'clients' | 'jobs' | 'credits' | 'reminders' | 'visits';
 type Purpose = 'create' | 'deposit' | 'statement' | 'progress' | 'ready';

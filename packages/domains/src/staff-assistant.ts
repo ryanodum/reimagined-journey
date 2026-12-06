@@ -395,7 +395,12 @@ export async function deletions(db: PoolClient, p: TrustedPolicyContext) {
   checkMember(p, 'OPS127');
   return (
     await db.query(
-      'SELECT a.object_id AS "recordId",a.actor_id AS "actorId",a.object_type AS kind,d.deleted_label AS label,a.happened_at AS at FROM deletion_events d JOIN audit_events a ON(a.tenant_id,a.id)=(d.tenant_id,d.audit_id) WHERE d.tenant_id=$1 ORDER BY a.happened_at DESC LIMIT 150',
+      `SELECT a.object_id AS "recordId", a.actor_id AS "actorId", a.actor_type AS "actorType",
+              m.display_name AS "actorName", a.object_type AS kind, d.deleted_label AS label, a.happened_at AS at
+         FROM deletion_events d
+         JOIN audit_events a ON (a.tenant_id,a.id) = (d.tenant_id,d.audit_id)
+         LEFT JOIN members m ON (m.tenant_id,m.id) = (a.tenant_id,a.actor_id) AND a.actor_type='member'
+        WHERE d.tenant_id=$1 ORDER BY a.happened_at DESC, a.id DESC LIMIT 150`,
       [p.account.id],
     )
   ).rows;

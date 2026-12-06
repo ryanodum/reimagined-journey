@@ -1,5 +1,6 @@
 'use client';
 import { createContext, useContext } from 'react';
+export type ReportTools = { insights: boolean; geography: boolean; schedules: boolean; custom: boolean };
 export type StaffCard = {
   memberName: string;
   businessName: string;
@@ -7,6 +8,8 @@ export type StaffCard = {
   timezone: string;
   areas: string[];
   actions: string[];
+  tools: string[];
+  reportTools?: ReportTools;
 };
 export const officeContext = createContext<{ card: StaffCard | null; openNew: () => void }>({
   card: null,
