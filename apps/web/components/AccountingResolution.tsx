@@ -1,7 +1,9 @@
 'use client';
+import { useWorkspaceGraph } from './WorkspaceActor';
+import { useFinancialRefresh } from './billing/FinancialRefresh';
 import { useRef,useState } from 'react';
 import { formatMinor } from '../lib/format-minor';
-import { graph, message } from '../lib/staff';
+import { message } from '../lib/staff';
 
 export interface SettlementReceipt {
   id: string;
@@ -46,6 +48,8 @@ export function RefundControl({
   receipt: SettlementReceipt;
   refresh: () => Promise<void>;
 }) {
+  const graph = useWorkspaceGraph();
+  const activity = useFinancialRefresh(refresh);
   const request=useRef<{id:string;fingerprint:string}|null>(null);
   const sources = [
     ...receipt.allocations.map((id) => 'allocation/' + id),
@@ -61,6 +65,7 @@ export function RefundControl({
   return (
     <details>
       <summary>Refund payment</summary>
+      {activity.recovery}
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -83,12 +88,13 @@ export function RefundControl({
             const operation=source==='allocation'?'refundInvoiceAllocation':'requestRefund';
             const r=await graph<{refund:{state:string;reason?:string}}>('mutation($i:RefundRequestInput!){refund:'+operation+'(input:$i)}',{i:{...input,commandId:request.current.id}});
             if(r.refund.state!=='paused')request.current=null;
-            await refresh();
+            if (r.refund.state !== 'paused') { setPrincipal('0'); setTip('0'); }
             show(
               r.refund.state === 'paused'
                 ? (r.refund.reason==='awaiting_bank_deposit'?'Refund paused until the bank payment reaches the merchant.':'Refund paused at the processor balance limit.')
                 : 'Refund submitted to the processor.',
             );
+            await activity.refresh();
           } catch (e) {
             setError(message(e));
           } finally {
@@ -123,7 +129,7 @@ export function RefundControl({
             <input inputMode="decimal" value={tip} onChange={(e) => setTip(e.target.value)} required />
           </label>
         )}
-        <button className="secondary" disabled={busy}>
+        <button className="secondary" disabled={busy || activity.stale}>
           Submit refund
         </button>
       </form>
@@ -134,6 +140,9 @@ export function RefundControl({
 }
 
 export function DisputeControl({ dispute, refresh }: { dispute: Dispute; refresh: () => Promise<void> }) {
+  const graph = useWorkspaceGraph();
+  const activity = useFinancialRefresh(refresh);
+  const [notice, setNotice] = useState('');
   const [description, change] = useState(''),
     [date, setDate] = useState(''),
     [customer, setCustomer] = useState(''),
@@ -144,6 +153,8 @@ export function DisputeControl({ dispute, refresh }: { dispute: Dispute; refresh
       <summary>
         {dispute.reference} · {dispute.state.replaceAll('_', ' ')}
       </summary>
+      {activity.recovery}
+      {notice && <p role="status">{notice}</p>}
       {['needs_response', 'inquiry_needs_response'].includes(dispute.state) && (
         <p>Evidence due {new Date(dispute.due).toLocaleString()}</p>
       )}
@@ -176,7 +187,7 @@ export function DisputeControl({ dispute, refresh }: { dispute: Dispute; refresh
       <button
         type="button"
         className="secondary"
-        disabled={busy}
+        disabled={busy || activity.stale}
         onClick={async () => {
           setBusy(true);
           setError('');
@@ -184,7 +195,8 @@ export function DisputeControl({ dispute, refresh }: { dispute: Dispute; refresh
             await graph('mutation($i:RefreshDisputeInput!){refreshProcessorDispute(input:$i)}', {
               i: { commandId: crypto.randomUUID(), disputeId: dispute.id },
             });
-            await refresh();
+            setNotice('Dispute status checked.');
+            await activity.refresh();
           } catch (error) {
             setError(message(error));
           } finally {
@@ -211,7 +223,9 @@ export function DisputeControl({ dispute, refresh }: { dispute: Dispute; refresh
                   customerName: customer || null,
                 },
               });
-              await refresh();
+              setNotice('Dispute evidence submitted.');
+              change(''); setDate(''); setCustomer('');
+              await activity.refresh();
             } catch (e) {
               setError(message(e));
             } finally {
@@ -236,7 +250,7 @@ export function DisputeControl({ dispute, refresh }: { dispute: Dispute; refresh
             Service date
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
-          <button disabled={busy} className="secondary">
+          <button disabled={busy || activity.stale} className="secondary">
             Submit dispute evidence
           </button>
         </form>

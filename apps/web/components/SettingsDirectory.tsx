@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { graph } from '../lib/staff';
+import { useOffice } from './workspace/OfficeContext';
 import { useWorkspace } from './WorkspaceContext';
 import { useWebLocale } from './WebLocale';
 import { Icon } from './ui';
@@ -148,6 +149,7 @@ const groups: { title: string; settings: Setting[] }[] = [
   },
 ];
 export default function SettingsDirectory() {
+  const { card } = useOffice();
   const { role } = useWorkspace(),
     { t } = useWebLocale(),
     [filter, search] = useState(''),
@@ -173,6 +175,8 @@ export default function SettingsDirectory() {
       ...g,
       settings: g.settings.filter(
         (x) =>
+          (x.href !== '/settings/security' || card?.tools.includes('accountSecurity')) &&
+          (x.href !== '/settings/exports' || card?.tools.includes('workspaceExport')) &&
           (!x.access || (admin && (x.access !== 'terminal' || terminal) && (x.access !== 'owner' || role==='owner'))) &&
           [g.title, x.title, x.detail].some((text) => t(text).toLocaleLowerCase().includes(needle)),
       ),

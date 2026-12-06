@@ -380,6 +380,34 @@ describe('Passwordless Client Hub', () => {
         await invoice('issued', address, true, otherClient, null),
         await invoice('issued', address, true, client, restricted)
       ];
+      await requestHubLogin(db,{tenantId:tenant,email:address,returnInvoiceId:b});
+      const returned = async () => (await fixture.query<{body_text:string}>(
+        'SELECT body_text FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND recipient=$2 ORDER BY delivered_at DESC LIMIT 1',
+        [tenant,address])).rows[0].body_text;
+      const mailLink = (body:string) => new URL(body.match(/https?:\/\/[^\s]+/)![0]);
+      const allowedReturn = mailLink(await returned());
+      assert.equal(allowedReturn.searchParams.get('document'),b);
+      assert.equal(allowedReturn.searchParams.get('kind'),'invoice');
+      assert.equal(allowedReturn.searchParams.get('tenant'),tenant);
+      const accepted = await exchangeHubLink(db,new URLSearchParams(allowedReturn.hash.slice(1)).get('verify')!);
+      await fixture.query("UPDATE portal_sessions SET verified_at=now()-interval '15 days',expires_at=now()-interval '1 day' WHERE tenant_id=$1 AND id=$2",
+        [tenant,accepted.sessionToken.split('.')[2]]);
+      await assert.rejects(hubOverview(db,accepted.sessionToken), code('REVERIFY'));
+      await requestHubReverification(db,accepted.sessionToken,b);
+      const renewed = mailLink(await returned());
+      assert.equal(renewed.searchParams.get('document'),b);
+      const newDevice = await exchangeHubLink(db,new URLSearchParams(renewed.hash.slice(1)).get('verify')!);
+      assert.deepEqual((await hubOverview(db,newDevice.sessionToken)).invoices.map(row=>row.id),[b]);
+      await revokeHubSession(db,newDevice.sessionToken);
+      await requestHubReverification(db,accepted.sessionToken,hiddenInvoices[0]);
+      assert.equal(mailLink(await returned()).searchParams.get('document'),null);
+      await revokeHubSession(db,accepted.sessionToken);
+      for (const hidden of hiddenInvoices) await requestHubLogin(db,{tenantId:tenant,email:address,returnInvoiceId:hidden});
+      const genericLink = mailLink(await returned());
+      assert.equal(genericLink.searchParams.get('document'),null);
+      assert.equal(genericLink.searchParams.get('kind'),null);
+      const generic = await exchangeHubLink(db,new URLSearchParams(genericLink.hash.slice(1)).get('verify')!);
+      await revokeHubSession(db,generic.sessionToken);
       const home = await hubOverview(db, session);
       assert.deepEqual(
         home.quotes.map((d) => d.id),

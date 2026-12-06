@@ -125,19 +125,19 @@ async function notice(db: PoolClient, t: string, e: Execution, d: Document, a: A
     );
   return recipients.length;
 }
-export async function drainAutomation(pool: Pool, t: string) {
+export async function drainAutomation(pool: Pool, t: string, at?: Date) {
   return recurringTransaction(pool, t, async (db) => {
     const e = (
       await db.query<Execution>(
-        `SELECT e.id,e.definition_id,e.quote_id,e.invoice_id,e.source_event_id,d.configured_by,d.enabled,d.name ${join} WHERE e.tenant_id=$1 AND e.due_at<=now() AND e.state='scheduled' ORDER BY e.due_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
-        [t]
+        `SELECT e.id,e.definition_id,e.quote_id,e.invoice_id,e.source_event_id,d.configured_by,d.enabled,d.name ${join} WHERE e.tenant_id=$1 AND e.due_at<=coalesce($2::timestamptz,now()) AND e.state='scheduled' ORDER BY e.due_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
+        [t, at ?? null]
       )
     ).rows[0];
     if (!e) return false;
     const final = (state: string, outcome: string, n: number) =>
       db.query(
-        'UPDATE automation_executions SET state=$3,outcome=$4,action_cursor=$5,evaluated_at=now() WHERE tenant_id=$1 AND id=$2',
-        [t, e.id, state, outcome, n]
+        'UPDATE automation_executions SET state=$3,outcome=$4,action_cursor=$5,evaluated_at=coalesce($6::timestamptz,now()) WHERE tenant_id=$1 AND id=$2',
+        [t, e.id, state, outcome, n, at ?? null]
       );
     if (!(await eligible(db, t, e))) {
       await final('skipped', 'rule_disabled_or_access_changed', 0);
@@ -194,9 +194,13 @@ export async function drainAutomation(pool: Pool, t: string) {
 }
 const localMessenger: QuoteMessenger = {
   async send(db, m) {
-    return (
-      (await simulatedMessagingFailure(db, m)) ?? { state: 'sent', providerRef: 'sim-automation-' + m.id }
+    const failure = await simulatedMessagingFailure(db, m);
+    if (failure) return failure;
+    await db.query(
+      'INSERT INTO automation_sim_mailbox(tenant_id,id,channel,recipient,subject,body) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING',
+      [m.tenantId, m.id, m.channel, m.recipient, m.subject, m.body]
     );
+    return { state: 'sent', providerRef: 'sim-automation-' + m.id };
   }
 };
 type Notice = Execution & {

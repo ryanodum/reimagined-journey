@@ -105,6 +105,10 @@ function available(p: TrustedPolicyContext, d: ReportDataset) {
       (k) => !(['amountMinor', ...d.monetary].includes(k) && !price) && !(!cost && d.costs.includes(k)) && (k!=='belowThreshold' || readsProfitFlags(p))
     );
 }
+// The tool directory uses the same record and column decisions as report execution.
+export function reportSourcePermissions(db: PoolClient, p: TrustedPolicyContext, d: ReportDataset) {
+  return { ...auth(db, p, d), columns: available(p, d) };
+}
 export async function reportCatalog(db: PoolClient, p: TrustedPolicyContext) {
   const list = [];
   const definitions = await reportFieldDefinitions(db,p);

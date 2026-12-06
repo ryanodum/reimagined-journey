@@ -43,6 +43,7 @@ export function MoneyScreen() {
     [notice, setNotice] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
+    [balancesStale, setBalancesStale] = useState(false),
     [transferKey, setTransferKey] = useState(''),
     [cardKey, setCardKey] = useState(''),
     [holder, setHolder] = useState(''),
@@ -55,11 +56,21 @@ export function MoneyScreen() {
     setBank((prev) => (v.destinations.some((d) => d.id === prev) ? prev : (v.destinations[0]?.id ?? '')));
     setCard((prev) => (prev ? v.cards.find((x) => x.id === prev.id) : v.cards[0]));
   }
+  async function refreshAccount() {
+    try {
+      await load();
+      setError('');
+      setBalancesStale(false);
+    } catch {
+      setBalancesStale(true);
+      setError(tr('Account balances could not be refreshed.', 'No se pudieron actualizar los saldos de la cuenta.'));
+    }
+  }
   useEffect(() => {
     load().catch((e) => setError(describe(e)));
   }, []);
   async function change(type: 'card' | 'transfer') {
-    if (!home || !password || busy) return;
+    if (!home || !password || busy || balancesStale) return;
     setBusy(true);
     setNotice('');
     setError('');
@@ -98,12 +109,12 @@ export function MoneyScreen() {
         setTransferKey('');
       }
       setPassword('');
-      await load();
       setNotice(
         type === 'card'
           ? tr('Card controls saved.', 'Controles guardados.')
           : tr('Transfer requested.', 'Transferencia solicitada.')
       );
+      await refreshAccount();
     } catch (e) {
       setError(
         e instanceof Error && e.message === 'USD'
@@ -174,7 +185,7 @@ export function MoneyScreen() {
             style={s.input}
           />
           {!!home.destinations.length && (
-            <Button disabled={busy || !amount || !password} onPress={() => change('transfer')}>
+            <Button disabled={balancesStale || busy || !amount || !password} onPress={() => change('transfer')}>
               {tr('Request transfer', 'Solicitar transferencia')}
             </Button>
           )}
@@ -194,7 +205,7 @@ export function MoneyScreen() {
                 </Button>
               ))}
               <Button
-                disabled={busy || !holder || !password}
+                disabled={balancesStale || busy || !holder || !password}
                 onPress={async () => {
                   setBusy(true);
                   setNotice('');
@@ -208,7 +219,7 @@ export function MoneyScreen() {
                     setIssueKey('');
                     setPassword('');
                     setNotice(tr('Physical card requested.', 'Tarjeta física solicitada.'));
-                    await load();
+                    await refreshAccount();
                   } catch (e) {
                     setError(describe(e));
                   } finally {
@@ -293,7 +304,7 @@ export function MoneyScreen() {
                 }}
               />
               <Button
-                disabled={!password || busy || !card.dailyMinor || !card.monthlyMinor || !card.atmMinor}
+                disabled={balancesStale || !password || busy || !card.dailyMinor || !card.monthlyMinor || !card.atmMinor}
                 onPress={() => change('card')}
               >
                 {tr('Save controls', 'Guardar controles')}
@@ -316,7 +327,7 @@ export function MoneyScreen() {
                 : x.state}
             </Text>
           ))}
-          <Button variant="text" disabled={busy} onPress={() => load().catch((e) => setError(describe(e)))}>
+          <Button variant="text" disabled={busy} onPress={() => void refreshAccount()}>
             {tr('Refresh account', 'Actualizar cuenta')}
           </Button>
         </>

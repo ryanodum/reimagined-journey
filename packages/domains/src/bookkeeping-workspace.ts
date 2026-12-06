@@ -1,3 +1,4 @@
+import { recentPayoutLines, unmatchedPayout } from './bookkeeping-payouts.ts';
 import type { PoolClient } from 'pg';
 import { id, deny, lost } from './workforce-access.ts';
 import { bookCheck, type BookContext } from './bookkeeping-access.ts';
@@ -46,9 +47,13 @@ export async function bookWorkspace(db: PoolClient, c: BookContext) {
   ).rows;
   const transactions = (
     await db.query(
-      `SELECT x.id,x.feed_id AS "feedId",to_char(x.effective_on,'YYYY-MM-DD') date,x.memo,x.amount_minor::text AS "amountMinor",x.state,x.suggested_category_id AS "suggestedAccount",x.approved_category_id AS "approvedAccount",x.confidence,x.entry_id AS "entryId",coalesce(j.event_type='bank.auto_categorized',false) AS "automaticallyCategorized",x.needs_amendment AS "needsAmendment",x.removed_at IS NOT NULL AS removed,x.source_snapshot->>'amountMinor' AS "sourceAmountMinor",x.source_snapshot->>'date' AS "sourceDate"
- FROM bank_transactions x JOIN bank_feeds f ON(f.tenant_id,f.id)=(x.tenant_id,x.feed_id) LEFT JOIN journal_entries j ON (j.tenant_id,j.id)=(x.tenant_id,x.entry_id) WHERE x.tenant_id=$1 AND f.engagement_id=$2 AND (x.removed_at IS NULL OR x.needs_amendment) ORDER BY x.effective_on DESC,x.id`,
-      [t, e]
+      `SELECT b.id,b.feed_id AS "feedId",to_char(b.effective_on,'YYYY-MM-DD') date,b.memo,b.amount_minor::text AS "amountMinor",b.state,b.suggested_category_id AS "suggestedAccount",b.approved_category_id AS "approvedAccount",b.confidence,b.entry_id AS "entryId",coalesce(j.event_type='bank.auto_categorized',false) AS "automaticallyCategorized",b.needs_amendment AS "needsAmendment",b.removed_at IS NOT NULL AS removed,b.source_snapshot->>'amountMinor' AS "sourceAmountMinor",b.source_snapshot->>'date' AS "sourceDate",
+ CASE WHEN $3 AND (b.state NOT IN ('matched','posted') OR j.event_type='bank.auto_categorized') AND b.removed_at IS NULL THEN
+  ARRAY(SELECT jsonb_build_object('entryId',l.entry_id,'sequence',l.sequence,'accountId',a.id,'reference',p.provider_ref,'arrival',p.arrival_on)
+        ${recentPayoutLines} ${unmatchedPayout} ORDER BY p.arrival_on DESC,p.id LIMIT 10)
+ ELSE ARRAY[]::jsonb[] END AS "payoutMatches"
+ FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id) LEFT JOIN journal_entries j ON (j.tenant_id,j.id)=(b.tenant_id,b.entry_id) WHERE b.tenant_id=$1 AND f.engagement_id=$2 AND (b.removed_at IS NULL OR b.needs_amendment) ORDER BY b.effective_on DESC,b.id`,
+      [t, e, Boolean(c.operator)]
     )
   ).rows;
   const tasks = (

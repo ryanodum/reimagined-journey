@@ -1,9 +1,11 @@
+import { expectedWorkspaceHeader } from '../../../../../../packages/contracts/src/workspace-actor';
 import { signedIngressHeaders } from '../../../../../../packages/contracts/src/ingress';
 import { NextRequest, NextResponse } from 'next/server';
 import { apiOrigin, graphPath, staffCookie } from '../../../../lib/origin';
 
 const paths: Record<string, string> = {
   login: '/v1/session/login',
+  beginOwnership:'/v1/team/ownership/begin',confirmOwnership:'/v1/team/ownership/confirm',
   confirmLogin:'/v1/security/confirm-login',recover:'/v1/credential/recover',resetPassword:'/v1/credential/reset',enrollSms:'/v1/security/enroll',
   changePhone:'/v1/security/change-phone',recoverPhone:'/v1/security/recover-phone',confirmRecoveredPhone:'/v1/security/confirm-recovered-phone',
   logout: '/v1/session/logout',
@@ -43,6 +45,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
   const publicAction=['login','confirmLogin','recover','recoverPhone','confirmRecoveredPhone','resetPassword','invitationPreview','invitationAccept'].includes(action);
   if (!publicAction && !token) return error('Sign in to continue.', 401);
   const headers = new Headers({ ...signedIngressHeaders(request.headers, 'POST', paths[action]), 'content-type': 'application/json' });
+  const expectedActor = request.headers.get(expectedWorkspaceHeader);
+  if (action === 'graphql' && expectedActor !== null) headers.set(expectedWorkspaceHeader, expectedActor);
   const trustedDevice=request.cookies.get('fw_owner_device')?.value;
   if((action==='login'||action==='switchLocation')&&trustedDevice)headers.set('x-fieldwork-device-trust',trustedDevice);
   if (!publicAction && token) headers.set('authorization', 'Bearer ' + token);

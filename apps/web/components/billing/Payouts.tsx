@@ -1,7 +1,9 @@
 'use client';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { graph, message } from '../../lib/staff';
 import { amount, minor } from './model';
+import { useFinancialRefresh } from './FinancialRefresh';
+import { useBillingMutation } from './commands';
 type Workspace = {
   currency: string;
   canConfirmPricing: boolean;
@@ -42,7 +44,7 @@ export function Payouts() {
     [value, setValue] = useState(''),
     [destination, choose] = useState(''),
     [busy, setBusy] = useState(false);
-  const request = useRef<{ id: string; input: string } | null>(null);
+  const mutate = useBillingMutation();
   const load = useCallback(async () => {
     const d = await graph<{ payoutWorkspace: Workspace; payoutTimeline: Paid[] }>(
       '{payoutWorkspace payoutTimeline}'
@@ -55,6 +57,7 @@ export function Payouts() {
         : (d.payoutWorkspace.cards[0]?.destination ?? '')
     );
   }, []);
+  const activity = useFinancialRefresh(load);
   useEffect(() => {
     load().catch((e) => setError(message(e)));
   }, [load]);
@@ -66,35 +69,23 @@ export function Payouts() {
   const fee = (net + 50n) / 100n;
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!data || !card || fee <= 0n) return;
+    if (busy || activity.stale || !data || !card || fee <= 0n) return;
     setBusy(true);
     setError('');
     setNotice('');
-    const fingerprint = [destination, data.currency, net].join('|');
-    if (request.current?.input !== fingerprint)
-      request.current = { id: crypto.randomUUID(), input: fingerprint };
     try {
-      const r = await graph<{ requestInstantPayout: { reference: string | null; state: string } }>(
-        'mutation($input:InstantPayoutInput!){requestInstantPayout(input:$input)}',
-        {
-          input: {
-            commandId: request.current.id,
-            destination,
-            amountMinor: String(net),
-            currency: data.currency,
-          },
-        }
-      );
+      const payout = await mutate<{ reference: string | null; state: string }>('requestInstantPayout', 'InstantPayoutInput', {
+        destination, amountMinor: String(net), currency: data.currency,
+      });
       setNotice(
-        r.requestInstantPayout.state === 'needs_review'
+        payout.state === 'needs_review'
           ? 'Payout is awaiting reconciliation.'
-          : r.requestInstantPayout.reference
-            ? 'Payout submitted · ' + r.requestInstantPayout.reference
+          : payout.reference
+            ? 'Payout submitted · ' + payout.reference
             : 'Payout queued.'
       );
-      request.current = null;
       setValue('');
-      await load();
+      await activity.refresh();
     } catch (err) {
       setError(message(err));
     } finally {
@@ -105,10 +96,11 @@ export function Payouts() {
     <>
       <header className="pagehead">
         <h1>Payouts</h1>
-        <button className="secondary" onClick={() => void load().catch((e) => setError(message(e)))}>
+        <button className="secondary" onClick={activity.refresh}>
           Refresh
         </button>
       </header>
+      {activity.recovery}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       {data && (
@@ -121,10 +113,9 @@ export function Payouts() {
                 setBusy(true);
                 setError('');
                 try {
-                  await graph('mutation($i:InstantPayoutPricing!){confirmInstantPricing(input:$i)}', {
-                    i: { commandId: crypto.randomUUID(), acknowledge: true },
-                  });
-                  await load();
+                  await mutate('confirmInstantPricing', 'InstantPayoutPricing', { acknowledge: true });
+                  setNotice('Instant payout pricing confirmed.');
+                  await activity.refresh();
                 } catch (err) {
                   setError(message(err));
                 } finally {
@@ -138,7 +129,7 @@ export function Payouts() {
                 connected account in Stripe.
               </label>
               <div>
-                <button className="secondary" disabled={busy}>
+                <button className="secondary" disabled={busy || activity.stale}>
                   Confirm processor pricing
                 </button>
               </div>
@@ -176,7 +167,7 @@ export function Payouts() {
               <div>
                 <button
                   className="primary"
-                  disabled={busy || !card || fee <= 0n || net > BigInt(card.limitMinor)}
+                  disabled={busy || activity.stale || !card || fee <= 0n || net > BigInt(card.limitMinor)}
                 >
                   Request instant payout
                 </button>

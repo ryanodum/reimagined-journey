@@ -1,4 +1,10 @@
 {
+  "For online invoice payment, designate a billing contact, allow email and enable Client Hub access.": "Para que el cliente pueda pagar facturas en línea, designa un contacto de facturación y activa el correo electrónico y el acceso al portal de clientes.",
+  "Billing contacts without Client Hub access receive the invoice email without an online payment link.": "Los contactos de facturación sin acceso al portal de clientes reciben la factura por correo electrónico sin un enlace de pago en línea.",
+  "Paid invoices are available for printing only in this batch.": "En este lote, las facturas pagadas solo se pueden imprimir.",
+  "Email delivery needs a billing contact with an enabled billing email for this invoice.": "Para enviar esta factura, se necesita un contacto de facturación que acepte correos electrónicos de facturación.",
+  "Review client contacts": "Revisar los contactos del cliente",
+  "Review the billing contacts for the skipped invoices, then retry those invoices.": "Revisa los contactos de facturación de las facturas omitidas y vuelve a intentar el envío de esas facturas.",
   "Line discount (%)": "Descuento por partida (%)",
   "Line discount (": "Descuento por partida (",
   "Job discount (%)": "Descuento del trabajo (%)",

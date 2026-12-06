@@ -6,6 +6,7 @@ import { authenticate, login, IdentityError, revokeSession, resetPassword } from
 import { DeveloperError, inTenant, uuid } from '../../../packages/domains/src/developer-oauth.ts';
 import { admit } from './budget.ts';
 import { requestSource } from './source.ts';
+import { beginOwnership, confirmOwnership } from '../../../packages/domains/src/location-ownership.ts';
 import * as sec from '../../../packages/domains/src/account-security.ts';
 export const securitySchema = `
  input OwnerVerificationInput {handle:String!,code:String!,schedule:String,purpose:String}
@@ -47,6 +48,34 @@ export function ownerFailure(reply:FastifyReply,e:unknown) {
 }
 export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:Pool) {
   const actorCtx=(actor:Awaited<ReturnType<typeof authenticate>>):ApiContext=>({actor,appPool:pool,transport:'authenticated_service'});
+  const transferIds={requestId:{type:'string',format:'uuid'},successorId:{type:'string',format:'uuid'}};
+  function transferFailure(reply:FastifyReply,e:unknown) {
+    if (e instanceof GraphQLError && ['CONFLICT','FORBIDDEN','INVALID_INPUT'].includes(String(e.extensions.code))) {
+      const status=e.extensions.code==='CONFLICT'?409:e.extensions.code==='FORBIDDEN'?403:400;
+      return reply.header('cache-control','no-store').code(status).send({error:{message:e.message}});
+    }
+    return ownerFailure(reply,e);
+  }
+  app.post<{Body:{requestId:string;successorId:string;password:string}}>('/v1/team/ownership/begin',{
+    schema:{body:{type:'object',additionalProperties:false,required:['requestId','successorId','password'],properties:{...transferIds,password:{type:'string',minLength:1,maxLength:1024}}}}
+  },async(req,reply)=>{
+    try {
+      const actor=await authenticate(identity,token(req));
+      const rate=await admit(pool,'login_source','ownership/'+actor.tenantId+'/'+actor.memberId,1);
+      if(!rate.allowed)return reply.header('retry-after',rate.wait_seconds).code(429).send({error:{message:'Wait before trying again.'}});
+      const value=await withStaffContext(actorCtx(actor),true,(db,p)=>beginOwnership(db,p,actor,identity,req.body));
+      return reply.header('cache-control','no-store').send(value);
+    } catch(e) {return transferFailure(reply,e);}
+  });
+  app.post<{Body:{requestId:string;successorId:string;code:string}}>('/v1/team/ownership/confirm',{
+    schema:{body:{type:'object',additionalProperties:false,required:['requestId','successorId','code'],properties:{...transferIds,code:{type:'string',minLength:1,maxLength:64}}}}
+  },async(req,reply)=>{
+    try {
+      const actor=await authenticate(identity,token(req));
+      const value=await withStaffContext(actorCtx(actor),true,(db,p)=>confirmOwnership(db,p,actor,req.body));
+      return reply.header('cache-control','no-store').send(value);
+    } catch(e) {return transferFailure(reply,e);}
+  });
   app.post<{Body:{phone:string;password:string}}>('/v1/security/enroll',async(req,r)=>{
     try {const a=await authenticate(identity,token(req)); return await withStaffContext(actorCtx(a),true,(db,p)=>sec.enroll(db,p,a,identity,req.body));}
     catch(e){return ownerFailure(r,e);}

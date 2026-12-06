@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import { BillingAddress, readBillingAddress } from './BillingAddress';
 import { useState } from 'react';
 import {
@@ -91,6 +92,7 @@ export function ContactEditor({
   contact,
   ...done
 }: Done<Contact> & { client: Client; contact?: Contact }) {
+  const { t } = useWebLocale();
   const [methods, setMethods] = useState(
     () =>
       contact?.methods.map((m) => ({
@@ -185,6 +187,7 @@ export function ContactEditor({
       </fieldset>
       <fieldset>
         <legend>Preferences</legend>
+        <p>{t('For online invoice payment, designate a billing contact, allow email and enable Client Hub access.')}</p>
         <div className="check-grid">
           {[
             ['billing', 'Billing contact', contact?.billingContact],

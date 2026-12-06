@@ -1,6 +1,7 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { graph, message } from '../lib/staff';
+import { useEffect, useRef, useState } from 'react';
+import { message, StaffGraphError } from '../lib/staff';
+import { useWorkspaceGraph } from './WorkspaceActor';
 
 type Region = {
   country: string;
@@ -13,15 +14,19 @@ type Region = {
 const fields = 'country currency timezone weekStart dateFormat hourCycle';
 const countries = { US: 'USD', CA: 'CAD', GB: 'GBP', AU: 'AUD', NZ: 'NZD' };
 export function RegionalSettings() {
+  const graph = useWorkspaceGraph();
   const [region, setRegion] = useState<Region | null>(null),
+    [original, setOriginal] = useState<Region | null>(null),
+    [conflict, setConflict] = useState(false),
     [error, setError] = useState(''),
     [saved, setSaved] = useState(''),
     [busy, setBusy] = useState(false);
+  const pending = useRef<{ intent: string; id: string } | null>(null);
   useEffect(() => {
     let live = true;
     graph<{ regionalSettings: Region }>('{regionalSettings{' + fields + '}}')
       .then((d) => {
-        if (live) setRegion(d.regionalSettings);
+        if (live) { setRegion(d.regionalSettings); setOriginal(d.regionalSettings); }
       })
       .catch((e) => {
         if (live) setError(message(e));
@@ -29,7 +34,7 @@ export function RegionalSettings() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [graph]);
   function change(patch: Partial<Region>) {
     setRegion((v) => (v ? { ...v, ...patch } : null));
     setSaved('');
@@ -39,27 +44,39 @@ export function RegionalSettings() {
       <h1>Regional settings</h1>
       {error && <p role="alert">{error}</p>}
       {saved && <p role="status">{saved}</p>}
-      {region && (
+      {conflict && <button type="button" onClick={() => window.location.reload()}>Reload latest settings</button>}
+      {region && original && (
         <form
           className="panel form"
           onSubmit={async (e) => {
             e.preventDefault();
+            if (busy || conflict) return;
+            const changes = Object.entries(region).filter(([key, value]) => original[key as keyof Region] !== value);
+            if (!changes.length) return;
+            const patch = Object.fromEntries(changes);
+            const expected = Object.fromEntries(changes.map(([key]) => [key, original[key as keyof Region]]));
+            const intent = JSON.stringify([patch, expected]);
+            if (pending.current?.intent !== intent) pending.current = { intent, id: crypto.randomUUID() };
             setBusy(true);
             setError('');
             try {
               const d = await graph<{ updateRegionalSettings: Region }>(
                 'mutation($i:RegionalSettingsInput!){updateRegionalSettings(input:$i){' + fields + '}}',
-                { i: { ...region, requestId: crypto.randomUUID() } }
+                { i: { ...patch, expected, requestId: pending.current.id } }
               );
               setRegion(d.updateRegionalSettings);
+              setOriginal(d.updateRegionalSettings);
+              pending.current = null;
               setSaved('Regional settings saved.');
             } catch (err) {
+              setConflict(err instanceof StaffGraphError && (err.code === 'CONFLICT' || err.code === 'WORKSPACE_CHANGED'));
               setError(message(err));
             } finally {
               setBusy(false);
             }
           }}
         >
+          <fieldset disabled={busy || conflict} style={{display:'contents'}}>
           <label>
             Country and currency
             <select
@@ -111,7 +128,8 @@ export function RegionalSettings() {
               <option value={24}>24-hour</option>
             </select>
           </label>
-          <button disabled={busy}>Save regional settings</button>
+          <button disabled={busy || conflict || Object.entries(region).every(([k, v]) => original[k as keyof Region] === v)}>Save regional settings</button>
+          </fieldset>
         </form>
       )}
     </main>

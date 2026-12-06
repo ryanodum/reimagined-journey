@@ -1,5 +1,7 @@
 # Field service platform handoff
 
+The December 6 reliability revision fixes offline overnight clock-out and covers 18 additional journeys. Upgrading from `87b5207` adds five database migrations, including an accountant review for unresolved legacy Xero refund exports. [Journey results and rollout](audits/DECEMBER-6-RELIABILITY.md) · [Verification record](audits/evidence/reliability/verification.json)
+
 The functional parity revision addresses the 39 workflow findings from `cb525a1` and adds equipment service-history and membership-renewal operations. Apply the 14 additional migrations before starting the revised API and workers. All 12 benchmark scenarios, 60 desktop journeys and 12 phone browser workflows passed. [Functional parity repair register](audits/FUNCTIONAL-PARITY-REMEDIATION.md) · [Verification evidence](audits/evidence/functional-parity-revisions.json)
 
 The follow-up stress revision adds recoverable office commands, paged billing, faster invoice posting and field capture, independent tenant worker polling, and stable dispatch pagination. For a deployment already on `4facb85`, run the four new SQL migrations in order before starting the revised services. [Stress verification and rollout](audits/STRESS-REMEDIATION.md)

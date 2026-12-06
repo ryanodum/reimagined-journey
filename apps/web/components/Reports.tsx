@@ -2,14 +2,16 @@
 import Link from 'next/link';
 import { formatMinor } from '../lib/format-minor';
 import {useRouter} from 'next/navigation';
+import { useOffice } from './workspace/OfficeContext';
 import ReportOverview from './ReportOverview';
 import ReportSchedules from './ReportSchedules';
 import ReportClientFilter from './ReportClientFilter';
-import ReportChecklistFields, {type ChecklistFilter} from './ReportChecklistFields';
-import ReportExpenseFields, { type ExpenseFilters } from './ReportExpenseFields';
-import { useEffect, useState } from 'react';
+import ReportChecklistFields from './ReportChecklistFields';
+import ReportExpenseFields from './ReportExpenseFields';
+import { useEffect, useRef, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
 import { Alert } from './ui';
+import { restoreReportSelection, updateReportUrl, type ReportSelection } from '../lib/report-selection';
 import './workforce/workforce.css';
 interface Dataset {
   key: string;
@@ -52,23 +54,20 @@ function amount(m: Metric) {
   return m.amountMinor != null && m.currency ? formatMinor(m.amountMinor, m.currency, 'en-US', 'code') : '';
 }
 export default function Reports({ initialKey }: { initialKey?: string }) {
+  const tools = useOffice().card?.reportTools;
   const router=useRouter();
-  const [expenseFilters, setExpenseFilters] = useState<ExpenseFilters>({});
   const [exported, setExported] = useState<{ id: string; destination: string }>();
-  const [checklist,setChecklist]=useState<ChecklistFilter>({checklistId:'',questionIds:[]});
   const [catalog, setCatalog] = useState<Dataset[]>([]),
     [dataset, setDataset] = useState<Dataset>(),
-    [result, setResult] = useState<Result>(),
-    [columns, setColumns] = useState<string[]>([]),
-    [basis, setBasis] = useState(''),
-    [from, setFrom] = useState(''),
-    [to, setTo] = useState(''),
-    [status, setStatus] = useState(''),
-    [clientId, setClient] = useState(''),
-    [benchmark, setBenchmark] = useState(false),
-    [offset, setOffset] = useState(0),
+    [draft, setDraft] = useState<ReportSelection>(),
+    [applied, setApplied] = useState<{ selection: ReportSelection; result: Result; offset: number }>(),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  const result = applied?.result;
+  function edit(changes: Partial<ReportSelection>) {
+    setDraft(current => current && { ...current, ...changes });
+  }
   const fieldHeading = (k:string) => dataset?.customFields.find(f=>f.key===k)?.heading ?? heading(k);
   useEffect(() => {
     let live = true;
@@ -79,10 +78,9 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
         const d = c.find((r) => r.key === initialKey) ?? (!initialKey ? c[0] : undefined);
         if (d) {
           setDataset(d);
-          setBasis(d.dateBases[0]);
-          setColumns(
-            d.columns.filter((k) => !['id', 'clientId', 'jobId', 'actorId', 'objectId'].includes(k))
-          );
+          const selection = restoreReportSelection(d, new URLSearchParams(window.location.search));
+          setDraft(selection);
+          if (initialKey) void load(d, selection, 0);
         } else setError('No accessible report found.');
       })
       .catch((e) => {
@@ -90,62 +88,48 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
       });
     return () => {
       live = false;
+      generation.current++;
     };
   }, [initialKey]);
-  async function load(start: number) {
-    if (!dataset || !columns.length) return;
+  async function load(d: Dataset, selection: ReportSelection, offset: number, saveUrl = false) {
+    if (!selection.columns.length) return;
+    const request = ++generation.current;
     setError('');
     setBusy(true);
     try {
+      const { columns } = selection;
       const needsCurrency = columns.some(column => column.endsWith('Minor')) && !columns.includes('currency');
-      const queryColumns = needsCurrency ? [...columns, 'currency'] : columns;
       const input = {
-        dataset: dataset.key,
-        ...(dataset.key === 'expenses' ? expenseFilters : {}),
-        ...(dataset.key==='checklist-responses' && checklist.checklistId ? checklist : {}),
-        from: from || null,
-        to: to || null,
-        status: status.trim() || null,
-        clientId: clientId.trim() || null,
-        columns: queryColumns,
-        dateBasis: basis,
-        includeAccountBenchmark: benchmark,
-        offset: start,
-        limit: 50
+        ...selection, columns: needsCurrency ? [...columns, 'currency'] : columns, offset, limit: 50,
       };
-      setExported(undefined);
       const { runBuiltInReport } = await graph<{ runBuiltInReport: Result }>(
         'query($i:ReportSelection!){runBuiltInReport(input:$i)}', { i: input }
       );
-      setResult({ ...runBuiltInReport, columns: runBuiltInReport.columns.filter(column => !needsCurrency || column !== 'currency') });
-      setOffset(start);
+      if (request !== generation.current) return;
+      setApplied({ selection, offset, result: {
+        ...runBuiltInReport, columns: runBuiltInReport.columns.filter(column => !needsCurrency || column !== 'currency')
+      } });
+      setExported(undefined);
+      if (saveUrl) {
+        setDraft(selection);
+        window.history.replaceState(null, '', updateReportUrl(new URL(window.location.href), d, selection));
+      }
     } catch (e) {
-      setError(message(e));
+      if (request === generation.current) setError(message(e));
     } finally {
-      setBusy(false);
+      if (request === generation.current) setBusy(false);
     }
   }
   async function exportCsv() {
-    if (!dataset) return;
+    if (!applied) return;
     setBusy(true);
     setError('');
     try {
-      const input = {
-        dataset: dataset.key,
-        ...(dataset.key === 'expenses' ? expenseFilters : {}),
-        ...(dataset.key==='checklist-responses' && checklist.checklistId ? checklist : {}),
-        from: from || null,
-        to: to || null,
-        dateBasis: basis,
-        status: status || null,
-        clientId: clientId || null,
-        columns
-      };
       setExported(
         (
           await graph<{ exportReportOrDocument: { id: string; destination: string } }>(
             'mutation($i:ReportSelection!){exportReportOrDocument(input:$i)}',
-            { i: input }
+            { i: applied.selection }
           )
         ).exportReportOrDocument
       );
@@ -155,11 +139,6 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
       setBusy(false);
     }
   }
-  useEffect(() => {
-    if (initialKey && dataset && columns.length) {
-      void load(0);
-    }
-  }, [dataset]);
   function quoteMetrics(m:Metric) {
     if (m.sentCount===undefined) return null;
     return <div><dt>Sent quote conversion</dt><dd>{m.sentAndConvertedCount} of {m.sentCount} sent quotes
@@ -175,14 +154,14 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
         {initialKey ? <h1>Reports</h1> : <h2>Report catalog</h2>}
         <nav className="wf-tabs">
           {initialKey && <Link href="/reports">Reporting overview</Link>}
-          <Link href="/reports/insights">Business insights</Link>
-          <Link href="/reports/geography">Revenue by postal area</Link>
-          <Link href="/reports/custom">Custom reports</Link>
-          <Link href="/reports/schedules">Scheduled emails</Link>
+          {tools?.insights && <Link href="/reports/insights">Business insights</Link>}
+          {tools?.geography && <Link href="/reports/geography">Revenue by postal area</Link>}
+          {tools?.custom && <Link href="/reports/custom">Custom reports</Link>}
+          {tools?.schedules && <Link href="/reports/schedules">Scheduled emails</Link>}
         </nav>
       </header>
       <Alert>{error}</Alert>
-      {dataset && (
+      {dataset && draft && (
         <>
           <section className="wf-card">
             <label>
@@ -202,13 +181,13 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
             {initialKey && <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void load(0);
+                void load(dataset, { ...draft, status: draft.status?.trim() || undefined }, 0, true);
               }}
             >
               <fieldset disabled={busy}>
                 <label>
                   Date basis
-                  <select aria-label="Date basis" value={basis} onChange={(e) => setBasis(e.target.value)}>
+                  <select aria-label="Date basis" value={draft.dateBasis} onChange={(e) => edit({dateBasis: e.target.value})}>
                     {dataset.dateBases.map((k) => (
                       <option key={k} value={k}>
                         {fieldHeading(k)}
@@ -218,18 +197,18 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                 </label>
                 <label>
                   From
-                  <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+                  <input type="date" value={draft.from ?? ''} onChange={(e) => edit({from: e.target.value || undefined})} />
                 </label>
                 <label>
                   Through
-                  <input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+                  <input type="date" value={draft.to ?? ''} min={draft.from} onChange={(e) => edit({to: e.target.value || undefined})} />
                 </label>
-                {dataset.key==='checklist-responses' && <ReportChecklistFields value={checklist} onChange={setChecklist}/>}
-                {dataset.key === 'expenses' && <ReportExpenseFields value={expenseFilters} onChange={setExpenseFilters}/>}
-                <ReportClientFilter value={clientId} onChange={setClient}/>
+                {dataset.key==='checklist-responses' && <ReportChecklistFields value={{checklistId: draft.checklistId ?? '', questionIds: draft.questionIds ?? []}} onChange={v => edit({checklistId: v.checklistId || undefined, questionIds: v.questionIds})}/>}
+                {dataset.key === 'expenses' && <ReportExpenseFields value={{workerId: draft.workerId, jobId: draft.jobId, accountingCode: draft.accountingCode}} onChange={edit}/>}
+                <ReportClientFilter value={draft.clientId ?? ''} onChange={clientId => edit({clientId: clientId || undefined})}/>
                 <label>
                   Status
-                  <input value={status} onChange={(e) => setStatus(e.target.value)} />
+                  <input value={draft.status ?? ''} onChange={(e) => edit({status: e.target.value || undefined})} />
                 </label>
                 <details>
                   <summary>Choose columns</summary>
@@ -237,9 +216,9 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                     <label key={k}>
                       <input
                         type="checkbox"
-                        checked={columns.includes(k)}
+                        checked={draft.columns.includes(k)}
                         onChange={(e) =>
-                          setColumns(e.target.checked ? [...columns, k] : columns.filter((v) => v !== k))
+                          edit({columns: e.target.checked ? [...draft.columns, k] : draft.columns.filter((v) => v !== k)})
                         }
                       />
                       {fieldHeading(k)}
@@ -249,18 +228,21 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
                 <label>
                   <input
                     type="checkbox"
-                    checked={benchmark}
-                    onChange={(e) => setBenchmark(e.target.checked)}
+                    checked={!!draft.includeAccountBenchmark}
+                    onChange={(e) => edit({includeAccountBenchmark: e.target.checked})}
                   />
                   Show account benchmark for these dates
                 </label>
-                <button type="submit" disabled={!columns.length}>
+                <button type="submit" disabled={!draft.columns.length}>
                   Apply filters
                 </button>
                 {dataset.canExport && (
-                  <button type="button" disabled={!columns.length} onClick={exportCsv}>
+                  <button type="button" disabled={!applied} onClick={exportCsv}>
                     Email selected columns
                   </button>
+                )}
+                {applied && JSON.stringify(draft) !== JSON.stringify(applied.selection) && (
+                  <p role="status">Unapplied changes. The table and CSV use the last applied filters and columns.</p>
                 )}
                 {exported && (
                   <p role="status">
@@ -271,8 +253,8 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
               </fieldset>
             </form>}
           </section>
-          <ReportSchedules selection={{dataset:dataset.key,columns,dateBasis:basis,from:from||null,to:to||null,clientId:clientId||null,status:status||null}}/>
-          {initialKey && result && (
+          {tools?.schedules && <ReportSchedules selection={applied?.selection ?? draft}/>}
+          {initialKey && result && applied && (
             <section className="wf-card">
               <h2>{dataset.label}</h2>
               <p>
@@ -324,12 +306,12 @@ export default function Reports({ initialKey }: { initialKey?: string }) {
               </div>
               {result.totalRows > 50 && (
                 <div>
-                  <button disabled={offset === 0 || busy} onClick={() => load(offset - 50)}>
+                  <button disabled={applied.offset === 0 || busy} onClick={() => load(dataset, applied.selection, applied.offset - 50)}>
                     Previous 50
                   </button>
                   <button
-                    disabled={offset + 50 >= result.totalRows || busy}
-                    onClick={() => load(offset + 50)}
+                    disabled={applied.offset + 50 >= result.totalRows || busy}
+                    onClick={() => load(dataset, applied.selection, applied.offset + 50)}
                   >
                     Next 50
                   </button>

@@ -255,9 +255,10 @@ export class SimulatedTelephony implements TelephonyRail {
   }
   async transfer(key: Buffer | null, m: TransferEnvelope) {
     if (!key) return 'failed';
+    const answering = (process.env.FSM_TELEPHONY_SIM_ANSWERED_NUMBERS ?? '').split(',').map(n => n.trim());
     const res = await simCallback(key, providerPath(m.tenant, 'transfer', m.conversation), {
       CallSid: m.callSid,
-      DialCallStatus: 'no-answer',
+      DialCallStatus: answering.includes(m.destination) ? 'completed' : 'no-answer',
       To: m.from
     });
     return res.ok ? 'submitted' : 'failed';

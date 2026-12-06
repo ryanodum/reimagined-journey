@@ -24,6 +24,7 @@
     "check:core": "npm run typecheck:core && npm run test:policy && npm run test:core && npm run test:worker",
     "dev:workspace": "bash tools/core-database.sh workspace",
     "test:browser": "bash tools/core-database.sh browser-test",
+    "test:service-lifecycle": "bash tools/core-database.sh browser-test lifecycle",
     "build:web": "pnpm --filter @fsm/web build",
     "build:sites": "pnpm --filter @fsm/sites build",
     "build:portal": "pnpm --filter @fsm/portal build",

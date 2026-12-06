@@ -37,6 +37,7 @@ erDiagram
   automation_events
   automation_executions
   automation_notices
+  automation_sim_mailbox
   autopay_instructions
   bank_authorizations
   bank_feeds
@@ -243,6 +244,7 @@ erDiagram
   lead_sources
   lender_disclosures
   library_share_sources
+  location_ownership_transfers
   marketing_activities
   marketing_draft_refreshes
   marketing_focus_lines
@@ -601,6 +603,7 @@ erDiagram
   automation_definitions ||..o{ automation_executions : "tenant_id,definition_id"
   automation_events ||..o{ automation_executions : "tenant_id,source_event_id"
   automation_executions ||..o{ automation_notices : "tenant_id,execution_id"
+  automation_notices ||..o{ automation_sim_mailbox : "tenant_id,id"
   autopay_instructions ||..o{ job_mandate_history : "tenant_id,instruction_id"
   bank_authorizations |o..o{ customer_bank_setups : "tenant_id,verification_ref"
   bank_feeds ||..o{ bank_transactions : "tenant_id,feed_id"
@@ -669,6 +672,7 @@ erDiagram
   campaign_recipients ||..o{ campaign_receipts : "tenant_id,recipient_id"
   campaign_recipients |o..o{ retention_deliveries : "tenant_id,campaign_recipient_id"
   campaign_runs ||..o{ campaign_delivered_pictures : "tenant_id,run_id"
+  campaign_runs |o..o{ campaign_matches : "tenant_id,run_id"
   campaign_runs ||..o{ campaign_recipients : "tenant_id,run_id"
   campaign_triggers ||..o{ campaign_matches : "tenant_id,trigger_id"
   catalog_items ||..o{ assembly_components : "tenant_id,assembly_id"
@@ -961,6 +965,7 @@ erDiagram
   invoices ||..o{ lender_disclosures : "tenant_id,invoice_id"
   invoices ||..o{ payment_allocations : "tenant_id,invoice_id,client_id,currency"
   invoices |o..o{ payment_attempts : "tenant_id,invoice_id"
+  invoices |o..o{ portal_grants : "tenant_id,return_invoice_id"
   invoices ||..o{ portal_invoice_presentations : "tenant_id,invoice_id"
   invoices ||..o{ recurring_invoice_cycles : "tenant_id,invoice_id"
   invoices ||..o{ referral_redemptions : "tenant_id,invoice_id"
@@ -1199,6 +1204,8 @@ erDiagram
   members |o..o{ journal_entries : "tenant_id,created_by"
   members ||..o{ labor_rates : "tenant_id,member_id"
   members ||..o{ lender_disclosures : "tenant_id,consented_by"
+  members ||..o{ location_ownership_transfers : "tenant_id,next_owner"
+  members ||..o{ location_ownership_transfers : "tenant_id,previous_owner"
   members |o..o{ marketing_activities : "tenant_id,approved_by"
   members ||..o{ marketing_draft_refreshes : "tenant_id,member_id"
   members |o..o{ marketing_showcases : "tenant_id,approved_by"
@@ -1700,6 +1707,7 @@ erDiagram
   tenants ||..o{ automation_definitions : "tenant_id"
   tenants ||..o{ automation_events : "tenant_id"
   tenants ||..o{ automation_executions : "tenant_id"
+  tenants ||..o{ automation_sim_mailbox : "tenant_id"
   tenants ||..o{ autopay_instructions : "tenant_id"
   tenants ||..o{ bank_authorizations : "tenant_id"
   tenants ||..o{ bank_feeds : "tenant_id"
@@ -1890,6 +1898,7 @@ erDiagram
   tenants ||..o{ lead_sources : "tenant_id"
   tenants ||..o{ lender_disclosures : "tenant_id"
   tenants ||..o{ library_share_sources : "tenant_id"
+  tenants ||..o{ location_ownership_transfers : "tenant_id"
   tenants ||..o{ marketing_activities : "tenant_id"
   tenants ||..o{ marketing_draft_refreshes : "tenant_id"
   tenants ||..o{ marketing_focus_lines : "tenant_id"

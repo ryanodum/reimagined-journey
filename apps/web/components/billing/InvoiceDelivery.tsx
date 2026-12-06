@@ -2,6 +2,8 @@
 import { useEffect, useState, useRef, type FormEvent } from 'react';
 import { graph, message } from '../../lib/staff';
 import { BillingPicker, useInvoiceChoice, useBillingChoice, type BillingClient } from './billing-pages';
+import { useFinancialRefresh } from './FinancialRefresh';
+import { useBillingMutation } from './commands';
 type Row = { id: string; name: string; address: string; channel: 'email' | 'sms' };
 type Settings = {
   administrative: boolean;
@@ -32,10 +34,8 @@ type Settings = {
   }[];
 };
 const v = (f: FormData, name: string) => String(f.get(name) ?? '');
-const reset = (e: FormEvent<HTMLFormElement>) => {
-  delete e.currentTarget.dataset.command;
-};
 export default function InvoiceDelivery() {
+  const mutate = useBillingMutation();
   const docs = useInvoiceChoice({ status: 'all' });
   const doc = docs.id;
   const [data, setData] = useState<Settings>(),
@@ -64,6 +64,7 @@ export default function InvoiceDelivery() {
     );
     if (sequence === refreshSequence.current) setData(r.invoiceDeliveryWorkspace);
   }
+  const activity = useFinancialRefresh(() => refresh(doc));
   useEffect(() => {
     refresh('').catch((e) => setError(message(e)));
   }, []);
@@ -83,20 +84,20 @@ export default function InvoiceDelivery() {
     e: FormEvent<HTMLFormElement>,
     name: string,
     type: string,
-    args: (f: FormData) => object,
+    args: (f: FormData) => Record<string,unknown>,
     ok: string
   ) {
     e.preventDefault();
+    if (working || activity.stale) return;
     const form = e.currentTarget;
     setError('');
     setNotice('');
     setWorking(true);
     try {
-      const i = { commandId: (form.dataset.command ??= crypto.randomUUID()), ...args(new FormData(form)) };
-      await graph('mutation($i:' + type + '!){' + name + '(input:$i)}', { i });
-      delete form.dataset.command;
-      await refresh(doc);
+      await mutate(name, type, args(new FormData(form)));
       setNotice(ok);
+      if (name === 'deliverInvoice') setWhich('');
+      await activity.refresh();
     } catch (ex) {
       setError(message(ex));
     } finally {
@@ -109,6 +110,7 @@ export default function InvoiceDelivery() {
         <h1>Invoice delivery</h1>
         <a href="/billing">Back to billing</a>
       </header>
+      {activity.recovery}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       <nav className="wf-tabs" aria-label="Invoice tools">
@@ -132,7 +134,7 @@ export default function InvoiceDelivery() {
       </nav>
       {section === 'Delivery' && (
         <>
-          <fieldset className="wf-body" disabled={working}>
+          <fieldset className="wf-body" disabled={working || activity.stale}>
             <BillingPicker
               choice={{ ...docs, select: (k) => void choose(k) }}
               label="Invoice"
@@ -149,7 +151,6 @@ export default function InvoiceDelivery() {
                 </p>
                 {data.recipients.length ? (
                   <form
-                    onInput={reset}
                     onSubmit={(e) =>
                       void send(
                         e,
@@ -197,7 +198,7 @@ export default function InvoiceDelivery() {
                         Attach a PDF copy
                       </label>
                     )}
-                    <button disabled={working || !recipient}>Send invoice</button>
+                    <button disabled={working || activity.stale || !recipient}>Send invoice</button>
                   </form>
                 ) : (
                   <p>No eligible billing contacts for this invoice.</p>
@@ -245,7 +246,6 @@ export default function InvoiceDelivery() {
         <section className="book-card">
           <h2>Payment terms</h2>
           <form
-            onInput={reset}
             onSubmit={(e) =>
               void send(
                 e,
@@ -310,7 +310,7 @@ export default function InvoiceDelivery() {
                 <input required type="number" name="days" min="0" max="32767" />
               </label>
             )}
-            <button disabled={working}>Save payment terms</button>
+            <button disabled={working || activity.stale}>Save payment terms</button>
           </form>
           <ul>
             {data.settings.map((s) => (
@@ -327,7 +327,6 @@ export default function InvoiceDelivery() {
           <p>Send after 8 a.m. in the business time zone using the original recipient and delivery channel.</p>
           <form
             key={JSON.stringify(data.rule)}
-            onInput={reset}
             onSubmit={(e) =>
               void send(
                 e,
@@ -367,7 +366,7 @@ export default function InvoiceDelivery() {
                 </label>
               </fieldset>
             ))}
-            <button disabled={working}>Save reminders</button>
+            <button disabled={working || activity.stale}>Save reminders</button>
           </form>
         </section>
       )}

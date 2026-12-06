@@ -47,6 +47,13 @@ with sync_playwright() as p:
     expect(page.get_by_role('heading',name='Record history')).to_be_visible()
     expect(page.get_by_text('request created',exact=True)).to_be_visible()
     expect(page.get_by_text(label,exact=True).first).to_be_visible()
+    draft = graph('mutation{createDraftNote(body:"Temporary QA audit note")}')['createDraftNote']
+    graph('mutation($id:ID!){deleteDraftNote(id:$id)}', {'id':draft['id']})
+    audit = next(row for row in graph('{deletedRecords}')['deletedRecords'] if row['recordId']==draft['id'])
+    assert audit['actorName'] and audit['actorName'] != audit['actorId']
+    page.goto(web+'/settings/audit/deletions')
+    expect(page.get_by_role('columnheader',name='Deleted by')).to_be_visible()
+    expect(page.get_by_title(audit['actorId'],exact=True).first).to_have_text(audit['actorName'])
     # Exercise the same account controls an owner uses, restoring each original setting.
     page.goto(web+'/settings/subscription')
     additional=page.get_by_label('Additional billed seats')

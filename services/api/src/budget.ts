@@ -124,7 +124,7 @@ export function documentCost(body: GraphBody): number {
   return analyzeDocument(body).cost;
 }
 
-type BudgetKind = 'staff_graphql' | 'login_account' | 'login_source';
+export type BudgetKind = 'staff_graphql' | 'login_account' | 'login_source';
 interface Admission { allowed: boolean; remaining: number; cost_remaining: number; wait_seconds: number }
 export async function admit(pool: Pool, kind: BudgetKind, subject: string, cost: number): Promise<Admission> {
   const digest = createHash('sha256').update(subject).digest('hex');

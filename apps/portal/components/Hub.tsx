@@ -13,6 +13,11 @@ import ConsumerFunding from './ConsumerFunding';
 import HubQuote from './HubQuote';
 
 type Tab = 'Overview' | 'Appointments' | 'Requests' | 'Documents' | 'Wallet';
+const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function invoiceDestination(url: URL) {
+  const id = url.searchParams.get('document');
+  return url.searchParams.get('kind') === 'invoice' && id && validId.test(id) ? id : undefined;
+}
 function Header({
   business,
   logo,
@@ -183,15 +188,17 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
     [notice, setNotice] = useState(''),
     [tenant, setTenant] = useState(initialTenant),
     [expired, setExpired] = useState(false);
-  const [email, setEmail] = useState(''),
+  const [hydrated, setHydrated] = useState(false),
     [busy, setBusy] = useState(false),
     [draft, setDraft] = useState(false),
     [selected, setSelected] = useState<HubRequest | null>(null);
   const [pastOffset, setPastOffset] = useState(0);
   const [doc, setDoc] = useState<{ kind: string; item: DocumentSummary } | null>(null);
   const launched = useRef(false);
-  const fetchHub = useCallback(async (offset = 0) => {
+  const routeVersion = useRef(0);
+  const fetchHub = useCallback(async (offset = 0, version = routeVersion.current) => {
     const data = await hubApi<Overview>('overview?pastOffset=' + offset);
+    if (version !== routeVersion.current) return data;
     setHub(data);
     setPastOffset(offset);
     setExpired(false);
@@ -199,25 +206,31 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
   }, []);
   useEffect(() => {
     function openLink() {
+      const version = ++routeVersion.current;
+      setMenuOpen(false); setDraft(false); setSelected(null); setDoc(null); setError(''); setNotice('');
       const url = new URL(window.location.href),
         fragment = new URLSearchParams(url.hash.slice(1));
-      setTenant(url.searchParams.get('tenant') ?? '');
-      const wanted = url.searchParams.get('document'),
-        validInvoice = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-      // The email verification may open a new tab. Keep only an expiring invoice ID.
-      if (wanted && url.searchParams.get('kind') === 'invoice' && validInvoice.test(wanted)) {
-        const file = url.searchParams.get('attachment');
-        localStorage.setItem(
-          'fsm_requested_invoice',
-          JSON.stringify({
-            id: wanted,
-            file: file && validInvoice.test(file) ? file : undefined,
-            until: Date.now() + 30 * 60000,
-          })
-        );
+
+      const wanted = invoiceDestination(url);
+      const file = url.searchParams.get('attachment');
+      const verify = fragment.get('verify'), preview = fragment.get('preview');
+      const legacyEmail = !!verify && !url.searchParams.has('tenant');
+      // A verification email can open a separate tab. Keep the originating file
+      // for this invoice only; an invoice-only email must not overwrite it.
+      if (wanted && file && validId.test(file) && !preview) {
+        try {
+          localStorage.setItem('fsm_requested_invoice', JSON.stringify({
+            id: wanted, file, tenant: url.searchParams.get('tenant'), until: Date.now() + 30 * 60000
+          }));
+        } catch { /* The invoice remains accessible without local storage. */ }
       }
-      const verify = fragment.get('verify'),
-        preview = fragment.get('preview');
+      // Earlier emails used the same public tenant UUID inside the opaque challenge envelope.
+      // It is only an invitation-routing hint; the API still verifies every grant and email address.
+      if (verify && !url.searchParams.has('tenant')) {
+        const [prefix, hint] = verify.split('.');
+        if (prefix === 'hi1' && validId.test(hint ?? '')) url.searchParams.set('tenant', hint);
+      }
+      setTenant(url.searchParams.get('tenant') ?? '');
       if (verify || preview) {
         url.hash = '';
         window.history.replaceState(null, '', url.pathname + url.search);
@@ -232,32 +245,40 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
         try {
           if (verify) await hubApi('exchange', { token: verify });
           else if (preview) await hubApi('preview', { token: preview });
-          const current = await fetchHub();
+          if (version !== routeVersion.current) return;
+          const current = await fetchHub(0,version);
+          if (version !== routeVersion.current) return;
           if (current.sharedQuoteId) {
             setTab('Documents');
             const id = current.sharedQuoteId;
             const query = new URLSearchParams({ kind: 'quote', document: id });
             const returningPayment=url.searchParams.get('payment');
             if (url.searchParams.get('kind')==='quote' && url.searchParams.get('document')===id &&
-                returningPayment && validInvoice.test(returningPayment)) query.set('payment',returningPayment);
+                returningPayment && validId.test(returningPayment)) query.set('payment',returningPayment);
             const tenantId = url.searchParams.get('tenant');
             if (tenantId) query.set('tenant', tenantId);
             history.replaceState(null, '', url.pathname + '?' + query);
             const item = await hubApi<DocumentSummary>('document?kind=quote&id=' + encodeURIComponent(id));
-            setDoc({ kind: 'quote', item });
+            if (version === routeVersion.current) setDoc({ kind: 'quote', item });
             return;
           }
-          const returnTo = sessionStorage.getItem('fsm_requested_mandate');
+          let returnTo: string | null = null;
+          try { returnTo = sessionStorage.getItem('fsm_requested_mandate'); } catch {}
           if (returnTo && !preview && /^\/recurring\?[A-Za-z0-9=&_-]+$/.test(returnTo)) {
-            sessionStorage.removeItem('fsm_requested_mandate');
+            try { sessionStorage.removeItem('fsm_requested_mandate'); } catch {}
             window.location.replace(returnTo);
             return;
           }
-          if (
-            (url.searchParams.get('tab') === 'Wallet' || url.searchParams.has('oauth_state_id')) &&
-            !preview
-          )
-            setTab('Wallet');
+          const targetTab = url.searchParams.get('tab');
+          if (targetTab === 'Appointments' || targetTab === 'Requests') {
+            setTab(targetTab);
+            if (targetTab === 'Requests') {
+              setDraft(url.searchParams.get('request') === 'new' && !current.preview && current.forms.length > 0);
+              setSelected(current.requests.find(row => row.id === url.searchParams.get('request')) ?? null);
+            }
+          } else if (targetTab === 'Documents' && (current.quotes.length || current.invoices.length || current.receipts.length)) setTab('Documents');
+          else if ((targetTab === 'Wallet' || url.searchParams.has('oauth_state_id')) && current.walletAvailable && !current.preview) setTab('Wallet');
+          else setTab('Overview');
           if (url.searchParams.get('wallet') === 'cancelled') {
             setNotice('Card setup was cancelled.');
             url.searchParams.delete('wallet');
@@ -265,43 +286,42 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
           }
           let supplied = url.searchParams.get('document'),
             kind = url.searchParams.get('kind');
-          if (verify && !supplied && !preview) {
+          let attachment = wanted && file && validId.test(file) ? file : null;
+          if (verify && !preview) {
             try {
               const stored = JSON.parse(localStorage.getItem('fsm_requested_invoice') ?? 'null');
-              if (stored?.until > Date.now() && validInvoice.test(stored.id)) {
-                supplied = stored.id;
-                kind = 'invoice';
+              const tenantHint = url.searchParams.get('tenant');
+              if (stored?.until > Date.now() && validId.test(stored.id) &&
+                  (!stored.tenant || stored.tenant === tenantHint)) {
+                if (legacyEmail && !supplied) { supplied = stored.id; kind = 'invoice'; }
+                if (kind === 'invoice' && supplied === stored.id && validId.test(stored.file)) attachment = stored.file;
               }
             } catch {}
           }
-          if (supplied && kind === 'invoice' && !preview) {
-            try {
-              const requested = JSON.parse(localStorage.getItem('fsm_requested_invoice') ?? 'null');
-              if (
-                requested?.id === supplied &&
-                requested.until > Date.now() &&
-                validInvoice.test(requested.file)
-              ) {
-                localStorage.removeItem('fsm_requested_invoice');
-                window.location.replace('/invoice/' + supplied + '/file/' + requested.file);
-                return;
-              }
-            } catch {}
+          if (kind === 'invoice' && supplied && attachment && !current.preview) {
+            try { localStorage.removeItem('fsm_requested_invoice'); } catch {}
+            // The landing page verifies file membership and contact access on the server.
+            window.location.replace('/invoice/' + supplied + '/file/' + attachment);
+            return;
           }
-          if (supplied && !preview) localStorage.removeItem('fsm_requested_invoice');
           if (supplied && kind && ['quote', 'invoice', 'receipt'].includes(kind)) {
             const item = await hubApi<DocumentSummary>(
               'document?kind=' + encodeURIComponent(kind) + '&id=' + encodeURIComponent(supplied)
             );
+            if (version !== routeVersion.current) return;
             setDoc({ kind, item });
             setTab('Documents');
           }
         } catch (e) {
+          if (version !== routeVersion.current) return;
           const problem = e as { status?: number; code?: string };
-          if (problem.code === 'REVERIFY') setExpired(true);
-          else if (verify || preview || problem.status !== 401) setError(errorText(e));
+          if (problem.status === 401 || problem.code === 'REVERIFY') {
+            setHub(null); setDoc(null); setDraft(false); setSelected(null); setTab('Overview');
+            setPastOffset(0); setExpired(problem.code === 'REVERIFY');
+          }
+          if (problem.code !== 'REVERIFY' && (verify || preview || problem.status !== 401)) setError(errorText(e));
         } finally {
-          setLoading(false);
+          if (version === routeVersion.current) setLoading(false);
         }
       })();
     }
@@ -310,11 +330,16 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
       if (hash.has('verify') || hash.has('preview')) openLink();
     }
     window.addEventListener('hashchange', onNewLink);
+    window.addEventListener('popstate', openLink);
     if (!launched.current) {
       launched.current = true;
       openLink();
     }
-    return () => window.removeEventListener('hashchange', onNewLink);
+    setHydrated(true);
+    return () => {
+      window.removeEventListener('hashchange', onNewLink);
+      window.removeEventListener('popstate', openLink);
+    };
   }, [fetchHub]);
   async function run(task: () => Promise<void>) {
     if (busy) return;
@@ -334,16 +359,24 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
       setBusy(false);
     }
   }
-  function navigate(next: Tab) {
+  function setRoute(next: Tab, details: Record<string, string> = {}, replace = false) {
+    const url = new URL(window.location.href), previous = url.href;
+    for (const key of ['kind','document','request','tab','attachment','payment','savedPayment','wallet','oauth_state_id']) url.searchParams.delete(key);
+    if (next !== 'Overview') url.searchParams.set('tab', next);
+    for (const [key,value] of Object.entries(details)) url.searchParams.set(key,value);
+    if (url.href !== previous) {
+      if (replace) history.replaceState(null,'',url.pathname+url.search);
+      else history.pushState(null,'',url.pathname+url.search);
+    }
+  }
+  function navigate(next: Tab, request?: HubRequest | 'new', replace = false) {
+    ++routeVersion.current;
     setMenuOpen(false);
     setTab(next);
     setDoc(null);
-    const url = new URL(window.location.href);
-    url.searchParams.delete('kind');
-    url.searchParams.delete('document');
-    history.replaceState(null, '', url.pathname + url.search);
-    setDraft(false);
-    setSelected(null);
+    setRoute(next, request ? {request:request === 'new' ? 'new' : request.id} : {}, replace);
+    setDraft(request === 'new');
+    setSelected(request && request !== 'new' ? request : null);
     setError('');
     setNotice('');
   }
@@ -354,18 +387,8 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
       setExpired(false);
       setNotice('You are signed out.');
     });
-  const beginDraft = () => {
-    setMenuOpen(false);
-    setTab('Requests');
-    setDraft(true);
-    setSelected(null);
-    setNotice('');
-    setError('');
-  };
-  const showRequest = (r: HubRequest) => {
-    navigate('Requests');
-    setSelected(r);
-  };
+  const beginDraft = () => navigate('Requests', 'new');
+  const showRequest = (r: HubRequest) => navigate('Requests', r);
   const feedback = (
     <>
       {error && (
@@ -409,7 +432,7 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
                       disabled={busy}
                       onClick={() =>
                         run(async () => {
-                          await hubApi('reverify', {});
+                          await hubApi('reverify', { returnInvoiceId: invoiceDestination(new URL(window.location.href)) });
                           setNotice('Check your email for the new link.');
                         })
                       }
@@ -421,8 +444,11 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
+                      const email = new FormData(e.currentTarget).get('email');
+                      if (!hydrated || typeof email !== 'string') return;
                       void run(async () => {
-                        await hubApi('invite', { tenantId: tenant, email });
+                        const url = new URL(window.location.href);
+                        await hubApi('invite', { tenantId: tenant, email, returnInvoiceId: invoiceDestination(url) });
                         setNotice('If your email is on file, your sign-in link is on its way.');
                       });
                     }}
@@ -433,14 +459,14 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
                       <input
                         type="email"
                         required
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
+                        name="email"
                         autoComplete="email"
                       />
                     </label>
-                    <button className="primary" disabled={busy}>
+                    <button className="primary" type="submit" disabled={!hydrated || busy}>
                       Email my sign-in link
                     </button>
+                    <noscript><p>Enable JavaScript to request a sign-in link and open your Client Hub.</p></noscript>
                   </form>
                 ) : (
                   <p>
@@ -469,16 +495,15 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
     });
   const openDoc = (kind: string, id: string) =>
     run(async () => {
+      const version = ++routeVersion.current;
       const item = await hubApi<DocumentSummary>(
         'document?kind=' + encodeURIComponent(kind) + '&id=' + encodeURIComponent(id)
       );
+      if (version !== routeVersion.current) return;
       setDoc({ kind, item });
       setTab('Documents');
       setMenuOpen(false);
-      const url = new URL(window.location.href);
-      url.searchParams.set('kind', kind);
-      url.searchParams.set('document', id);
-      history.replaceState(null, '', url.pathname + url.search);
+      setRoute('Documents', {kind, document:id});
     });
   return (
     <div
@@ -621,21 +646,21 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
         {tab === 'Requests' &&
           (draft && !hub.preview ? (
             <div className="form-column">
-              <button className="back" onClick={() => setDraft(false)}>
+              <button className="back" onClick={() => navigate('Requests')}>
                 ← All requests
               </button>
               <RequestForm
                 hub={hub}
                 done={async () => {
                   await fetchHub();
-                  setDraft(false);
+                  navigate('Requests', undefined, true);
                   setNotice('Your request was sent.');
                 }}
               />
             </div>
           ) : selected ? (
             <section className="module detail">
-              <button className="back" onClick={() => setSelected(null)}>
+              <button className="back" onClick={() => navigate('Requests')}>
                 ← All requests
               </button>
               <h2>{selected.summary}</h2>

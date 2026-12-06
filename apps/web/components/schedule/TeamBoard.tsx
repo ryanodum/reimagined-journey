@@ -113,7 +113,7 @@ export function TeamBoard({ day, zone, members, items, colors, open, drop }: Pro
                       }
                       draggable={item.canEdit && item.state === 'open'}
                       onDragStart={(e) => startDrag(e, item.id, 'move')}
-                      onClick={() => open(item)}
+                      data-open-schedule-item={item.id} onClick={() => open(item)}
                     >
                       <small>
                         {item.state === 'completed' ? '✓ ' : ''}
@@ -134,7 +134,7 @@ export function TeamBoard({ day, zone, members, items, colors, open, drop }: Pro
                     {anytime.map((i) => (
                       <button
                         key={i.id}
-                        onClick={() => open(i)}
+                        data-open-schedule-item={i.id} onClick={() => open(i)}
                         draggable={i.canEdit && i.state === 'open'}
                         onDragStart={(e) => startDrag(e, i.id, 'move')}
                       >
@@ -180,7 +180,7 @@ export function TeamBoard({ day, zone, members, items, colors, open, drop }: Pro
                 <div className="team-stops">
                   {m.work.length ? (
                     m.work.map((i) => (
-                      <button key={i.id} onClick={() => open(i)}>
+                      <button key={i.id} data-open-schedule-item={i.id} onClick={() => open(i)}>
                         <i data-done={i.state === 'completed'} aria-hidden="true" />
                         <small>{i.startsAt ? timeText(i.startsAt, zone, locale) : t('Anytime')}</small>
                         <span>

@@ -18,6 +18,7 @@ interface Connection {
 }
 interface Job {
   id: string;
+  code: string | null;
   connectionId: string;
   kind: string;
   localId: string;
@@ -84,6 +85,10 @@ export function AccountingDashboard() {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
+  const loadReconciliation = useCallback(async () => {
+    const { paymentReconciliation } = await graph<{ paymentReconciliation: NonNullable<typeof ledger> }>('{paymentReconciliation}');
+    setLedger(paymentReconciliation);
+  }, []);
   const load = useCallback(async () => {
     const r = await graph<{ accountingWorkspace: NonNullable<typeof dashboard> }>('{accountingWorkspace}');
     setDashboard(r.accountingWorkspace);
@@ -93,14 +98,11 @@ export function AccountingDashboard() {
         : (r.accountingWorkspace.connections[0]?.id ?? ''),
     );
     try {
-      setLedger(
-        (await graph<{ paymentReconciliation: NonNullable<typeof ledger> }>('{paymentReconciliation}'))
-          .paymentReconciliation,
-      );
+      await loadReconciliation();
     } catch {
       setLedger(null);
     }
-  }, []);
+  }, [loadReconciliation]);
   useEffect(() => {
     load().catch((e) => setError(message(e)));
   }, [load]);
@@ -392,7 +394,7 @@ export function AccountingDashboard() {
                             <td>{j.externalId ?? '—'}</td>
                             <td>{new Date(j.updated).toLocaleString()}</td>
                             <td>
-                              {['dead_letter', 'retry', 'manual'].includes(j.state) && (
+                              {j.code !== 'legacy_refund_review' && ['dead_letter', 'retry', 'manual'].includes(j.state) && (
                                 <button
                                   className="secondary"
                                   disabled={busy}
@@ -444,7 +446,7 @@ export function AccountingDashboard() {
                           <td key={j}>{money(n, r.currency)}</td>
                         ))}
                         <td>
-                          <RefundControl receipt={r} refresh={load} />
+                          <RefundControl receipt={r} refresh={loadReconciliation} />
                         </td>
                       </tr>
                     ))}
@@ -468,7 +470,7 @@ export function AccountingDashboard() {
                 <>
                   <h3>Disputes</h3>
                   {ledger.disputes.map((d) => (
-                    <DisputeControl key={d.id} dispute={d} refresh={load} />
+                    <DisputeControl key={d.id} dispute={d} refresh={loadReconciliation} />
                   ))}
                 </>
               )}

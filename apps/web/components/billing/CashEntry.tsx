@@ -2,7 +2,8 @@
 import { useRef, useState } from 'react';
 import { recordedPaymentMethods } from '../../../../packages/contracts/src/recorded-payments';
 import { useWebLocale } from '../WebLocale';
-import { minor, mutate, type Invoice, type Run } from './model';
+import { minor, type Invoice, type Run } from './model';
+import { useBillingMutation } from './commands';
 
 export type CashDraft = {
   amount: string;
@@ -33,6 +34,7 @@ export function CashEntry({
   drafts: Map<string, CashDraft>;
   run: Run;
 }) {
+  const mutate = useBillingMutation();
   const { t } = useWebLocale();
   const [draft, setDraft] = useState(() => drafts.get(invoice.id) ?? empty(today));
   const inFlight = useRef(false);

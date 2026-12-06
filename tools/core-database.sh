@@ -28,9 +28,19 @@ fi
 if [[ "$mode" == browser-test ]]; then
   python -c 'import playwright' || { echo "Install tests/browser/requirements.txt first." >&2; exit 1; }
   export NEXT_TELEMETRY_DISABLED=1
-  for app in web sites portal central backoffice; do
+  apps=(web sites portal)
+  if [[ "${2:-}" != lifecycle ]]; then apps+=(central backoffice); fi
+  for app in "${apps[@]}"; do
     npm run build --prefix "apps/$app"
   done
+  if [[ "${2:-}" == lifecycle ]]; then
+    mobile_export=$(mktemp -d)
+    trap 'rm -rf -- "$mobile_export"' EXIT
+    (cd apps/mobile && CI=1 EXPO_NO_TELEMETRY=1 ./node_modules/.bin/expo export --platform web \
+      --max-workers 2 --output-dir "$mobile_export")
+    FSM_EXPO_DIST="$mobile_export" bash tools/core-database.sh browser-run lifecycle
+    exit 0
+  fi
   bash tools/core-database.sh browser-run customers
   bash tools/core-database.sh browser-run sales
   bash tools/core-database.sh browser-run dispatch
@@ -51,11 +61,22 @@ if [[ "$mode" == browser-test ]]; then
 fi
 if [[ "$mode" == browser-run ]]; then
   case "${2:-}" in
-    customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/document_settings.py tests/browser/team_history.py tests/browser/office_today.py) ;;
+    lifecycle)
+      suites=(tests/browser/service_lifecycle.py)
+      export FSM_TEST_DISPATCH_EMAIL='dispatcher@lifecycle.example.test' FSM_TEST_FIELD_EMAIL='tech@lifecycle.example.test'
+      export FSM_TEST_ADMIN_EMAIL='admin@lifecycle.example.test' FSM_QUOTE_MESSAGES_MODE=simulator
+      export FSM_MOBILE_PORT="${FSM_MOBILE_PORT:-3216}"
+      export FSM_MOBILE_ORIGIN="http://127.0.0.1:$FSM_MOBILE_PORT"
+      ;;
+    customer-keyboard)
+      : "${FSM_WEBKIT_WEBDRIVER_URL:?Start a local WebKitWebDriver and set its URL.}"
+      suites=(tests/browser/customer_keyboard_webkit.py)
+      ;;
+    customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/customer_handoffs.py tests/browser/document_settings.py tests/browser/team_history.py tests/browser/office_today.py tests/browser/office_role_access.py tests/browser/office_live_access.py) ;;
     sales) suites=(tests/browser/quote_editor.py tests/browser/quote_editor_recovery.py tests/browser/quote_approval.py tests/browser/pipeline.py tests/browser/seller_conversion.py tests/browser/pricebook.py) ;;
     dispatch) suites=(tests/browser/dispatch.py tests/browser/dispatch_backlog.py tests/browser/calendar_tools.py tests/browser/operational_layout.py) ;;
     field) suites=(tests/browser/jobs.py tests/browser/workforce.py tests/browser/field_records.py tests/browser/field_terminals.py tests/browser/media_library.py) ;;
-    billing) suites=(tests/browser/billing.py tests/browser/invoice_checkout.py tests/browser/invoice_attachments.py tests/browser/invoice_imports.py tests/browser/billing_pagination.py) ;;
+    billing) suites=(tests/browser/billing.py tests/browser/billing_retry.py tests/browser/billing_workspace_switch.py tests/browser/invoice_checkout.py tests/browser/invoice_attachments.py tests/browser/invoice_imports.py tests/browser/billing_pagination.py) ;;
     money) suites=(tests/browser/financial_services.py) ;;
     reporting) suites=(tests/browser/reports.py tests/browser/custom_reports.py tests/browser/tax_expenses.py tests/browser/report_schedules.py tests/browser/office_design.py tests/browser/request_bucket.py) ;;
     developer) suites=(tests/browser/assistant_access.py tests/browser/developer_console.py tests/browser/assistant_insights.py) ;;
@@ -76,7 +97,7 @@ if [[ "$mode" == browser-run ]]; then
   isolated_suites=()
   for suite in "${suites[@]}"; do
     case "$suite" in
-      tests/browser/office_today.py|tests/browser/office_design.py|tests/browser/request_bucket.py)
+      tests/browser/office_today.py|tests/browser/office_design.py|tests/browser/request_bucket.py|tests/browser/office_role_access.py|tests/browser/office_live_access.py)
         isolated_suites+=("$suite") ;;
       *) shared_suites+=("$suite") ;;
     esac
@@ -125,6 +146,7 @@ container=$(docker run -d --rm --label "fsm.disposable.mode=$db_label" -p 127.0.
     -e POSTGRES_PASSWORD="$admin_password" fsm-blueprint-pg:16)
 redis_container=''
 worker_pid=''
+portal_test_certs=''
 ui_pids=()
 cleanup() {
   for pid in "${ui_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -132,6 +154,7 @@ cleanup() {
   if [[ -n "$worker_pid" ]]; then kill "$worker_pid" 2>/dev/null || true; wait "$worker_pid" 2>/dev/null || true; fi
   if [[ -n "$redis_container" ]]; then docker rm -f "$redis_container" >/dev/null 2>&1 || true; fi
   docker rm -f "$container" >/dev/null 2>&1 || true
+  if [[ -n "$portal_test_certs" ]]; then rm -rf -- "$portal_test_certs"; fi
 }
 trap cleanup EXIT
 for _ in {1..120}; do
@@ -200,6 +223,21 @@ else
     export FSM_API_ORIGIN="http://127.0.0.1:${FSM_PORT:-4000}"
     export FSM_SEED_WORKSPACE=true
     export FSM_HUB_ORIGIN="http://127.0.0.1:${FSM_PORTAL_PORT:-3102}"
+    if [[ "${2:-}" == customer-keyboard ]]; then
+      portal_https_port=${FSM_WEBKIT_PORTAL_TLS_PORT:-3218}
+      if [[ -z "${FSM_WEBKIT_CERT_FILE:-}" && -z "${FSM_WEBKIT_KEY_FILE:-}" ]]; then
+        portal_test_certs=$(mktemp -d)
+        FSM_WEBKIT_CERT_FILE="$portal_test_certs/cert.pem"
+        FSM_WEBKIT_KEY_FILE="$portal_test_certs/key.pem"
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+          -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -keyout "$FSM_WEBKIT_KEY_FILE" -out "$FSM_WEBKIT_CERT_FILE" >/dev/null 2>&1
+        export FSM_WEBKIT_LOCAL_CERT=true
+      fi
+      : "${FSM_WEBKIT_CERT_FILE:?Set both TLS certificate and key paths.}" "${FSM_WEBKIT_KEY_FILE:?Set both TLS certificate and key paths.}"
+      node tests/browser/portal-tls.mjs "$portal_https_port" "$FSM_PORTAL_PORT" "$FSM_WEBKIT_CERT_FILE" "$FSM_WEBKIT_KEY_FILE" &
+      ui_pids+=("$!")
+      export FSM_HUB_ORIGIN="https://127.0.0.1:$portal_https_port"
+    fi
     export FSM_PORTAL_ORIGIN="$FSM_HUB_ORIGIN"
     export FSM_CENTRAL_ORIGIN="http://127.0.0.1:${FSM_CENTRAL_PORT:-3103}"
     export FSM_HUB_MAIL_MODE=simulator
@@ -210,6 +248,21 @@ else
   FSM_BOOTSTRAP_TENANT_ID="$seeded_tenant" FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-owner.ts
   if [[ "$mode" == workspace || "${2:-}" == backoffice ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-books.ts; fi
   if [[ "$mode" == workspace || "${2:-}" == money || "${2:-}" == servicing ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-money.ts; fi
+  if [[ "$mode" == browser-test && "${2:-}" == lifecycle ]]; then
+    "${sql[@]}" -v tenant="$seeded_tenant" -v manager="$FSM_TEST_DISPATCH_EMAIL" \
+      -v tech="$FSM_TEST_FIELD_EMAIL" -v admin="$FSM_TEST_ADMIN_EMAIL" <<'SQL'
+WITH testers(email,role,name) AS (VALUES
+  (:'manager','manager','Lifecycle dispatcher'), (:'tech','field_crew','Lifecycle field technician'),
+  (:'admin','admin','Lifecycle administrator')
+), invited AS (
+  INSERT INTO identities(email,password_hash)
+    SELECT t.email,o.password_hash FROM testers t CROSS JOIN identities o WHERE o.email='owner@fsm.test'
+    RETURNING id,email
+)
+INSERT INTO members(tenant_id,identity_id,display_name,role_key,state,activated_at)
+  SELECT :'tenant',i.id,t.name,t.role,'active',now() FROM invited i JOIN testers t USING(email);
+SQL
+  fi
   FSM_WORKER_TENANTS=$("${sql[@]}" -Atc "SELECT string_agg(id::text,',' ORDER BY id) FROM tenants")
   export FSM_WORKER_TENANTS
   node services/worker/src/main.ts &
@@ -223,7 +276,7 @@ FORM
 )
     export FSM_WEB_ORIGIN="http://127.0.0.1:${FSM_WEB_PORT:-3100}"
     export FSM_SITES_ORIGIN="http://127.0.0.1:${FSM_SITES_PORT:-3101}"
-    export FSM_PORTAL_ORIGIN="http://127.0.0.1:${FSM_PORTAL_PORT:-3102}"
+    export FSM_PORTAL_ORIGIN="$FSM_HUB_ORIGIN"
     launch_ui(){
       local app=$1 port=$2
       local next_args=(dev --webpack)
@@ -248,8 +301,14 @@ FORM
     ui_pids+=("$api_pid")
     # Wait for all four listeners before driving either browser through a login or publication.
     extra_ports=()
+    if [[ "${2:-}" == customer-keyboard ]]; then extra_ports+=("$portal_https_port"); fi
     if [[ "${2:-}" == backoffice ]]; then extra_ports+=("$FSM_BACKOFFICE_PORT"); fi
     if [[ "${2:-}" == central ]]; then extra_ports+=("$FSM_CENTRAL_PORT"); fi
+    if [[ "${2:-}" == lifecycle ]]; then
+      node apps/mobile/tools/serve-web.ts &
+      ui_pids+=("$!")
+      extra_ports+=("$FSM_MOBILE_PORT")
+    fi
     python - "$FSM_PORT" "$FSM_WEB_PORT" "$FSM_SITES_PORT" "$FSM_PORTAL_PORT" "${extra_ports[@]}" <<'PYREADY'
 import socket, sys, time
 for port in map(int,sys.argv[1:]):
@@ -265,6 +324,11 @@ for port in map(int,sys.argv[1:]):
 PYREADY
     kill -0 "$api_pid"
     kill -0 "$worker_pid"
+    if [[ "${2:-}" == central ]]; then
+      python tests/browser/app_icons.py "$FSM_WEB_ORIGIN" "$FSM_SITES_ORIGIN" "$FSM_PORTAL_ORIGIN" "$FSM_CENTRAL_ORIGIN"
+    elif [[ "${2:-}" == backoffice ]]; then
+      python tests/browser/app_icons.py "$FSM_BACKOFFICE_ORIGIN"
+    fi
     for suite in "${suites[@]}"; do
       python "$suite"
       echo "Passed $suite"

@@ -229,6 +229,10 @@ export async function mergeClients(
       "UPDATE autopay_instructions SET state='paused' WHERE tenant_id=$1 AND client_id=$2 AND state IN ('active','requested')",
       [tenantId, secondary],
     );
+    // The surviving client keeps its own wallet. Detach defaults on the
+    // secondary wallet before disabling its methods under the normal wallet guard.
+    await db.query('UPDATE wallet_customers SET default_method_id=NULL WHERE tenant_id=$1 AND client_id=$2 AND default_method_id IS NOT NULL',
+      [tenantId, secondary]);
     const disabled = await db.query(
       'UPDATE payment_methods SET disabled_at=now() WHERE tenant_id=$1 AND client_id=$2 AND disabled_at IS NULL',
       [tenantId, secondary],

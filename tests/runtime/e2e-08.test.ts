@@ -1,3 +1,5 @@
+import { verifyPayoutBookClose } from '../fixtures/payout-book-close.ts';
+import { verifyLegacyXeroRefund, verifyXeroRefundRecovery } from '../fixtures/xero-refund-recovery.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID as uuid } from 'node:crypto';
@@ -36,7 +38,8 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
   const day = '2026-11-30',
     q = (text: string, v: unknown[]) => fixture.query(text, v);
   const connectionIds: string[] = [];
-  for (const provider of ['qbo', 'xero'] as const) {
+  for (const scenario of ['qbo', 'xero', 'bookkeeping'] as const) {
+    const provider = scenario === 'bookkeeping' ? 'qbo' : scenario;
     const tid = uuid(),
       client = uuid(),
       prop = uuid(),
@@ -108,7 +111,7 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
           { description: 'Monthly maintenance', quantity: '1', unitPriceMinor: amount, taxable: false },
         ],
       });
-    const historical = (await issue('4000')).id;
+    const historical = scenario === 'bookkeeping' ? null : (await issue('4000')).id;
     const login = await graph(
       'mutation{' + (provider === 'qbo' ? 'connectQuickBooks' : 'connectXero') + '(mode:"simulator")}',
     );
@@ -143,7 +146,7 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
       });
     const importDirectory = 'mutation($c:ID!){importQuickBooksDirectory(connectionId:$c)}',
       backfill = 'mutation($c:ID!){backfillQuickBooks(connectionId:$c,from:"2025-01-01")}';
-    if (provider === 'qbo') {
+    if (scenario === 'qbo') {
       const migrate = 'mutation($id:ID!){migrateLegacyQuickBooks(connectionId:$id)}';
       await graph(migrate, {id:conn}, /existing legacy/);
       await seedRemote('legacy-maple', 'Maple Services');
@@ -174,7 +177,7 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
       assert.deepEqual((await q('SELECT entity_type,local_id,external_id FROM accounting_mappings WHERE tenant_id=$1 AND connection_id=$2 ORDER BY entity_type,local_id',[tid,conn])).rows,before);
       assert.ok((await q("SELECT FROM accounting_mappings WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='invoice' AND last_sequence>0",[tid,conn])).rowCount);
 
-    } else {
+    } else if (scenario === 'xero') {
       await graph(importDirectory, { c: conn }, /does not support initial import/);
       await graph(backfill, { c: conn }, /does not support historical backfill/);
       assert.deepEqual(await remote(), []);
@@ -267,7 +270,30 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
       [receipt.principal, receipt.tip, receipt.fee, receipt.refunded],
       ['8000', '1000', '300', '2000'],
     );
-    await pump();
+    if (scenario === 'bookkeeping') {
+      await t.test('Posted payout matches the linked bank once and closes on a reconciled statement', () =>
+        verifyPayoutBookClose({
+          fixture,
+          worker,
+          tenant: tid,
+          origin,
+          day,
+          invoiceId: invoice,
+          clientId: client,
+          mutation,
+        }),
+      );
+      continue;
+    }
+    if (provider === 'xero') {
+      await t.test('An unresolved production refund from before the Xero cutover is parked for reconciliation',()=>verifyLegacyXeroRefund(
+        fixture,tid,conn,refund.id,itemId=>graph('mutation($i:ID!){syncAccountingRecord(itemId:$i)}',{i:itemId},/pre-upgrade refund directly in Xero/)));
+      await t.test(
+        'Xero refund survives failed cash write and lost acknowledgment after remote commit',
+        async (ctx) => verifyXeroRefundRecovery(ctx, fixture, tid, conn, refund.id, pump,
+          itemId => graph('mutation($i:ID!){syncAccountingRecord(itemId:$i)}', {i:itemId})),
+      );
+    } else await pump();
     const status = await view();
     const scoped = await graph(provider === 'qbo' ? '{quickBooksReconciliation}' : '{xeroSyncStatus}');
     assert.equal((provider === 'qbo' ? scoped.sync : scoped).connections[0].id, conn);
@@ -282,8 +308,8 @@ test('E2E-08 | Two independent one-way accounting books reconcile a deposit, sal
     assert.equal(chosen.filter((x: any) => x.data.id === historical).length, provider === 'qbo' ? 1 : 0);
     assert.equal(chosen.find((x: any) => x.data.id === invoice).data.totalMinor, '10000');
     assert.equal(objects.find((x: any) => x.kind === 'payment').data.principalMinor, '8000');
-    assert.equal(objects.find((x: any) => x.kind === 'refund').data.principalMinor, '2000');
     if (provider === 'qbo') {
+      assert.equal(objects.find((x: any) => x.kind === 'refund').data.principalMinor, '2000');
       for (const k of ['tip', 'fee', 'payout', 'deposit', 'deposit_application'])
         assert.ok(
           objects.some((x: any) => x.kind === k),

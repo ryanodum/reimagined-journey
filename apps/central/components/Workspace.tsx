@@ -2,7 +2,7 @@
 import { FieldworkWordmark } from '@fsm/ui/brand';
 import CentralMembers from './CentralMembers';
 import NetworkReport,{reports} from './NetworkReport';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 type Unit = { id: string; name: string; locationId: string; state: string };
 type Head = { defaultFrom:string;defaultUntil:string;tenantId: string; canManage: boolean; canViewFinances: boolean; locations: Unit[] };
 type Measure = { currency: string; basis: string; pretaxMinor: string; taxMinor: string; count: number };
@@ -25,6 +25,16 @@ const navigation = [
   { title: 'Reports', routes: ['financials', ...Object.keys(reports), 'exports'] },
   { title: 'Royalties', routes: ['royalties/rules', 'royalties/statements'] },
 ];
+function missingPermission(route: string, model: Head): string | null {
+  if (route === 'overview' || route === 'locations/invitations' || route === 'join') return null;
+  if ((route === 'members' || route === 'royalties/rules') && !model.canManage) {
+    return 'This page requires permission to manage locations and members.';
+  }
+  if (route !== 'members' && !model.canViewFinances) {
+    return 'This page requires permission to view financials and royalties.';
+  }
+  return null;
+}
 const basisLabels: Record<string, string> = {
   issued_invoices: 'Issued invoices',
   payments: 'Payments',
@@ -42,7 +52,7 @@ async function api(action: string, body: object) {
   if (!r.ok || d.errors?.length)
     throw Object.assign(
       new Error(d.errors?.[0]?.message ?? d?.error?.message ?? d?.error ?? 'Request failed.'),
-      { status: r.status },
+      { status: r.status, code: d.errors?.[0]?.extensions?.code },
     );
   return d;
 }
@@ -62,22 +72,44 @@ export default function Workspace({ route }: { route: string }) {
     [statement, setStatement] = useState<{ id:string;location:string;from:string;until:string;currency: string; royaltyMinor: string; lines: Line[] } | null>(
       null,
     );
-  const reload = useCallback(async () => {
+  const lastScope = useRef('');
+  const generation = useRef(0);
+  const reload = useCallback(async (background = false) => {
+    const version = ++generation.current;
     const linked = await graph('{linkedBusinessAccounts{id name}}');
+    if (version !== generation.current) return;
     setAccounts(linked.linkedBusinessAccounts);
     setSigned(true);
     if (route !== 'join') {
-      const w = await graph(
-        '{headOfficeWorkspace{defaultFrom defaultUntil tenantId canManage canViewFinances locations{id locationId name state}}}',
-      );
-      setModel(w.headOfficeWorkspace);
+      const w = await graph('{headOfficeWorkspace{defaultFrom defaultUntil tenantId canManage canViewFinances locations{id locationId name state}}}');
+      if (version !== generation.current) return;
+      const head:Head = w.headOfficeWorkspace;
+      const scope=JSON.stringify([head.tenantId,head.canManage,head.canViewFinances,
+        head.locations.filter(x=>x.state==='accepted').map(x=>x.id).sort()]);
+      if (background && lastScope.current && lastScope.current!==scope) {
+        // Drop even an in-flight export or statement from the former location selection.
+        window.location.reload(); return;
+      }
+      lastScope.current=scope;setModel(head);
     }
   }, [route]);
   useEffect(() => {
-    void reload().catch((e) => {
-      if (e.status === 401) setSigned(false);
-      else setError(e.message);
-    });
+    function load(background:boolean) {
+      void reload(background).catch(e => {
+        if (e.status===401 || e.status===403 || e.code==='FORBIDDEN') {
+          setModel(null);setTotals([]);setStatement(null);
+          if (e.status===401) setSigned(false);
+        }
+        setError(e.message);
+      });
+    }
+    load(false);
+    const check=()=>{if(document.visibilityState==='visible')load(true);};
+    window.addEventListener('focus',check);window.addEventListener('pageshow',check);
+    document.addEventListener('visibilitychange',check);
+    const timer=window.setInterval(check,30000);
+    return ()=>{++generation.current;window.removeEventListener('focus',check);window.removeEventListener('pageshow',check);
+      document.removeEventListener('visibilitychange',check);window.clearInterval(timer);};
   }, [reload]);
   async function action(f: () => Promise<void>) {
     setBusy(true);
@@ -114,6 +146,10 @@ export default function Workspace({ route }: { route: string }) {
       </label>
     );
   }
+  const accessMessage = model && missingPermission(route, model);
+  const visibleNavigation = navigation
+    .map((group) => ({ ...group, routes: group.routes.filter((item) => model && !missingPermission(item, model)) }))
+    .filter((group) => group.routes.length > 0);
   const businessDate = model ? new Date(Date.parse(model.defaultUntil + 'T00:00:00Z') - 86400000) : null;
   const year = businessDate?.getUTCFullYear();
   const period = (
@@ -198,7 +234,7 @@ export default function Workspace({ route }: { route: string }) {
           Menu
         </button>
         <nav id="central-navigation" aria-label="Head-office navigation" data-open={navigationOpen}>
-          {navigation.map((group) => (
+          {visibleNavigation.map((group) => (
             <div key={group.title} className="nav-group">
               <p className="fw-label">{group.title}</p>
               {group.routes.map((k) => (
@@ -256,6 +292,12 @@ export default function Workspace({ route }: { route: string }) {
           <p className="notice" role="status">
             {msg}
           </p>
+        )}
+        {accessMessage && (
+          <section aria-label="Access required">
+            <p role="alert">{accessMessage}</p>
+            <a href="/overview">Return to overview</a>
+          </section>
         )}
         {model?.canViewFinances && route in reports && <NetworkReport key={route} route={route as keyof typeof reports} locations={approved} defaultFrom={model.defaultFrom} defaultUntil={model.defaultUntil} graph={graph}/>}
         {route === 'join' && (
@@ -374,7 +416,7 @@ export default function Workspace({ route }: { route: string }) {
             <button disabled={busy}>{route === 'financials' ? 'Apply filters' : 'Export CSV'}</button>
           </form>
         )}
-        {route === 'financials' &&
+        {model?.canViewFinances && route === 'financials' &&
           totals.map((u) => (
             <section key={u.unitId}>
               <h2>{u.name}</h2>
@@ -400,7 +442,7 @@ export default function Workspace({ route }: { route: string }) {
               </table></div>
             </section>
           ))}
-        {model?.canManage && route === 'royalties/rules' && (
+        {model && !accessMessage && route === 'royalties/rules' && (
           <form
             onSubmit={onForm(async (d) => {
               await run('assignRoyaltyRule', 'RoyaltyRuleInput', {
@@ -464,7 +506,7 @@ export default function Workspace({ route }: { route: string }) {
             <button disabled={busy || !approved.length}>Calculate statement</button></fieldset>
           </form>
         )}
-        {statement && route==='royalties/statements' && (
+        {model?.canViewFinances && statement && route==='royalties/statements' && (
           <section>
             <h2>Total royalties {cash(statement.royaltyMinor, statement.currency)}</h2>
             <p>{statement.location} · {statement.from} to {statement.until} (exclusive)</p>

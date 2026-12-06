@@ -32,6 +32,13 @@ export interface Workspace {
     needsAmendment: boolean;
     removed: boolean;
     approvedAccount: string | null;
+    payoutMatches: {
+      entryId: string;
+      sequence: number;
+      accountId: string;
+      reference: string;
+      arrival: string;
+    }[];
     sourceAmountMinor: string | null;
     sourceDate: string | null;
   }[];

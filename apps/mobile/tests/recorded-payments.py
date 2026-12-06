@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 from expenses import login, ROOT
+from payment_retry import check_cash, check_treasury
 import sys
 sys.path.insert(0, str(ROOT/'tests/browser'))
 from staff_transport import staff_graph
@@ -88,6 +89,8 @@ def main():
         button(staff, "Refresh").click()
         expect(staff.get_by_text(re.compile(r"100\.00 · paid"))).to_be_visible()
         browser.close()
+        check_cash(pw)
+        check_treasury(pw)
     print("Passed mobile Venmo, staff Zelle, paid invoice receipts and reconciled debit-card payout through the signed local simulator.")
 
 

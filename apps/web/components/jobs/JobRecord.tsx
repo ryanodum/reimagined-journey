@@ -180,7 +180,7 @@ function Dates({ job, save }: { job: Job; save: Save }) {
               <input type="date" name="day" />
             </label>
             <label>
-              {t('Start time')}
+              {t('Start time')} ({job.tzid})
               <input type="time" name="clock" />
             </label>
             <label>

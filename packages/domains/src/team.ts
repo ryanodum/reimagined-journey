@@ -244,13 +244,24 @@ export async function getRegionalSettings(db: PoolClient, actor: TeamActor): Pro
   return (await db.query<RegionalSettings>(`SELECT ${regionsProjection} FROM tenants WHERE id=$1`,[actor.tenantId])).rows[0]!;
 }
 
-export async function updateRegionalSettings(db: PoolClient, actor: TeamActor, input: Partial<RegionalSettings> & {requestId: string}): Promise<RegionalSettings> {
+export async function updateRegionalSettings(db: PoolClient, actor: TeamActor, input: Partial<RegionalSettings> & {requestId: string; expected?: Partial<RegionalSettings>}): Promise<RegionalSettings> {
   const fields = ['country','currency','timezone','weekStart','dateFormat','hourCycle'] as const;
   if (!fields.some(field=>input[field]!==undefined) || fields.some(field=>input[field]===null)) {
     throw new TeamError('INVALID_INPUT','Supply at least one valid regional setting.');
   }
-  return teamCommand(db,actor,'settings','tenant.region_changed',input.requestId,'tenant',actor.tenantId,fields.map(f=>input[f] ?? null),async () => {
+  const fingerprint: unknown[] = fields.map(f=>input[f] ?? null);
+  if (input.expected !== undefined) {
+    if (!input.expected || fields.some(f => (input[f] !== undefined) !== (input.expected![f] !== undefined) || input.expected![f] === null)) {
+      throw new TeamError('INVALID_INPUT','Expected values must describe the settings being changed.');
+    }
+    fingerprint.push(fields.map(f => input.expected![f] ?? null));
+  }
+  return teamCommand(db,actor,'settings','tenant.region_changed',input.requestId,'tenant',actor.tenantId,fingerprint,async () => {
     const old=(await db.query<RegionalSettings>(`SELECT ${regionsProjection} FROM tenants WHERE id=$1`,[actor.tenantId])).rows[0]!;
+    // teamCommand holds the tenant row lock. Compare only the fields the operator edited.
+    if (input.expected && fields.some(f => input[f] !== undefined && old[f] !== input.expected![f])) {
+      throw new TeamError('CONFLICT','Another administrator changed these settings. Reload the latest values and review your edit.');
+    }
     const country=input.country ?? old.country;
     const pair=(await db.query<{currency:string}>('SELECT currency FROM regional_defaults WHERE country=$1',[country])).rows[0];
     if (!pair || (input.currency!==undefined && input.currency!==pair.currency)) {

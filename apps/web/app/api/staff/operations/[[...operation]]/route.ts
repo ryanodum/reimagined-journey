@@ -19,6 +19,8 @@ async function relay(req: NextRequest, { params }: Route) {
   const url = new URL('/v1/staff-operations' + (key ? '/' + key : ''), apiOrigin());
   if (!key) url.searchParams.set('family', req.nextUrl.searchParams.get('family') ?? '');
   const headers = new Headers({ authorization: 'Bearer ' + cookie });
+  const expectedActor = req.headers.get('x-fieldwork-expected-actor');
+  if (expectedActor !== null) headers.set('x-fieldwork-expected-actor', expectedActor);
   if (writing) {
     for (const name of ['content-type', 'x-invoice-filename', 'content-length']) {
       const value = req.headers.get(name);

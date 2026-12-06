@@ -6,7 +6,7 @@ import subprocess
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid4
+from uuid import UUID, uuid4
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -67,9 +67,13 @@ def main():
         staff.get_by_label('Customer-facing label').fill('Irrigation test photo')
         staff.get_by_role('button',name='Publish attachment',exact=True).click()
         expect(staff.get_by_text('Published proof.png to the Client Hub.',exact=True)).to_be_visible()
-        def latest_ticket():
+        def latest_email_url():
             mail=subprocess.check_output(['bash',str(ROOT/'tools/local-hub-mail.sh'),os.environ['FSM_TEST_MAIL_CONTAINER'],EMAIL],text=True)
-            return re.search(r'#verify=([^\s]+)',mail).group(1)
+            url=re.search(r'https?://[^\s]+#verify=[^\s]+',mail).group(0)
+            assert urlsplit(url).netloc==urlsplit(PORTAL).netloc
+            return url
+        def latest_ticket():
+            return parse_qs(urlsplit(latest_email_url()).fragment)['verify'][0]
         post('/hub/access/request',{'tenantId':TENANT,'email':EMAIL})
         customer=browser.new_page(viewport={'width':390,'height':844})
         customer.goto(PORTAL+'/?kind=invoice&document='+source+'#verify='+latest_ticket())
@@ -136,10 +140,54 @@ def main():
         visitor.get_by_label('Email address').fill(EMAIL)
         visitor.get_by_role('button',name='Email my sign-in link').click()
         expect(visitor.get_by_text('If your email is on file, your sign-in link is on its way.')).to_be_visible()
-        # Verification can open a separate tab in the same browser context.
+        attachment_email=latest_email_url()
+        assert parse_qs(urlsplit(attachment_email).query)['document']==[target]
+        # A different valid invoice email must not inherit the pending warranty.
+        post('/hub/access/request',{'tenantId':TENANT,'email':EMAIL,'returnInvoiceId':source})
+        other_invoice=visitor_context.new_page()
+        other_invoice.goto(latest_email_url())
+        expect(other_invoice.get_by_role('link',name='Annual inspection warranty',exact=True)).to_be_visible()
+        assert parse_qs(urlsplit(other_invoice.url).query)['document']==[source]
+        if not other_invoice.get_by_role('button',name='Sign out',exact=True).is_visible():
+            other_invoice.get_by_role('button',name='Account menu').click()
+        other_invoice.get_by_role('button',name='Sign out',exact=True).click()
+        expect(other_invoice.get_by_text('You are signed out.')).to_be_visible()
+        # Open the complete, unmodified email in another tab of the original browser.
         verified=visitor_context.new_page()
-        verified.goto(PORTAL+'/#verify='+latest_ticket())
+        verified.goto(attachment_email)
         download(verified,verified.get_by_role('link',name='Download warranty.txt'),document)
+        # A new browser receiving an invoice email opens its authorized detail.
+        post('/hub/access/request',{'tenantId':TENANT,'email':EMAIL,'returnInvoiceId':target})
+        fresh_context=browser.new_context()
+        # Storage failure must not interrupt the verified session or document retrieval.
+        fresh_context.add_init_script("""Storage.prototype.getItem=()=>{throw new DOMException('Blocked','SecurityError')};
+            Storage.prototype.setItem=()=>{throw new DOMException('Full','QuotaExceededError')};""")
+        fresh=fresh_context.new_page()
+        fresh.goto(latest_email_url())
+        expect(fresh.get_by_role('link',name='warranty.txt',exact=True)).to_be_visible()
+        assert parse_qs(urlsplit(fresh.url).query)['document']==[target]
+        fresh.goto(url)
+        download(fresh,fresh.get_by_role('link',name='Download warranty.txt'),document)
+        # Age only this isolated, already verified session, then follow its renewal
+        # email on a different browser profile without a pending file or invoice.
+        container=os.environ['FSM_TEST_MAIL_CONTAINER']
+        assert re.fullmatch(r'[a-f0-9]{12,64}',container)
+        assert subprocess.check_output(['docker','inspect','--format','{{index .Config.Labels "fsm.disposable.mode"}}',container],text=True).strip()=='workspace'
+        session=next(c for c in fresh_context.cookies() if c['name']=='fsm_client_hub')
+        sid=str(UUID(session['value'].split('.')[2]))
+        aged=subprocess.run(['docker','exec','-i',container,'psql','-XqAt','-U','postgres','-v','ON_ERROR_STOP=1','-v','tenant='+str(UUID(TENANT)),'-v','session='+sid],
+            input="UPDATE portal_sessions SET verified_at=now()-interval '15 days',expires_at=now()-interval '1 day' WHERE tenant_id=:'tenant' AND id=:'session' RETURNING id;",
+            text=True,capture_output=True,check=True)
+        assert sid in aged.stdout
+        fresh.goto(PORTAL+'/?tenant='+TENANT+'&kind=invoice&document='+target)
+        expect(fresh.get_by_role('heading',name='Verify your access')).to_be_visible()
+        fresh.get_by_role('button',name='Send a new link').click()
+        expect(fresh.get_by_text('Check your email for the new link.')).to_be_visible()
+        renewed=browser.new_page()
+        renewal=latest_email_url()
+        assert parse_qs(urlsplit(renewal).query)['document']==[target]
+        renewed.goto(renewal)
+        expect(renewed.get_by_role('link',name='warranty.txt',exact=True)).to_be_visible()
         browser.close()
 
 

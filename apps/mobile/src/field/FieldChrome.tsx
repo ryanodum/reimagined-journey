@@ -101,14 +101,21 @@ export function SyncBadge({
   online,
   pending,
   busy,
+  freshness,
   onPress,
 }: {
   online: boolean;
   pending: number;
   busy: boolean;
+  freshness: 'checking' | 'current' | 'stale';
   onPress: () => void;
 }) {
-  const synced = online && !pending && !busy;
+  let label = t('Synced');
+  if (!online) label = t('Offline');
+  else if (busy || freshness === 'checking') label = t('Syncing…');
+  else if (freshness === 'stale') label = t('Schedule out of date');
+  else if (pending) label = t('Pending');
+  const synced = online && freshness === 'current' && !pending && !busy;
   return (
     <Pressable
       accessibilityRole="button"
@@ -120,7 +127,7 @@ export function SyncBadge({
       <Text
         style={[s.small, { color: synced ? colors.success : colors.amber, fontFamily: 'Inter-SemiBold' }]}
       >
-        {t(!online ? 'Offline' : busy ? 'Syncing…' : pending ? 'Pending' : 'Synced')}
+        {label}
       </Text>
     </Pressable>
   );

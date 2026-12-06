@@ -40,14 +40,17 @@ export function AppointmentFields({
   const [searching,setSearching] = useState(false);
   const [scanError,setScanError] = useState('');
   const scan = useRef<AbortController | null>(null);
+  const firstDay = today(zone);
+  const dayValid = /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= firstDay;
   async function findNextDay() {
+    if (!dayValid) return;
     scan.current?.abort();
     const controller = new AbortController();
     scan.current = controller;
     setSearching(true);
     setScanError('');
-    const fromDay = addDays(searchedThrough || day,1);
     try {
+      const fromDay = addDays(searchedThrough || day,1);
       const {slots: next} = await publicCommand<{slots:Slot[]}>(token,'slots',{
         fromDay,days:30,firstAvailableDay:true,latitude,longitude,services
       },controller.signal);
@@ -69,7 +72,7 @@ export function AppointmentFields({
     setLoadedDay('');
     setError('');
     setSlots([]);
-    if (!day) return () => controller.abort();
+    if (!dayValid) return () => controller.abort();
     publicCommand<{ slots: Slot[] }>(
       token,
       'slots',
@@ -86,7 +89,7 @@ export function AppointmentFields({
         if (!controller.signal.aborted) setLoadedDay(day);
       });
     return () => {controller.abort();scan.current?.abort();};
-  }, [token, day, latitude, longitude, services, refresh, retry]);
+  }, [token, day, latitude, longitude, services, refresh, retry, dayValid]);
   const fmt = new Intl.DateTimeFormat('en-US', {
     timeZone: zone,
     hour: 'numeric',
@@ -106,7 +109,7 @@ export function AppointmentFields({
         <input
           name="appointmentDate"
           type="date"
-          min={today(zone)}
+          min={firstDay}
           required
           value={day}
           onInput={(e) => onDayChange(e.currentTarget.value)}
@@ -115,7 +118,9 @@ export function AppointmentFields({
       </label>
       <fieldset className="question">
         <legend>Available times</legend>
-        {loadedDay !== day ? (
+        {!dayValid ? (
+          <p role="status" className="muted">Choose today or a later appointment date to see available times.</p>
+        ) : loadedDay !== day ? (
           <p role="status" className="muted">
             Checking availability…
           </p>

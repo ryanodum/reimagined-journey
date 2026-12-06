@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert } from '../ui';
 import { PaymentReceipts } from './PaymentReceipts';
-import { mutate, val, type Invoice, type Run } from './model';
+import { val, type Invoice, type Run } from './model';
+import { useBillingMutation } from './commands';
 type Change = {
   revision: number;
   previousState: string;
@@ -24,6 +25,7 @@ export default function InvoiceHistory({
   run: Run;
   refresh: number;
 }) {
+  const mutate = useBillingMutation();
   const { t, systemValue } = useWebLocale();
   const [history, setHistory] = useState<Change[]>([]),
     [err, setErr] = useState('');

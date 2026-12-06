@@ -60,6 +60,39 @@ export function DispatchBoard() {
     [loading, setLoading] = useState(true),
     [refreshCount, setRefreshCount] = useState(0);
 
+  const board = useRef<HTMLElement>(null);
+  const editorOrigin = useRef<{ element: HTMLElement | null; itemId?: string } | null>(null);
+  const returnToEditorOrigin = useRef(false);
+
+  function openEditor(items: Item[]) {
+    editorOrigin.current = {
+      element: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      itemId: items.length === 1 ? items[0].id : undefined
+    };
+    returnToEditorOrigin.current = false;
+    setPanel({ type: 'edit', items });
+  }
+  function closeEditor() {
+    returnToEditorOrigin.current = true;
+    setPanel(null);
+  }
+  useEffect(() => {
+    if (panel?.type === 'edit') {
+      board.current?.querySelector<HTMLButtonElement>('.dc-inspector header button')?.focus();
+    }
+  }, [panel]);
+  useEffect(() => {
+    if (panel || loading || !returnToEditorOrigin.current) return;
+    const origin = editorOrigin.current;
+    const moved = origin?.itemId && board.current?.querySelector<HTMLButtonElement>(
+      '[data-open-schedule-item="' + CSS.escape(origin.itemId) + '"]'
+    );
+    const target = origin?.element?.isConnected ? origin.element : moved || board.current?.querySelector<HTMLHeadingElement>('h1');
+    if (target) target.focus();
+    editorOrigin.current = null;
+    returnToEditorOrigin.current = false;
+  }, [panel, loading]);
+
   const routeView = useRef<CalendarLayout | 'team' | null>(null);
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
@@ -142,8 +175,14 @@ export function DispatchBoard() {
     };
   }, [access, from, to, crew, member, layout, refreshCount]);
   async function refresh() {
-    await loadResources();
-    setRefreshCount((n) => n + 1);
+    setLoading(true);
+    try {
+      await loadResources();
+      setRefreshCount((n) => n + 1);
+    } catch (problem) {
+      setLoading(false);
+      throw problem;
+    }
   }
   const matches = (i: Item) =>
     (!prefs || prefs.workKinds.includes(i.kind)) &&
@@ -244,7 +283,7 @@ export function DispatchBoard() {
     selected: chosen,
     onDrop: drop,
     onToggle: toggle,
-    onOpen: (item: Item) => setPanel({ type: 'edit', items: [item] })
+    onOpen: (item: Item) => openEditor([item])
   };
   let label = day ? dayLabel(day, { month: 'long', year: 'numeric' }, locale) : '';
   if (layout === 'week' && from && to)
@@ -255,10 +294,10 @@ export function DispatchBoard() {
   if ((layout === 'map' || layout === 'day') && day)
     label = dayLabel(day, { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric' }, locale);
   return (
-    <section className="dc-shell" data-compact-tools={showCompactTools}>
+    <section ref={board} className="dc-shell" data-compact-tools={showCompactTools}>
       <header className="dc-title">
         <div>
-          <h1>{t('Schedule')}</h1>
+          <h1 tabIndex={-1}>{t('Schedule')}</h1>
         </div>
         {access?.schedule && (
           <div className="dc-toolbar">
@@ -389,7 +428,7 @@ export function DispatchBoard() {
               {!!selected.length && (
                 <div className="dc-selected">
                   <strong>{selected.length} selected</strong>
-                  <button className="secondary" disabled={waitingForSelection} onClick={() => setPanel({ type: 'edit', items: selected })}>
+                  <button className="secondary" disabled={waitingForSelection} onClick={() => openEditor(selected)}>
                     Edit selected work
                   </button>
                   <button className="dc-link" onClick={() => setChosen(new Set())}>
@@ -466,7 +505,7 @@ export function DispatchBoard() {
                     activeDay={day}
                     zone={zone}
                     save={save}
-                    close={() => setPanel(null)}
+                    close={closeEditor}
                   />
                 )}
                 {panel.type === 'new' && (

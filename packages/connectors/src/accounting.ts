@@ -352,6 +352,110 @@ async function jsonFetch(url: URL, init: RequestInit, expectArray = false): Prom
     throw new BookError('validation', 'The accounting provider rejected the object.');
   return body;
 }
+/** A refund spans two Xero writes. Xero forgets Idempotency-Key after six minutes,
+ * so recover the documents by their durable business identifiers before another PUT. */
+async function sendXeroRefund(
+  d: BookObject,
+  a: RemoteAccounts,
+  key: string,
+  head: Record<string, string>,
+  credit: Json,
+  mapped?: RemoteAck,
+): Promise<RemoteAck> {
+  const base = 'https://api.xero.com/api.xro/2.0/';
+  const reference = 'FW-R-' + d.id;
+  const principal = amount(d.principalMinor, d.currency);
+  const clearing = account(a.clearing, 'clearing');
+  async function search(resource: 'CreditNotes' | 'Payments', where: string): Promise<Json[]> {
+    const url = new URL(resource, base);
+    url.searchParams.set('where', where);
+    url.searchParams.set('page', '1');
+    url.searchParams.set('pageSize', '2');
+    const response = await jsonFetch(url, { method: 'GET', headers: head });
+    const rows = response[resource];
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row)) ||
+        (response.pagination?.itemCount != null && Number(response.pagination.itemCount) > rows.length))
+      throw new BookError('manual', 'Incomplete or ambiguous Xero refund lookup. Review the provider records.');
+    return rows;
+  }
+  // Reference also locates earlier releases' unnumbered credit notes. A legacy or
+  // conflicting candidate requires an accountant's review before money is touched.
+  const notes = await search('CreditNotes', 'CreditNoteNumber==' + JSON.stringify(reference));
+  if (!notes.length && (await search('CreditNotes', 'Reference==' + JSON.stringify(d.title))).length)
+    throw new BookError(
+      'manual',
+      'Review the pre-existing Xero refund reference before creating a credit note.',
+    );
+  let note: Json | undefined = notes[0];
+  if (
+    notes.length > 1 ||
+    (note &&
+      (!note.CreditNoteID ||
+        note.CreditNoteNumber !== reference ||
+        note.CurrencyCode !== d.currency ||
+        note.Contact?.ContactID !== d.customer ||
+        note.Total !== principal ||
+        note.Type !== 'ACCRECCREDIT' ||
+        !['AUTHORISED', 'PAID'].includes(note.Status))) ||
+    (mapped && mapped.id !== note?.CreditNoteID)
+  )
+    throw new BookError(
+      'manual',
+      'Review the existing Xero credit note against this refund before reconciling.',
+    );
+  if (!note) {
+    const result = await jsonFetch(new URL('CreditNotes', base), {
+      method: 'PUT',
+      headers: head,
+      body: JSON.stringify({ CreditNotes: [{ ...credit, CreditNoteNumber: reference }] }),
+    });
+    note = result.CreditNotes?.[0];
+    if (!note?.CreditNoteID || note.HasValidationErrors)
+      throw new BookError('validation', 'Xero rejected the refund credit note.');
+  } else {
+    const matches = await search('Payments', 'Reference==' + JSON.stringify(reference));
+    const settled = matches[0];
+    if (matches.length) {
+      if (
+        matches.length !== 1 ||
+        settled.Reference !== reference ||
+        !settled.PaymentID ||
+        settled.CreditNote?.CreditNoteID !== note.CreditNoteID ||
+        settled.PaymentType !== 'ARCREDITPAYMENT' ||
+        settled.Status !== 'AUTHORISED' ||
+        settled.Amount !== principal ||
+        settled.Account?.Code !== clearing ||
+        note.RemainingCredit !== 0
+      )
+        throw new BookError('manual', 'Review the Xero refund payment, account and remaining credit.');
+      return { id: note.CreditNoteID, version: String(note.UpdatedDateUTC ?? key) };
+    }
+    if (note.Status !== 'AUTHORISED' || note.RemainingCredit !== principal)
+      throw new BookError(
+        'manual',
+        'The Xero credit note has a different remaining balance. Reconcile its existing payments.',
+      );
+  }
+  const payment = await jsonFetch(new URL('Payments', base), {
+    method: 'PUT',
+    headers: { ...head, 'Idempotency-Key': key + '-refund' },
+    body: JSON.stringify({
+      Payments: [
+        {
+          CreditNote: { CreditNoteID: note.CreditNoteID },
+          Account: { Code: clearing },
+          Date: d.day,
+          Amount: principal,
+          Reference: reference,
+        },
+      ],
+    }),
+  });
+  if (!payment.Payments?.[0]?.PaymentID || payment.Payments[0].HasValidationErrors)
+    throw new BookError('validation', 'Xero did not confirm the refund payment.');
+  return { id: note.CreditNoteID, version: String(note.UpdatedDateUTC ?? key) };
+}
+
 const qboBase = (account: string) => {
   if (!/^\d+$/.test(account)) throw new BookError('authentication', 'Invalid QuickBooks realm.');
   return (
@@ -445,6 +549,7 @@ class LiveBooks implements BookRail {
       Accept: 'application/json',
       'Idempotency-Key': key,
     };
+    if (d.kind === 'refund') return sendXeroRefund(d, a, key, head, req.body, m);
     const res = await jsonFetch(url, {
       method: d.lifecycle==='void' ? 'POST' : 'PUT',
       headers: head,
@@ -455,24 +560,6 @@ class LiveBooks implements BookRail {
       throw new BookError('validation', 'Xero rejected the accounting object.');
     if (d.lifecycle === 'void' && (String(row.InvoiceID)!==m?.id || row.Status!=='VOIDED'))
       throw new BookError('manual','Xero did not confirm the mapped invoice was voided.');
-    if (d.kind === 'refund') {
-      const payment = await jsonFetch(new URL('https://api.xero.com/api.xro/2.0/Payments'), {
-        method: 'PUT',
-        headers: { ...head, 'Idempotency-Key': key + '-refund' },
-        body: JSON.stringify({
-          Payments: [
-            {
-              CreditNote: { CreditNoteID: row.CreditNoteID },
-              Account: { Code: account(a.clearing, 'clearing') },
-              Date: d.day,
-              Amount: amount(d.principalMinor, d.currency),
-            },
-          ],
-        }),
-      });
-      if (!payment.Payments?.[0]?.PaymentID || payment.Payments[0].HasValidationErrors)
-        throw new BookError('validation', 'Xero did not confirm the refund payment.');
-    }
     return { id: row[req.idField], version: String(row.UpdatedDateUTC ?? key) };
   }
 }

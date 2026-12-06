@@ -1,4 +1,6 @@
 'use client';
+import { useWorkspaceActor } from './WorkspaceActor';
+import { expectedWorkspaceHeader } from '../../../packages/contracts/src/workspace-actor';
 import { useEffect, useRef, useState } from 'react';
 import { useWebLocale } from './WebLocale';
 
@@ -20,8 +22,10 @@ const labels = {
   'schedule-bulk': 'Bulk schedule change',
 };
 
-async function request<T>(url: string, init: RequestInit): Promise<T> {
-  const res = await fetch(url, { cache: 'no-store', ...init });
+async function request<T>(url: string, init: RequestInit, expectedActor?: string): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (expectedActor) headers.set(expectedWorkspaceHeader, expectedActor);
+  const res = await fetch(url, { cache: 'no-store', ...init, headers });
   if (res.status === 401) {
     window.location.assign('/login');
     throw new Error('Your session expired. Sign in again.');
@@ -43,6 +47,8 @@ export function useOfficeOperations(
   onSettled: (operation: Operation) => void,
   enabled = true
 ) {
+  const actor = useWorkspaceActor();
+  const expectedActor = family === 'billing' ? actor : undefined;
   const [rows, setRows] = useState<Operation[]>([]),
     [revision, reload] = useState(0),
     [unavailable, setUnavailable] = useState(false);
@@ -63,13 +69,13 @@ export function useOfficeOperations(
     let timer: ReturnType<typeof setTimeout>;
     async function load() {
       try {
-        const found = await request<Operation[]>(path + '?family=' + family, { signal: controller.signal });
+        const found = await request<Operation[]>(path + '?family=' + family, { signal: controller.signal }, expectedActor);
         if (controller.signal.aborted) return;
         for (const op of found) observe(op);
         // A rush of newer terminal operations can push an observed ID out of the recent list.
         for (const id of pending.current) {
           if (!found.some((op) => op.id === id)) {
-            const op = await request<Operation>(path + '/' + id, { signal: controller.signal });
+            const op = await request<Operation>(path + '/' + id, { signal: controller.signal }, expectedActor);
             if (controller.signal.aborted) return;
             observe(op);
             found.push(op);
@@ -93,7 +99,7 @@ export function useOfficeOperations(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [family, revision, enabled]);
+  }, [family, revision, enabled, expectedActor]);
 
   async function submit(
     id: string,
@@ -108,13 +114,13 @@ export function useOfficeOperations(
         method: 'POST',
         headers,
         body: file ? body : JSON.stringify(body),
-      });
+      }, expectedActor);
     } catch (error) {
       const status = (error as { status?: number }).status;
       if (status && status < 500) throw error;
       // The acknowledgement can be lost after the server accepts the command.
       try {
-        op = await request<Operation>(path + '/' + id, {});
+        op = await request<Operation>(path + '/' + id, {}, expectedActor);
       } catch {
         reload((n) => n + 1);
         throw new Error(

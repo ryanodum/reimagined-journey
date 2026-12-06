@@ -6,10 +6,14 @@ import { TeamError } from './team.ts';
 
 type ClientView = 'all' | 'booked' | 'owed' | 'leads' | 'archived';
 type Selection = { search?: string; view?: ClientView; offset?: number };
-export async function staffClientDirectory(db: PoolClient, p: TrustedPolicyContext, input: Selection) {
+export function clientDirectoryScope(p: TrustedPolicyContext) {
   const scope = grantedScope(p.grants, 'clients', 'read');
   const target = { id: p.account.id, tenantId: p.account.id, collection: true };
-  if (!scope || !authorize(p, { featureId: 'OPS001', surface: 'api', operation: 'read', target }).allowed)
+  return scope && authorize(p, { featureId: 'OPS001', surface: 'api', operation: 'read', target }).allowed ? scope : null;
+}
+export async function staffClientDirectory(db: PoolClient, p: TrustedPolicyContext, input: Selection) {
+  const scope = clientDirectoryScope(p);
+  if (!scope)
     throw new TeamError('FORBIDDEN', 'Client directory unavailable.');
   const search = input.search?.trim() ?? '',
     view = input.view ?? 'all',

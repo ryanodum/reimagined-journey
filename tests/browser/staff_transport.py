@@ -28,3 +28,25 @@ def staff_bytes(page, path):
     }""", path)
     assert status == 200, (path, status)
     return base64.b64decode(content)
+
+def drop_read_after_commit(page, operation, read_query, workspace_changed=False):
+    """Deliver a real mutation response then drop only the next matching GraphQL read."""
+    calls = {"writes": 0, "reads": 0}
+    def intercept(route):
+        query = route.request.post_data_json.get("query", "")
+        if operation + "(" in query:
+            calls["writes"] += 1
+            committed = route.fetch()
+            assert committed.ok and not committed.json().get("errors")
+            return route.fulfill(response=committed)
+        if read_query in query and calls["writes"]:
+            calls["reads"] += 1
+            if calls["reads"] == 1:
+                if workspace_changed:
+                    return route.fulfill(status=409, json={"error": {
+                        "code": "WORKSPACE_CHANGED", "message": "Reload your active workspace.",
+                    }})
+                return route.abort()
+        return route.continue_()
+    page.route("**/api/staff/graphql", intercept)
+    return calls, intercept

@@ -1,11 +1,13 @@
 'use client';
 import { recordedPaymentMethods } from '../../../../packages/contracts/src/recorded-payments';
+import Link from 'next/link';
 import { useState } from 'react';
 import { useWebLocale } from '../WebLocale';
 import { message } from '../../lib/staff';
 import { Alert, Feedback } from '../ui';
 import { downloadPdf } from './StatementExport';
-import { amount, minor, mutate, val, type Invoice } from './model';
+import { amount, minor, val, type Invoice } from './model';
+import { useBillingMutation } from './commands';
 import {
   BillingPager,
   BillingPicker,
@@ -88,6 +90,7 @@ function withCheck<T>(state: Record<string, T>, id: string, value: T | undefined
   return next;
 }
 export default function InvoiceBatches({ h }: { h: BillingMeta }) {
+  const mutate = useBillingMutation();
   const { t } = useWebLocale();
   const [revision, setRevision] = useState(0),
     [rs, setRs] = useState(''),
@@ -265,11 +268,13 @@ export default function InvoiceBatches({ h }: { h: BillingMeta }) {
                       setFiles(result);
                       return result.invoiceIds.length + ' ' + t('invoice PDFs prepared.');
                     }
-                    const rows = await mutate<{ contacts: number; state: string }[]>(
+                    const rows = await mutate<{ invoiceId: string; contacts: number; state: string }[]>(
                       'emailInvoiceBatch',
                       'InvoiceEmailInput',
                       { invoiceIds: ids, includePdf: f.has('pdf'), message: val(f, 'message') }
                     );
+                    const needsContact = rows.filter((row) => row.state === 'no_billing_contact');
+                    setCheckedDocs(Object.fromEntries(needsContact.map((row) => [row.invoiceId, true as const])));
                     return (
                       rows.reduce((n, x) => n + x.contacts, 0) +
                       ' ' +
@@ -277,24 +282,38 @@ export default function InvoiceBatches({ h }: { h: BillingMeta }) {
                       ' ' +
                       rows.filter((x) => x.state === 'no_billing_contact' || x.state === 'skipped').length +
                       ' ' +
-                      t('invoices skipped.')
+                      t('invoices skipped.') +
+                      (needsContact.length ? ' ' +
+                        t('Review the billing contacts for the skipped invoices, then retry those invoices.') : '')
                     );
                   });
                 }}
               >
                 {delivery.data?.items.map((i) => (
-                  <label key={i.id}>
-                    <input
-                      type="checkbox"
-                      name="invoice"
-                      value={i.id}
-                      checked={!!checkedDocs[i.id]}
-                      onChange={(e) =>
-                        setCheckedDocs((old) => withCheck(old, i.id, e.target.checked ? true : undefined))
-                      }
-                    />
-                    {i.number} · {i.clientName ?? t('Customer')} · {amount(i.totalMinor, i.currency)} · {i.state}
-                  </label>
+                  <div key={i.id}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        name="invoice"
+                        value={i.id}
+                        checked={!!checkedDocs[i.id]}
+                        onChange={(e) =>
+                          setCheckedDocs((old) => withCheck(old, i.id, e.target.checked ? true : undefined))
+                        }
+                      />
+                      {i.number} · {i.clientName ?? t('Customer')} · {amount(i.totalMinor, i.currency)} · {i.state}
+                    </label>
+                    {i.state === 'paid' ? (
+                      <small>{t('Paid invoices are available for printing only in this batch.')}</small>
+                    ) : (i.hasBillingEmail === false || i.hasEmailOnlyRecipient) && (
+                      <small>
+                        {t(i.hasBillingEmail === false
+                          ? 'Email delivery needs a billing contact with an enabled billing email for this invoice.'
+                          : 'Billing contacts without Client Hub access receive the invoice email without an online payment link.')}
+                        {i.clientName && <> <Link href={'/clients/' + i.clientId + '#contacts'}>{t('Review client contacts')}</Link></>}
+                      </small>
+                    )}
+                  </div>
                 ))}
                 <label>
                   {t('Customer message')}
@@ -339,7 +358,8 @@ export default function InvoiceBatches({ h }: { h: BillingMeta }) {
               key={client}
               onSubmit={(e) => {
                 e.preventDefault();
-                const f = new FormData(e.currentTarget);
+                const form = e.currentTarget;
+                const f = new FormData(form);
                 work(async () => {
                   const result = await mutate<{ creditMinor: string }>(
                     'allocateInvoicePayment',
@@ -358,6 +378,7 @@ export default function InvoiceBatches({ h }: { h: BillingMeta }) {
                       })),
                     }
                   );
+                  form.reset();
                   setEntered({ client, values: {} });
                   return (
                     t('Payment recorded. Unallocated customer credit') +

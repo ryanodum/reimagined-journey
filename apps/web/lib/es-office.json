@@ -72,5 +72,16 @@
   "Invoiced": "Facturado",
   "No invoiced line items in this period.": "No se facturaron partidas en este período.",
   "How new clients found you": "Cómo te encontraron los nuevos clientes",
-  "No new clients in this period.": "No hay clientes nuevos en este período."
+  "No new clients in this period.": "No hay clientes nuevos en este período.",
+  "No deleted records.": "No hay registros eliminados.",
+  "Record": "Registro",
+  "Deleted by": "Eliminado por",
+  "Team member": "Miembro del equipo",
+  "System automation": "Automatización del sistema",
+  "Support specialist": "Especialista de soporte",
+  "Client Hub user": "Usuario del portal del cliente",
+  "Connected application": "Aplicación conectada",
+  "Unknown actor": "Autor desconocido",
+  "Type": "Tipo",
+  "Time": "Hora"
 }

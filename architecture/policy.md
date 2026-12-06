@@ -36,7 +36,7 @@ The table specifies initial grants. `assigned` means the member's assigned recor
 
 | Preset | Work and schedule scope | Default actions | Restricted actions / prerequisites |
 | --- | --- | --- | --- |
-| Owner | All | Admin capabilities, contract/ownership transfer and sensitive payment-account administration | Step-up for payout or ownership changes. Active account must retain an owner. |
+| Owner | All | Admin capabilities, contract/ownership transfer and sensitive payment-account administration | Ownership transfer requires the current password and an emailed, ten-minute code bound to the owner session, workspace and named active successor. Confirmation atomically makes the former owner an administrator and writes one audit record, including on retry. Other locations keep their existing owners. Payout changes require a separate step-up. |
 | Admin | All | Invite and manage users, configure features, pricing, subscriptions, reports, all operational CRUD allowed by lifecycle | Owner-only financial identity and ownership transitions require the owner. Record locks, consent and plan limits apply. |
 | Manager | All work and schedules | Dispatch, assign, CRM, requests, quote/job/invoice preparation, scope-approved reports and time review | Access settings, billing subscription, cost/markup configuration, admin AI and deletion log require admin/owner. Payments require their own grant. |
 | Crew Lead | Assigned plus crew visits | Read crew schedule and work instructions, complete visits/checklists, attach notes, record own time | Editing everyone's time is a separate permission; Plus crew-clock operations also require online access and the crew-control setting. |

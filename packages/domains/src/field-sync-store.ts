@@ -1,3 +1,4 @@
+import { fieldNoteLimit, fieldNoteLimitMessage, fieldNoteTooLong } from '../../contracts/src/field-offline.ts';
 import type {
   DayVisit,
   FieldAck,
@@ -220,6 +221,13 @@ export class FieldDayStore {
       AND json_extract(result,'$.kind')=json_extract(body,'$.kind')`);
     await this.sql.run("UPDATE field_ops SET status='retry',next_attempt=0 WHERE status='sending'");
     await this.tx(async () => {
+      // Previous builds accepted oversized drafts into the queue. Preserve their position
+      // and attachments, but do not retry a payload the server always rejects.
+      await this.sql.run(
+        `UPDATE field_ops SET status='conflict',error=?,next_attempt=0
+          WHERE status IN ('pending','retry','conflict') AND result IS NULL AND json_extract(body,'$.kind')='add_note'
+            AND length(json_extract(body,'$.body'))>?`, fieldNoteLimitMessage, fieldNoteLimit,
+      );
       // Existing installations may already have a current, offline-only snapshot.
       if (!(await this.sql.all('SELECT 1 FROM field_visit_state LIMIT 1')).length)
         await this.sql.run(projectVisits);
@@ -515,16 +523,22 @@ export class FieldDayStore {
     return { visits, pending };
   }
   async enqueue(visitId: string, body: FieldCommandBody, photos: StoredPhoto[] = []) {
+    if (body.kind === 'add_note' && fieldNoteTooLong(body.body)) throw new Error(fieldNoteLimitMessage);
     return this.tx(async () => {
       const { visits, pending } = await this.visitStatesForCommand(visitId, body);
       const v = visits.get(visitId);
-      if (!v || dayAt(this.clock(), v.timezone) !== v.localDay)
+      const clocks = pending.get(visitId) ?? [];
+      const today = v && dayAt(this.clock(), v.timezone);
+      // A visit may span midnight while this device is offline. Its open personal
+      // clock is the only operation that may be closed from a past-day snapshot.
+      const overnightStop = v && today && v.localDay < today && v.allowTimer &&
+        body.kind === 'timer_event' && body.action === 'stop' && currentVisitTimer(v, clocks) === body.timerId;
+      if (!v || (today !== v.localDay && !overnightStop))
         throw new Error('Open today’s assigned visit online before recording work.');
       const completion = await this.sql.all(
         "SELECT 1 FROM field_ops WHERE visit_id=? AND status!='superseded' AND json_extract(body,'$.kind')='complete_visit' LIMIT 1",
         visitId
       );
-      const clocks = pending.get(visitId) ?? [];
       if (
         (v.completed || completion.length > 0) &&
         !matchesCompletedVisitClock(v, body)
@@ -709,7 +723,7 @@ export class FieldDayStore {
       } catch (e) {
         const conflict =
           e instanceof SyncIssue &&
-          ['CONFLICT', 'FORBIDDEN', 'NOT_FOUND', 'INVALID_INPUT'].includes(e.code);
+          ['CONFLICT', 'FORBIDDEN', 'NOT_FOUND', 'INVALID_INPUT', 'INVALID_REQUEST', '400', '422'].includes(e.code.toUpperCase());
         blocked.add(op.visitId);
         await this.tx(() =>
           this.sql.run(
@@ -725,6 +739,27 @@ export class FieldDayStore {
     await this.tx(() => this.pruneHistory());
     // A physical cleanup failure may be retried without resending a committed command.
     await this.cleanup();
+  }
+  async correctOversizedNote(id: string, text: string) {
+    if (fieldNoteTooLong(text)) throw new Error(fieldNoteLimitMessage);
+    await this.tx(async () => {
+      const [note] = await this.sql.all<{ localDay: string; timezone: string; hasPhoto: number }>(
+        `SELECT v.localDay,v.timezone,EXISTS(SELECT 1 FROM op_photos WHERE id=o.id) AS hasPhoto
+         FROM field_ops o JOIN field_visit_state v ON v.id=o.visit_id WHERE o.id=?
+         AND o.status='conflict' AND o.result IS NULL AND json_extract(o.body,'$.kind')='add_note'
+         AND length(json_extract(o.body,'$.body'))>? AND v.allowNotes AND NOT v.completed`,
+        id, fieldNoteLimit,
+      );
+      if (!note || dayAt(this.clock(), note.timezone) !== note.localDay)
+        throw new Error('This note is no longer available to edit.');
+      if (!text.trim() && !note.hasPhoto) throw new Error('Enter a note or add a photo.');
+      // Keep sequence, operation ID, original visit revision, and attachment references.
+      // A real dispatch conflict must still go through normal explicit review.
+      await this.sql.run(
+        `UPDATE field_ops SET body=json_set(body,'$.body',?),status='pending',attempts=0,
+         error=NULL,next_attempt=0 WHERE id=?`, text,id,
+      );
+    });
   }
   async discardConflict(id: string) {
     await this.tx(async () => {
@@ -786,6 +821,7 @@ export class FieldDayStore {
     await this.tx(async () => {
       const op = (await this.queue()).find((o) => o.id === id && o.status === 'conflict');
       if (!op) throw new Error('This operation is not awaiting review.');
+      if (op.body.kind === 'add_note' && fieldNoteTooLong(op.body.body)) throw new Error(fieldNoteLimitMessage);
       const v = (await this.snapshot())?.visits.find((v) => v.id === op.visitId);
       const b = op.body;
       if (!v || (v.completed && !matchesCompletedVisitClock(v, b)))

@@ -1,3 +1,4 @@
+import { payoutLines, recentPayoutLines } from './bookkeeping-payouts.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { bookCheck, bookCommand, type BookContext } from './bookkeeping-access.ts';
@@ -52,7 +53,8 @@ export async function setupBooks(
 async function bookTxn(db: PoolClient, c: BookContext, transactionId: string) {
   const row = (
     await db.query(
-      `SELECT b.*,to_char(b.effective_on,'YYYY-MM-DD') AS bank_day,f.account_id AS bank_account,f.currency,e.id engagement,bi.cursor AS feed_cursor FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id) LEFT JOIN book_bank_items bi ON(bi.tenant_id,bi.id)=(f.tenant_id,f.bank_item_id)
+      `SELECT b.*,to_char(b.effective_on,'YYYY-MM-DD') AS bank_day,f.account_id AS bank_account,f.currency,posted.event_type AS posting_type,e.id engagement,bi.cursor AS feed_cursor FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id) LEFT JOIN book_bank_items bi ON(bi.tenant_id,bi.id)=(f.tenant_id,f.bank_item_id)
+ LEFT JOIN journal_entries posted ON(posted.tenant_id,posted.id)=(b.tenant_id,b.entry_id)
  JOIN bookkeeping_engagements e ON(e.tenant_id,e.id)=(f.tenant_id,f.engagement_id) WHERE b.tenant_id=$1 AND b.id=$2 AND e.id=$3 FOR UPDATE OF b`,
       [c.tenant, id(transactionId), c.engagement]
     )
@@ -136,12 +138,12 @@ export async function finalizeBankCategories(
        category.kind,bank.active bank_active,p.id period_id,p.state period_state,
        (f.currency=t.currency AND CASE WHEN b.source_snapshot ? 'currency'
           THEN b.source_snapshot->>'currency'=f.currency ELSE bi.mode='simulator' END) currency_verified,
-       EXISTS(SELECT FROM journal_lines l JOIN journal_entries j ON (j.tenant_id,j.id)=(l.tenant_id,l.entry_id)
+       (EXISTS(SELECT 1 ${recentPayoutLines}) OR EXISTS(SELECT FROM journal_lines l JOIN journal_entries j ON (j.tenant_id,j.id)=(l.tenant_id,l.entry_id)
          WHERE l.tenant_id=b.tenant_id AND l.account_id=f.account_id AND l.debit_minor-l.credit_minor=b.amount_minor
          AND j.effective_on=b.effective_on AND j.currency=f.currency AND j.posted
          AND NOT EXISTS(SELECT FROM journal_entries undo WHERE undo.tenant_id=j.tenant_id AND undo.reversal_of=j.id AND undo.posted)
          AND NOT EXISTS(SELECT FROM bank_transactions booked WHERE booked.tenant_id=b.tenant_id AND booked.feed_id=f.id
-                        AND booked.entry_id=j.id AND booked.state IN ('posted','matched'))) possible_match
+                        AND booked.entry_id=j.id AND booked.state IN ('posted','matched')))) possible_match
      FROM bank_transactions b JOIN bank_feeds f ON (f.tenant_id,f.id)=(b.tenant_id,b.feed_id)
      JOIN book_bank_items bi ON (bi.tenant_id,bi.id)=(f.tenant_id,f.bank_item_id)
      JOIN tenants t ON t.id=b.tenant_id
@@ -234,15 +236,26 @@ export async function categorizeBankTransaction(
     if (!v.removed_at && 'currency' in v.source_snapshot && v.source_snapshot.currency !== v.currency)
       return conflict('The institution transaction currency does not match the linked bank account.');
     if (!acc || acc.id === v.bank_account) return bad('Choose an active counter-account.');
-    if ((v.state === 'posted' || v.state === 'matched') && !v.needs_amendment)
-      return conflict('This transaction is already posted.');
     let amount = BigInt(v.amount_minor),
       effective = v.bank_day as string;
-    const adjustment = i.amendOn ? day(i.amendOn) : null;
     const bankDate = day(v.source_snapshot.date ?? v.bank_day);
+    // The bank may have reported the deposit before the processor delivered the payout.
+    // Reclassify an automatic posting only after validating the actual payout and counter-account.
+    const sourceAmount = v.needs_amendment && !v.removed_at ? BigInt(v.source_snapshot.amountMinor) : amount;
+    const payout = i.match && !v.removed_at && (await db.query(
+      `SELECT candidate.entry_id FROM bank_feeds f
+          CROSS JOIN (SELECT $1::uuid tenant_id,$6::bigint amount_minor,$7::date effective_on) b
+          CROSS JOIN LATERAL(SELECT l.entry_id ${payoutLines} AND l.entry_id=$3 AND l.sequence=$4 AND a.id=$5) candidate
+          WHERE f.tenant_id=$1 AND f.id=$2`,
+      [c.tenant, v.feed_id, id(i.match.entryId), i.match.sequence, acc.id, sourceAmount.toString(), bankDate]
+    )).rows[0];
+    const correctAutomatic = !v.needs_amendment && payout && v.posting_type === 'bank.auto_categorized';
+    if ((v.state === 'posted' || v.state === 'matched') && !v.needs_amendment && !correctAutomatic)
+      return conflict('This transaction is already posted.');
+    const adjustment = i.amendOn ? day(i.amendOn) : correctAutomatic ? bankDate : null;
     if (adjustment && (adjustment < effective || (!v.removed_at && adjustment < bankDate)))
       return bad('The adjustment cannot precede the bank transaction.');
-    if (v.needs_amendment) {
+    if (v.needs_amendment || correctAutomatic) {
       if (!adjustment || (await closedBookDate(db, c.tenant, adjustment)))
         return conflict('Choose an open adjustment date for the bank correction.');
       if (v.removed_at && v.feed_cursor === '')
@@ -279,6 +292,12 @@ export async function categorizeBankTransaction(
           ).rowCount
         )
           return conflict('Only a bank-posted journal may be reversed here.');
+        // A payout transfer is bank-owned. Undo this transfer and release its source
+        // line without touching the processor's historical payout journal.
+        await db.query(
+          "UPDATE book_matches SET released_at=now(),released_by=$3,release_reason=$4 WHERE tenant_id=$1 AND transaction_id=$2 AND released_at IS NULL",
+          [c.tenant, v.id, c.operator, v.removed_at ? note(i.removalNote ?? '',500) || 'Institution removed the bank deposit.' : 'Institution corrected the bank deposit.']
+        );
         await entry(db, c, {
           key: 'bank-undo/' + i.commandId,
           event: 'bank.correction_reversal',
@@ -311,7 +330,7 @@ export async function categorizeBankTransaction(
     } else if (adjustment && (await closedBookDate(db, c.tenant, effective))) {
       effective = adjustment;
     }
-    let posted: string, state: string;
+    let posted: string | undefined, state = 'posted';
     if (i.match) {
       const match = (
         await db.query(
@@ -329,16 +348,19 @@ export async function categorizeBankTransaction(
           ]
         )
       ).rows[0];
-      if (!match) return conflict('The proposed ledger match differs in date, account, currency or amount.');
+      if (!match && !payout) return conflict('The proposed ledger match differs in date, account, currency or amount.');
       const bound = await db.query(
         'INSERT INTO book_matches(tenant_id,transaction_id,entry_id,sequence) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
-        [c.tenant, v.id, match.entry_id, i.match.sequence]
+        [c.tenant, v.id, i.match.entryId, i.match.sequence]
       );
       if (!bound.rowCount)
         return conflict('This journal line is already matched to another bank transaction.');
-      posted = match.entry_id;
-      state = 'matched';
-    } else {
+      if (match) {
+        posted = match.entry_id;
+        state = 'matched';
+      }
+    }
+    if (state !== 'matched') {
       posted = await entry(db, c, {
         key: 'bank-post/' + i.commandId,
         event: 'bank.categorized',

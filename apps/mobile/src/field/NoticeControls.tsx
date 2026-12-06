@@ -31,6 +31,7 @@ export function NoticeControls({
 }) {
   const [open, toggle] = useState(initiallyOpen),
     [slot, load] = useState<Slot>(),
+    [loadError, setLoadError] = useState(''),
     [kind, topic] = useState<keyof typeof kinds>('on_my_way'),
     [medium, setMedium] = useState<'sms' | 'email'>('sms'),
     [contact, select] = useState(''),
@@ -44,6 +45,7 @@ export function NoticeControls({
   useEffect(() => {
     let live = true;
     load(undefined);
+    setLoadError('');
     show('');
     say('');
     if (open && online)
@@ -56,7 +58,7 @@ export function NoticeControls({
             setEta(String(r.lastEta ?? 15));
           }
         })
-        .catch((e) => live && say(describe(e)));
+        .catch((e) => live && setLoadError(describe(e)));
     return () => {
       live = false;
     };
@@ -114,7 +116,13 @@ export function NoticeControls({
       <Button onPress={() => toggle(!open)}>
         {t(open ? 'Hide appointment messages' : 'Appointment messages')}
       </Button>
-      {open && (
+      {open && !slot && (
+        loadError ? <>
+          <Notice text={loadError} error />
+          <Text style={s.small}>{t('Ask the office to send an arrival update when appointment messaging is unavailable.')}</Text>
+        </> : <Text style={s.small}>{t('Loading appointment messages…')}</Text>
+      )}
+      {open && slot && (
         <>
           <Heading small>{t('Appointment messages')}</Heading>
           <View style={s.row}>
@@ -137,6 +145,10 @@ export function NoticeControls({
               ))}
             </View>
           )}
+          {kind === 'on_my_way' && <Text style={s.small}>{t('An arrival text shares your ETA with the customer. Record time and completion separately on the visit.')}</Text>}
+          {!eligible.length && <Text style={s.small}>{channel === 'sms'
+            ? t('No contact on this visit is available for text messages.')
+            : t('No contact on this visit is available for email.')}</Text>}
           {eligible.map((c) => (
             <Button
               key={c.id}
@@ -156,7 +168,7 @@ export function NoticeControls({
           )}
           <Input label={t('Custom message (optional)')} value={body} multiline onChangeText={edit} />
           <Button
-            disabled={busy || !recipient || (kind === 'on_my_way' && (Number(eta) < 5 || Number(eta) > 60))}
+            disabled={busy || !recipient || (kind === 'on_my_way' && (!Number.isInteger(Number(eta)) || Number(eta) < 5 || Number(eta) > 60))}
             onPress={() => send('preview')}
           >
             {t('Preview message')}

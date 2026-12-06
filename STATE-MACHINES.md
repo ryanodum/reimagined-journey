@@ -2,6 +2,20 @@
 
 This audit follows commands from staff, portal and mobile clients through PostgreSQL, the offline SQLite store, workers and provider callbacks. The comparison point is commit `b9f27e40669c7905afbfbdabfea4ea1029ea68ac`. Issue IDs below refer to this audit.
 
+## December 6 cross-role QA fixes
+
+| Workflow | Transition | Invariant |
+| --- | --- | --- |
+| Office money command | Submit → response lost → retry the same input → acknowledgement | The same staff actor and intent reuse the pending command ID in the originating tab. A confirmed success releases the ID for the next intentional operation. |
+| Field cash payment | Record → acknowledgement lost → reopen on the same device → confirm existing recording → acknowledged | An unresolved payment is bound to its tenant, member and invoice. A new identical payment is a separate, intentional operation. |
+| Booking | Resolve location → edit address → verify new coordinates → select appointment → submit → refresh receipt | The appointment uses the current property's service-area decision. A restored submission can recover its receipt without a second booking. |
+| Field day | Previously synced → connected refresh fails → cached and out of date → successful refresh | The operator sees freshness separately from the pending write count. A locally rejected note remains repairable before replay. |
+| Regional settings | Load → edit selected fields → save | Changed fields must still have their expected values when written. Simultaneous changes to separate fields can both commit. |
+| Invoice delivery | Missing recipient → designate billing contact → deliver → sign in → view invoice | A skipped draft stays a draft. A delivered invoice has a tenant-scoped destination and the Hub checks current document access. |
+| Reporting | Applied filters → edit draft → export or apply | Export and pagination use the applied selection until a new report load succeeds. |
+
+The [QA fix register](audits/DECEMBER-6-QA-FIXES.md) maps the 19 findings to their regression checks.
+
 ## December 2 functional parity revisions
 
 | Workflow | State and transition | Invariant and regression |
@@ -333,6 +347,18 @@ The audit traced durable transitions across PostgreSQL, Redis/BullMQ, the develo
 | Profit alerts and digest | Compute profit from eligible revenue, frozen labor and expenses → apply job, type or account threshold → select recipient’s daily entries → queued → sent or deferred/suppressed | Scope, threshold precedence, as-of date and worker authority determine membership. Sending a digest records its delivery separately from the job’s current profit. [Threshold and digest workers](packages/domains/src/workforce-costs.ts) · [E2E-07](tests/runtime/e2e-07.test.ts) |
 | Pricebook assembly and quote snapshot | Save item/component revision → recompute dependent assembly pricing → select assembly into quote → seal quote revision | A later source price edit changes future selections. An existing quoted assembly retains its component quantities, cost and markup snapshot. [Pricebook commands](packages/domains/src/pricebook.ts) · [Pricing regression](tests/runtime/quote-pricing.test.ts) |
 | Deterministic provider simulation | A world advances its clock. Captures move through action/processing to success or failure and separately become available for settlement. Reversals, payout due dates, phone sessions, accounting versions and delayed callbacks have independent records | A callback delivery moves pending → leased → acknowledged or dead. Attempts retain delivery identity while the receiver checks signatures and replay. A simulated success is evidence about the application path. [Simulator schema](infra/simulator/schema.sql) · [Seed replay and invariants](infra/simulator/test.sql) |
+
+## December reliability regressions
+
+| Workflow | Transition | Invariant |
+| --- | --- | --- |
+| Offline visit timer | A locally known running timer on an expired visit can queue its own stop. A retry reuses the recorded stop time. | No new timer, note, checklist or completion can start on yesterday’s cached visit. Payroll uses elapsed instants across local dates. |
+| Campaign email for a pending quote | Matching creates a sendable item. Approval or withdrawn consent before dispatch suppresses delivery. | The worker checks the original quote and recipient when it sends. Replaying the worker sends at most one message. |
+| Location ownership | Password verification issues an expiring challenge. The current owner confirms the named successor in the same session. A completed confirmation can be acknowledged again. | The location has one active owner and the transferred location emits one audit event. Other locations retain their authority. |
+| Processor payout matched to bank feed | A settled payout becomes a candidate for an assigned bookkeeper. Confirmation links the clearing entry to the bank deposit. A corrected feed releases or amends the match through the bookkeeping workflow. | Each settlement contributes cash once. Closed reports retain their signed-off amounts. |
+| Xero refund | The worker verifies or creates the credit note and the linked cash payment, then records the remote mapping. Ambiguous legacy evidence goes to accountant review. | Retrying after a lost acknowledgement or expired provider idempotency window cannot silently create another cash refund. |
+
+The reliability register identifies the regression and observed end state for each journey. [Journey results](audits/DECEMBER-6-RELIABILITY.md)
 
 ## What an existing installation needs
 

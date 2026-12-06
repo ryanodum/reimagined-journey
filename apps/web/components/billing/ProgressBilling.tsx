@@ -3,7 +3,8 @@ import { useWebLocale } from '../WebLocale';
 import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert } from '../ui';
-import { amount, minor, mutate, val, type Progress, type Run, type Stage } from './model';
+import { amount, minor, val, type Progress, type Run, type Stage } from './model';
+import { useBillingMutation } from './commands';
 import { BillingPicker, useBillingChoice, type BillingJob, type BillingMeta } from './billing-pages';
 type Draft = { label: string; kind: string; value: string; due: string };
 const initial = (): Draft[] => [
@@ -90,6 +91,7 @@ function Stages({ rows, set, currency }: { rows: Draft[]; set: (r: Draft[]) => v
   );
 }
 export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; run: Run; revision: number }) {
+  const mutate = useBillingMutation();
   const { t, locale, systemValue } = useWebLocale();
   const jobs = useBillingChoice<BillingJob>({ kind: 'jobs', purpose: 'progress' }, revision);
   const key = jobs.id,
@@ -200,10 +202,11 @@ export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; 
           className="wf-card"
           onSubmit={(e) => {
             e.preventDefault();
-            const f = new FormData(e.currentTarget);
+            const form = e.currentTarget;
+            const f = new FormData(form);
             void run(
-              () =>
-                mutate('recordFinancialDeposit', 'FinancialDeposit', {
+              async () => {
+                await mutate('recordFinancialDeposit', 'FinancialDeposit', {
                   clientId: job.clientId,
                   jobId: key,
                   currency: h.currency,
@@ -211,7 +214,9 @@ export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; 
                   amountMinor: minor(val(f, 'amount'), h.currency),
                   method: val(f, 'method'),
                   reference: val(f, 'reference'),
-                }),
+                });
+                form.reset();
+              },
               t('Deposit recorded.')
             );
           }}

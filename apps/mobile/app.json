@@ -23,6 +23,7 @@
     "web": {
       "bundler": "metro",
       "output": "single",
+      "favicon": "../../packages/ui/assets/fieldwork-icon.png",
       "name": "Fieldwork"
     },
     "plugins": [

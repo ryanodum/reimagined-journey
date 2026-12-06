@@ -16,12 +16,14 @@ export function AddressFields({
   address,
   selecting,
   setSelecting,
+  checkingArea,
   onChange
 }: {
   token: string;
   address: Address;
   selecting: boolean;
   setSelecting: (pending: boolean) => void;
+  checkingArea: boolean;
   onChange: (a: Address) => void;
 }) {
   const [query, setQuery] = useState(''),
@@ -86,11 +88,27 @@ export function AddressFields({
     }
   }
   const [editPin, setEditPin] = useState(false);
-  const set = (key: keyof Address, v: string) => onChange({ ...address, [key]: v });
+  const addressRevision = useRef(0);
+  const needsPin = !!address.line && (!address.latitude || !address.longitude);
+  function set(key: keyof Address, value: string) {
+    ++addressRevision.current;
+    const next = { ...address, [key]: value };
+    if (key !== 'latitude' && key !== 'longitude' &&
+        value.trim().toLowerCase() !== address[key].trim().toLowerCase()) {
+      next.latitude = '';
+      next.longitude = '';
+      setManual(true);
+      setEditPin(true);
+      setIssue('Confirm the location for this address. Search again or enter the property coordinates.');
+    } else if ((key === 'latitude' || key === 'longitude') && next.latitude && next.longitude) {
+      setIssue('');
+    }
+    onChange(next);
+  }
   return (
-    <fieldset className="address">
+    <fieldset className="address" disabled={checkingArea}>
       <legend>Service address</legend>
-      {!(manual || address.line) ? (
+      {!(manual || address.line || address.city) ? (
         <div>
           <label>
             Search for your address
@@ -189,6 +207,8 @@ export function AddressFields({
               type="button"
               className="link"
               onClick={() => {
+                ++addressRevision.current;
+                setIssue('');
                 setManual(false);
                 setEditPin(false);
                 onChange({
@@ -205,7 +225,7 @@ export function AddressFields({
               Search again
             </button>
           </div>
-          {editPin && (
+          {(editPin || needsPin) && (
             <div className="form-grid">
               <label>
                 Latitude
@@ -239,8 +259,10 @@ export function AddressFields({
                     setIssue('Enter the property coordinates.');
                     return;
                   }
+                  const revision = ++addressRevision.current;
                   navigator.geolocation.getCurrentPosition(
                     (p) => {
+                      if (revision !== addressRevision.current) return;
                       onChange({
                         ...address,
                         latitude: String(p.coords.latitude),

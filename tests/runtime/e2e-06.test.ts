@@ -68,11 +68,11 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
   assert.equal(sign.status, 200);
   const token = ((await sign.json()) as { accessToken: string }).accessToken;
   let online = true;
-  async function http<T>(path: string, body?: unknown): Promise<T> {
+  async function http<T>(path: string, body?: unknown, principal = token): Promise<T> {
     assert(online, 'An offline call reached transport');
     const res = await fetch(origin + path, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + principal },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = (await res.json()) as { error?: { code: string; message: string } };
@@ -92,8 +92,8 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
     remove: async (h) => rm(join(dir, h), { force: true }),
   };
   let sqlite: DatabaseSync;
-  async function openStore() {
-    sqlite = new DatabaseSync(sqlFile);
+  async function openStore(filename = sqlFile) {
+    sqlite = new DatabaseSync(filename);
     const sql: LocalSql = {
       exec: async (q) => {
         sqlite.exec(q);
@@ -461,4 +461,166 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
       assert.equal(ended.completed, true);
     }
   );
+  await t.test(
+    'real reassignment fences queued photo notes and completion while other visits replay',
+    async () => {
+      async function technician() {
+        const member = randomUUID(),
+          identityId = randomUUID(),
+          email = member + '@example.test';
+        await fixture.query(
+          'INSERT INTO identities(id,email,password_hash) SELECT $1,$2,password_hash FROM identities WHERE id=$3',
+          [identityId, email, identity],
+        );
+        await fixture.query(
+          "INSERT INTO members(tenant_id,id,identity_id,display_name,role_key,state) VALUES($1,$2,$3,'Crew','field_crew','active')",
+          [tenant, member, identityId],
+        );
+        const sign = await http<{ accessToken: string }>('/v1/session/login', {
+          tenantId: tenant,
+          email,
+          password,
+        });
+        return { member, token: sign.accessToken };
+      }
+      const first = await technician(),
+        second = await technician(),
+        route = await seedFieldDay(fixture, tenant);
+      const assign = async (itemId: string, expectedVersion: number, memberId: string) => {
+        const result = await http<{ data?: { assignWorkers: { version: number } }; errors?: unknown }>(
+          '/api/graphql/2026-11-01',
+          {
+            query: 'mutation($i:DispatchAssignInput!){assignWorkers(input:$i){version}}',
+            variables: { i: { commandId: randomUUID(), itemId, expectedVersion, memberIds: [memberId] } },
+          },
+        );
+        assert.equal(result.errors, undefined, JSON.stringify(result));
+        return result.data!.assignWorkers.version;
+      };
+      const revision = await assign(route.today.item, 1, first.member);
+      await assign(route.changed.item, 1, first.member);
+      sqlite.close();
+      store = await openStore(join(dir, 'crew.sqlite'));
+      const install = await store.installKey(),
+        nextInstall = randomUUID();
+      const load = (person: typeof first, key: string) =>
+        http<FieldSnapshot>(
+          '/v1/field/snapshot',
+          { installKey: key, platform: 'android', locale: 'es' },
+          person.token,
+        );
+      const initial = await load(first, install);
+      const a = initial.visits.find((v) => v.id === route.today.id)!,
+        b = initial.visits.find((v) => v.id === route.changed.id)!;
+      assert.ok(a.allowNotes && a.allowComplete && b.allowNotes);
+      const alreadyUploaded = await fetch(
+        origin + '/v1/field-records/visit/' + a.id + '/assets?purpose=note',
+        {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + first.token,
+            'content-type': 'application/octet-stream',
+            'x-command-id': randomUUID(),
+            'x-field-mime': picture.mimeType,
+            'x-field-filename': picture.name,
+          },
+          body: bytes,
+        },
+      );
+      assert.equal(alreadyUploaded.status, 201);
+      const original = (await alreadyUploaded.json()).id;
+      await http(
+        '/v1/field/sync',
+        {
+          deviceId: initial.deviceId,
+          operationId: randomUUID(),
+          visitId: a.id,
+          baseVersion: a.version,
+          body: { kind: 'add_note', body: 'Existing authorized note', assetIds: [original] },
+        },
+        first.token,
+      );
+      const previewPath = '/v1/field-records/visit/' + a.id + '/assets/' + original + '/preview?size=offline';
+      const preview = await http<{ uri: string }>(previewPath, undefined, first.token);
+      await store.saveSnapshot(await load(first, install));
+      assert.equal(await store.cachePreview(a.id, original, preview.uri), true);
+      const rejected = await store.enqueue(
+        a.id,
+        { kind: 'add_note', body: 'Photo before transfer', assetIds: [] },
+        [picture],
+      );
+      const closing = await store.enqueue(a.id, { kind: 'complete_visit', acceptWarnings: true });
+      const unaffected = await store.enqueue(b.id, {
+        kind: 'add_note',
+        body: 'Second stop completed',
+        assetIds: [],
+      });
+      await assign(route.today.item, revision, second.member);
+      const before = await load(first, install);
+      await store.saveSnapshot(before);
+      assert.deepEqual(
+        before.visits.map((v) => v.id),
+        [b.id],
+      );
+      assert.deepEqual(await store.previewUris(a.id), {});
+      await assert.rejects(
+        http(previewPath, undefined, first.token),
+        (e: unknown) => e instanceof SyncIssue && e.code === 'FORBIDDEN',
+      );
+      const rpc: OfflineTransport = {
+        upload: async (visit, purpose, asset, commandId) => {
+          const res = await fetch(
+            origin + '/v1/field-records/visit/' + visit + '/assets?purpose=' + purpose,
+            {
+              method: 'POST',
+              headers: {
+                authorization: 'Bearer ' + first.token,
+                'content-type': 'application/octet-stream',
+                'x-command-id': commandId,
+                'x-field-mime': asset.mimeType,
+                'x-field-filename': asset.name,
+              },
+              body: await readFile(join(dir, asset.hash)),
+            },
+          );
+          const out = await res.json();
+          if (!res.ok) throw new SyncIssue(out.error.code, out.error.message);
+          return out.id;
+        },
+        send: (cmd) => http<FieldAck>('/v1/field/sync', cmd, first.token),
+      };
+      await store.sync(rpc, () => true, true);
+      const state = async (id: string) => (await store.queue()).find((o) => o.id === id)!.status;
+      assert.equal(await state(rejected), 'conflict');
+      assert.equal(await state(closing), 'pending');
+      assert.equal(await state(unaffected), 'done');
+      await assert.rejects(store.rebase(rejected), /no longer assigned/);
+      assert.equal(await store.cacheUsage(), bytes.length);
+      assert.equal(
+        (
+          await fixture.query(
+            'SELECT count(*)::int n FROM field_asset_uploads WHERE tenant_id=$1 AND parent_id=$2 AND author_id=$3',
+            [tenant, a.id, first.member],
+          )
+        ).rows[0].n,
+        1,
+        'Only the authorized attachment uploaded before reassignment exists',
+      );
+      await store.discardConflict(rejected);
+      await store.sync(rpc, () => true, true);
+      assert.equal(await state(closing), 'conflict');
+      await assert.rejects(store.rebase(closing), /no longer assigned/);
+      await store.discardConflict(closing);
+      assert.equal(await store.cacheUsage(), 0);
+      const nowBelongs = (await load(second, nextInstall)).visits.find((v) => v.id === a.id)!;
+      assert.ok(nowBelongs && !nowBelongs.completed);
+      assert.ok(!nowBelongs.notes?.some((n) => n.body === 'Photo before transfer'));
+      assert.equal(
+        (await load(first, install)).visits[0].notes?.filter((n) => n.body === 'Second stop completed')
+          .length,
+        1,
+      );
+    },
+  );
+
 });

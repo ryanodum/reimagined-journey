@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
 import ListInsights from './ListInsights';
 import { useWebLocale } from './WebLocale';
+import { useOffice } from './workspace/OfficeContext';
 import { useWorkspace } from './WorkspaceContext';
 import { Alert, Icon, Monogram } from './ui';
 
@@ -35,6 +36,7 @@ const query =
 export function Directory() {
   const { t, locale } = useWebLocale();
   const { role } = useWorkspace();
+  const { card } = useOffice();
   const [term, setTerm] = useState(''),
     [search, setSearch] = useState('');
   const [view, setView] = useState<View>('all'),
@@ -91,10 +93,10 @@ export function Directory() {
               {t('Data tools')}
             </Link>
           )}
-          <Link className="fw-button" href="/clients/new">
+          {card?.actions.includes('clients') && <Link className="fw-button" href="/clients/new">
             <Icon name="plus" />
             {t('Add client')}
-          </Link>
+          </Link>}
         </div>
       </header>
       <div className="directory-tools">

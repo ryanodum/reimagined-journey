@@ -23,6 +23,7 @@ test('Production book transports propagate the correct realm, fresh SyncToken, t
     if (url.pathname.endsWith('/customer/13'))
       return Response.json({ Customer: { Id: '13', DisplayName: 'Remote only', SyncToken: '8' } });
     if (url.pathname.endsWith('/customer')) return Response.json({ Customer: { Id: '13', SyncToken: '9' } });
+    if (url.pathname.endsWith('/CreditNotes') && method==='GET') return Response.json({CreditNotes:[]});
     if (url.pathname.endsWith('/CreditNotes'))
       return Response.json({ CreditNotes: [{ CreditNoteID: 'refund-credit' }] });
     if (url.pathname.endsWith('/Payments'))
@@ -67,11 +68,13 @@ test('Production book transports propagate the correct realm, fresh SyncToken, t
       .id,
     'refund-credit',
   );
-  assert.equal(calls[2].body.CreditNotes[0].LineItems[0].UnitAmount, 20);
-  assert.deepEqual(calls[3].body.Payments[0].CreditNote, { CreditNoteID: 'refund-credit' });
-  assert.equal(calls[3].body.Payments[0].Amount, 20);
-  assert.equal(calls[2].headers.get('Xero-tenant-id'), 'x-tenant');
-  assert.equal(calls[3].headers.get('Idempotency-Key'), 'refund-1-refund');
+  assert.match(calls[2].url.searchParams.get('where')!,/CreditNoteNumber/);
+  const [creditNote,refundPayment] = calls.filter(c=>c.method==='PUT' && c.url.hostname==='api.xero.com');
+  assert.equal(creditNote.body.CreditNotes[0].LineItems[0].UnitAmount, 20);
+  assert.deepEqual(refundPayment.body.Payments[0].CreditNote, { CreditNoteID: 'refund-credit' });
+  assert.equal(refundPayment.body.Payments[0].Amount, 20);
+  assert.equal(creditNote.headers.get('Xero-tenant-id'), 'x-tenant');
+  assert.equal(refundPayment.headers.get('Idempotency-Key'), 'refund-1-refund');
   assert.throws(
     () =>
       xeroRequest(
