@@ -1,4 +1,6 @@
 'use client';
+import OwnershipTransfer from './OwnershipTransfer';
+import { useWorkspace } from './WorkspaceContext';
 import { useState, useEffect, useCallback } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
 type Option = {
@@ -19,6 +21,7 @@ export function RosterEditor({
   refresh: () => Promise<void>;
   onClose: () => void;
 }) {
+  const workspace = useWorkspace();
   const [role, setRole] = useState(member.role),
     [options, setOptions] = useState<Option[]>([]),
     [index, setIndex] = useState(0);
@@ -162,6 +165,7 @@ export function RosterEditor({
           Reactivate teammate
         </button>
       )}
+      {member.state === 'active' && <OwnershipTransfer key={member.id} member={member} canStart={workspace.role === 'owner'}/>}
       <button onClick={onClose}>Close team member</button>
     </section>
   );

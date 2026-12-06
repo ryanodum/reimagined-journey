@@ -296,7 +296,7 @@ export function ScheduleMap({
                 </small>
               </span>
             </button>
-            <button className="dc-link" aria-label={'Open ' + i.title} onClick={() => open(i)}>
+            <button className="dc-link" aria-label={'Open ' + i.title} data-open-schedule-item={i.id} onClick={() => open(i)}>
               Open
             </button>
           </div>

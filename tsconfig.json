@@ -22,6 +22,7 @@
     "packages/**/*.ts",
     "services/**/*.ts",
     "tests/runtime/**/*.ts",
+    "tests/operations/**/*.ts",
     "tools/*.ts"
   ],
   "exclude": [

@@ -6,9 +6,10 @@ import { hashPassword } from '../../packages/domains/src/identity.ts';
 import { drainMandateSms, drainMandateSmsCallback } from '../../packages/domains/src/recurring-sms.ts';
 import { drainRecurringBilling } from '../../packages/domains/src/recurring-billing-worker.ts';
 import { drainInvoiceCallback } from '../../services/worker/src/invoice-callbacks.ts';
+import { drainServiceNotices } from '../../services/worker/src/service-notices.ts';
 import { buildServer } from '../../services/api/src/server.ts';
 import { GRAPHQL_PATH } from '../../services/api/src/budget.ts';
-test('E2E-04 | Independent visits and monthly invoices, customer mandate, declined charge, replacement retry, duplicate settlement and contract cancellation', async () => {
+test('E2E-04 | Independent visits and monthly invoices, customer mandate, declined charge, replacement retry, duplicate settlement and contract cancellation', async (context) => {
   const admin = new Pool({ connectionString: process.env.FSM_TEST_DATABASE_URL }),
     db = new Pool({ connectionString: process.env.FSM_DATABASE_URL }),
     identity = new Pool({ connectionString: process.env.FSM_IDENTITY_DATABASE_URL });
@@ -413,6 +414,203 @@ test('E2E-04 | Independent visits and monthly invoices, customer mandate, declin
     assert(history.some((r) => r.state === 'active' && r.method_id === card));
     assert(history.some((r) => r.state === 'active' && r.method_id === replacement));
     assert.equal(history.at(-1)?.state, 'cancelled');
+
+    await context.test(
+      'Three missed month ends across leap February and DST respect withdrawals and closed contracts',
+      async () => {
+        // The worker cutoff is injectable. Authorizations happen before these future service periods.
+        const anchor = '2028-01-31';
+        const resumed = new Date('2028-04-01T18:00:00Z');
+        const billing = { ...bill, anchorDate: anchor };
+        await admin.query(
+          "UPDATE invoice_sim_outcomes SET outcome='approve',settles_at=now() WHERE tenant_id=$1",
+          [t],
+        );
+
+        async function contract(title: string) {
+          const created = await command(
+            'createJob',
+            'CreateJobInput',
+            {
+              requestId: id(),
+              kind: 'recurring',
+              title,
+              clientId: client,
+              propertyId: property,
+              startsOn: anchor,
+              pattern: {
+                frequency: 'WEEKLY',
+                weekdays: [1],
+                startsOn: anchor,
+                through: '2028-02-14',
+                localTime: '08:30',
+                durationMinutes: 45,
+              },
+              billing,
+            },
+            jobFields,
+          );
+          const request = await command(
+            'requestPaymentMandate',
+            'RecurringMandateRequestInput',
+            { commandId: id(), jobId: created.id, contactId: contact },
+            'id',
+          );
+          await rest(
+            '/hub/recurring-payments/consent',
+            { requestId: request.id, methodId: replacement, action: 'authorize', consent: true },
+            hub,
+          );
+          const enabled = await command(
+            'enableRecurringCollection',
+            'ConfigureBillingScheduleInput',
+            {
+              requestId: id(),
+              jobId: created.id,
+              expectedVersion: created.version,
+              billing: { ...billing, autocollect: true },
+            },
+            jobFields,
+          );
+          return { ...enabled, requestId: request.id };
+        }
+        const active = await contract('Authorized before downtime');
+        const withdrawn = await contract('Consent withdrawn during downtime');
+        const cancelled = await contract('Contract cancelled during downtime');
+        await rest(
+          '/hub/recurring-payments/consent',
+          { requestId: withdrawn.requestId, action: 'withdraw' },
+          hub,
+        );
+        await command(
+          'setJobStatus',
+          'JobStatusInput',
+          {
+            requestId: id(),
+            jobId: cancelled.id,
+            expectedVersion: cancelled.version,
+            status: 'closed',
+            cancelOpenVisits: true,
+          },
+          jobFields,
+        );
+        for (const billingContact of [contact, otherContact]) {
+          const result = await graph('mutation($i:NoticePreference!){configureContactNotices(input:$i)}', {
+            i: { commandId: id(), clientId: client, contactId: billingContact, purpose: 'receipt', allowed: billingContact === contact },
+          });
+          assert.equal(result.configureContactNotices, true);
+        }
+        const drains = [];
+        for (let wave = 0; wave < 5; wave++)
+          drains.push(
+            ...(await Promise.all([
+              drainRecurringBilling(worker, t, resumed),
+              drainRecurringBilling(worker, t, resumed),
+            ])),
+          );
+        assert.equal(drains.filter((r) => r.issuance === 'issued').length, 3);
+        assert.equal(drains.filter((r) => r.issuance === 'held').length, 1);
+        while (await drainInvoiceCallback(worker, t, origin)) {}
+        const s = await admin.query(
+          `SELECT c.job_id,c.cycle_on::text cycle,i.issued_on::text issued,i.state,
+            invoice_unallocated(c.tenant_id,c.invoice_id)::text due,
+            EXISTS(SELECT FROM journal_entries j WHERE (j.tenant_id,j.id)=(i.tenant_id,i.issue_entry_id) AND j.posted
+              AND j.effective_on=c.cycle_on AND 0=(SELECT sum(l.debit_minor-l.credit_minor) FROM journal_lines l
+              WHERE (l.tenant_id,l.entry_id)=(j.tenant_id,j.id))) AS issued_balanced,
+            (SELECT count(*)::int FROM recurring_charge_dispatch d WHERE (d.tenant_id,d.cycle_id)=(c.tenant_id,c.id)) attempts,
+            (SELECT count(*)::int FROM payment_allocations a JOIN payments p ON (p.tenant_id,p.id)=(a.tenant_id,a.payment_id)
+              JOIN payment_receipts r ON (r.tenant_id,r.payment_id)=(p.tenant_id,p.id)
+              JOIN journal_entries j ON (j.tenant_id,j.id)=(p.tenant_id,p.posted_entry_id)
+              WHERE (a.tenant_id,a.invoice_id)=(c.tenant_id,i.id) AND p.principal_minor=12000 AND j.posted
+              AND 0=(SELECT sum(l.debit_minor-l.credit_minor) FROM journal_lines l WHERE (l.tenant_id,l.entry_id)=(j.tenant_id,j.id))) receipts
+            FROM recurring_invoice_cycles c JOIN invoices i ON(i.tenant_id,i.id)=(c.tenant_id,c.invoice_id)
+            WHERE c.tenant_id=$1 AND c.job_id=ANY($2::uuid[]) ORDER BY c.cycle_on`,
+          [t, [active.id, withdrawn.id, cancelled.id]],
+        );
+        const days = ['2028-01-31', '2028-02-29', '2028-03-31'];
+        assert.deepEqual(
+          s.rows,
+          days.map((cycle) => ({
+            job_id: active.id,
+            cycle,
+            issued: cycle,
+            issued_balanced: true,
+            state: 'paid',
+            due: '0',
+            attempts: 1,
+            receipts: 1,
+          })),
+        );
+        const staffHistory = await graph(
+          'query($j:ID!){recurringBillingStatus(jobId:$j){cycles{invoiceId cycleOn outstandingMinor}}}',
+          { j: active.id },
+        );
+        const cycles: { invoiceId: string; cycleOn: string; outstandingMinor: string }[] =
+          staffHistory.recurringBillingStatus.cycles;
+        assert.deepEqual(cycles.map((c) => c.cycleOn), [...days].reverse());
+        assert.equal(new Set(cycles.map((c) => c.invoiceId)).size, days.length);
+        const expectedFiles = new Map<string, Buffer>();
+        for (const cycle of cycles) {
+          for (const token of [hub, foreign]) {
+            const doc = await rest('/hub/documents/invoice/' + cycle.invoiceId, undefined, token);
+            assert.deepEqual(
+              [doc.id, doc.issuedOn, doc.status, doc.totalMinor, doc.outstandingMinor],
+              [cycle.invoiceId, cycle.cycleOn, 'paid', '12000', '0'],
+            );
+          }
+          const receipt = await admin.query<{ id: string }>(
+            `SELECT r.id FROM payment_allocations a JOIN payment_receipts r
+               ON (r.tenant_id,r.payment_id)=(a.tenant_id,a.payment_id)
+             WHERE a.tenant_id=$1 AND a.invoice_id=$2 AND r.refund_id IS NULL`,
+            [t, cycle.invoiceId],
+          );
+          assert.equal(receipt.rowCount, 1);
+          const receiptPath = '/hub/documents/receipt/' + receipt.rows[0].id;
+          const summary = await rest(receiptPath, undefined, hub);
+          assert.equal(summary.totalMinor, '12000');
+          const file = await api.inject({
+            method: 'GET', url: receiptPath + '/pdf', headers: { authorization: 'Bearer ' + hub },
+          });
+          assert.equal(file.statusCode, 200);
+          assert.equal(file.rawPayload.subarray(0, 5).toString(), '%PDF-');
+          expectedFiles.set(summary.number + '.pdf', file.rawPayload);
+        }
+        assert.equal(expectedFiles.size, days.length);
+        await drainServiceNotices(worker, t);
+        await drainServiceNotices(worker, t);
+        const mail = await admin.query<{
+          contact_id: string; recipient: string; attachments: { filename: string; content: string }[];
+        }>(
+          `SELECT contact_id,recipient,attachments FROM fsm_hub_mail.local_mailbox
+           WHERE tenant_id=$1 AND subject LIKE '%Payment receipt'`, [t],
+        );
+        assert.equal(mail.rowCount, days.length);
+        for (const message of mail.rows) {
+          assert.equal(message.contact_id, contact);
+          assert.equal(message.recipient, contact + '@example.test');
+          assert.equal(message.attachments.length, 1);
+          const [attachment] = message.attachments;
+          assert.deepEqual(Buffer.from(attachment.content, 'base64'), expectedFiles.get(attachment.filename));
+          expectedFiles.delete(attachment.filename);
+        }
+        assert.equal(expectedFiles.size, 0);
+        const read = (j: string) =>
+          graph('query($j:ID!){job(id:$j){' + jobFields + '}}', { j }).then((r) => r.job);
+        assert.deepEqual((await read(active.id)).visits, active.visits);
+        assert.equal((await read(active.id)).billing.nextBillAt, '2028-04-30T04:00:00.000Z');
+        const hold = await admin.query(
+          'SELECT billing_error,next_bill_at FROM billing_schedules WHERE tenant_id=$1 AND job_id=$2 AND stopped_at IS NULL',
+          [t, withdrawn.id],
+        );
+        assert.equal(hold.rows[0].billing_error, 'mandate');
+        assert.equal(hold.rows[0].next_bill_at.toISOString(), '2028-01-31T05:00:00.000Z');
+        assert.deepEqual(await drainRecurringBilling(worker, t, resumed), {
+          issuance: 'idle',
+          collection: 'idle',
+        });
+        assert.equal(await drainInvoiceCallback(worker, t, origin), false);
+      },
+    );
   } finally {
     await api.close();
     await Promise.all([db.end(), admin.end(), identity.end(), worker.end()]);

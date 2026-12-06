@@ -18,6 +18,7 @@ interface Connection {
 }
 interface Job {
   id: string;
+  code: string | null;
   connectionId: string;
   kind: string;
   localId: string;
@@ -393,7 +394,7 @@ export function AccountingDashboard() {
                             <td>{j.externalId ?? '—'}</td>
                             <td>{new Date(j.updated).toLocaleString()}</td>
                             <td>
-                              {['dead_letter', 'retry', 'manual'].includes(j.state) && (
+                              {j.code !== 'legacy_refund_review' && ['dead_letter', 'retry', 'manual'].includes(j.state) && (
                                 <button
                                   className="secondary"
                                   disabled={busy}

@@ -50,7 +50,7 @@ type Access = {
 };
 type ClientHit = { id: string; displayName: string };
 export function Shell({
-  role,
+  role: initialRole,
   portalOrigin,
   children,
 }: {
@@ -73,13 +73,18 @@ export function Shell({
   const [search, setSearch] = useState(''),
     [hits, setHits] = useState<ClientHit[]>([]),
     [searchState, setSearchState] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const role = card?.roleKey ?? initialRole;
   const dialog = useRef<HTMLDialogElement>(null);
   const has = (area?: string) => !area || Boolean(card?.areas.includes(area));
   useEffect(() => {
     let live = true;
     setIdentityError('');
-    graph<{ staffWorkspaceIdentity: StaffCard; staffReportingTools?: ReportTools }>(
-      'query WorkspaceIdentity($reports:Boolean!){staffWorkspaceIdentity{memberName businessName region timezone actions areas tools} staffReportingTools @include(if:$reports){insights geography schedules custom}}',
+    let reading = false, repeat = false;
+    async function refreshCard() {
+      if (reading) { repeat = true; return; }
+      reading = true;
+      await graph<{ staffWorkspaceIdentity: StaffCard; staffReportingTools?: ReportTools }>(
+      'query WorkspaceIdentity($reports:Boolean!){staffWorkspaceIdentity{accessVersion roleKey memberName businessName region timezone actions areas tools} staffReportingTools @include(if:$reports){insights geography schedules custom}}',
       { reports: path === '/reports' || path.startsWith('/reports/') }
     )
       .then((r) => {
@@ -95,6 +100,16 @@ export function Shell({
           setError(message(e));
         }
       });
+      reading = false;
+      if (live && repeat) { repeat = false; void refreshCard(); }
+    }
+    void refreshCard();
+    const active = () => { if (document.visibilityState === 'visible') void refreshCard(); };
+    window.addEventListener('focus',active);
+    window.addEventListener('pageshow',active);
+    window.addEventListener('fieldwork:check-access',active);
+    document.addEventListener('visibilitychange',active);
+    const interval = path === '/billing' || path.startsWith('/reports') ? window.setInterval(active,30000) : null;
     graph<Access>(
       'query WorkspaceTools{pipelineAccess terminalEnrollmentAccess automationAvailable marketingAvailable websiteAccess communicationAccess{receptionist human history}}'
     )
@@ -112,8 +127,13 @@ export function Shell({
       .catch(() => {});
     return () => {
       live = false;
+      window.removeEventListener('focus',active);
+      window.removeEventListener('pageshow',active);
+      window.removeEventListener('fieldwork:check-access',active);
+      document.removeEventListener('visibilitychange',active);
+      if(interval!==null)window.clearInterval(interval);
     };
-  }, [role, path, accessRetry]);
+  }, [initialRole, path, accessRetry]);
   useEffect(() => {
     setPanel(null);
     setSearch('');
@@ -191,7 +211,8 @@ export function Shell({
   if (card?.actions.includes('quotes'))
     create.push({ href: '/quotes/new', label: 'New quote', icon: 'quotes' });
   if (card?.actions.includes('jobs')) create.push({ href: '/jobs/new', label: 'New job', icon: 'jobs' });
-  const gate = gatedPages[path.startsWith('/reports/custom/') ? '/reports/custom' : path];
+  const gate = gatedPages[path.startsWith('/reports/custom/') ? '/reports/custom' : path] ??
+    (path.startsWith('/reports/') && path!=='/reports/salesperson' ? gatedPages['/reports'] : undefined);
   const accessDecision = card && gate && checkedPath === path ? gate.allow(card) : undefined;
   const active = (href: string) => path === href || path.startsWith(href + '/');
   function link(p: Page) {
@@ -290,6 +311,7 @@ export function Shell({
           </aside>
           <main
             className={'office-main' + (path.startsWith('/today') ? ' office-home-main' : '')}
+            key={(path==='/billing' || path.startsWith('/reports')) ? card?.accessVersion : undefined}
             id="office-main"
           >
             {gate && accessDecision !== true ? (

@@ -845,6 +845,77 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
     assert.equal(cardSigned.depositMinor,'500');
     await verifyQuoteDeposit({fixture:db,worker,origin,tenant,quote:quote.id,contact:contact.id,session:cardSession,
       foreignSession:otherSession,preview:preview.sessionToken,deposit:cardSigned.depositMinor!,channel:'card'});
+    // Both clients saw the same offer before clicking. Hold the tenant write lock so the
+    // two independently authenticated requests actually overlap, in each arrival order.
+    await db.query(`INSERT INTO member_permissions(tenant_id,member_id,capability,action,scope,effect,changed_by)
+      VALUES($1,$2,'quotes','sign','all','allow',$3)`,[tenant,managerId,ownerId]);
+    for (const winner of ['portal','on_site'] as const) {
+      const offer = await mutate<Quote>('createQuote','CreateQuoteInput',{
+        requestId:uuid(),clientId:client.id,propertyId:property.id,signatureRequired:true,depositMode:'percent',depositBps:2000,
+        lines:[{name:'Inspection',quantity:'1',unitPriceMinor:'10000'},
+               {name:'Treatment',quantity:'1',unitPriceMinor:'5000',optional:true}]
+      },baseFields);
+      const invitation=await mutate<Entity>('sendQuote','SendQuoteInput',{commandId:uuid(),quoteId:offer.id,
+        expectedRevision:offer.revision,contactId:contact.id,channel:'email',includePdf:true,attachmentIds:[],
+        reminderDays:[],internalReminderDays:[]},'id');
+      const customerSession=await deliverySession(invitation.id), path='/hub/quotes/'+offer.id;
+      const published=await json<PublicQuote>(await request(path,undefined,customerSession));
+      const option=published.lines.find(line=>line.name==='Treatment')!;
+      const makeCommand=(name:string,selectedIds:string[])=>({requestId:uuid(),expectedRevision:published.revision,
+        selectedIds,consent:true,signature:{method:'typed',name,consent:true}});
+      const webCommand=makeCommand('Robin in Client Hub',[option.id]), fieldCommand=makeCommand('Robin on site',[]);
+      async function submit(channel:'portal'|'on_site') {
+        if(channel==='portal') {
+          const response=await request(path+'/approve',webCommand,customerSession);
+          const body=await response.json(); return {ok:response.ok,status:body.status,code:body.error?.code};
+        }
+        const response=await request('/api/graphql/2026-11-01',{
+          query:'mutation($i:ApproveQuoteInput!){captureOnsiteApproval(input:$i){status}}',
+          variables:{i:{...fieldCommand,quoteId:offer.id}}
+        },manager);
+        const body=await response.json();
+        return {ok:!body.errors,status:body.data?.captureOnsiteApproval?.status,code:body.errors?.[0].extensions.code};
+      }
+      const gate=await db.connect();
+      let first:ReturnType<typeof submit>,second:ReturnType<typeof submit>;
+      try {
+        await gate.query('BEGIN');
+        const blocker=(await gate.query('SELECT pg_backend_pid() AS pid FROM tenants WHERE id=$1 FOR UPDATE',[tenant])).rows[0].pid;
+        const waitForWriters=async(count:number)=>{
+          const until=Date.now()+10_000;
+          do {
+            const result=await db.query(`WITH RECURSIVE waiting(pid) AS (
+                SELECT $1::int UNION SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid=ANY(pg_blocking_pids(a.pid))
+              ) SELECT count(*)::int-1 AS blocked FROM waiting`,[blocker]);
+            if(result.rows[0].blocked>=count) return;
+            await new Promise(resolve=>setTimeout(resolve,20));
+          } while(Date.now()<until);
+          assert.fail('Expected '+count+' approval requests waiting on the fixture lock');
+        };
+        first=submit(winner);await waitForWriters(1);
+        second=submit(winner==='portal'?'on_site':'portal');await waitForWriters(2);
+      } finally { await gate.query('ROLLBACK');gate.release(); }
+      const [won,lost]=await Promise.all([first!,second!]);
+      assert.deepEqual(won,{ok:true,status:'approved',code:undefined});
+      assert.equal(lost.ok,false);assert.equal(lost.code,'CONFLICT');
+      assert.deepEqual(await submit(winner),won);
+      const evidence=await db.query(`SELECT a.channel,a.staff_member_id,a.contact_id,a.total_minor::text,a.deposit_minor::text,a.selected_optional_ids,
+        a.payload,a.signed_pdf,s.evidence_digest,a.digest,
+        (SELECT count(*)::int FROM outbox_events WHERE tenant_id=a.tenant_id AND aggregate_id=a.quote_id AND topic='quote.approved') events
+        FROM quote_acceptances a JOIN quote_signatures s USING(tenant_id,quote_id,revision)
+        WHERE a.tenant_id=$1 AND a.quote_id=$2`,[tenant,offer.id]);
+      assert.equal(evidence.rowCount,1);
+      const record=evidence.rows[0],online=winner==='portal';
+      assert.deepEqual([record.channel,record.total_minor,record.deposit_minor,record.selected_optional_ids,record.events],
+        [winner,online?'15000':'10000',online?'3000':'2000',online?[option.id]:[],1]);
+      assert.deepEqual([record.contact_id,record.staff_member_id],online?[contact.id,null]:[null,managerId]);
+      assert.deepEqual(record.digest,record.evidence_digest);
+      assert.equal(record.payload.signedPdfSha256,createHash('sha256').update(record.signed_pdf).digest('hex'));
+      const conversion=await mutate<{jobId:string}>('convertQuoteToJob','ConvertQuoteInput',{
+        requestId:uuid(),quoteId:offer.id,expectedRevision:published.revision},'jobId');
+      const lines=await db.query('SELECT description FROM job_lines WHERE tenant_id=$1 AND job_id=$2 ORDER BY position',[tenant,conversion.jobId]);
+      assert.deepEqual(lines.rows.map(line=>line.description),online?['Inspection','Treatment']:['Inspection']);
+    }
   } finally {
     await server?.close();
     await Promise.all([db.end(), worker.end(), app.end(), identity.end()]);

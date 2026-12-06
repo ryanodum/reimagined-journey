@@ -527,13 +527,18 @@ export class FieldDayStore {
     return this.tx(async () => {
       const { visits, pending } = await this.visitStatesForCommand(visitId, body);
       const v = visits.get(visitId);
-      if (!v || dayAt(this.clock(), v.timezone) !== v.localDay)
+      const clocks = pending.get(visitId) ?? [];
+      const today = v && dayAt(this.clock(), v.timezone);
+      // A visit may span midnight while this device is offline. Its open personal
+      // clock is the only operation that may be closed from a past-day snapshot.
+      const overnightStop = v && today && v.localDay < today && v.allowTimer &&
+        body.kind === 'timer_event' && body.action === 'stop' && currentVisitTimer(v, clocks) === body.timerId;
+      if (!v || (today !== v.localDay && !overnightStop))
         throw new Error('Open today’s assigned visit online before recording work.');
       const completion = await this.sql.all(
         "SELECT 1 FROM field_ops WHERE visit_id=? AND status!='superseded' AND json_extract(body,'$.kind')='complete_visit' LIMIT 1",
         visitId
       );
-      const clocks = pending.get(visitId) ?? [];
       if (
         (v.completed || completion.length > 0) &&
         !matchesCompletedVisitClock(v, body)

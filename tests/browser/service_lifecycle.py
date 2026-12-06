@@ -5,6 +5,7 @@ To run on an existing local test workspace, supply its origins and role logins.
 Set FSM_TEST_DISPATCH_EMAIL and FSM_TEST_FIELD_EMAIL to those members. The test uses the standard
 demo password unless FSM_TEST_DISPATCH_PASSWORD or FSM_TEST_FIELD_PASSWORD is supplied.
 """
+import hashlib
 import json
 import os
 import re
@@ -104,7 +105,9 @@ def verify_lifecycle():
         customer.get_by_label('Search for your address').fill('1 Main')
         customer.get_by_role('button', name='1 Main Street', exact=False).click()
         button(customer, 'Continue').click()
+        expect(customer.get_by_role('heading', name='Site details', exact=True)).to_be_visible()
         button(customer, 'Continue').click()  # Optional property photos on the published assessment.
+        expect(customer.get_by_role('heading', name='Choose an appointment', exact=True)).to_be_visible()
         customer.get_by_label('Appointment date').fill((today + timedelta(days=2)).isoformat())
         customer.get_by_role('radio').first.check()
         with customer.expect_response(lambda r: r.url.endswith('/requests')) as submission:
@@ -249,6 +252,28 @@ def verify_lifecycle():
         expect(payer.get_by_role('status', name='Payment confirmed')).to_be_visible()
         payer.reload()
         expect(payer.get_by_role('status', name='Payment confirmed')).to_be_visible()
+        payer.get_by_role('button', name='All documents', exact=False).click()
+        receipt_list = payer.locator('section').filter(
+            has=payer.get_by_role('heading', name='Payment receipts', exact=True))
+        receipt_list.get_by_role('button', name=re.compile(r'R-.*125\.00')).click()
+        expect(payer.get_by_role('heading', name=re.compile(r'Payment receipt R-', re.I))).to_be_visible()
+        printable = payer.get_by_role('link', name='Open printable PDF')
+        href = printable.get_attribute('href')
+        pdf_query = parse_qs(urlsplit(href).query)
+        assert pdf_query.get('kind') == ['receipt']
+        receipt_id = str(UUID(pdf_query['id'][0]))
+        with payer.context.expect_event('response', predicate=lambda r: r.url == hub + href) as opened:
+            printable.click()
+        assert opened.value.ok and opened.value.headers['content-type'].startswith('application/pdf')
+        pdf_bytes = bytes(payer.evaluate('''async href => {
+          const res = await fetch(href);
+          if (!res.ok) throw new Error('Receipt download failed');
+          return Array.from(new Uint8Array(await res.arrayBuffer()));
+        }''', href))
+        receipt_text = subprocess.run(['pdftotext', '-', '-'], input=pdf_bytes, capture_output=True,
+                                      check=True).stdout.decode()
+        assert all(label in receipt_text for label in ('Payment receipt', name, number, '125.00'))
+        receipt_sha = hashlib.sha256(pdf_bytes).hexdigest()
         payer.goto(hub + '/?tenant=' + tenant)
         button(payer, 'Account menu').click()
         button(payer, 'Appointments').click()
@@ -271,8 +296,18 @@ def verify_lifecycle():
                        WHERE a.tenant_id=:'tenant' AND a.invoice_id=:'invoice' AND a.client_id=:'client'
                          AND e.event_type='payment.settled' AND e.posted""", invoice=invoice_id, client=client_id)
         assert proof == '1|2|12500|12500|12500', proof
+        linked = sql('''SELECT p.id,e.id FROM payment_allocations a
+                        JOIN payments p ON (p.tenant_id,p.id)=(a.tenant_id,a.payment_id)
+                        JOIN journal_entries e ON (e.tenant_id,e.id)=(p.tenant_id,p.posted_entry_id)
+                        JOIN payment_receipts r ON (r.tenant_id,r.payment_id)=(p.tenant_id,p.id)
+                        JOIN financial_receipt_files f ON (f.tenant_id,f.receipt_id)=(r.tenant_id,r.id)
+                        WHERE a.tenant_id=:'tenant' AND a.invoice_id=:'invoice' AND p.client_id=:'client'
+                          AND r.id=:'receipt' AND f.refund_id IS NULL AND encode(digest(f.pdf,'sha256'),'hex')=:'sha' ''',
+                     invoice=invoice_id, client=client_id, receipt=receipt_id, sha=receipt_sha)
+        payment_id, journal_id = (str(UUID(x)) for x in linked.split('|'))
         assert not errors, errors
         print(json.dumps({'requestId':request_id, 'jobId':job_id, 'invoice':number, 'invoiceId':invoice_id,
+                          'receiptId':receipt_id,'paymentId':payment_id,'journalId':journal_id,'receiptPdfBytes':len(pdf_bytes),
                           'settlementAllocations':1,'journalLines':2,'debitMinor':12500,'creditMinor':12500,
                           'browserPageErrors':errors}), flush=True)
         browser.close()

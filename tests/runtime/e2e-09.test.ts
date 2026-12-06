@@ -33,11 +33,14 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     });
   const before = process.env.FSM_API_ORIGIN,
     mode = process.env.FSM_TELEPHONY_MODE,
-    placesMode = process.env.FSM_PLACES_MODE;
+    placesMode = process.env.FSM_PLACES_MODE,
+    answeredNumbers = process.env.FSM_TELEPHONY_SIM_ANSWERED_NUMBERS;
+  const answeringNumber = '+16175550198';
   let server: Awaited<ReturnType<typeof buildServer>> | undefined;
   try {
     process.env.FSM_TELEPHONY_MODE = 'simulator';
     process.env.FSM_PLACES_MODE = 'simulator';
+    process.env.FSM_TELEPHONY_SIM_ANSWERED_NUMBERS = answeringNumber;
     server = await buildServer({ appPool, identityPool });
     const origin = await server.listen({ host: '127.0.0.1', port: 0 });
     process.env.FSM_API_ORIGIN = origin;
@@ -66,7 +69,8 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
       plan: 'Core' | 'Plus',
       used: number,
       pauseAtCap: boolean,
-      imageQuestion?: string
+      imageQuestion?: string,
+      transferDestination = '+16175550199'
     ): Promise<Account> {
       const tenant = randomUUID(),
         identity = randomUUID(),
@@ -206,7 +210,7 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
           }
         });
         await gql(token, 'mutation($i:AgentRuleInput!){setReceptionistRule(input:$i)}', {
-          i: { keyword: 'human', action: 'transfer_call', destination: '+16175550199' }
+          i: { keyword: 'human', action: 'transfer_call', destination: transferDestination }
         });
         await db.query('UPDATE receptionist_cycles SET used_count=$2 WHERE tenant_id=$1', [tenant, used]);
         const key = (await db.query('SELECT secret FROM comms_simulator_keys WHERE tenant_id=$1', [tenant]))
@@ -222,7 +226,7 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     const [a, b, c] = await Promise.all([
       seed(1, 'Core', 99, true),
       seed(2, 'Core', 100, false),
-      seed(3, 'Plus', 101, false)
+      seed(3, 'Plus', 101, false, undefined, answeringNumber)
     ]);
     const offer = (a: Account, from = a.from, sid = callSid()) =>
       offerVoice(a.tenant, a.key, a.number, from, sid);
@@ -315,6 +319,53 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     assert.equal((await usage(c)).used, 103);
     assert.equal((await usage(c)).overageMinor, 0);
     assert.equal((await usage(c)).unlimited, true);
+    const connected = await offer(c);
+    const humanCall = await streamSandbox(c.tenant, c.key, connected);
+    await humanCall.say('human');
+    await humanCall.close();
+    assert.equal(
+      (
+        await fixture.query(
+          'SELECT state FROM receptionist_transfers WHERE tenant_id=$1 AND conversation_id=$2',
+          [c.tenant, connected.id]
+        )
+      ).rows[0]?.state,
+      'answered'
+    );
+    for (let replay = 0; replay < 2; replay++) {
+      const ack = await simCallback(c.key, providerPath(c.tenant, 'transfer', connected.id), {
+        CallSid: connected.sid,
+        DialCallStatus: 'completed',
+        To: c.number
+      });
+      assert.equal(ack.status, 200, await ack.text());
+      await end(c, connected.sid);
+    }
+    const handoff = (
+      await gql(
+        c.token,
+        'query($id:ID!){receptionistConversation(id:$id){conversation{state outcome} turns{text} callbacks{id} transferState}}',
+        { id: connected.id }
+      )
+    ).receptionistConversation;
+    assert.equal(handoff.transferState, 'answered');
+    assert.equal(handoff.conversation.outcome, 'transferred');
+    assert.equal(handoff.conversation.state, 'completed');
+    assert.deepEqual(handoff.callbacks, []);
+    assert.equal(
+      handoff.turns.filter((turn: { text: string }) => turn.text === 'Transferred to a team member.').length,
+      1
+    );
+    assert.equal(
+      (
+        await fixture.query(
+          'SELECT id FROM communication_messages WHERE tenant_id=$1 AND alert_member_id IS NOT NULL',
+          [c.tenant]
+        )
+      ).rowCount,
+      0
+    );
+    assert.equal((await usage(c)).used, 104);
     testContext.diagnostic(
       'Concurrent calls and duplicate terminal callbacks preserved the pause, overage and unlimited subscription boundaries.'
     );
@@ -839,6 +890,8 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     else process.env.FSM_TELEPHONY_MODE = mode;
     if (placesMode === undefined) delete process.env.FSM_PLACES_MODE;
     else process.env.FSM_PLACES_MODE = placesMode;
+    if (answeredNumbers === undefined) delete process.env.FSM_TELEPHONY_SIM_ANSWERED_NUMBERS;
+    else process.env.FSM_TELEPHONY_SIM_ANSWERED_NUMBERS = answeredNumbers;
     if (server) await server.close();
     await Promise.all([appPool.end(), identityPool.end(), worker.end(), fixture.end()]);
   }

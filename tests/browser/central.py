@@ -30,9 +30,9 @@ def fixture():
     VALUES(:'hq',:'hq','central',tstzrange(now()-interval '1 day',NULL)),(:'hq',:'hq','linked_accounts',tstzrange(now()-interval '1 day',NULL)),(:'unit',:'hq','linked_accounts',tstzrange(now()-interval '1 day',NULL));
     """)
 
-def login(page, tenant):
+def login(page, tenant, email=None):
     page.get_by_label('Workspace ID',exact=True).fill(tenant)
-    page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
+    page.get_by_label('Email',exact=True).fill(email or os.environ['FSM_TEST_EMAIL'])
     page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     page.get_by_role('button',name='Sign in',exact=True).click()
 
@@ -43,6 +43,51 @@ def staff_graph(page, query, variables):
     }''',{'query':query,'variables':variables})
     assert not result.get('errors'), result.get('errors')
     return result['data']
+
+def live_financial_access(browser, head):
+    identity, member = str(uuid4()), str(uuid4())
+    email = 'finance-' + identity + '@example.test'
+    sql("""
+      INSERT INTO identities(id,email,password_hash)
+        SELECT :'person',:'email',password_hash FROM identities WHERE email=:'seed';
+      INSERT INTO members(tenant_id,id,identity_id,display_name,role_key,state,activated_at)
+        VALUES(:'hq',:'member',:'person','Network finance analyst','manager','active',now());
+    """, person=identity, member=member, email=email, seed=os.environ['FSM_TEST_EMAIL'])
+    unit = next(x['id'] for x in staff_graph(head,'{headOfficeWorkspace{locations{id locationId}}}',{})['headOfficeWorkspace']['locations'] if x['locationId']==UNIT)
+    def finance(allow):
+        staff_graph(head,'mutation($i:CentralMemberInput!){changeCentralMemberAccess(input:$i){id}}',
+                    {'i':{'commandId':str(uuid4()),'memberId':member,'unitIds':[unit],'canManage':False,'canViewFinances':allow,'active':True}})
+    finance(True)
+    analyst = browser.new_context().new_page()
+    analyst.goto(ORIGIN+'/invoices')
+    login(analyst,HQ,email)
+    def download_status(url):
+        return analyst.evaluate("async url => (await fetch(url, {cache:'no-store'})).status",url)
+    def prepare():
+        analyst.get_by_role('button',name='Run report').click()
+        expect(analyst.get_by_role('cell',name='Hudson test customer')).to_be_visible()
+        with analyst.expect_download() as file:
+            analyst.get_by_role('button',name='Download CSV').click()
+        assert download_status(file.value.url)==200, file.value.url
+        return file.value.url
+    saved = prepare()
+    finance(False)
+    analyst.bring_to_front(); analyst.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(analyst.get_by_role('region',name='Access required')).to_be_visible()
+    expect(analyst.get_by_role('cell',name='Hudson test customer')).to_have_count(0)
+    assert download_status(saved) in (403,404)
+    finance(True)
+    analyst.evaluate("window.dispatchEvent(new Event('focus'))")
+    saved = prepare()
+    head.get_by_role('link',name='Locations',exact=True).click()
+    head.once('dialog',lambda dialog:dialog.accept())
+    head.get_by_role('row').filter(has_text='Hudson Valley').get_by_role('button',name='Disconnect').click()
+    expect(head.get_by_role('cell',name='revoked',exact=True)).to_be_visible()
+    analyst.bring_to_front(); analyst.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(analyst.get_by_role('cell', name='Hudson test customer')).to_have_count(0)
+    expect(analyst.get_by_role('button',name='Download CSV')).to_have_count(0)
+    assert download_status(saved) in (403,404)
+    analyst.context.close()
 
 def restricted_navigation(browser):
     # One independent workspace per role keeps the signed-in member's grants unchanged during navigation.
@@ -189,6 +234,7 @@ def run():
         expect(head.get_by_role('columnheader',name='Average rating')).to_be_visible()
         head.get_by_role('button',name='Email CSV to me').click()
         expect(head.get_by_text('Report queued for your account email.')).to_be_visible()
+        live_financial_access(browser,head)
         restricted_navigation(browser)
         browser.close()
 

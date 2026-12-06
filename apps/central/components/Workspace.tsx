@@ -2,7 +2,7 @@
 import { FieldworkWordmark } from '@fsm/ui/brand';
 import CentralMembers from './CentralMembers';
 import NetworkReport,{reports} from './NetworkReport';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 type Unit = { id: string; name: string; locationId: string; state: string };
 type Head = { defaultFrom:string;defaultUntil:string;tenantId: string; canManage: boolean; canViewFinances: boolean; locations: Unit[] };
 type Measure = { currency: string; basis: string; pretaxMinor: string; taxMinor: string; count: number };
@@ -52,7 +52,7 @@ async function api(action: string, body: object) {
   if (!r.ok || d.errors?.length)
     throw Object.assign(
       new Error(d.errors?.[0]?.message ?? d?.error?.message ?? d?.error ?? 'Request failed.'),
-      { status: r.status },
+      { status: r.status, code: d.errors?.[0]?.extensions?.code },
     );
   return d;
 }
@@ -72,22 +72,44 @@ export default function Workspace({ route }: { route: string }) {
     [statement, setStatement] = useState<{ id:string;location:string;from:string;until:string;currency: string; royaltyMinor: string; lines: Line[] } | null>(
       null,
     );
-  const reload = useCallback(async () => {
+  const lastScope = useRef('');
+  const generation = useRef(0);
+  const reload = useCallback(async (background = false) => {
+    const version = ++generation.current;
     const linked = await graph('{linkedBusinessAccounts{id name}}');
+    if (version !== generation.current) return;
     setAccounts(linked.linkedBusinessAccounts);
     setSigned(true);
     if (route !== 'join') {
-      const w = await graph(
-        '{headOfficeWorkspace{defaultFrom defaultUntil tenantId canManage canViewFinances locations{id locationId name state}}}',
-      );
-      setModel(w.headOfficeWorkspace);
+      const w = await graph('{headOfficeWorkspace{defaultFrom defaultUntil tenantId canManage canViewFinances locations{id locationId name state}}}');
+      if (version !== generation.current) return;
+      const head:Head = w.headOfficeWorkspace;
+      const scope=JSON.stringify([head.tenantId,head.canManage,head.canViewFinances,
+        head.locations.filter(x=>x.state==='accepted').map(x=>x.id).sort()]);
+      if (background && lastScope.current && lastScope.current!==scope) {
+        // Drop even an in-flight export or statement from the former location selection.
+        window.location.reload(); return;
+      }
+      lastScope.current=scope;setModel(head);
     }
   }, [route]);
   useEffect(() => {
-    void reload().catch((e) => {
-      if (e.status === 401) setSigned(false);
-      else setError(e.message);
-    });
+    function load(background:boolean) {
+      void reload(background).catch(e => {
+        if (e.status===401 || e.status===403 || e.code==='FORBIDDEN') {
+          setModel(null);setTotals([]);setStatement(null);
+          if (e.status===401) setSigned(false);
+        }
+        setError(e.message);
+      });
+    }
+    load(false);
+    const check=()=>{if(document.visibilityState==='visible')load(true);};
+    window.addEventListener('focus',check);window.addEventListener('pageshow',check);
+    document.addEventListener('visibilitychange',check);
+    const timer=window.setInterval(check,30000);
+    return ()=>{++generation.current;window.removeEventListener('focus',check);window.removeEventListener('pageshow',check);
+      document.removeEventListener('visibilitychange',check);window.clearInterval(timer);};
   }, [reload]);
   async function action(f: () => Promise<void>) {
     setBusy(true);

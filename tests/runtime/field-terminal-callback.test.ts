@@ -5,6 +5,8 @@ import { Pool } from 'pg';
 import { buildServer } from '../../services/api/src/server.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
 import { seedFieldDay } from '../../apps/mobile/tests/seed-field-day.ts';
+import { issueInvoiceDocument } from '../../packages/domains/src/financial-invoices.ts';
+import { drainInvoiceCallback } from '../../services/worker/src/invoice-callbacks.ts';
 import { drainTerminalCallback } from '../../services/worker/src/terminal-callbacks.ts';
 
 test('A delayed terminal callback posts the received amount once and credits a client whose invoice was already settled', async (t) => {
@@ -79,7 +81,7 @@ test('A delayed terminal callback posts the received amount once and credits a c
   const token = (await login.json()).accessToken;
   const body = { deviceId: device, invoiceId: invoice, commandId: randomUUID() },
     path = origin + '/v1/field/visits/' + f.today.id + '/card-present';
-  const collect = (b = body) =>
+  const collect = (b: { deviceId: string; invoiceId: string; commandId: string } = body) =>
     fetch(path, {
       method: 'POST',
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
@@ -149,5 +151,166 @@ test('A delayed terminal callback posts the received amount once and credits a c
     (await fixture.query('SELECT state FROM invoices WHERE tenant_id=$1 AND id=$2', [tenant, other])).rows[0]
       .state,
     'paid'
+  );
+
+  await t.test(
+    'Hub checkout and terminal compete for one outstanding balance in both lock orders',
+    async () => {
+      const contact = randomUUID(),
+        recipient = contact + '@example.test';
+      await fixture.query(
+        'INSERT INTO contacts(tenant_id,id,client_id,display_name,billing_contact,hub_access) VALUES($1,$2,$3,$4,true,true)',
+        [tenant, contact, f.client, 'Billing contact'],
+      );
+      await fixture.query(
+        "INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,is_primary) VALUES($1,$2,'email',$3,true)",
+        [tenant, contact, recipient],
+      );
+      const hub = async (route: string, input?: object, bearer?: string) => {
+        const res = await fetch(origin + route, {
+          method: input ? 'POST' : 'GET',
+          headers: {
+            'content-type': 'application/json',
+            ...(bearer ? { authorization: 'Bearer ' + bearer } : {}),
+          },
+          body: input ? JSON.stringify(input) : undefined,
+        });
+        return { code: res.status, data: await res.json() };
+      };
+      assert.equal((await hub('/hub/access/request', { tenantId: tenant, email: recipient })).code, 202);
+      const mail = (
+        await fixture.query(
+          'SELECT body_text FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND recipient=$2',
+          [tenant, recipient],
+        )
+      ).rows[0].body_text;
+      const signin = await hub('/hub/access/exchange', { token: /#verify=([^\s]+)/.exec(mail)![1] });
+      assert.equal(signin.code, 200);
+      const bearer = signin.data.sessionToken;
+      await fixture.query(
+        "UPDATE terminal_sim_rules SET outcome='delay',available_at=now()+interval '1 hour' WHERE tenant_id=$1",
+        [tenant],
+      );
+
+      for (const first of ['terminal', 'hub'] as const) {
+        const db = await appPool.connect();
+        let doc: string;
+        try {
+          await db.query('BEGIN');
+          await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [tenant]);
+          const day = new Date().toISOString().slice(0, 10);
+          doc = (
+            await issueInvoiceDocument(db, {
+              tenantId: tenant,
+              clientId: f.client,
+              propertyId: f.property,
+              jobId: f.job,
+              sourceKey: 'terminal-contest-' + first,
+              issuedOn: day,
+              dueOn: day,
+              currency: 'USD',
+              allowCard: true,
+              lines: [
+                { description: 'Dispatch service', quantity: '1', unitPriceMinor: '4500', taxable: false },
+              ],
+            })
+          ).id;
+          await db.query('COMMIT');
+        } catch (e) {
+          await db.query('ROLLBACK');
+          throw e;
+        } finally {
+          db.release();
+        }
+        const base = '/hub/invoices/' + doc,
+          fieldInput = { deviceId: device, invoiceId: doc, commandId: randomUUID() },
+          hubInput = { commandId: randomUUID(), amountMinor: '4500' };
+        const enter = async (who: 'terminal' | 'hub') => {
+          if (who === 'hub') return hub(base + '/checkout', hubInput, bearer);
+          const r = await collect(fieldInput);
+          return { code: r.status, data: await r.json() };
+        };
+        const second = first === 'hub' ? 'terminal' : 'hub',
+          barrier = await fixture.connect();
+        let winner!: ReturnType<typeof enter>, loser!: ReturnType<typeof enter>;
+        // Queue both real HTTP transactions on their normal tenant lock before releasing either.
+        const waiting = async (n: number) => {
+          for (let tick = 0; tick < 200; tick++) {
+            const r = await barrier.query(`SELECT count(*)::int n FROM pg_stat_activity
+              WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock'`);
+            if (r.rows[0].n >= n) return;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            await barrier.query('SELECT pg_stat_clear_snapshot()');
+          }
+          assert.fail('Did not observe ' + n + ' overlapping payment commands');
+        };
+        try {
+          await barrier.query('BEGIN');
+          await barrier.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [tenant]);
+          winner = enter(first);
+          await waiting(1);
+          loser = enter(second);
+          await waiting(2);
+        } finally {
+          await barrier.query('ROLLBACK');
+          barrier.release();
+        }
+        const [win, lose] = await Promise.all([winner, loser]);
+        assert.equal(win.code, 200, JSON.stringify(win));
+        assert.equal(lose.code, 409, JSON.stringify(lose));
+        const attempt = win.data.attemptId ?? win.data.id;
+        const replay = await enter(first);
+        assert.equal(replay.data.attemptId ?? replay.data.id, attempt);
+        assert.equal((await hub(base + '/payment-options', undefined, bearer)).data.availableMinor, '0');
+        if (first === 'hub') {
+          const delayed = await hub(base + '/simulate', { attemptId: attempt, choice: 'delay' }, bearer);
+          assert.equal(delayed.code, 200);
+        }
+        const table = first === 'hub' ? 'invoice_sim_intents' : 'terminal_sim_intents';
+        const drain = first === 'hub' ? drainInvoiceCallback : drainTerminalCallback;
+        await fixture.query('UPDATE ' + table + ' SET settles_at=now() WHERE tenant_id=$1 AND attempt_id=$2', [
+          tenant,
+          attempt,
+        ]);
+        for (let tick = 0; tick < 10; tick++) {
+          await drain(worker, tenant, origin);
+          const delivered = await fixture.query(
+            'SELECT callback_at FROM ' + table + ' WHERE tenant_id=$1 AND attempt_id=$2',
+            [tenant, attempt],
+          );
+          if (delivered.rows[0].callback_at) break;
+          assert(tick < 9, 'Provider callback not delivered');
+        }
+        await fixture.query('UPDATE ' + table + ' SET callback_at=NULL WHERE tenant_id=$1 AND attempt_id=$2', [
+          tenant,
+          attempt,
+        ]);
+        await drain(worker, tenant, origin);
+        assert(
+          (
+            await fixture.query('SELECT callback_at FROM ' + table + ' WHERE tenant_id=$1 AND attempt_id=$2', [
+              tenant,
+              attempt,
+            ])
+          ).rows[0].callback_at,
+        );
+        const result = await fixture.query(
+          `SELECT i.state,invoice_unallocated(i.tenant_id,i.id)::text AS due,
+           (SELECT count(*)::int FROM payment_attempts p WHERE (p.tenant_id,p.invoice_id)=(i.tenant_id,i.id)) attempts,
+           count(p.id)::int payments, count(r.id)::int receipts,sum(a.amount_minor)::text applied,
+           count(*) FILTER (WHERE j.posted AND 0=(SELECT sum(l.debit_minor-l.credit_minor) FROM journal_lines l
+             WHERE (l.tenant_id,l.entry_id)=(j.tenant_id,j.id)))::int balanced
+           FROM invoices i JOIN payment_allocations a ON (a.tenant_id,a.invoice_id)=(i.tenant_id,i.id)
+           JOIN payments p ON (p.tenant_id,p.id)=(a.tenant_id,a.payment_id)
+           JOIN journal_entries j ON (j.tenant_id,j.id)=(p.tenant_id,p.posted_entry_id)
+           LEFT JOIN payment_receipts r ON (r.tenant_id,r.payment_id)=(p.tenant_id,p.id)
+           WHERE i.tenant_id=$1 AND i.id=$2 GROUP BY i.tenant_id,i.id`,
+          [tenant, doc],
+        );
+        assert.deepEqual(result.rows, [
+          { state: 'paid', due: '0', attempts: 1, payments: 1, receipts: 1, applied: '4500', balanced: 1 },
+        ]);
+      }
+    },
   );
 });

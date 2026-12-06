@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { Pool } from 'pg';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { FieldDayStore, dayAt, currentVisitTimer, type LocalSql, type OfflineTransport } from '../../packages/domains/src/field-sync-store.ts';
 import { seedFieldDay } from '../../apps/mobile/tests/seed-field-day.ts';
 import type { FieldSnapshot } from '../../packages/contracts/src/field-offline.ts';
 import { hashPassword } from '../../packages/domains/src/identity.ts';
@@ -94,6 +99,165 @@ test('Workforce state at payroll and dispatch boundaries', async (t) => {
     { installKey: randomUUID(), platform: 'ios', locale: 'en' },
     owner.token
   )) as FieldSnapshot;
+  await t.test(
+    'device clock-out after a midnight restart pays elapsed time across both daylight-saving changes',
+    async () => {
+      const zone = 'America/New_York',
+        visit = snap.visits.find((v) => v.id === field.today.id)!;
+      const dir = await mkdtemp(join(tmpdir(), 'field-overnight-'));
+      const slot = field.today.item;
+      const remote: OfflineTransport = {
+        upload: async () => {
+          throw Error('Clock replay does not upload media');
+        },
+        send: (cmd) => post('/v1/field/sync', cmd, owner.token),
+      };
+      await fixtures.query('UPDATE tenants SET timezone=$2 WHERE id=$1', [tenant, zone]);
+      try {
+        // Spring advances at 02:00; fall visits the 01:00 hour twice.
+        for (const [from, to, seconds] of [
+          ['2024-03-10T04:45:00Z', '2024-03-10T07:15:00Z', [900, 8100]],
+          ['2024-11-03T03:45:00Z', '2024-11-03T06:15:00Z', [900, 8100]],
+          ['2024-12-06T04:45:00Z', '2024-12-06T05:15:00Z', [900, 900]],
+        ] as const) {
+          let now = new Date(from);
+          const localDay = dayAt(now, zone);
+          await fixtures.query(
+            'UPDATE schedule_items SET tzid=$3,local_day=$4 WHERE tenant_id=$1 AND id=$2',
+            [tenant, slot, zone, localDay],
+          );
+          const dbFile = join(dir, localDay + '.sqlite');
+          const open = async () => {
+            const db = new DatabaseSync(dbFile);
+            const sql: LocalSql = {
+              exec: async (q) => db.exec(q),
+              run: async (q, ...args) => {
+                db.prepare(q).run(...args);
+              },
+              all: async <T>(q: string, ...args: (string | number | null)[]) =>
+                db.prepare(q).all(...args) as T[],
+            };
+            const store = new FieldDayStore(
+              sql,
+              { store: async () => {}, keys: async () => [], remove: async () => {} },
+              randomUUID,
+              () => now,
+            );
+            await store.open();
+            return { store, db };
+          };
+          let phone = await open();
+          const timerId = randomUUID();
+          try {
+            await phone.store.saveSnapshot({
+              ...snap,
+              timezone: zone,
+              localDay,
+              asOf: now.toISOString(),
+              visits: [{ ...visit, timezone: zone, localDay }],
+            });
+            await phone.store.enqueue(visit.id, {
+              kind: 'timer_event',
+              action: 'start',
+              timerId,
+              instant: from,
+            });
+            phone.db.close();
+            now = new Date(to);
+            phone = await open();
+            const cached = (await phone.store.snapshot())!.visits[0];
+            assert.equal(currentVisitTimer(cached, await phone.store.queue()), timerId);
+            await assert.rejects(
+              phone.store.enqueue(visit.id, { kind: 'add_note', body: 'New work', assetIds: [] }),
+              /today/,
+            );
+            await assert.rejects(
+              phone.store.enqueue(visit.id, { kind: 'complete_visit', acceptWarnings: true }),
+              /today/,
+            );
+            await assert.rejects(
+              phone.store.enqueue(visit.id, {
+                kind: 'timer_event',
+                action: 'start',
+                timerId: randomUUID(),
+                instant: to,
+              }),
+              /today/,
+            );
+            await assert.rejects(
+              phone.store.enqueue(visit.id, {
+                kind: 'timer_event',
+                action: 'stop',
+                timerId: randomUUID(),
+                instant: to,
+              }),
+            );
+            await phone.store.enqueue(visit.id, {
+              kind: 'timer_event',
+              action: 'stop',
+              timerId,
+              instant: to,
+            });
+            assert.equal(currentVisitTimer(cached, await phone.store.queue()), null);
+            // The reconnect snapshot no longer lists yesterday's visit; the outbox still owns its original times.
+            await phone.store.saveSnapshot({
+              ...snap,
+              timezone: zone,
+              localDay: dayAt(now, zone),
+              asOf: now.toISOString(),
+              visits: [],
+            });
+            await phone.store.sync(remote, () => true);
+            await phone.store.sync(remote, () => true);
+            assert.deepEqual(
+              (await phone.store.queue()).map((o) => o.status),
+              ['done', 'done'],
+            );
+            const booked = await fixtures.query(
+              'SELECT id,started_at,ended_at,extract(epoch from ended_at-started_at)::int seconds FROM time_entries WHERE tenant_id=$1 AND (id=$2 OR origin_timer_id=$2) ORDER BY started_at',
+              [tenant, timerId],
+            );
+            assert.deepEqual(
+              booked.rows.map((r) => r.seconds),
+              [...seconds],
+            );
+            assert.equal(booked.rows[0].started_at.toISOString(), new Date(from).toISOString());
+            assert.equal(booked.rows[1].ended_at.toISOString(), new Date(to).toISOString());
+            await mutate(owner.token, 'approveWorkTime', 'WorkApproval', {
+              commandId: randomUUID(),
+              entryIds: booked.rows.map((r) => r.id),
+            });
+            for (const [index, date] of [localDay, dayAt(now, zone)].entries()) {
+              const period = await mutate(
+                owner.token,
+                'createWorkPayPeriod',
+                'WorkPeriodInput',
+                { commandId: randomUUID(), start: date, end: date, cadence: 'custom' },
+                'id',
+              );
+              const result = await mutate(owner.token, 'prepareWorkPayPeriod', 'WorkPeriodAction', {
+                commandId: randomUUID(),
+                periodId: period.id,
+              });
+              assert.equal(result.time[0].regularSeconds, seconds[index]);
+              assert.equal(result.time[0].running, 0);
+            }
+          } finally {
+            phone.db.close();
+          }
+        }
+      } finally {
+        await fixtures.query('UPDATE tenants SET timezone=$2 WHERE id=$1', [tenant, snap.timezone]);
+        await fixtures.query('UPDATE schedule_items SET tzid=$3,local_day=$4 WHERE tenant_id=$1 AND id=$2', [
+          tenant,
+          slot,
+          visit.timezone,
+          visit.localDay,
+        ]);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
   await t.test(
     'overnight running time blocks preparation on both sides of midnight; paid confirmation is repeat-safe',
     async () => {

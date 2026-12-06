@@ -1,9 +1,66 @@
 """Use the staff schedule to move, resize, bulk edit and dispatch work on a real property."""
 import json
 import os
+import subprocess
 from urllib.request import Request, urlopen
 from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
+
+def tab_to(page, control):
+    for _ in range(180):
+        if control.evaluate("el => el === document.activeElement"):
+            return
+        page.keyboard.press('Tab')
+    raise AssertionError('Control unreachable by keyboard: ' + str(control))
+
+
+def keyboard_visit(page, gql, tenant, owner, day, job):
+    worker = str(uuid4())
+    worker_name = 'Keyboard crew ' + worker[:8]
+    subprocess.run(['docker','exec','-i',os.environ['FSM_TEST_MAIL_CONTAINER'],'psql','-Xq',
+                    '-v','ON_ERROR_STOP=1','-U','postgres','-v','tenant='+tenant,
+                    '-v','worker='+worker,'-v','name='+worker_name],
+                   input="""BEGIN;
+                   INSERT INTO identities(id,email,password_hash)
+                   SELECT :'worker', :'worker'||'@example.test',password_hash FROM identities
+                    JOIN members ON members.identity_id=identities.id WHERE tenant_id=:'tenant' AND role_key='owner';
+                   INSERT INTO members(tenant_id,id,identity_id,display_name,role_key,state,activated_at)
+                   VALUES(:'tenant',:'worker',:'worker',:'name','field_crew','active',now());
+                   COMMIT;""", text=True, stdout=subprocess.DEVNULL, check=True)
+    page.reload()
+    opener=page.get_by_role('button',name='Open '+job)
+    expect(opener).to_be_visible()
+    tab_to(page,opener)
+    page.keyboard.press('Enter')
+    panel=page.get_by_role('region',name=job,exact=True)
+    expect(panel.get_by_role('button',name='Close '+job)).to_be_focused()
+    timing=panel.get_by_label('Timing',exact=True)
+    tab_to(page,timing)
+    page.keyboard.press('Home')
+    duration=panel.get_by_label('Duration',exact=False)
+    tab_to(page,duration)
+    page.keyboard.press('ControlOrMeta+a')
+    page.keyboard.type('75')
+    original=panel.get_by_role('checkbox',name=owner['name'],exact=True)
+    tab_to(page,original)
+    page.keyboard.press('Space')
+    replacement=panel.get_by_role('checkbox',name=worker_name,exact=True)
+    tab_to(page,replacement)
+    page.keyboard.press('Space')
+    apply=panel.get_by_role('button',name='Save changes')
+    tab_to(page,apply)
+    page.keyboard.press('Enter')
+    expect(panel).to_have_count(0)
+    expect(opener).to_be_focused()
+    rows=gql('query($d:String!){schedule(fromDay:$d,toDay:$d){title startsAt durationMinutes directMemberIds}}',{'d':day})['schedule']
+    visit=next(row for row in rows if row['title']==job)
+    assert visit['startsAt'] and visit['durationMinutes']==75 and visit['directMemberIds']==[worker]
+    page.keyboard.press('Enter')
+    expect(panel.get_by_role('checkbox',name=worker_name,exact=True)).to_be_checked()
+    tab_to(page,panel.get_by_role('button',name='Close '+job))
+    page.keyboard.press('Enter')
+    expect(opener).to_be_focused()
+
 
 def main():
     tenant, email, password = [os.environ[x] for x in ('FSM_TEST_TENANT','FSM_TEST_EMAIL','FSM_TEST_PASSWORD')]
@@ -114,6 +171,8 @@ def main():
         expect(page.get_by_text('Crew saved.')).to_be_visible()
         page.get_by_label('Crew for '+owner['name']).select_option(label='North '+suffix)
         expect(page.get_by_text('Crew assignments updated.')).to_be_visible()
+        page.goto(web+'/schedule?view=day&date='+day)
+        keyboard_visit(page,gql,tenant,owner,day,job)
         assert not errors, errors
         browser.close()
 

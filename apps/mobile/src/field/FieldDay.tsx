@@ -5,7 +5,7 @@ import { Directions, WorkspaceSearch } from './WorkspaceSearch';
 import { t, stateLabel } from '../locale';
 import { useCallback, useEffect, useRef, useState, type ReactNode, type ComponentRef } from 'react';
 import { FieldText as Text } from '../FieldText';
-import { Platform, ScrollView, View } from 'react-native';
+import { AppState, Platform, ScrollView, View } from 'react-native';
 import { useFieldConnection } from './connection';
 import { CachedRecords } from './CachedRecords';
 import { randomUUID } from 'expo-crypto';
@@ -267,7 +267,39 @@ export function FieldDay({
     setNotice(t('Saved on this device.'));
     if (active.current) void synchronize();
   }
-  const visits = (snap?.visits ?? []).filter((v) => v.localDay === dayAt(new Date(), v.timezone));
+  const [, setDayRevision] = useState(0);
+  useEffect(() => {
+    if (!snap) return;
+    const zones = [...new Set([snap.timezone,...snap.visits.map(v => v.timezone)])];
+    const dates = () => zones.map(zone => dayAt(new Date(),zone)).join(',');
+    let previous = dates(), timer: ReturnType<typeof setTimeout>;
+    const update = () => {
+      const current = dates();
+      if (current === previous) return;
+      previous = current;
+      setDayRevision(n => n+1);
+      if (active.current) void synchronize();
+    };
+    const tick = () => {
+      update();
+      timer = setTimeout(tick, 60000 - (Date.now() % 60000));
+    };
+    tick();
+    const wake = AppState.addEventListener('change', state => {if (state === 'active') update();});
+    return () => {clearTimeout(timer); wake.remove();};
+  }, [snap, synchronize]);
+  const now = new Date(), localDays = new Map<string,string>();
+  const visits: DayVisit[] = [];
+  const overnight: {visitId:string;title:string;timerId:string}[] = [];
+  for (const v of snap?.visits ?? []) {
+    const today = localDays.get(v.timezone) ?? dayAt(now,v.timezone);
+    localDays.set(v.timezone,today);
+    if (v.localDay === today) visits.push(v);
+    else if (!online && v.allowTimer && v.localDay < today) {
+      const timerId = currentVisitTimer(v,ops);
+      if (timerId) overnight.push({visitId:v.id,title:v.title,timerId});
+    }
+  }
   const visit = visits.find((v) => v.id === selected) ?? null;
   const reviewedVisit = visits.find((v) => v.id === noteReview?.visitId);
   const review = reviewedVisit?.allowNotes && !reviewedVisit.completed && reviewedVisit.version === noteReview?.version ? noteReview : null;
@@ -296,7 +328,7 @@ export function FieldDay({
       ]
     : [];
   const next = visits.find((v) => !completed.has(v.id));
-  const day = snap?.localDay ?? dayAt(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const day = dayAt(now,snap?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
   const badge = <SyncBadge online={online} pending={pending} busy={busy} freshness={freshness} onPress={queuePage} />;
   if (visit && freshness !== 'current' && online && !showQueue) {
     return (
@@ -356,6 +388,15 @@ export function FieldDay({
         {online && freshness === 'stale' && !showQueue && tab === 'Today' &&
           <Button disabled={busy} onPress={() => void synchronize(true)}>{t('Try again')}</Button>}
         <Notice text={notice} />
+        {!showQueue && (tab === 'Today' || tab === 'Timesheet') && overnight.map(clock => (
+          <View style={s.panel} key={clock.timerId}>
+            <Heading small>{t('Running timer from an earlier day')}</Heading>
+            <Text style={s.p}>{clock.title}</Text>
+            <Button disabled={busy} onPress={() => void queue(clock.visitId, {
+              kind:'timer_event',action:'stop',timerId:clock.timerId,instant:new Date().toISOString(),
+            }).catch(e => setError(describe(e)))}>{t('Stop timer')}</Button>
+          </View>
+        ))}
         {busy && !snap && <Loading />}
         {!snap && !busy && tab === 'Today' && (
           <Text style={s.p}>{t('Open the assigned schedule online to cache today’s visits.')}</Text>
@@ -420,6 +461,8 @@ export function FieldDay({
                               if (active.current) void synchronize(true);
                             } catch (e) { setError(describe(e)); }
                           }} />
+                        ) : online && freshness === 'current' && !visits.some(v => v.id === o.visitId) ? (
+                          <Text style={s.small}>{t('This visit is absent from your current schedule. Review the change before discarding it.')}</Text>
                         ) : <Button
                           disabled={!online || busy}
                           onPress={async () => {

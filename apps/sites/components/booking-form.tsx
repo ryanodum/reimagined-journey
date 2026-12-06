@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { brandColor } from './brand-color';
 import type { CSSProperties, FormEvent } from 'react';
 import { loadProgress, restorePhotos, saveProgress, storePhotos, type BookingProgress} from './booking-progress';
@@ -52,6 +52,20 @@ export function BookingForm({
     [resolvingAddress, setResolvingAddress] = useState(false),
     [error, setError] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
+  const receiptNotice = useRef<HTMLParagraphElement>(null);
+  const errorSummary = useRef<HTMLParagraphElement>(null);
+  const errorId = useId();
+  const focusNextHeading = useRef(false);
+  useEffect(() => {
+    if (error) errorSummary.current?.focus();
+  }, [error]);
+  useEffect(() => {
+    if (focusNextHeading.current) {
+      focusNextHeading.current = false;
+      (receipt ? receiptNotice.current : heading.current)?.focus();
+    }
+  }, [page, receipt]);
+
   const [day, setDay] = useState(() => today(form.timezone));
   const attempt = useRef({ fingerprint: '', key: '' });
   const choices = useMemo(
@@ -128,8 +142,8 @@ export function BookingForm({
 
   function move(next: number) {
     setError('');
+    focusNextHeading.current = true;
     setPage(next);
-    requestAnimationFrame(() => heading.current?.focus());
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -137,6 +151,7 @@ export function BookingForm({
     setError('');
     if (stage.kind === 'service' && serviceRequired && !choices.length) {
       setError('Select a service to continue.');
+      errorSummary.current?.focus();
       return;
     }
     if (
@@ -231,13 +246,13 @@ export function BookingForm({
         saveProgress(storageKey, {...progress(),receipt:saved,name:'',email:'',phone:'',answers:{},summary:'',photoPages:[],photoKey:undefined,
           attempt:{fingerprint:'',key:''}});
       }
+      focusNextHeading.current = true;
       setReceipt(saved);
       if(saved.receiptToken){
         const detail={type:'fieldwork-booking-receipt',formToken:token,requestId:saved.requestId,receiptToken:saved.receiptToken};
         if(window.parent!==window)window.parent.postMessage(detail,window.location.origin);
         else window.dispatchEvent(new CustomEvent('fieldwork-booking-receipt',{detail}));
       }
-      requestAnimationFrame(() => heading.current?.focus());
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not send this request. Please try again.');
       if (e instanceof PublicCommandError && e.code === 'NO_AVAILABILITY') {
@@ -362,7 +377,7 @@ export function BookingForm({
           </h1>
           {receipt ? (
             <>
-              <p className="intro">
+              <p className="intro" role="status" tabIndex={-1} ref={receiptNotice}>
                 {booked
                   ? 'Your appointment has been scheduled.'
                   : form.approvalRequired
@@ -401,6 +416,7 @@ export function BookingForm({
             </>
           ) : (
             <form onSubmit={submit}>
+              {error && <p className="error" role="alert" id={errorId} tabIndex={-1} ref={errorSummary}>{error}</p>}
               {stage.kind === 'service' && (
                 <>
                   <p className="intro">
@@ -409,14 +425,16 @@ export function BookingForm({
                       ? 'the services you would like to book.'
                       : 'any services you are interested in.'}
                   </p>
-                  <div className="service-list">
+                  <div className="service-list" role="group" aria-label="Available services" aria-describedby={error ? errorId : undefined}>
                     {form.services.map((s) => (
                       <div key={s.id} className={'service' + (selected[s.id] ? ' chosen' : '')}>
                         <label className="service-select">
                           <input
                             type="checkbox"
                             checked={!!selected[s.id]}
+                            aria-describedby={error ? errorId : undefined}
                             onChange={(e) => {
+                              if (e.target.checked) setError('');
                               setSelected({ ...selected, [s.id]: e.target.checked ? 1 : 0 });
                               setSlot(null);
                             }}
@@ -580,11 +598,6 @@ export function BookingForm({
                     </>
                   )}
                 </dl>
-              )}
-              {error && (
-                <p className="error" role="alert">
-                  {error}
-                </p>
               )}
               <div className="actions">
                 {page > 0 && (

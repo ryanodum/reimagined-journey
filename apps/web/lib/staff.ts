@@ -3,7 +3,7 @@ export class StaffTransportError extends Error {
   constructor(message: string, readonly status: number, readonly retryAfterMs = 0) { super(message); }
 }
 
-export async function staffPost<T>(action: 'login' | 'confirmLogin' | 'recover' | 'resetPassword' | 'enrollSms' | 'changePhone' | 'recoverPhone' | 'confirmRecoveredPhone' | 'logout' | 'graphql' | 'invite' | 'invitationList' | 'invitationPreview' | 'invitationAccept', body: unknown, signal?: AbortSignal, expectedActor?: string): Promise<T> {
+export async function staffPost<T>(action: 'beginOwnership' | 'confirmOwnership' | 'login' | 'confirmLogin' | 'recover' | 'resetPassword' | 'enrollSms' | 'changePhone' | 'recoverPhone' | 'confirmRecoveredPhone' | 'logout' | 'graphql' | 'invite' | 'invitationList' | 'invitationPreview' | 'invitationAccept', body: unknown, signal?: AbortSignal, expectedActor?: string): Promise<T> {
   let response: Response;
   try {
     response = await fetch('/api/staff/' + action, {
@@ -48,8 +48,10 @@ export async function graph<T>(query: string, variables: Record<string, unknown>
   );
   if (value.errors?.length) {
     const issue = value.errors[0];
-    if (issue.extensions?.code === 'FORBIDDEN')
+    if (issue.extensions?.code === 'FORBIDDEN') {
+      if (!query.includes('WorkspaceIdentity')) window.dispatchEvent(new Event('fieldwork:check-access'));
       throw new StaffGraphError('Your role does not have access to this action.', issue.extensions.code);
+    }
     throw new StaffGraphError(issue.message, issue.extensions?.code);
   }
   if (!value.data) throw new Error('No result returned. Please try again.');

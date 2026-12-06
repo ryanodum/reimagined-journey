@@ -2,6 +2,8 @@
 import { createContext, useContext } from 'react';
 export type ReportTools = { insights: boolean; geography: boolean; schedules: boolean; custom: boolean };
 export type StaffCard = {
+  accessVersion:string;
+  roleKey:string;
   memberName: string;
   businessName: string;
   region: string;

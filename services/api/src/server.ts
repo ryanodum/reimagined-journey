@@ -50,7 +50,7 @@ import { createSchema, createYoga } from 'graphql-yoga';
 import type { Pool } from 'pg';
 import { authenticate, IdentityError, login, revokeSession } from '../../../packages/domains/src/identity.ts';
 import { admit, DocumentLimit, documentCost, GRAPHQL_PATH } from './budget.ts';
-import type { GraphBody } from './budget.ts';
+import type { BudgetKind, GraphBody } from './budget.ts';
 import { resolvers, typeDefs } from './team-api.ts';
 import type { ApiContext } from './team-api.ts';
 import { customerSchema } from './customer-schema.ts';
@@ -105,6 +105,12 @@ async function verifyPool(pool: Pool, role: string, otherRole: string) {
   if (!rows[0]?.valid) throw new Error('Database login does not satisfy the required ' + role + ' privilege boundary');
 }
 
+// pg-pool reports queue expiry and new TCP connection expiry with different messages.
+const poolTimeoutCategory = new Map([
+  ['timeout exceeded when trying to connect', 'pool_checkout_timeout'],
+  ['Connection terminated due to connection timeout', 'pool_connect_timeout'],
+]);
+
 const loginSchema = {
   type:'object',additionalProperties:false,required:['tenantId','email','password'],
   properties:{
@@ -140,6 +146,15 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
       return failure(reply,403,'tls_required','Secure transport is required.');
     }
   });
+  const failedAdmission = new WeakMap<FastifyRequest, BudgetKind>();
+  async function admitRequest(request: FastifyRequest, stage: BudgetKind, subject: string, cost: number) {
+    try {
+      return await admit(appPool, stage, subject, cost);
+    } catch (error) {
+      failedAdmission.set(request, stage);
+      throw error;
+    }
+  }
   app.setErrorHandler((err, request, reply) => {
     if (err instanceof WorkspaceChanged) return failure(reply,409,'WORKSPACE_CHANGED',err.message);
     if(err instanceof WorkError)return failure(reply,{INVALID_INPUT:400,NOT_FOUND:404,FORBIDDEN:403,CONFLICT:409}[err.code],err.code,err.message);
@@ -168,10 +183,11 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     // Report operational categories without recording request bodies, credentials or DB error text.
     const cause = err as { code?: string; message?: string };
     const recognized = ['40001', '40P01', '53300', '55P03', '57014', '57P01', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT'];
-    const category = cause.message === 'timeout exceeded when trying to connect' ? 'pool_checkout_timeout'
-      : recognized.includes(cause.code ?? '') ? cause.code : 'unexpected';
+    const category = poolTimeoutCategory.get(cause.message ?? '') ??
+      (recognized.includes(cause.code ?? '') ? cause.code : 'unexpected');
+    const admissionStage = failedAdmission.get(request);
     console.warn('api.unexpected_error', {
-      route: request.routeOptions.url, method: request.method, category,
+      route: request.routeOptions.url, method: request.method, category, ...(admissionStage && { admissionStage }),
       applicationPoolWaiting: appPool.waitingCount, identityPoolWaiting: identityPool.waitingCount,
     });
     return failure(reply,500,'internal_error','The request could not be completed.');
@@ -228,12 +244,12 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   app.post<{Body:LoginInput}>('/v1/session/login',{schema:{body:loginSchema}},async (request,reply) => {
     const {email,tenantId} = request.body;
     // Reject at the source limit before allocating additional buckets for guessed addresses.
-    const source = await admit(appPool,'login_source',requestSource(request),1);
+    const source = await admitRequest(request,'login_source',requestSource(request),1);
     if (!source.allowed) {
       reply.header('retry-after',source.wait_seconds);
       return failure(reply,429,'rate_limited','Too many login attempts.');
     }
-    const account = await admit(appPool,'login_account',tenantId.toLowerCase()+'|'+email.trim().toLowerCase(),1);
+    const account = await admitRequest(request,'login_account',tenantId.toLowerCase()+'|'+email.trim().toLowerCase(),1);
     if (!account.allowed) {
       reply.header('retry-after',account.wait_seconds);
       return failure(reply,429,'rate_limited','Too many login attempts.');
@@ -260,7 +276,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     let cost=1;
     let documentError: unknown;
     try { cost=documentCost(request.body); } catch (err) { documentError=err; }
-    const budget=await admit(appPool,'staff_graphql',actor.tenantId,cost);
+    const budget=await admitRequest(request,'staff_graphql',actor.tenantId,cost);
     reply.header('x-ratelimit-limit',2500).header('x-ratelimit-remaining',budget.remaining)
       .header('x-ratelimit-window',300).header('x-query-cost',cost)
       .header('x-query-cost-limit',10000).header('x-query-cost-remaining',budget.cost_remaining);

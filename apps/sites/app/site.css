@@ -229,6 +229,7 @@ button:disabled {
 }
 .site .actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-top: 24px;
@@ -386,6 +387,14 @@ button:disabled {
   background: var(--fw-paper);
   border-radius: 6px;
   padding: 6px 10px;
+}
+/* WebKit can retain the desktop container breakpoint at high native page zoom. */
+@media (max-width: 680px) {
+  .workspace { display: block; padding: 18px 16px 32px; }
+  .side { padding: 0 0 14px; }
+  .side ol { display: none; }
+  .site .compact-progress { display: block; }
+  .site .form-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @container booking (max-width: 680px) {
   .mast {

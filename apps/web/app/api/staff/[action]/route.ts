@@ -5,6 +5,7 @@ import { apiOrigin, graphPath, staffCookie } from '../../../../lib/origin';
 
 const paths: Record<string, string> = {
   login: '/v1/session/login',
+  beginOwnership:'/v1/team/ownership/begin',confirmOwnership:'/v1/team/ownership/confirm',
   confirmLogin:'/v1/security/confirm-login',recover:'/v1/credential/recover',resetPassword:'/v1/credential/reset',enrollSms:'/v1/security/enroll',
   changePhone:'/v1/security/change-phone',recoverPhone:'/v1/security/recover-phone',confirmRecoveredPhone:'/v1/security/confirm-recovered-phone',
   logout: '/v1/session/logout',

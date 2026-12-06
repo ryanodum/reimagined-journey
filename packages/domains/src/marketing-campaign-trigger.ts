@@ -108,6 +108,7 @@ export async function matchCampaign(db: PoolClient, t: string) {
   if (!r) return false;
   const sponsor = await serviceMember(db, t, r.sponsor_id);
   let status = 'excluded';
+  let runId: string | null = null;
   if (sponsor) {
     await db.query('SAVEPOINT campaign_match');
     try {
@@ -130,6 +131,7 @@ export async function matchCampaign(db: PoolClient, t: string) {
         );
         await materializeCampaign(db, sponsor, r.campaign_id, run, audience, now);
         status = 'queued';
+        runId = run;
       }
     } catch (e) {
       if (!['FORBIDDEN', 'NOT_FOUND', 'CONFLICT', 'INVALID_INPUT'].includes((e as { code: string }).code))
@@ -139,8 +141,8 @@ export async function matchCampaign(db: PoolClient, t: string) {
     await db.query('RELEASE SAVEPOINT campaign_match');
   }
   await db.query(
-    'INSERT INTO campaign_matches(tenant_id,trigger_id,client_id,source_id,occurred_at,state) VALUES($1,$2,$3,$4,$5,$6)',
-    [t, r.trigger, r.client_id, r.source_id, r.at, status]
+    'INSERT INTO campaign_matches(tenant_id,trigger_id,client_id,source_id,occurred_at,state,run_id) VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [t, r.trigger, r.client_id, r.source_id, r.at, status, runId]
   );
   return true;
 }

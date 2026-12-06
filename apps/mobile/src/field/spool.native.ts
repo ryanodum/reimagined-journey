@@ -1,4 +1,5 @@
 import {t} from '../locale';
+import { writeEncryptedPhoto } from './encrypted-photo';
 import * as SecureStore from 'expo-secure-store';
 import {
   AESEncryptionKey,
@@ -68,25 +69,16 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
       const src = pending.get(photo.hash);
       if (!src) throw new Error(t("Photo source unavailable."));
       const out = new File(dir, photo.hash + '.partial');
-      out.create({ overwrite: true });
-      const writer = out.open(FileMode.WriteOnly);
-      const hash = sha256.create();
-      try {
-        await walk(src, async (part) => {
-          hash.update(part);
-          const encrypted = await aesEncryptAsync(part, key);
-          const bytes = await encrypted.combined();
-          const header = new Uint8Array(4);
-          new DataView(header.buffer).setUint32(0, bytes.length);
-          await writer.writeBytes(header);
-          await writer.writeBytes(bytes);
+      await writeEncryptedPhoto(photo.hash, consume => walk(src,consume),
+        async part => (await aesEncryptAsync(part,key)).combined(), {
+          open: async () => {
+            out.create({overwrite:true});
+            const writer = out.open(FileMode.WriteOnly);
+            return {write: bytes => writer.writeBytes(bytes),close: () => writer.close()};
+          },
+          publish: () => out.move(new File(dir,photo.hash)),
+          discard: () => {if (out.exists) out.delete();},
         });
-        if (bytesToHex(hash.digest()) !== photo.hash)
-          throw new Error(t("Photo source changed during capture."));
-      } finally {
-        writer.close();
-      }
-      out.move(new File(dir, photo.hash));
     },
     async keys() {
       return dir

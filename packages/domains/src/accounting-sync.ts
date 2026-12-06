@@ -260,12 +260,14 @@ export async function retrySync(db: PoolClient, p: TrustedPolicyContext, id: str
   const t = p.account.id,
     r = (
       await db.query(
-        'SELECT connection_id,state FROM accounting_sync_items WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+        'SELECT connection_id,state,error_code FROM accounting_sync_items WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
         [t, uuid(id)],
       )
     ).rows[0];
   if (!r) fail('NOT_FOUND', 'Sync item unavailable.');
   await getConn(db, t, r.connection_id);
+  if (r.error_code === 'legacy_refund_review')
+    fail('CONFLICT', 'Reconcile this pre-upgrade refund directly in Xero. Its earlier remote writes cannot be identified safely.');
   if (!['dead_letter', 'retry', 'manual', 'queued'].includes(r.state)) return false;
   await db.query(
     "UPDATE accounting_sync_items SET state='queued',retry_at=NULL,error_code=NULL,message=NULL WHERE tenant_id=$1 AND id=$2",

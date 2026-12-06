@@ -221,7 +221,41 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
                     (x.sourceAmountMinor ? ' · ' + money(x.sourceAmountMinor) : '') +
                     (x.sourceDate ? ' · ' + x.sourceDate : ''))}
             </p>
-            {operator && (!['posted', 'matched'].includes(x.state) || x.needsAmendment) && (
+            {operator &&
+              !x.needsAmendment &&
+              (x.payoutMatches ?? []).map((p) => (
+                <form
+                  key={p.entryId}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const fields = new FormData(event.currentTarget);
+                    void run(
+                      'transactions/categorize',
+                      {
+                        transactionId: x.id,
+                        accountId: p.accountId,
+                        match: { entryId: p.entryId, sequence: p.sequence },
+                        amendOn: value(fields, 'date') || undefined,
+                      },
+                      'Processor payout matched to the bank deposit.',
+                    );
+                  }}
+                >
+                  {w.periods.some(
+                    (period) => period.state === 'closed' && period.from <= x.date && x.date <= period.to,
+                  ) && (
+                    <label>
+                      Adjustment date
+                      <input name="date" type="date" required defaultValue={w.engagement.today} />
+                    </label>
+                  )}
+                  <button>
+                    {x.automaticallyCategorized ? 'Correct category and match payout' : 'Match payout'}{' '}
+                    {p.reference} · {p.arrival} · {money(x.amountMinor)}
+                  </button>
+                </form>
+              ))}
+            {operator && (!['posted', 'matched'].includes(x.state) || x.needsAmendment || x.automaticallyCategorized) && (
               <details>
                 <summary>Review transaction</summary>
                 <form
@@ -244,10 +278,10 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
                   }}
                 >
                   <label>
-                    Category
+                    {x.automaticallyCategorized && !x.needsAmendment ? 'Payout counter-account' : 'Category'}
                     <select
                       name="account"
-                      defaultValue={x.approvedAccount ?? x.suggestedAccount ?? ''}
+                      defaultValue={x.automaticallyCategorized && !x.needsAmendment ? '' : (x.approvedAccount ?? x.suggestedAccount ?? '')}
                       required
                     >
                       <option value="">Choose an account</option>
@@ -274,19 +308,21 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
                     </label>
                   )}
                   {!x.removed && (
-                    <details open={x.state === 'matched' && x.needsAmendment ? true : undefined}>
+                    <details open={x.automaticallyCategorized || (x.state === 'matched' && x.needsAmendment) || undefined}>
                       <summary>
                         {x.state === 'matched'
                           ? 'Match the corrected journal line'
-                          : 'Match an existing ledger entry'}
+                          : x.automaticallyCategorized && !x.needsAmendment
+                            ? 'Reclassify against a confirmed processor payout'
+                            : 'Match an existing ledger entry'}
                       </summary>
                       <label>
                         Journal ID
-                        <input name="entry" required={x.state === 'matched'} />
+                        <input name="entry" required={x.state === 'matched' || (x.automaticallyCategorized && !x.needsAmendment)} />
                       </label>
                       <label>
                         Line number
-                        <input name="sequence" type="number" min="1" required={x.state === 'matched'} />
+                        <input name="sequence" type="number" min="1" required={x.state === 'matched' || (x.automaticallyCategorized && !x.needsAmendment)} />
                       </label>
                     </details>
                   )}
@@ -296,7 +332,7 @@ export function BankPane({ w, operator, run, send }: PaneProps) {
                       : 'Confirm category or match'}
                   </button>
                 </form>
-                {!x.needsAmendment && x.state !== 'escalated' && (
+                {!x.automaticallyCategorized && !x.needsAmendment && x.state !== 'escalated' && (
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();

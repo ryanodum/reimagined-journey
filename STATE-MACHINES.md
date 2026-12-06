@@ -348,6 +348,18 @@ The audit traced durable transitions across PostgreSQL, Redis/BullMQ, the develo
 | Pricebook assembly and quote snapshot | Save item/component revision → recompute dependent assembly pricing → select assembly into quote → seal quote revision | A later source price edit changes future selections. An existing quoted assembly retains its component quantities, cost and markup snapshot. [Pricebook commands](packages/domains/src/pricebook.ts) · [Pricing regression](tests/runtime/quote-pricing.test.ts) |
 | Deterministic provider simulation | A world advances its clock. Captures move through action/processing to success or failure and separately become available for settlement. Reversals, payout due dates, phone sessions, accounting versions and delayed callbacks have independent records | A callback delivery moves pending → leased → acknowledged or dead. Attempts retain delivery identity while the receiver checks signatures and replay. A simulated success is evidence about the application path. [Simulator schema](infra/simulator/schema.sql) · [Seed replay and invariants](infra/simulator/test.sql) |
 
+## December reliability regressions
+
+| Workflow | Transition | Invariant |
+| --- | --- | --- |
+| Offline visit timer | A locally known running timer on an expired visit can queue its own stop. A retry reuses the recorded stop time. | No new timer, note, checklist or completion can start on yesterday’s cached visit. Payroll uses elapsed instants across local dates. |
+| Campaign email for a pending quote | Matching creates a sendable item. Approval or withdrawn consent before dispatch suppresses delivery. | The worker checks the original quote and recipient when it sends. Replaying the worker sends at most one message. |
+| Location ownership | Password verification issues an expiring challenge. The current owner confirms the named successor in the same session. A completed confirmation can be acknowledged again. | The location has one active owner and the transferred location emits one audit event. Other locations retain their authority. |
+| Processor payout matched to bank feed | A settled payout becomes a candidate for an assigned bookkeeper. Confirmation links the clearing entry to the bank deposit. A corrected feed releases or amends the match through the bookkeeping workflow. | Each settlement contributes cash once. Closed reports retain their signed-off amounts. |
+| Xero refund | The worker verifies or creates the credit note and the linked cash payment, then records the remote mapping. Ambiguous legacy evidence goes to accountant review. | Retrying after a lost acknowledgement or expired provider idempotency window cannot silently create another cash refund. |
+
+The reliability register identifies the regression and observed end state for each journey. [Journey results](audits/DECEMBER-6-RELIABILITY.md)
+
 ## What an existing installation needs
 
 The migrations repair rows when existing evidence identifies the prior mistake. Examples include scheduled reservations on closed support cases, a marketing calendar card linked to a terminal post, an open assessment carrying a different customer’s confirmation, and a direct booking whose primary opportunity still reads Draft. The repairs preserve the underlying documents and original confirmation evidence.

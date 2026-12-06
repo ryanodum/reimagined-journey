@@ -121,6 +121,8 @@ def run():
                     result=subprocess.run([sys.executable,'tests/messages.py' if messages else 'tests/invoice-signature.py' if invoice_sign else 'tests/recorded-payments.py' if external_payments else 'tests/support-voice.py' if support_voice else 'tests/request-ai.py' if request_ai else 'tests/location-switch.py' if location else 'tests/assistant.py' if assistant else 'tests/expenses.py' if expenses else 'tests/staff-invite.py' if invitation else 'tests/field-day.py' if field else 'tests/quote-mobile.py'],cwd=APP,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
                     if result.returncode:
                         raise RuntimeError(result.stdout.replace(env['FSM_TEST_PASSWORD'],'[redacted]'))
+                    if field and not legacy:
+                        subprocess.run([sys.executable, 'tests/field_recovery.py'], cwd=APP, env=env, check=True)
                     print(result.stdout.strip() if messages or legacy or assistant or location or request_ai or external_payments or invoice_sign else 'Passed expense receipt OCR, field posting and staff journal correction.' if expenses else 'Passed Spanish invitation, first-login membership switch and mobile language override.' if invitation else 'Passed offline SQLite field day, file replay and reconnect.' if field else 'Passed Expo and staff web editing of the same quote, real images, revision conflict, renewed consent and job conversion.')
                 finally:
                     if staff:stop(staff)

@@ -153,7 +153,15 @@ async function claimDelivery(db: PoolClient, t: string): Promise<SendClaim | boo
   }
   const d = (
     await db.query(
-      `SELECT d.* FROM retention_deliveries d WHERE d.tenant_id=$1 AND d.state='queued' AND d.due_at<=${retentionClock}
+      `SELECT d.*, NOT EXISTS (
+         SELECT FROM campaign_recipients r
+         JOIN campaign_matches m ON (m.tenant_id,m.run_id)=(r.tenant_id,r.run_id)
+         JOIN campaign_triggers tr ON (tr.tenant_id,tr.id)=(m.tenant_id,m.trigger_id)
+         WHERE (r.tenant_id,r.id)=(d.tenant_id,d.campaign_recipient_id) AND tr.trigger_kind='awaiting_quote'
+           AND NOT EXISTS (SELECT FROM quotes q WHERE (q.tenant_id,q.id,q.client_id)=(m.tenant_id,m.source_id,r.client_id)
+                           AND q.status='awaiting_response')
+       ) AS source_eligible
+       FROM retention_deliveries d WHERE d.tenant_id=$1 AND d.state='queued' AND d.due_at<=${retentionClock}
  AND (coalesce(d.reminder_no,0)=0 OR EXISTS(SELECT FROM retention_deliveries prior WHERE(prior.tenant_id,prior.review_ask_id,prior.reminder_no)=(d.tenant_id,d.review_ask_id,d.reminder_no-1) AND prior.state IN('delivered','failed','uncertain','cancelled')))
  ORDER BY d.due_at,d.id LIMIT 1 FOR UPDATE SKIP LOCKED`,
       [t]
@@ -163,7 +171,7 @@ async function claimDelivery(db: PoolClient, t: string): Promise<SendClaim | boo
   const contact = await currentAddress(db, t, d.client_id, d.channel, !!d.campaign_recipient_id),
     c = await serviceMember(db, t, d.requested_by);
   let active =
-    c != null &&
+    d.source_eligible && c != null &&
     contact?.id === d.contact_id &&
     contact?.address === d.address &&
     quoteSenderAvailable(t, d.channel);
@@ -226,8 +234,8 @@ async function claimDelivery(db: PoolClient, t: string): Promise<SendClaim | boo
   }
   if (!active) {
     await db.query(
-      "UPDATE retention_deliveries SET state='cancelled',last_error='permission_or_consent' WHERE tenant_id=$1 AND id=$2",
-      [t, d.id]
+      "UPDATE retention_deliveries SET state='cancelled',last_error=$3 WHERE tenant_id=$1 AND id=$2",
+      [t, d.id, d.source_eligible ? 'permission_or_consent' : 'quote_no_longer_pending']
     );
     if (d.campaign_recipient_id) await updateCampaignRun(db, t, d.campaign_recipient_id);
     return true;

@@ -83,7 +83,7 @@ export function ItemCard({
       <button
         type="button"
         className="dc-card-open"
-        onClick={() => grid.onOpen(item)}
+        data-open-schedule-item={item.id} onClick={() => grid.onOpen(item)}
         aria-label={'Open ' + item.title}
       >
         {!compact && (

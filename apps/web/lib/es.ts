@@ -55,5 +55,18 @@ export const spanish: Readonly<Record<string,string>> = {
   'The action could not be completed.':'No se pudo completar la acción.',
   'Your role does not have access to this action.':'Tu función no tiene acceso a esta acción.',
   'No result returned. Please try again.':'No se obtuvo ningún resultado. Inténtalo de nuevo.',
+  'Transfer workspace ownership': 'Transferir la titularidad del espacio de trabajo',
+  '{name} will become the owner of this workspace. You will become an administrator.': '{name} asumirá la titularidad de este espacio de trabajo. Tu función pasará a ser de administración.',
+  'A verification code was sent to your owner email address. It expires in ten minutes.': 'Enviamos un código de verificación al correo de la persona titular. Caduca en diez minutos.',
+  'Ownership transfer code': 'Código para transferir la titularidad',
+  'Current owner password': 'Contraseña actual de la persona titular',
+  'Confirm ownership transfer': 'Confirmar la transferencia de titularidad',
+  'Send ownership verification code': 'Enviar código de verificación de titularidad',
+  'Request a new transfer code': 'Solicitar otro código de transferencia',
+  'Current owner verification is required.': 'Verifica tu identidad como titular actual.',
+  'Select a different active team member in this workspace.': 'Selecciona a otra persona activa del equipo de este espacio de trabajo.',
+  'Start a new ownership transfer.': 'Inicia una nueva transferencia de titularidad.',
+  'Wait before requesting another transfer code.': 'Espera antes de solicitar otro código de transferencia.',
+  'This transfer code expired. Request a new code.': 'El código de transferencia ha caducado. Solicita otro.',
   'Your language changed in another session. Reload and try again.':'El idioma se ha cambiado en otra sesión. Vuelve a cargar la página e inténtalo de nuevo.'
 };

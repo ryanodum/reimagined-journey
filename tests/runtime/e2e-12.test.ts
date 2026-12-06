@@ -905,6 +905,19 @@ assert not any(outsider.encode() in z.read(n) for n in z.namelist())`,
     assert.deepEqual(activeMember.unitIds,[unitId]);
     assert.equal(activeMember.canManage,false);
     assert.equal(activeMember.canViewFinances,true);
+    const exportFor=async(token:string)=>mutation(token,'exportNetworkReport','ExportNetworkReportInput',{
+      commandId:id(),kind:'invoices',scope:{from:dates.early,until:dates.until,unitIds:[unitId]}
+    },'exportId');
+    const centralDownload=(token:string,file:string)=>api.inject({method:'GET',url:'/v1/central/exports/'+file,headers:{authorization:'Bearer '+token}});
+    const analystDownload=(await exportFor(analyst)).exportId;
+    const headDownload=(await exportFor(group)).exportId;
+    assert.equal((await centralDownload(analyst,analystDownload)).statusCode,200);
+    await mutation(group,'changeCentralMemberAccess','CentralMemberInput',{
+      commandId:id(),memberId:ident,unitIds:[unitId],canManage:false,canViewFinances:false,active:true
+    },'id');
+    assert.ok([403,404].includes((await centralDownload(analyst,analystDownload)).statusCode));
+    assert.equal((await centralDownload(group,headDownload)).statusCode,200);
+    await assign(true);
     assert.ok((await graph(analyst,'{centralMemberDirectory}',{},true)).errors);
     const analystView = await report(
       'networkInvoices',
@@ -940,6 +953,7 @@ assert not any(outsider.encode() in z.read(n) for n in z.namelist())`,
       { commandId: id(), unitId },
       'state',
     );
+    assert.ok([403,404].includes((await centralDownload(group,headDownload)).statusCode));
     assert(
       (
         await graph(

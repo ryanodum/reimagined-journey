@@ -1,0 +1,557 @@
+{
+  "verification_date": "2026-12-06",
+  "base_revision": "87b5207f56a9a992d56796fc99520688e7c7c9fc",
+  "scope": "Release changes on disposable local fixtures. All monetary amounts are synthetic. Group counts overlap and should not be summed.",
+  "journeys": [
+    {
+      "journey": "Overnight visit timer",
+      "outcome": "A technician can stop their own running visit timer offline after the date changes. Yesterday's cached visit stays closed to new work. Reopening SQLite and replaying twice produced one closed interval. Payroll assigned 15 minutes to each date for the ordinary 23:45–00:15 shift. Two separate daylight-saving tests checked actual elapsed seconds.",
+      "regressions": [
+        "tests/runtime/workforce-state.test.ts",
+        "apps/mobile/tests/field_recovery.py"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Dispatch reassigns work while the phone is offline",
+      "outcome": "Reassignment prevents a queued note, photo or completion from changing the other technician’s visit. The original technician can review or discard the conflict. Work on an unaffected visit still synchronizes once.",
+      "regressions": [
+        "tests/runtime/e2e-06.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Device storage fills during photo capture",
+      "outcome": "The encrypted writer handles an interrupted chunk and recovers after abrupt process termination. Previously saved work survives. Reopening the filesystem and SQLite queue clears partial data. A retry produces one complete attachment.",
+      "regressions": [
+        "tests/runtime/mobile-photo-storage.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Spanish offline recovery",
+      "outcome": "From capture through offline relaunch, correction, retry and sync, the queue explains the outcome in Spanish. The technician’s text survives verbatim. The test also opens the overnight stop-only controls from Today and Timesheet.",
+      "regressions": [
+        "apps/mobile/tests/field_recovery.py"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Tap to Pay and Hub checkout compete for the final $45",
+      "outcome": "Whichever channel reserves the balance first wins. The competing channel cannot collect it a second time. Replayed callbacks leave one capture, payment, allocation and receipt and release the reservation.",
+      "regressions": [
+        "tests/runtime/field-terminal-callback.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Three recurring periods are due at once",
+      "outcome": "Two workers resume across leap February and a daylight-saving change. Staff see three distinct $120 invoices, newest first. Both billing contacts can open each paid invoice in the Hub. The contact who opted into receipts receives three emails with matching PDFs. The other receives zero. Worker restarts preserve those counts. Withdrawing payment authority stops automatic collection, closure prevents later issuance, and visits keep their own schedule.",
+      "regressions": [
+        "tests/runtime/e2e-04.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "The same processor payout arrives in the bank feed",
+      "outcome": "An assigned bookkeeper can match the payout before closing. The fixture includes a separate $20 deposit and $67 net payout from $80 principal, $10 tip, $3 fee and $20 refund. Checking increases by $87, processor clearing returns to zero, $20 remains receivable and the $10 tip liability is preserved. Replayed notifications add no journals.",
+      "regressions": [
+        "tests/runtime/e2e-08.test.ts",
+        "tests/fixtures/payout-book-close.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Xero accepts only part of a refund",
+      "outcome": "The worker handles a rejected cash payment after a successful credit note, and a cash payment whose response was lost. The worker reads Xero’s durable credit-note and payment references after the provider key expires. A conflicting provider record requires accountant review. The stateful transport counted one credit note and one linked cash refund.",
+      "regressions": [
+        "tests/runtime/e2e-08.test.ts",
+        "tests/fixtures/xero-refund-recovery.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Customer and field technician sign competing versions of the same proposal",
+      "outcome": "Both requests target the same issued revision with different optional items. Testing both arrival orders produces one signed acceptance and one PDF. Retrying the winner preserves the deposit basis, total and lines used to create the job.",
+      "regressions": [
+        "tests/runtime/e2e-02.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Customer merge with an open Hub session and unused invitation",
+      "outcome": "A real default card on the secondary customer no longer blocks the merge. The existing session loses access on revalidation, the unused link fails, and a freshly invited copied contact cannot use the secondary wallet. Staff retain historical invoices.",
+      "regressions": [
+        "tests/browser/customer_handoffs.py",
+        "tests/runtime/crm-merge.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Customer confirms after dispatch changes the time",
+      "outcome": "A stale customer action cannot confirm the rescheduled visit. After refresh, the revised time needs its own confirmation and replay records that confirmation once.",
+      "regressions": [
+        "tests/browser/customer_handoffs.py"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Access changes with an invoice, report or prepared Central export open",
+      "outcome": "Normal writes and downloads recheck current permissions. A disconnected branch disappears from authorized downloads, including files prepared before disconnection. Other authorized work remains available.",
+      "regressions": [
+        "tests/browser/office_live_access.py",
+        "tests/runtime/e2e-12.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "A franchise location changes owners",
+      "outcome": "The current owner verifies their password and a short-lived emailed code bound to the session, location and intended successor. A successful transfer makes the former owner an administrator of that location. Retried confirmations produce one transfer and audit entry. Other locations retain their owners.",
+      "regressions": [
+        "tests/runtime/location-ownership.test.ts",
+        "tests/browser/office_live_access.py"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "A person answers the Receptionist transfer",
+      "outcome": "A repeated provider completion leaves a single answered handoff and usage record. The missed-call task and recovery message are suppressed.",
+      "regressions": [
+        "tests/runtime/e2e-09.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Quote approval or unsubscribe while a campaign email is waiting",
+      "outcome": "Both marketing consent and the original quote’s status are checked at delivery. A customer who approved after matching is skipped. A customer who unsubscribed is skipped. An eligible customer receives a single message after repeated drains.",
+      "regressions": [
+        "tests/runtime/engagement-followups.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Paid-invoice follow-up",
+      "outcome": "A payment through Hub checkout schedules the matching rule. The original recipient receives one follow-up on the original channel at 8 a.m. New York time seven local days later. The tag is applied once, with unpaid and nonmatching control invoices.",
+      "regressions": [
+        "tests/runtime/engagement-followups.test.ts"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Restore after the processor accepted money",
+      "outcome": "Restore a physical PostgreSQL backup to a named WAL point, replace Redis with an empty private instance, and reconcile the retained provider callback. The restored system processes one $37.50 payment and receipt, balanced entries and one outbox consumer receipt. Tenant boundaries and signed document checksums survive.",
+      "regressions": [
+        "tests/operations/recovery-drill.py",
+        "tests/operations/README.md"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "An upgrade fails on populated historical data",
+      "outcome": "The prior release still authenticates after the unsuccessful migration. Correcting the historical seat data and launching two waiting migration runners applies each pending migration once. A further run changes nothing. Two signed document checksums and a $120 payment survive.",
+      "regressions": [
+        "tests/operations/recovery-drill.py"
+      ],
+      "status": "passed"
+    },
+    {
+      "journey": "Keyboard and assistive technology",
+      "outcome": "Keyboard dispatch edits assignment, time and duration and restores focus to the saved visit. In WebKitGTK at 207.36% native zoom, the customer can correct validation, reopen a booking receipt, give typed approval and open the signed PDF. Orca with eSpeak announced “Select a service to continue,” “Your appointment has been scheduled,” and “Your approval has been sent.”",
+      "regressions": [
+        "tests/browser/dispatch.py",
+        "tests/browser/customer_keyboard_webkit.py"
+      ],
+      "status": "passed"
+    }
+  ],
+  "runtime_and_domain": {
+    "passed_distinct_cases": 285,
+    "files": 116,
+    "benchmark_scenarios_passed": 12,
+    "initial_full_run": {
+      "tests": 284,
+      "pass": 284,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0
+    },
+    "final_focused_runs": [
+      {
+        "files": [
+          "tests/runtime/accounting-connectors.test.ts"
+        ],
+        "result": {
+          "tests": 4,
+          "pass": 4,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0
+        }
+      },
+      {
+        "files": [
+          "tests/runtime/e2e-06.test.ts"
+        ],
+        "result": {
+          "tests": 3,
+          "pass": 3,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0
+        }
+      },
+      {
+        "files": [
+          "tests/runtime/e2e-08.test.ts"
+        ],
+        "result": {
+          "tests": 4,
+          "pass": 4,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0
+        }
+      },
+      {
+        "files": [
+          "tests/runtime/api-pools.test.ts",
+          "tests/runtime/billing-admission.test.ts",
+          "tests/runtime/workspace-home-budget.test.ts",
+          "tests/runtime/core-http.test.ts"
+        ],
+        "result": {
+          "tests": 12,
+          "pass": 12,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0
+        }
+      },
+      {
+        "files": [
+          "tests/runtime/e2e-04.test.ts"
+        ],
+        "result": {
+          "tests": 2,
+          "pass": 2,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0
+        }
+      }
+    ]
+  },
+  "policy": {
+    "tests": 19,
+    "pass": 19,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0
+  },
+  "durable_workers": {
+    "tests": 7,
+    "pass": 7,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0
+  },
+  "architecture": {
+    "blueprint_tests_passed": 475,
+    "feature_ids_reconciled": 448,
+    "functional_areas": 29,
+    "postgres_schema_assertions": "passed",
+    "postgres_version": "16.9",
+    "postgis_version": "3.5.2",
+    "pgvector_version": "0.8.1"
+  },
+  "typechecks_passed": [
+    "core",
+    "field app",
+    "field tools",
+    "blueprint"
+  ],
+  "chromium_app_suites": {
+    "passed": 65,
+    "passed_files_by_group": {
+      "customers": [
+        "tests/browser/public_booking.py",
+        "apps/web/tests/staff-browser.py",
+        "tests/browser/form_editor.py",
+        "tests/browser/client_hub.py",
+        "tests/browser/customer_handoffs.py",
+        "tests/browser/document_settings.py",
+        "tests/browser/team_history.py",
+        "tests/browser/office_today.py",
+        "tests/browser/office_role_access.py",
+        "tests/browser/office_live_access.py"
+      ],
+      "sales": [
+        "tests/browser/quote_editor.py",
+        "tests/browser/quote_editor_recovery.py",
+        "tests/browser/quote_approval.py",
+        "tests/browser/pipeline.py",
+        "tests/browser/seller_conversion.py",
+        "tests/browser/pricebook.py"
+      ],
+      "dispatch": [
+        "tests/browser/dispatch.py",
+        "tests/browser/dispatch_backlog.py",
+        "tests/browser/calendar_tools.py",
+        "tests/browser/operational_layout.py"
+      ],
+      "field": [
+        "tests/browser/jobs.py",
+        "tests/browser/workforce.py",
+        "tests/browser/field_records.py",
+        "tests/browser/field_terminals.py",
+        "tests/browser/media_library.py"
+      ],
+      "billing": [
+        "tests/browser/billing.py",
+        "tests/browser/billing_retry.py",
+        "tests/browser/billing_workspace_switch.py",
+        "tests/browser/invoice_checkout.py",
+        "tests/browser/invoice_attachments.py",
+        "tests/browser/invoice_imports.py",
+        "tests/browser/billing_pagination.py"
+      ],
+      "money": [
+        "tests/browser/financial_services.py"
+      ],
+      "reporting": [
+        "tests/browser/reports.py",
+        "tests/browser/custom_reports.py",
+        "tests/browser/tax_expenses.py",
+        "tests/browser/report_schedules.py",
+        "tests/browser/office_design.py",
+        "tests/browser/request_bucket.py"
+      ],
+      "developer": [
+        "tests/browser/assistant_access.py",
+        "tests/browser/developer_console.py",
+        "tests/browser/assistant_insights.py"
+      ],
+      "engagement": [
+        "tests/browser/automations.py",
+        "tests/browser/receptionist.py",
+        "tests/browser/retention.py",
+        "tests/browser/receptionist_operations.py"
+      ],
+      "central": [
+        "tests/browser/central.py"
+      ],
+      "backoffice": [
+        "tests/browser/bookkeeping.py",
+        "tests/browser/support_security.py"
+      ],
+      "accounting": [
+        "tests/browser/recurring_billing.py",
+        "tests/browser/accounting.py",
+        "tests/browser/quickbooks_migration.py"
+      ],
+      "servicing": [
+        "tests/browser/invoice_delivery.py",
+        "tests/browser/customer_bank.py",
+        "tests/browser/spanish_operations.py"
+      ],
+      "marketplace": [
+        "tests/browser/marketplace_continued.py",
+        "tests/browser/property_bids.py",
+        "tests/browser/partner_marketing.py"
+      ],
+      "customer-integrations": [
+        "tests/browser/customer_partners.py",
+        "tests/browser/marketplace_providers.py",
+        "tests/browser/supplier_materials.py"
+      ],
+      "marketing-tools": [
+        "tests/browser/marketing_studio.py",
+        "tests/browser/request_ai.py",
+        "tests/browser/websites.py"
+      ],
+      "customer-notices": [
+        "tests/browser/service_notices.py"
+      ]
+    }
+  },
+  "four_role_lifecycle": {
+    "receiptPdfBytes": 1868,
+    "settlementAllocations": 1,
+    "journalLines": 2,
+    "debitMinor": 12500,
+    "creditMinor": 12500,
+    "browserPageErrors": [],
+    "downloaded_pdf_sha256_matches_stored_receipt": true,
+    "remaining_due_minor": 0
+  },
+  "webkit_keyboard": {
+    "engine": "WebKitGTK 2.52.6 MiniBrowser",
+    "speech": "Orca, Speech Dispatcher and eSpeak",
+    "nativeZoomPercent": "207.36",
+    "viewportCssPx": 493,
+    "utterances": [
+      {
+        "utc": "2026-12-06T14:39:22.154848+00:00",
+        "utterance": "Select a service to continue."
+      },
+      {
+        "utc": "2026-12-06T14:39:50.032763+00:00",
+        "utterance": "Your appointment has been scheduled."
+      },
+      {
+        "utc": "2026-12-06T14:40:22.392303+00:00",
+        "utterance": "Your approval has been sent."
+      }
+    ]
+  },
+  "expo_field": {
+    "prior_scenarios": [
+      {
+        "scenario": "assistant",
+        "result": "passed",
+        "seconds": 54.3
+      },
+      {
+        "scenario": "expenses",
+        "result": "passed",
+        "seconds": 32.6
+      },
+      {
+        "scenario": "field-day-legacy",
+        "result": "passed",
+        "seconds": 24.6
+      },
+      {
+        "scenario": "field-day",
+        "result": "passed",
+        "seconds": 138.2
+      },
+      {
+        "scenario": "invoice-signature",
+        "result": "passed",
+        "seconds": 51.8
+      },
+      {
+        "scenario": "location-switch",
+        "result": "passed",
+        "seconds": 113.7
+      },
+      {
+        "scenario": "messages",
+        "result": "passed",
+        "seconds": 107.1
+      },
+      {
+        "scenario": "quote-mobile",
+        "result": "passed",
+        "seconds": 41.3
+      },
+      {
+        "scenario": "recorded-payments",
+        "result": "passed",
+        "seconds": 115.4
+      },
+      {
+        "scenario": "request-ai",
+        "result": "passed",
+        "seconds": 32.2
+      },
+      {
+        "scenario": "staff-invite",
+        "result": "passed",
+        "seconds": 57.1
+      },
+      {
+        "scenario": "support-voice",
+        "result": "passed",
+        "seconds": 63.4
+      }
+    ],
+    "additional_workflow": {
+      "scenario": "Spanish offline recovery and overnight clock-out",
+      "result": "passed",
+      "checks": [
+        "persistent Spanish notes across an offline reload",
+        "dispatch revision conflict, keep/discard/retry",
+        "overdue visit hides other work controls",
+        "midnight offline reload and personal Timesheet stop",
+        "exactly one 30-second recorded entry on two subsequent syncs"
+      ]
+    },
+    "production_exports": [
+      "web",
+      "ios",
+      "android"
+    ]
+  },
+  "database_and_queue_recovery": {
+    "historical_commit": "2a9f00558110d92f4a05dccddf8238643628b2fa",
+    "historical_migrations": 132,
+    "upgrade_concurrent_applied": [
+      0,
+      38
+    ],
+    "historical_pdf_count": 2,
+    "historical_payments": 1,
+    "historical_principal_minor": 12000,
+    "both_runners_observed_waiting": true,
+    "full_migration_history_count": 170,
+    "restore_lsn": "0/5076ED0",
+    "known_post_cutoff_commits_excluded": true,
+    "observed_after_marker_seconds": 10.43,
+    "database_recovery_seconds": 6.64,
+    "end_to_end_recovery_seconds": 21.19,
+    "payments": 1,
+    "receipts": 1,
+    "postings": 1,
+    "consumed": 1,
+    "settled_minor": 3750,
+    "balanced": true,
+    "restored_restricted_scope": true,
+    "latest_migration": "237-legacy-xero-refund-review.sql"
+  },
+  "exceptions_and_retries": [
+    "During concurrent testing, sign-in and field schedule each returned HTTP 500 on an initial attempt. Both completed on independent reruns. Original cause remains unconfirmed.",
+    "The Jobs browser suite passed twice after a Playwright fixture connection reset. Live access passed twice on the final Office build after a sweep used an intermediate bundle."
+  ],
+  "scope_limits": [
+    "Phone UI interactions ran in Chromium on the Expo web implementation. Native iOS and Android validation covered Hermes exports.",
+    "Payments and telephone callbacks used local simulators. Xero refund verification used a stateful local HTTP transport.",
+    "The physical PostgreSQL restore and recovery times describe the disposable local dataset."
+  ],
+  "login_schedule_pressure_replay": {
+    "elapsedSeconds": 24.25,
+    "apiProcesses": 2,
+    "maxClients": 4,
+    "credentialledActors": 3,
+    "maxRequests": 216,
+    "diagnostics": [],
+    "traffic": {
+      "login": {
+        "requests": 24,
+        "statusCounts": {
+          "200": 24
+        },
+        "confirmedResponseCount": 24,
+        "p95Milliseconds": 469.7
+      },
+      "schedule": {
+        "requests": 192,
+        "statusCounts": {
+          "200": 192
+        },
+        "confirmedResponseCount": 192,
+        "p95Milliseconds": 39.1
+      }
+    },
+    "retryCount": 0
+  }
+}

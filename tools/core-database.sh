@@ -68,7 +68,11 @@ if [[ "$mode" == browser-run ]]; then
       export FSM_MOBILE_PORT="${FSM_MOBILE_PORT:-3216}"
       export FSM_MOBILE_ORIGIN="http://127.0.0.1:$FSM_MOBILE_PORT"
       ;;
-    customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/document_settings.py tests/browser/team_history.py tests/browser/office_today.py tests/browser/office_role_access.py) ;;
+    customer-keyboard)
+      : "${FSM_WEBKIT_WEBDRIVER_URL:?Start a local WebKitWebDriver and set its URL.}"
+      suites=(tests/browser/customer_keyboard_webkit.py)
+      ;;
+    customers) suites=(tests/browser/public_booking.py apps/web/tests/staff-browser.py tests/browser/form_editor.py tests/browser/client_hub.py tests/browser/customer_handoffs.py tests/browser/document_settings.py tests/browser/team_history.py tests/browser/office_today.py tests/browser/office_role_access.py tests/browser/office_live_access.py) ;;
     sales) suites=(tests/browser/quote_editor.py tests/browser/quote_editor_recovery.py tests/browser/quote_approval.py tests/browser/pipeline.py tests/browser/seller_conversion.py tests/browser/pricebook.py) ;;
     dispatch) suites=(tests/browser/dispatch.py tests/browser/dispatch_backlog.py tests/browser/calendar_tools.py tests/browser/operational_layout.py) ;;
     field) suites=(tests/browser/jobs.py tests/browser/workforce.py tests/browser/field_records.py tests/browser/field_terminals.py tests/browser/media_library.py) ;;
@@ -93,7 +97,7 @@ if [[ "$mode" == browser-run ]]; then
   isolated_suites=()
   for suite in "${suites[@]}"; do
     case "$suite" in
-      tests/browser/office_today.py|tests/browser/office_design.py|tests/browser/request_bucket.py|tests/browser/office_role_access.py)
+      tests/browser/office_today.py|tests/browser/office_design.py|tests/browser/request_bucket.py|tests/browser/office_role_access.py|tests/browser/office_live_access.py)
         isolated_suites+=("$suite") ;;
       *) shared_suites+=("$suite") ;;
     esac
@@ -142,6 +146,7 @@ container=$(docker run -d --rm --label "fsm.disposable.mode=$db_label" -p 127.0.
     -e POSTGRES_PASSWORD="$admin_password" fsm-blueprint-pg:16)
 redis_container=''
 worker_pid=''
+portal_test_certs=''
 ui_pids=()
 cleanup() {
   for pid in "${ui_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -149,6 +154,7 @@ cleanup() {
   if [[ -n "$worker_pid" ]]; then kill "$worker_pid" 2>/dev/null || true; wait "$worker_pid" 2>/dev/null || true; fi
   if [[ -n "$redis_container" ]]; then docker rm -f "$redis_container" >/dev/null 2>&1 || true; fi
   docker rm -f "$container" >/dev/null 2>&1 || true
+  if [[ -n "$portal_test_certs" ]]; then rm -rf -- "$portal_test_certs"; fi
 }
 trap cleanup EXIT
 for _ in {1..120}; do
@@ -217,6 +223,21 @@ else
     export FSM_API_ORIGIN="http://127.0.0.1:${FSM_PORT:-4000}"
     export FSM_SEED_WORKSPACE=true
     export FSM_HUB_ORIGIN="http://127.0.0.1:${FSM_PORTAL_PORT:-3102}"
+    if [[ "${2:-}" == customer-keyboard ]]; then
+      portal_https_port=${FSM_WEBKIT_PORTAL_TLS_PORT:-3218}
+      if [[ -z "${FSM_WEBKIT_CERT_FILE:-}" && -z "${FSM_WEBKIT_KEY_FILE:-}" ]]; then
+        portal_test_certs=$(mktemp -d)
+        FSM_WEBKIT_CERT_FILE="$portal_test_certs/cert.pem"
+        FSM_WEBKIT_KEY_FILE="$portal_test_certs/key.pem"
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+          -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -keyout "$FSM_WEBKIT_KEY_FILE" -out "$FSM_WEBKIT_CERT_FILE" >/dev/null 2>&1
+        export FSM_WEBKIT_LOCAL_CERT=true
+      fi
+      : "${FSM_WEBKIT_CERT_FILE:?Set both TLS certificate and key paths.}" "${FSM_WEBKIT_KEY_FILE:?Set both TLS certificate and key paths.}"
+      node tests/browser/portal-tls.mjs "$portal_https_port" "$FSM_PORTAL_PORT" "$FSM_WEBKIT_CERT_FILE" "$FSM_WEBKIT_KEY_FILE" &
+      ui_pids+=("$!")
+      export FSM_HUB_ORIGIN="https://127.0.0.1:$portal_https_port"
+    fi
     export FSM_PORTAL_ORIGIN="$FSM_HUB_ORIGIN"
     export FSM_CENTRAL_ORIGIN="http://127.0.0.1:${FSM_CENTRAL_PORT:-3103}"
     export FSM_HUB_MAIL_MODE=simulator
@@ -255,7 +276,7 @@ FORM
 )
     export FSM_WEB_ORIGIN="http://127.0.0.1:${FSM_WEB_PORT:-3100}"
     export FSM_SITES_ORIGIN="http://127.0.0.1:${FSM_SITES_PORT:-3101}"
-    export FSM_PORTAL_ORIGIN="http://127.0.0.1:${FSM_PORTAL_PORT:-3102}"
+    export FSM_PORTAL_ORIGIN="$FSM_HUB_ORIGIN"
     launch_ui(){
       local app=$1 port=$2
       local next_args=(dev --webpack)
@@ -280,6 +301,7 @@ FORM
     ui_pids+=("$api_pid")
     # Wait for all four listeners before driving either browser through a login or publication.
     extra_ports=()
+    if [[ "${2:-}" == customer-keyboard ]]; then extra_ports+=("$portal_https_port"); fi
     if [[ "${2:-}" == backoffice ]]; then extra_ports+=("$FSM_BACKOFFICE_PORT"); fi
     if [[ "${2:-}" == central ]]; then extra_ports+=("$FSM_CENTRAL_PORT"); fi
     if [[ "${2:-}" == lifecycle ]]; then

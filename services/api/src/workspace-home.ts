@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { getNamedType, isObjectType, type GraphQLResolveInfo } from 'graphql';
 import { collectFields, collectSubfields } from 'graphql/execution/collectFields.js';
 import type { PoolClient } from 'pg';
@@ -15,7 +16,7 @@ import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 
 export const workspaceHomeSchema = `
- type StaffIdentityCard { memberName:String!,businessName:String!,region:String!,timezone:String!,actions:[String!]!,tools:[String!]!,areas:[String!]! }
+ type StaffIdentityCard { accessVersion:String!,roleKey:String!,memberName:String!,businessName:String!,region:String!,timezone:String!,actions:[String!]!,tools:[String!]!,areas:[String!]! }
  type WorkspaceCrewRow {id:ID!,name:String!,current:String,status:String!,done:Int!,total:Int!}
  type WorkspaceDay {done:Int!,inProgress:Int!,late:Int!,upcoming:Int!,people:Int!,crew:[WorkspaceCrewRow!]!,tomorrow:Int!,unassigned:Int!,showTimers:Boolean!}
  type WorkspaceMoney {currency:String!,invoiced:String!,collected:String!,owed:String!}
@@ -42,7 +43,11 @@ async function identity(db: PoolClient, p: TrustedPolicyContext) {
   const tools: string[] = [];
   if (canExportWorkspace(db, p, p.account.id)) tools.push('workspaceExport');
   if (canReadSecurityStatus(p)) tools.push('accountSecurity');
-  return { ...row, areas, actions, tools };
+  const policyGrants = p.grants.map(g => JSON.stringify([g.resource,g.action,g.scope,g.source,g.effect])).sort();
+  const addons = (p.account.addons ?? []).map(a => JSON.stringify(a)).sort();
+  const accessVersion = createHash('sha256').update(JSON.stringify([p.account.id,p.principal.memberId,p.principal.role,
+    p.account.access,p.account.subscription,addons,policyGrants])).digest('hex');
+  return { ...row, areas, actions, tools, roleKey:p.principal.role, accessVersion };
 }
 async function scopedReport(
   db: PoolClient,

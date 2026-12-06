@@ -145,7 +145,7 @@ export async function protectOwnerLogin(app: Pool, identity: Pool, session: Sess
 }
 async function eligible(db: PoolClient, p: TrustedPolicyContext, actor: IdentityPrincipal) {
   const gateway = await merchant(db, actor.tenantId);
-  if (actor.roleKey !== 'owner' || !gateway || p.account.access !== 'open')
+  if (actor.roleKey !== 'owner' || p.principal.role !== 'owner' || !gateway || p.account.access !== 'open')
     stop('forbidden', 'A current payments account owner is required.');
   return gateway;
 }
