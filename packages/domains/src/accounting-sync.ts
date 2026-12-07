@@ -1,3 +1,4 @@
+import { providerSession, sessionTransaction } from './provider-session.ts';
 import { isRecordedPaymentMethod } from '../../contracts/src/recorded-payments.ts';
 import { randomUUID, createHash, createHmac } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -166,36 +167,64 @@ async function mapped(
     ],
   );
 }
-export async function importDirectory(db: PoolClient, p: TrustedPolicyContext, id: string) {
-  const c = await getConn(db, p.account.id, id);
+// Each page commits independently, so recheck the initiating session and current grants
+// under the tenant lock before applying provider data.
+async function pagePolicy(db: PoolClient, p: TrustedPolicyContext, connection: Conn) {
+  const member = p.principal.memberId;
+  if (!member) return fail('FORBIDDEN', 'Accounting access expired.');
+  await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [connection.tenant]);
+  const { audit } = (await db.query("SELECT nullif(current_setting('fsm.audit_session',true),'') AS audit")).rows[0];
+  if (audit && !(await db.query(`SELECT FROM access_sessions WHERE tenant_id=$1 AND member_id=$2 AND id=$3
+    AND revoked_at IS NULL AND expires_at>clock_timestamp()`, [connection.tenant, member, audit])).rowCount)
+    return fail('FORBIDDEN', 'Accounting session expired.');
+  const live = await getConn(db, connection.tenant, connection.id);
+  if (live.account !== connection.account || live.authorizer !== connection.authorizer)
+    return fail('CONFLICT', 'Accounting connection changed.');
+  const current = await authorizerPolicy(db, { ...live, authorizer: member });
+  const policy = { ...current, transport: p.transport };
+  workspace(policy, true);
+  return policy;
+}
+
+export async function importDirectory(caller: PoolClient, p: TrustedPolicyContext, id: string) {
   workspace(p, true);
-  if (c.provider !== 'qbo') fail('INVALID_INPUT', 'Xero does not support initial import.');
-  const ctx = connected({ ...p, transaction: db }, c);
-  connectorDecision(ctx, 'FIN-082', 'write', source(ctx, 'item', c.id));
-  if (c.imported) return { count: 0, alreadyImported: true };
-  const rail = bookRail(c.credential === 'simulator:books'),
-    auth = await readyRail(db, c);
-  let count = 0;
-  for (const kind of ['customer', 'item'] as const) {
-    for (const row of await rail.directory(db, auth, kind)) {
-      const list =
-        kind === 'customer'
-          ? 'SELECT id FROM clients WHERE tenant_id=$1 AND merged_into IS NULL AND lower(btrim(display_name))=lower(btrim($2))'
-          : 'SELECT id FROM catalog_items WHERE tenant_id=$1 AND archived_at IS NULL AND lower(btrim(name))=lower(btrim($2))';
-      const matches = (await db.query(list, [c.tenant, row.name])).rows.map((x) => x.id);
-      for (const match of matches) source(ctx, kind, match);
-      await db.query(
-        'INSERT INTO accounting_import_candidates(tenant_id,connection_id,kind,external_ref,data,candidate_ids) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING',
-        [c.tenant, c.id, kind, row.id, row, matches],
-      );
-      count++;
+  return providerSession(caller, p.account.id, uuid(id), async db => {
+    const c = await getConn(db, p.account.id, id);
+    if (c.provider !== 'qbo') return fail('INVALID_INPUT', 'Xero does not support initial import.');
+    const check = (current: TrustedPolicyContext) => {
+      const ctx = connected({ ...current, transaction: db }, c);
+      connectorDecision(ctx, 'FIN-082', 'write', source(ctx, 'item', c.id));
+      return ctx;
+    };
+    check(p);
+    if (c.imported) return { count: 0, alreadyImported: true };
+    const rail = bookRail(c.credential === 'simulator:books');
+    let count = 0;
+    for (const kind of ['customer', 'item'] as const) {
+      for (let offset=0; ; offset+=500) {
+        const rows = await rail.directory(db, await readyRail(db, c), kind, offset);
+        await sessionTransaction(db, async () => {
+          const ctx = check(await pagePolicy(db, p, c));
+          const list = kind === 'customer'
+            ? 'SELECT id FROM clients WHERE tenant_id=$1 AND merged_into IS NULL AND lower(btrim(display_name))=lower(btrim($2))'
+            : 'SELECT id FROM catalog_items WHERE tenant_id=$1 AND archived_at IS NULL AND lower(btrim(name))=lower(btrim($2))';
+          for (const row of rows) {
+            const matches = (await db.query(list, [c.tenant, row.name])).rows.map(x => x.id);
+            for (const match of matches) source(ctx, kind, match);
+            await db.query(
+              'INSERT INTO accounting_import_candidates(tenant_id,connection_id,kind,external_ref,data,candidate_ids) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING',
+              [c.tenant,c.id,kind,row.id,row,matches],
+            );
+          }
+          if (kind === 'item' && rows.length < 500)
+            await db.query('UPDATE accounting_connections SET initial_import_at=now() WHERE tenant_id=$1 AND id=$2',[c.tenant,c.id]);
+        });
+        count += rows.length;
+        if (rows.length < 500) break;
+      }
     }
-  }
-  await db.query('UPDATE accounting_connections SET initial_import_at=now() WHERE tenant_id=$1 AND id=$2', [
-    c.tenant,
-    c.id,
-  ]);
-  return { count, alreadyImported: false };
+    return { count, alreadyImported: false };
+  });
 }
 export async function resolveImport(
   db: PoolClient,
@@ -409,12 +438,12 @@ async function buildDocs(
   } else if (j.kind === 'invoice') {
     const r = await row(
       db,
-      "SELECT *,to_char(issued_on,'YYYY-MM-DD') AS day,to_char(due_on,'YYYY-MM-DD') due FROM invoices WHERE tenant_id=$1 AND id=$2 AND issue_entry_id IS NOT NULL AND state IN('issued','paid','written_off','void')",
+      "SELECT *,to_char(issued_on,'YYYY-MM-DD') AS day,to_char(due_on,'YYYY-MM-DD') due FROM invoices WHERE tenant_id=$1 AND id=$2 AND issue_entry_id IS NOT NULL AND state IN('issued','paid','written_off','void','reverted')",
       t,
       id,
     );
     if (j.version.startsWith('void/')) {
-      if (r.state !== 'void') throw new BookError('manual','The queued void differs from the current invoice.');
+      if (!['void','reverted'].includes(r.state)) throw new BookError('manual','The queued void differs from the current invoice.');
       docs.push({...base('invoice',id,r.number,r.currency,r.day), lifecycle:'void',totalMinor:'0'});
       return {docs,warnings};
     }
@@ -603,124 +632,112 @@ async function buildDocs(
   return { docs, warnings };
 }
 export async function drainAccounting(pool: Pool, tenant: string): Promise<boolean> {
-  const db = await pool.connect();
-  let discard = false;
-  try {
-    await db.query('BEGIN');
-    await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [tenant]);
-    // Staff operations lock the tenant before the book. Use the same order when claiming outbound work.
-    await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE',[tenant]);
-    const job = (
-      await db.query<Item & { connection_id: string }>(
-        `SELECT ${itemsFields},connection_id FROM accounting_sync_items s WHERE tenant_id=$1 AND direction='outbound' AND state IN('queued','retry')
-   AND NOT EXISTS(SELECT FROM accounting_sync_conflicts f WHERE f.tenant_id=s.tenant_id AND f.connection_id=s.connection_id AND f.entity_type=s.entity_type AND f.local_id=s.local_id AND f.state='open')
-   AND coalesce(retry_at,'-infinity')<=now() AND EXISTS(SELECT FROM accounting_connections c WHERE (c.tenant_id,c.id)=(s.tenant_id,s.connection_id) AND c.active AND c.authorized_by IS NOT NULL)
-   ORDER BY sequence FOR UPDATE SKIP LOCKED LIMIT 1`,
-        [tenant],
-      )
-    ).rows[0];
-    if (!job) {
-      await db.query('COMMIT');
-      return false;
-    }
-    // Serialize writes to the same remote organization. Provider idempotency keys survive a lost acknowledgment or database rollback.
-    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [job.connection_id]);
-    const c = await getConn(db, tenant, job.connection_id);
-    try {
-      const processor = !!(
-        await db.query('SELECT FROM payment_gateways WHERE tenant_id=$1 AND enabled', [tenant])
-      ).rowCount;
-      const p = connected(await authorizerPolicy(db, c), c, processor),
-        auth = await partnerCredentialContext.run(pool, () => readyRail(db, c)),
-        rail = bookRail(c.credential === 'simulator:books');
-      async function publish(item: Item) {
-        const primary = source(p, item.kind, item.local),
-          feature = c.provider === 'xero' ? 'FIN-089' : c.profile === 'legacy' ? 'FIN-087' : 'FIN-083';
-        connectorDecision(p, feature, 'write', primary, item.id);
-        const mappedAlready = await mapObject(db, c, item.kind, item.local);
-        if (mappedAlready && BigInt(mappedAlready.sequence) > BigInt(item.sequence))
-          return { remote: mappedAlready.id, warnings: ['Superseded by a later local revision.'] };
-        const prerequisite = async (kind: 'customer' | 'invoice', id: string): Promise<string> => {
-          source(p, kind, id);
-          const prev = await mapObject(db, c, kind, id);
-          if (prev) return prev.id;
-          if (kind === 'invoice' && c.provider === 'xero') {
-            const eligible = (
-              await db.query(
-                "SELECT FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='invoice' AND local_id=$3",
-                [tenant, c.id, id],
-              )
-            ).rowCount;
-            if (!eligible)
-              throw new BookError('manual', 'Historical Xero invoices require a manual payment match.');
+  return recurringTransaction(pool,tenant,async caller => {
+    const candidate=(await caller.query(`SELECT s.connection_id FROM accounting_sync_items s JOIN accounting_connections c
+      ON(c.tenant_id,c.id)=(s.tenant_id,s.connection_id) WHERE s.tenant_id=$1 AND s.entity_type<>'payroll_time'
+      AND s.direction='outbound' AND s.state IN ('queued','retry') AND coalesce(s.retry_at,'-infinity')<=now()
+      AND c.active AND c.authorized_by IS NOT NULL AND NOT EXISTS (SELECT FROM accounting_sync_conflicts f
+      WHERE (f.tenant_id,f.connection_id,f.entity_type,f.local_id)=(s.tenant_id,s.connection_id,s.entity_type,s.local_id) AND f.state='open')
+      ORDER BY s.sequence LIMIT 1`,[tenant])).rows[0];
+    if (!candidate) return false;
+    return providerSession(caller,tenant,candidate.connection_id,async db => {
+      const job = (
+        await db.query<Item & { connection_id: string }>(
+          `SELECT ${itemsFields},connection_id FROM accounting_sync_items s WHERE tenant_id=$1 AND connection_id=$2 AND entity_type<>'payroll_time' AND direction='outbound' AND state IN('queued','retry')
+     AND NOT EXISTS(SELECT FROM accounting_sync_conflicts f WHERE f.tenant_id=s.tenant_id AND f.connection_id=s.connection_id AND f.entity_type=s.entity_type AND f.local_id=s.local_id AND f.state='open')
+     AND coalesce(retry_at,'-infinity')<=now() AND EXISTS(SELECT FROM accounting_connections c WHERE (c.tenant_id,c.id)=(s.tenant_id,s.connection_id) AND c.active AND c.authorized_by IS NOT NULL)
+     ORDER BY sequence LIMIT 1`,
+          [tenant,candidate.connection_id],
+        )
+      ).rows[0];
+      if (!job) return false;
+      const c = await getConn(db, tenant, job.connection_id);
+      try {
+        const processor = !!(
+          await db.query('SELECT FROM payment_gateways WHERE tenant_id=$1 AND enabled', [tenant])
+        ).rowCount;
+        const p = connected(await authorizerPolicy(db, c), c, processor),
+          auth = await partnerCredentialContext.run(pool, () => readyRail(db, c)),
+          rail = bookRail(c.credential === 'simulator:books');
+        async function publish(item: Item) {
+          const primary = source(p, item.kind, item.local),
+            feature = c.provider === 'xero' ? 'FIN-089' : c.profile === 'legacy' ? 'FIN-087' : 'FIN-083';
+          connectorDecision(p, feature, 'write', primary, item.id);
+          const mappedAlready = await mapObject(db, c, item.kind, item.local);
+          if (mappedAlready && BigInt(mappedAlready.sequence) > BigInt(item.sequence))
+            return { remote: mappedAlready.id, warnings: ['Superseded by a later local revision.'] };
+          const prerequisite = async (kind: 'customer' | 'invoice', id: string): Promise<string> => {
+            source(p, kind, id);
+            const prev = await mapObject(db, c, kind, id);
+            if (prev) return prev.id;
+            if (kind === 'invoice' && c.provider === 'xero') {
+              const eligible = (
+                await db.query(
+                  "SELECT FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='invoice' AND local_id=$3",
+                  [tenant, c.id, id],
+                )
+              ).rowCount;
+              if (!eligible)
+                throw new BookError('manual', 'Historical Xero invoices require a manual payment match.');
+            }
+            const children = await buildDocs(db, c, { ...item, kind, local: id }, prerequisite),
+              doc = children.docs[0];
+            if (!doc) throw new BookError('validation', 'Missing accounting dependency.');
+            const ack = await rail.send(db, auth, doc, c.config, 'd-' + id);
+            await mapped(db, c, kind, id, ack, '0', doc);
+            return ack.id;
+          };
+          const { docs, warnings } = await buildDocs(db, c, item, prerequisite);
+          let remote: string | null = null;
+          for (const doc of docs) {
+            const prev = await mapObject(db, c, doc.kind, doc.id),
+              key = createHash('sha256')
+                .update(item.id + '/' + doc.kind + '/' + doc.id)
+                .digest('hex')
+                .slice(0, 48);
+            if (doc.lifecycle==='void' && !prev) {
+              const pending = (await db.query(
+                `SELECT FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$4 AND local_id=CASE WHEN $4='payment' THEN
+                   (SELECT payment_id FROM refunds WHERE tenant_id=$1 AND id=$3) ELSE $3::uuid END
+                 AND direction='outbound' AND local_version NOT LIKE 'void/%' AND state IN('queued','retry')`,
+                [tenant,c.id,item.local,item.kind === 'refund' ? 'payment' : 'invoice']
+              )).rowCount;
+              throw new BookError(pending ? 'temporary' : 'manual',pending ? 'Waiting for the original accounting export.' : 'Reconcile the unmapped original provider record before voiding.');
+            }
+            const ack = await rail.send(db, auth, doc, c.config, key, prev);
+            await mapped(db, c, doc.kind, doc.id, ack, item.sequence, doc);
+            remote ??= ack.id;
           }
-          const children = await buildDocs(db, c, { ...item, kind, local: id }, prerequisite),
-            doc = children.docs[0];
-          if (!doc) throw new BookError('validation', 'Missing accounting dependency.');
-          const ack = await rail.send(db, auth, doc, c.config, 'd-' + id);
-          await mapped(db, c, kind, id, ack, '0', doc);
-          return ack.id;
-        };
-        const { docs, warnings } = await buildDocs(db, c, item, prerequisite);
-        let remote: string | null = null;
-        for (const doc of docs) {
-          const prev = await mapObject(db, c, doc.kind, doc.id),
-            key = createHash('sha256')
-              .update(item.id + '/' + doc.kind + '/' + doc.id)
-              .digest('hex')
-              .slice(0, 48);
-          if (doc.lifecycle==='void' && !prev) {
-            const pending = (await db.query(
-              `SELECT FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$4 AND local_id=CASE WHEN $4='payment' THEN
-                 (SELECT payment_id FROM refunds WHERE tenant_id=$1 AND id=$3) ELSE $3::uuid END
-               AND direction='outbound' AND local_version NOT LIKE 'void/%' AND state IN('queued','retry')`,
-              [tenant,c.id,item.local,item.kind === 'refund' ? 'payment' : 'invoice']
-            )).rowCount;
-            throw new BookError(pending ? 'temporary' : 'manual',pending ? 'Waiting for the original accounting export.' : 'Reconcile the unmapped original provider record before voiding.');
-          }
-          const ack = await rail.send(db, auth, doc, c.config, key, prev);
-          await mapped(db, c, doc.kind, doc.id, ack, item.sequence, doc);
-          remote ??= ack.id;
+          return { remote, warnings };
         }
-        return { remote, warnings };
+        const result = await publish(job);
+        await db.query(
+          `UPDATE accounting_sync_items SET state=$3,external_ref=$4,message=$5,error_code=NULL,attempt_count=attempt_count+1,completed_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2`,
+          [
+            tenant,
+            job.id,
+            result.warnings.length ? (result.remote ? 'warning' : 'manual') : 'sent',
+            result.remote,
+            result.warnings.join(' ') || null,
+          ],
+        );
+      } catch (e) {
+        if (!(e instanceof BookError) && !(e instanceof AccountingError)) throw e;
+        const temporary = e instanceof BookError && e.code === 'temporary' && job.attempts < 7;
+        await db.query(
+          `UPDATE accounting_sync_items SET state=$3,error_code=$4,message=$5,attempt_count=attempt_count+1,retry_at=CASE WHEN $3='retry' THEN now()+make_interval(secs=>least(3600,5*power(2,attempt_count)::int)) END,updated_at=now() WHERE tenant_id=$1 AND id=$2`,
+          [
+            tenant,
+            job.id,
+            temporary ? 'retry' : e.code === 'manual' || job.version.startsWith('void/') ? 'manual' : 'dead_letter',
+            e.code,
+            e.message.slice(0, 240),
+          ],
+        );
       }
-      const result = await publish(job);
-      await db.query(
-        `UPDATE accounting_sync_items SET state=$3,external_ref=$4,message=$5,error_code=NULL,attempt_count=attempt_count+1,completed_at=now(),updated_at=now() WHERE tenant_id=$1 AND id=$2`,
-        [
-          tenant,
-          job.id,
-          result.warnings.length ? (result.remote ? 'warning' : 'manual') : 'sent',
-          result.remote,
-          result.warnings.join(' ') || null,
-        ],
-      );
-    } catch (e) {
-      if (!(e instanceof BookError) && !(e instanceof AccountingError)) throw e;
-      const temporary = e instanceof BookError && e.code === 'temporary' && job.attempts < 7;
-      await db.query(
-        `UPDATE accounting_sync_items SET state=$3,error_code=$4,message=$5,attempt_count=attempt_count+1,retry_at=CASE WHEN $3='retry' THEN now()+make_interval(secs=>least(3600,5*power(2,attempt_count)::int)) END,updated_at=now() WHERE tenant_id=$1 AND id=$2`,
-        [
-          tenant,
-          job.id,
-          temporary ? 'retry' : e.code === 'manual' || job.version.startsWith('void/') ? 'manual' : 'dead_letter',
-          e.code,
-          e.message.slice(0, 240),
-        ],
-      );
-    }
-    await db.query('COMMIT');
-    return true;
-  } catch (e) {
-    try {
-      await db.query('ROLLBACK');
-    } catch {
-      discard = true;
-    }
-    throw e;
-  } finally {
-    db.release(discard);
-  }
+      return true;
+    },pool);
+  });
 }
 export async function syncCallback(db: PoolClient, c: Conn, ref: string, itemId: string, sequence: string) {
   const item = (
@@ -1059,34 +1076,34 @@ async function reconcileChange(
 }
 export async function pullAccountingChanges(db: PoolClient, p: TrustedPolicyContext, connectionId: string) {
   workspace(p, true);
-  await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [p.account.id]);
-  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [uuid(connectionId)]);
-  const c = await getConn(db, p.account.id, connectionId);
-  const settings = (
-    await db.query(
-      'SELECT sync_direction,last_pull_cursor FROM accounting_connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
-      [c.tenant, c.id],
-    )
-  ).rows[0];
-  if (settings.sync_direction === 'one_way_push') return { skipped: true, applied: 0, conflicts: 0 };
-  const rail = bookRail(c.credential === 'simulator:books');
-  const page = await rail.pullChanges(db, await readyRail(db, c), settings.last_pull_cursor, c.since);
-  let applied = 0,
-    conflicts = 0;
-  for (const change of page.changes) {
-    const outcome = await reconcileChange(db, c, p, change);
-    if (outcome === 'applied') applied++;
-    if (outcome === 'conflict') conflicts++;
-  }
-  await db.query(
-    'UPDATE accounting_connections SET last_pull_at=now(),pull_retry_at=NULL,last_pull_cursor=$3 WHERE tenant_id=$1 AND id=$2',
-    [c.tenant, c.id, page.cursor],
-  );
-  return { skipped: false, applied, conflicts };
+  return providerSession(db,p.account.id,uuid(connectionId),async session => {
+    let applied=0, conflicts=0;
+    for (let n=0;n<12;n++) {
+      const c=await getConn(session,p.account.id,connectionId);
+      const settings=(await session.query('SELECT sync_direction,last_pull_cursor FROM accounting_connections WHERE tenant_id=$1 AND id=$2',[c.tenant,c.id])).rows[0];
+      if (settings.sync_direction==='one_way_push') return {skipped:true,applied,conflicts};
+      const rail=bookRail(c.credential==='simulator:books');
+      const page=await rail.pullChanges(session,await readyRail(session,c),settings.last_pull_cursor,c.since,true);
+      await sessionTransaction(session,async () => {
+        const current=await pagePolicy(session,p,c);
+        const active=(await session.query(`SELECT FROM accounting_connections WHERE tenant_id=$1 AND id=$2
+          AND sync_direction='two_way' AND last_pull_cursor IS NOT DISTINCT FROM $3 FOR UPDATE`,[c.tenant,c.id,settings.last_pull_cursor])).rowCount;
+        if (!active) throw new BookError('temporary','Connection changed during provider pull.');
+        for (const change of page.changes) {
+          const outcome=await reconcileChange(session,c,current,change);
+          if (outcome==='applied') applied++;
+          if (outcome==='conflict') conflicts++;
+        }
+        await session.query(`UPDATE accounting_connections SET last_pull_at=CASE WHEN $4 THEN NULL ELSE now() END,
+          pull_retry_at=NULL,last_pull_cursor=$3 WHERE tenant_id=$1 AND id=$2`,[c.tenant,c.id,page.cursor,!!page.more]);
+      });
+      if (!page.more) break;
+    }
+    return {skipped:false,applied,conflicts};
+  });
 }
 export async function drainAccountingPull(pool: Pool, t: string) {
   const result = await recurringTransaction(pool, t, async (db) => {
-    await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
     const next = (
       await db.query(
         `SELECT id FROM accounting_connections WHERE tenant_id=$1 AND authorized_by IS NOT NULL AND active
@@ -1096,14 +1113,15 @@ export async function drainAccountingPull(pool: Pool, t: string) {
       )
     ).rows[0];
     if (!next) return false;
-    await db.query('SAVEPOINT provider_pull');
     try {
       const c = await getConn(db, t, next.id);
       const policy = await authorizerPolicy(db,c);
       await partnerCredentialContext.run(pool, () => pullAccountingChanges(db, policy, c.id));
       return true;
     } catch (error) {
-      await db.query('ROLLBACK TO SAVEPOINT provider_pull');
+      await db.query('ROLLBACK');
+      await db.query('BEGIN');
+      await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[t]);
       await db.query(
         "UPDATE accounting_connections SET pull_retry_at=now()+interval '10 minutes' WHERE tenant_id=$1 AND id=$2",
         [t, next.id],
@@ -1130,7 +1148,7 @@ export async function resolveAccountingConflict(
     ])
   ).rows[0];
   if (!k) fail('NOT_FOUND', 'Conflict unavailable.');
-  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [k.connection_id]);
+  if (!(await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) acquired',[k.connection_id])).rows[0].acquired) fail('CONFLICT','Accounting synchronization is in progress.');
   const c = await getConn(db, t, k.connection_id);
   const f = (
     await db.query('SELECT * FROM accounting_sync_conflicts WHERE tenant_id=$1 AND id=$2 FOR UPDATE', [
@@ -1199,7 +1217,7 @@ export async function providerStatus(db: PoolClient, p: TrustedPolicyContext, pr
 
 export async function migrateLegacyQuickBooks(db: PoolClient, p: TrustedPolicyContext, id: string) {
   workspace(p, true);
-  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [uuid(id)]);
+  if (!(await db.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) acquired',[uuid(id)])).rows[0].acquired) fail('CONFLICT','Accounting synchronization is in progress.');
   const c = await getConn(db, p.account.id, id);
   const stored = (await db.query(
     'SELECT country,legacy_migrated_at FROM accounting_connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE',

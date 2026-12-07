@@ -18,7 +18,7 @@ export async function periodReconciliations(db: PoolClient, c: BookContext, peri
      ) balance
      WHERE p.tenant_id=$1 AND ($3::uuid IS NULL OR p.id=$3)
        AND ((p.state<>'closed' AND f.disconnected_at IS NULL) OR (p.state='closed' AND r.reviewed_at IS NOT NULL))
-     ORDER BY p.starts_on DESC,f.institution,f.id`,
+     ORDER BY p.starts_on DESC,f.institution,f.id LIMIT 200`,
       [c.tenant, c.engagement, periodId ?? null]
     )
   ).rows;
@@ -52,31 +52,31 @@ export async function bookWorkspace(db: PoolClient, c: BookContext) {
   ARRAY(SELECT jsonb_build_object('entryId',l.entry_id,'sequence',l.sequence,'accountId',a.id,'reference',p.provider_ref,'arrival',p.arrival_on)
         ${recentPayoutLines} ${unmatchedPayout} ORDER BY p.arrival_on DESC,p.id LIMIT 10)
  ELSE ARRAY[]::jsonb[] END AS "payoutMatches"
- FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id) LEFT JOIN journal_entries j ON (j.tenant_id,j.id)=(b.tenant_id,b.entry_id) WHERE b.tenant_id=$1 AND f.engagement_id=$2 AND (b.removed_at IS NULL OR b.needs_amendment) ORDER BY b.effective_on DESC,b.id`,
+ FROM bank_transactions b JOIN bank_feeds f ON(f.tenant_id,f.id)=(b.tenant_id,b.feed_id) LEFT JOIN journal_entries j ON (j.tenant_id,j.id)=(b.tenant_id,b.entry_id) WHERE b.tenant_id=$1 AND f.engagement_id=$2 AND (b.removed_at IS NULL OR b.needs_amendment) ORDER BY (b.needs_amendment OR b.state NOT IN ('posted','matched')) DESC,b.effective_on DESC,b.id LIMIT 200`,
       [t, e, Boolean(c.operator)]
     )
   ).rows;
   const tasks = (
     await db.query(
-      'SELECT id,transaction_id AS "transactionId",period_id AS "periodId",audience,description,state,answer,resolution_reason AS "resolutionReason",to_char(due_on,\'YYYY-MM-DD\') AS "dueOn" FROM book_tasks WHERE tenant_id=$1 AND engagement_id=$2 AND ($3::boolean OR audience=\'client\') ORDER BY (state=\'resolved\'),due_on,id',
+      'SELECT id,transaction_id AS "transactionId",period_id AS "periodId",audience,description,state,answer,resolution_reason AS "resolutionReason",to_char(due_on,\'YYYY-MM-DD\') AS "dueOn" FROM book_tasks WHERE tenant_id=$1 AND engagement_id=$2 AND ($3::boolean OR audience=\'client\') ORDER BY (state=\'resolved\'),due_on,id LIMIT 200',
       [t, e, Boolean(c.operator)]
     )
   ).rows;
   const messages = (
     await db.query(
-      "SELECT id,CASE WHEN author_operator IS NULL THEN 'Subscriber' ELSE 'Bookkeeper' END speaker,body,sent_at AS \"sentAt\" FROM book_messages WHERE tenant_id=$1 AND engagement_id=$2 ORDER BY sent_at,id",
+      "SELECT id,CASE WHEN author_operator IS NULL THEN 'Subscriber' ELSE 'Bookkeeper' END speaker,body,sent_at AS \"sentAt\" FROM (SELECT * FROM book_messages WHERE tenant_id=$1 AND engagement_id=$2 ORDER BY sent_at DESC,id DESC LIMIT 200) recent ORDER BY sent_at,id",
       [t, e]
     )
   ).rows;
   const periods = (
     await db.query(
-      'SELECT id,to_char(starts_on,\'YYYY-MM-DD\') AS "from",to_char(ends_on,\'YYYY-MM-DD\') AS "to",state,review_due_at AS "dueAt",closed_at AS "closedAt" FROM book_periods WHERE tenant_id=$1 ORDER BY starts_on DESC',
+      'SELECT id,to_char(starts_on,\'YYYY-MM-DD\') AS "from",to_char(ends_on,\'YYYY-MM-DD\') AS "to",state,review_due_at AS "dueAt",closed_at AS "closedAt" FROM book_periods WHERE tenant_id=$1 ORDER BY starts_on DESC LIMIT 120',
       [t]
     )
   ).rows;
   const catchups = (
     await db.query(
-      'SELECT id,to_char(first_month,\'YYYY-MM\') AS "firstMonth",months,quote_ref AS "quoteRef",state FROM catchup_assignments WHERE tenant_id=$1 AND engagement_id=$2 ORDER BY first_month DESC,id',
+      'SELECT id,to_char(first_month,\'YYYY-MM\') AS "firstMonth",months,quote_ref AS "quoteRef",state FROM catchup_assignments WHERE tenant_id=$1 AND engagement_id=$2 ORDER BY first_month DESC,id LIMIT 100',
       [t, e]
     )
   ).rows;

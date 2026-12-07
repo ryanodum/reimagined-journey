@@ -154,7 +154,26 @@ function parseCards(text: string): Row[] {
         card.contacts = JSON.stringify([{ displayName: card.displayName, methods }]);
         card.properties = JSON.stringify(props);
       }
-      rows.push(extended ?? card);
+      if (extended) {
+        // Standard fields carry user edits. Keep FSM-only contact and property attributes.
+        const contacts: {displayName:string;methods:{kind:string;value:string}[]}[] = JSON.parse(extended.contacts || '[]');
+        const byKind = new Map(['email','phone'].map(kind=>[kind,methods.filter(m=>m.kind===kind)]));
+        for (const contact of contacts) {
+          contact.methods = contact.methods.flatMap(m=>{
+            const edited=byKind.get(m.kind)?.shift();
+            return edited ? [{...m,value:edited.value}] : [];
+          });
+        }
+        for (const extra of byKind.values()) {
+          if (!extra.length) continue;
+          if (!contacts.length) contacts.push({displayName:card.displayName,methods:[]});
+          contacts[0].methods.push(...extra);
+        }
+        const originals:Record<string,unknown>[]=JSON.parse(extended.properties || '[]');
+        card.contacts=JSON.stringify(contacts);
+        card.properties=JSON.stringify(props.map((p,index)=>({...originals[index],...p})));
+      }
+      rows.push({ ...extended, ...card });
       if (rows.length > 5000) invalid('Import supports at most 5,000 cards.');
       card = undefined;
       continue;

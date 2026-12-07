@@ -1,4 +1,5 @@
 'use client';
+import { formatMinor as cash } from './money';
 import { FieldworkWordmark } from '@fsm/ui/brand';
 import CentralMembers from './CentralMembers';
 import NetworkReport,{reports} from './NetworkReport';
@@ -40,8 +41,7 @@ const basisLabels: Record<string, string> = {
   payments: 'Payments',
   paid_invoices: 'Paid invoices',
 };
-const cash = (v: string, cur: string) =>
-  new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(Number(v) / 100);
+
 async function api(action: string, body: object) {
   const r = await fetch('/api/central/' + action, {
     method: 'POST',
@@ -180,8 +180,7 @@ export default function Workspace({ route }: { route: string }) {
             code: d.get('code'),
             remember: d.get('remember') === 'on',
           });
-          setVerify(null);
-          await reload();
+          location.reload();
         })}>
           <h1>Verify sign-in</h1>
           <label>

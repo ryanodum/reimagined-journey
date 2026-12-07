@@ -1,3 +1,4 @@
+import { partnerCredentialContext } from '../../../packages/domains/src/partner-credential-context.ts';
 import type { Pool, PoolClient } from 'pg';
 import { synchronizeBookItem } from '../../../packages/domains/src/bookkeeping-banks.ts';
 import { quoteSenderAvailable } from '../../../packages/connectors/src/quote-messenger.ts';
@@ -63,23 +64,20 @@ export async function drainManagedBooks(pool: Pool, tenant: string) {
     let worked = await deliver(db, tenant);
     const item = (
       await db.query(
-        `WITH ready AS MATERIALIZED (
-        SELECT t.id FROM tenants t WHERE t.id=$1 AND ${eligible}
-        AND EXISTS(SELECT FROM book_bank_items i WHERE i.tenant_id=t.id AND i.due_at<=now() AND i.disconnected_at IS NULL)
-        FOR UPDATE OF t SKIP LOCKED
-      )
-      SELECT b.id FROM ready JOIN book_bank_items b ON b.tenant_id=ready.id JOIN bookkeeping_engagements e ON(e.tenant_id,e.id)=(b.tenant_id,b.engagement_id) AND e.setup_state<>'ended' WHERE b.tenant_id=$1 AND b.due_at<=now() AND b.disconnected_at IS NULL
- ORDER BY b.due_at,b.id LIMIT 1 FOR UPDATE OF b SKIP LOCKED`,
+        `SELECT b.id FROM book_bank_items b JOIN bookkeeping_engagements e
+          ON (e.tenant_id,e.id)=(b.tenant_id,b.engagement_id) AND e.setup_state<>'ended'
+         WHERE b.tenant_id=$1 AND b.due_at<=now() AND b.disconnected_at IS NULL AND ${eligible}
+         ORDER BY b.due_at,b.id LIMIT 1`,
         [tenant]
       )
     ).rows[0];
     if (item) {
-      await db.query('SAVEPOINT read_feed');
       try {
-        await synchronizeBookItem(db, tenant, item.id);
-        await db.query('RELEASE SAVEPOINT read_feed');
+        await partnerCredentialContext.run(pool,()=>synchronizeBookItem(db, tenant, item.id));
       } catch (e) {
-        await db.query('ROLLBACK TO SAVEPOINT read_feed');
+        await db.query('ROLLBACK');
+        await db.query('BEGIN');
+        await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[tenant]);
         await db.query(
           "UPDATE book_bank_items SET sync_error='Bank connection needs attention',due_at=now()+interval '15 minutes' WHERE tenant_id=$1 AND id=$2",
           [tenant, item.id]

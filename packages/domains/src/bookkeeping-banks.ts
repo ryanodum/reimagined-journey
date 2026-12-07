@@ -1,3 +1,4 @@
+import { providerSession, sessionTransaction } from './provider-session.ts';
 import { randomUUID, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { bookCommand, bookCheck, type BookContext } from './bookkeeping-access.ts';
@@ -174,13 +175,17 @@ export async function simulateBookFeed(
     return { ref: v.ref, kind: i.kind };
   });
 }
-export async function synchronizeBookItem(db: PoolClient, t: string, item: string) {
-  const row = (
+export async function synchronizeBookItem(caller: PoolClient, t: string, item: string) {
+  return providerSession(caller,t,'bank/'+item,db=>syncBankPages(db,t,item));
+}
+async function syncBankPages(db:PoolClient,t:string,item:string) {
+  const authorizedItem = async () => (
     await db.query(
-      "SELECT b.* FROM book_bank_items b JOIN bookkeeping_engagements e ON(e.tenant_id,e.id)=(b.tenant_id,b.engagement_id) AND e.setup_state<>'ended' JOIN members m ON(m.tenant_id,m.id)=(b.tenant_id,b.authorized_by) AND m.state='active' AND m.role_key IN('owner','admin') WHERE b.tenant_id=$1 AND b.id=$2 AND b.disconnected_at IS NULL FOR UPDATE OF b",
+      "SELECT b.* FROM book_bank_items b JOIN bookkeeping_engagements e ON(e.tenant_id,e.id)=(b.tenant_id,b.engagement_id) AND e.setup_state<>'ended' JOIN members m ON(m.tenant_id,m.id)=(b.tenant_id,b.authorized_by) AND m.state='active' AND m.role_key IN('owner','admin') WHERE b.tenant_id=$1 AND b.id=$2 AND b.disconnected_at IS NULL AND EXISTS (SELECT FROM tenants t JOIN subscriptions s ON s.tenant_id=t.id JOIN addon_subscriptions a ON a.tenant_id=t.id WHERE t.id=b.tenant_id AND t.access_state=\'open\' AND t.country=\'US\' AND t.channel=\'direct\' AND s.state=\'paid\' AND s.valid_during @> now() AND a.addon=\'bookkeeping\' AND a.effective_during @> now())",
       [t, id(item)]
     )
   ).rows[0];
+  const row=await authorizedItem();
   if (!row) return lost('Bank connection authorization changed.');
   const feeds = (
     await db.query(
@@ -202,103 +207,111 @@ export async function synchronizeBookItem(db: PoolClient, t: string, item: strin
     updated = 0,
     removed = 0,
     pages = 0;
-  while (more) {
-    if (++pages > 200) throw Error('Bank synchronization exceeded the pagination bound; cursor retained.');
+  while (more && pages++<8) {
     const page = await rail.sync(access, cursor);
     if (page.more && cursor === page.cursor) throw Error('Institution pagination did not advance.');
-    for (const v of [...page.added, ...page.modified]) {
-      const feed = feeds.find((f) => f.external_account_ref === v.account);
-      if (!feed || v.pending) continue;
-      const previous = (
-        await db.query(
-           `SELECT b.state,b.amount_minor::text,b.memo,b.auto_source_category,to_char(coalesce(b.reviewed_bank_date,b.effective_on),'YYYY-MM-DD') reviewed_day,b.id,
-                 j.event_type='bank.auto_categorized' AS automatic
-             FROM bank_transactions b LEFT JOIN journal_entries j ON (j.tenant_id,j.id)=(b.tenant_id,b.entry_id)
-             WHERE b.tenant_id=$1 AND b.feed_id=$2 AND b.external_ref=$3 FOR UPDATE OF b`,
-          [t, feed.id, v.ref]
-        )
-      ).rows[0];
-      if (previous && ['posted', 'matched'].includes(previous.state)) {
-        const changed =
-          BigInt(previous.amount_minor) !== BigInt(v.amountMinor) || previous.reviewed_day !== v.date ||
-          ('currency' in v && v.currency !== feed.currency) ||
-          (previous.automatic && (previous.memo !== note(v.memo, 1000) ||
-            (previous.auto_source_category ?? '') !== (v.category ?? '')));
-        await db.query(
-          'UPDATE bank_transactions SET needs_amendment=$3,source_snapshot=$4,removed_at=NULL WHERE tenant_id=$1 AND id=$2',
-          [t, previous.id, changed, JSON.stringify(v)]
-        );
-        if (changed)
+    const classify:{id:string;change:BankChange}[]=[];
+    await sessionTransaction(db,async () => {
+      await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE',[t]);
+      if ((await authorizedItem())?.cursor!==cursor) return conflict('Bank connection changed during import.');
+      for (const v of [...page.added, ...page.modified]) {
+        const feed = feeds.find((f) => f.external_account_ref === v.account);
+        if (!feed || v.pending) continue;
+        const previous = (
           await db.query(
-            "INSERT INTO book_tasks(tenant_id,engagement_id,transaction_id,audience,description,state) SELECT $1,$2,$3,'bookkeeper','Reconcile a bank correction to a posted transaction.','open' WHERE NOT EXISTS(SELECT FROM book_tasks WHERE tenant_id=$1 AND transaction_id=$3 AND state='open')",
-            [t, row.engagement_id, previous.id]
-          );
-        else
+             `SELECT b.state,b.amount_minor::text,b.memo,b.auto_source_category,to_char(coalesce(b.reviewed_bank_date,b.effective_on),'YYYY-MM-DD') reviewed_day,b.id,
+                   j.event_type='bank.auto_categorized' AS automatic
+               FROM bank_transactions b LEFT JOIN journal_entries j ON (j.tenant_id,j.id)=(b.tenant_id,b.entry_id)
+               WHERE b.tenant_id=$1 AND b.feed_id=$2 AND b.external_ref=$3 FOR UPDATE OF b`,
+            [t, feed.id, v.ref]
+          )
+        ).rows[0];
+        if (previous && ['posted', 'matched'].includes(previous.state)) {
+          const changed =
+            BigInt(previous.amount_minor) !== BigInt(v.amountMinor) || previous.reviewed_day !== v.date ||
+            ('currency' in v && v.currency !== feed.currency) ||
+            (previous.automatic && (previous.memo !== note(v.memo, 1000) ||
+              (previous.auto_source_category ?? '') !== (v.category ?? '')));
           await db.query(
-            "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='The latest bank record agrees with the reviewed transaction.' WHERE tenant_id=$1 AND transaction_id=$2 AND audience='bookkeeper' AND state<>'resolved'",
-            [t, previous.id]
+            'UPDATE bank_transactions SET needs_amendment=$3,source_snapshot=$4,removed_at=NULL WHERE tenant_id=$1 AND id=$2',
+            [t, previous.id, changed, JSON.stringify(v)]
           );
-      } else {
-      const suggestion = await bookClassifier().suggest(
-        { memo: v.memo, category: v.category, amountMinor: v.amountMinor },
-        chart
-      );
-        await db.query(
-          `INSERT INTO bank_transactions(tenant_id,feed_id,external_ref,effective_on,memo,amount_minor,suggested_category_id,model_version,confidence,state,source_snapshot)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(tenant_id,feed_id,external_ref) DO UPDATE SET effective_on=EXCLUDED.effective_on,memo=EXCLUDED.memo,amount_minor=EXCLUDED.amount_minor,
-    suggested_category_id=EXCLUDED.suggested_category_id,confidence=EXCLUDED.confidence,model_version=EXCLUDED.model_version,source_snapshot=EXCLUDED.source_snapshot,removed_at=NULL,
-    state=CASE WHEN bank_transactions.state='escalated' AND bank_transactions.removed_at IS NULL THEN 'escalated' ELSE EXCLUDED.state END`,
-          [
-            t,
-            feed.id,
-            v.ref,
-            day(v.date),
-            note(v.memo, 1000),
-            v.amountMinor,
-            suggestion.accountId,
-            suggestion.model,
-            suggestion.confidence,
-            suggestion.accountId && suggestion.confidence >= 0.85 ? 'suggested' : 'imported',
-            JSON.stringify(v),
-          ]
-        );
+          if (changed)
+            await db.query(
+              "INSERT INTO book_tasks(tenant_id,engagement_id,transaction_id,audience,description,state) SELECT $1,$2,$3,'bookkeeper','Reconcile a bank correction to a posted transaction.','open' WHERE NOT EXISTS(SELECT FROM book_tasks WHERE tenant_id=$1 AND transaction_id=$3 AND state='open')",
+              [t, row.engagement_id, previous.id]
+            );
+          else
+            await db.query(
+              "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='The latest bank record agrees with the reviewed transaction.' WHERE tenant_id=$1 AND transaction_id=$2 AND audience='bookkeeper' AND state<>'resolved'",
+              [t, previous.id]
+            );
+        } else {
+          const inserted=await db.query(
+            `INSERT INTO bank_transactions(tenant_id,feed_id,external_ref,effective_on,memo,amount_minor,suggested_category_id,model_version,confidence,state,source_snapshot)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(tenant_id,feed_id,external_ref) DO UPDATE SET effective_on=EXCLUDED.effective_on,memo=EXCLUDED.memo,amount_minor=EXCLUDED.amount_minor,
+      suggested_category_id=EXCLUDED.suggested_category_id,confidence=EXCLUDED.confidence,model_version=EXCLUDED.model_version,source_snapshot=EXCLUDED.source_snapshot,removed_at=NULL,
+      state=CASE WHEN bank_transactions.state='escalated' AND bank_transactions.removed_at IS NULL THEN 'escalated' ELSE EXCLUDED.state END RETURNING id`,
+            [
+              t,
+              feed.id,
+              v.ref,
+              day(v.date),
+              note(v.memo, 1000),
+              v.amountMinor,
+              null, null, null, 'imported',
+              JSON.stringify(v),
+            ]
+          );
+          classify.push({id:inserted.rows[0].id,change:v});
+        }
+        if (previous) updated++;
+        else added++;
       }
-      if (previous) updated++;
-      else added++;
-    }
-    for (const ref of page.removed) {
-      const rows = (
-        await db.query(
-          `UPDATE bank_transactions x SET removed_at=now(),needs_amendment=state IN('posted','matched') FROM bank_feeds f WHERE(f.tenant_id,f.id)=(x.tenant_id,x.feed_id) AND f.tenant_id=$1 AND f.bank_item_id=$2 AND x.external_ref=$3 RETURNING x.id,x.needs_amendment`,
-          [t, row.id, ref]
-        )
-      ).rows;
-      for (const x of rows.filter((x) => x.needs_amendment))
-        await db.query(
-          "INSERT INTO book_tasks(tenant_id,engagement_id,transaction_id,audience,description,state) SELECT $1,$2,$3,'bookkeeper','Reconcile a removed bank transaction against posted books.','open' WHERE NOT EXISTS(SELECT FROM book_tasks WHERE tenant_id=$1 AND transaction_id=$3 AND state='open')",
-          [t, row.engagement_id, x.id]
-        );
-      const unposted = rows.filter((x) => !x.needs_amendment).map((x) => x.id);
-      if (unposted.length)
-        await db.query(
-          "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='The institution removed this unposted transaction.' WHERE tenant_id=$1 AND transaction_id=ANY($2::uuid[]) AND state<>'resolved'",
-          [t, unposted]
-        );
-      removed += rows.length;
+      for (const ref of page.removed) {
+        const rows = (
+          await db.query(
+            `UPDATE bank_transactions x SET removed_at=now(),needs_amendment=state IN('posted','matched') FROM bank_feeds f WHERE(f.tenant_id,f.id)=(x.tenant_id,x.feed_id) AND f.tenant_id=$1 AND f.bank_item_id=$2 AND x.external_ref=$3 RETURNING x.id,x.needs_amendment`,
+            [t, row.id, ref]
+          )
+        ).rows;
+        for (const x of rows.filter((x) => x.needs_amendment))
+          await db.query(
+            "INSERT INTO book_tasks(tenant_id,engagement_id,transaction_id,audience,description,state) SELECT $1,$2,$3,'bookkeeper','Reconcile a removed bank transaction against posted books.','open' WHERE NOT EXISTS(SELECT FROM book_tasks WHERE tenant_id=$1 AND transaction_id=$3 AND state='open')",
+            [t, row.engagement_id, x.id]
+          );
+        const unposted = rows.filter((x) => !x.needs_amendment).map((x) => x.id);
+        if (unposted.length)
+          await db.query(
+            "UPDATE book_tasks SET state='resolved',resolved_at=now(),resolution_reason='The institution removed this unposted transaction.' WHERE tenant_id=$1 AND transaction_id=ANY($2::uuid[]) AND state<>'resolved'",
+            [t, unposted]
+          );
+        removed += rows.length;
+      }
+      await db.query("UPDATE book_bank_items SET cursor=$3,sync_error=NULL,due_at=now() WHERE tenant_id=$1 AND id=$2",[t,item,page.cursor]);
+    });
+    const classifier=bookClassifier();
+    for (const {id,change} of classify) {
+      const suggestion=await classifier.suggest(change,chart).catch(()=>null);
+      if (!suggestion) continue;
+      await db.query(`UPDATE bank_transactions SET suggested_category_id=$3,model_version=$4,confidence=$5,
+        state=CASE WHEN state='imported' AND $3::uuid IS NOT NULL AND $5::numeric>=0.85 THEN 'suggested' ELSE state END
+        WHERE tenant_id=$1 AND id=$2 AND state IN ('imported','escalated') AND removed_at IS NULL AND source_snapshot=$6::jsonb`,
+        [t,id,suggestion.accountId,suggestion.model,suggestion.confidence,JSON.stringify(change)]);
     }
     cursor = page.cursor;
     more = page.more;
   }
-  await finalizeBankCategories(db, t, row.id, row.engagement_id);
-  for (const acc of await rail.accounts(access))
-    await db.query(
+  const balances=more ? [] : await rail.accounts(access);
+  await sessionTransaction(db,async () => {
+    await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE',[t]);
+    if ((await authorizedItem())?.cursor!==cursor) return conflict('Bank connection changed during import.');
+    await finalizeBankCategories(db,t,item,row.engagement_id);
+    for (const acc of balances) await db.query(
       'UPDATE bank_feeds SET balance_minor=$4,last_cursor=$5 WHERE tenant_id=$1 AND bank_item_id=$2 AND external_account_ref=$3',
-      [t, row.id, acc.external, acc.balanceMinor, cursor]
-    );
-  await db.query(
-    "UPDATE book_bank_items SET cursor=$3,sync_error=NULL,due_at=now()+interval '4 hours' WHERE tenant_id=$1 AND id=$2",
-    [t, row.id, cursor]
-  );
+      [t,item,acc.external,acc.balanceMinor,cursor]);
+    await db.query("UPDATE book_bank_items SET due_at=CASE WHEN $3 THEN now() ELSE now()+interval '4 hours' END WHERE tenant_id=$1 AND id=$2",[t,item,more]);
+  });
   return { added, updated, removed, cursor };
 }
 export async function refreshBookFeed(
@@ -307,9 +320,11 @@ export async function refreshBookFeed(
   i: { commandId: string; itemId: string }
 ) {
   bookCheck(c, 'BK-02', true);
-  return bookCommand(db, c, 'feed.refresh', i, async () => {
-    await itemFor(db, c, i.itemId);
-    return synchronizeBookItem(db, c.tenant, i.itemId);
+  await itemFor(db,c,i.itemId);
+  return providerSession(db,c.tenant,'bank/'+i.itemId,async session => {
+    const receipt = (await session.query('SELECT FROM book_commands WHERE tenant_id=$1 AND id=$2',[c.tenant,id(i.commandId)])).rowCount;
+    const result = receipt ? undefined : await syncBankPages(session,c.tenant,i.itemId);
+    return sessionTransaction(session,()=>bookCommand(session,c,'feed.refresh',i,async()=>result));
   });
 }
 export async function disconnectBookFeed(

@@ -109,8 +109,8 @@ export interface RemoteChange {
   raw?: Record<string, unknown>;
 }
 export interface BookRail {
-  pullChanges(db: PoolClient, c: BookConnection, cursor: string | null, since: Date): Promise<{cursor:string; changes:RemoteChange[]}>;
-  directory(db: PoolClient, c: BookConnection, kind: 'customer' | 'item'): Promise<DirectoryEntry[]>;
+  pullChanges(db: PoolClient, c: BookConnection, cursor: string | null, since: Date, singlePage?:boolean): Promise<{cursor:string; changes:RemoteChange[]; more?:boolean}>;
+  directory(db: PoolClient, c: BookConnection, kind: 'customer' | 'item', offset?: number): Promise<DirectoryEntry[]>;
   send(
     db: PoolClient,
     c: BookConnection,
@@ -541,9 +541,21 @@ function invoiceEvidence(provider: Provider, row: Json) {
 }
 
 class LiveBooks implements BookRail {
-  async pullChanges(db: PoolClient, c: BookConnection, cursor: string | null, since: Date) {
-    const start = new Date(cursor ?? since).toISOString();
-    const until = new Date().toISOString();
+  async pullChanges(db: PoolClient, c: BookConnection, cursor: string | null, since: Date,singlePage=false) {
+    let page=await this.pullPage(db,c,cursor,since);
+    if (singlePage || !page.more) return page;
+    const changes=[...page.changes];
+    while(page.more) {
+      page=await this.pullPage(db,c,page.cursor,since);
+      changes.push(...page.changes);
+    }
+    return {cursor:page.cursor,changes};
+  }
+  private async pullPage(db: PoolClient, c: BookConnection, cursor: string | null, since: Date) {
+    // A continuation freezes the search window across worker restarts.
+    const resume = cursor?.startsWith('{') ? JSON.parse(cursor) as {start:string;until:string;entity:number;page:number} : undefined;
+    const start = resume?.start ?? new Date(cursor ?? since).toISOString();
+    const until = resume?.until ?? new Date().toISOString();
     const changes: RemoteChange[] = [];
     const qbo = c.provider === 'qbo';
     const { currency: homeCurrency } = (
@@ -559,92 +571,97 @@ class LiveBooks implements BookRail {
           ).rows.map((r) => r.external_id),
         )
       : new Set<string>();
-    for (const [kind, entity, collection, key] of [
+    const entities = [
       ['customer', 'Customer', 'Contacts', 'ContactID'],
       ['item', 'Item', 'Items', 'ItemID'],
       ['invoice', 'Invoice', 'Invoices', 'InvoiceID'],
       ['payment', 'Payment', 'Payments', 'PaymentID'],
       ['refund', 'RefundReceipt', 'CreditNotes', 'CreditNoteID'],
       ['refund', 'JournalEntry', '', ''],
-    ] as const) {
+    ] as const;
+    for (let index=resume?.entity ?? 0; index<entities.length; index++) {
+      const [kind,entity,collection,key]=entities[index];
       if (entity === 'JournalEntry' && (!qbo || !journalRefunds.size)) continue;
-      for (let page = 1; ; page++) {
-        const url = new URL(
-          qbo ? qboBase(c.account) + 'query' : 'https://api.xero.com/api.xro/2.0/' + collection,
+      const page = index===resume?.entity ? resume.page : 1;
+      const url = new URL(
+        qbo ? qboBase(c.account) + 'query' : 'https://api.xero.com/api.xro/2.0/' + collection,
+      );
+      const headers: Record<string, string> = {
+        Authorization: 'Bearer ' + c.access,
+        Accept: 'application/json',
+      };
+      if (qbo) {
+        const activeFilter = kind === 'customer' || kind === 'item' ? ' AND Active IN (true,false)' : '';
+        url.searchParams.set(
+          'query',
+          `SELECT * FROM ${entity} WHERE Metadata.LastUpdatedTime >= '${start}' AND Metadata.LastUpdatedTime <= '${until}'${activeFilter} ORDERBY Metadata.LastUpdatedTime STARTPOSITION ${1 + (page - 1) * 500} MAXRESULTS 500`,
         );
-        const headers: Record<string, string> = {
-          Authorization: 'Bearer ' + c.access,
-          Accept: 'application/json',
-        };
-        if (qbo) {
-          const activeFilter = kind === 'customer' || kind === 'item' ? ' AND Active IN (true,false)' : '';
-          url.searchParams.set(
-            'query',
-            `SELECT * FROM ${entity} WHERE Metadata.LastUpdatedTime >= '${start}' AND Metadata.LastUpdatedTime <= '${until}'${activeFilter} ORDERBY Metadata.LastUpdatedTime STARTPOSITION ${1 + (page - 1) * 500} MAXRESULTS 500`,
-          );
-        } else {
-          headers['Xero-tenant-id'] = c.account;
-          headers['If-Modified-Since'] = start.replace('T', ' ').slice(0, 19);
-          if (kind !== 'item') url.searchParams.set('page', String(page));
-        }
-        const response = await jsonFetch(url, { headers });
-        const rows: Json[] = qbo ? (response.QueryResponse?.[entity] ?? []) : response[collection];
-        if (!Array.isArray(rows)) throw new BookError('temporary', 'Invalid provider change page.');
-        for (const r of rows) {
-          if (
-            !qbo &&
-            ((kind === 'invoice' && r.Type !== 'ACCREC') ||
-              (kind === 'payment' && r.PaymentType !== 'ACCRECPAYMENT') ||
-              (kind === 'refund' && r.Type !== 'ACCRECCREDIT'))
-          )
-            continue;
-          if (entity === 'JournalEntry' && !journalRefunds.has(String(r.Id))) continue;
-          const remoteId = qbo ? r.Id : r[key],
-            version = qbo ? r.SyncToken : r.UpdatedDateUTC;
-          if (!remoteId || version == null)
-            throw new BookError('temporary', 'Provider change has no identifier or version.');
-          const currency = r.CurrencyRef?.value ?? r.Invoice?.CurrencyCode ?? r.CurrencyCode ?? homeCurrency;
-          const minor = (v: unknown) =>
-            v == null ? undefined : String(Math.round(Number(v) * 10 ** places(currency)));
-          const line = r.Line?.length === 1 ? r.Line[0] : undefined;
-          const link = line?.LinkedTxn?.length === 1 ? line.LinkedTxn[0] : undefined;
-          const invoiceRef = qbo
-            ? link?.TxnType === 'Invoice' &&
-              Number(line.Amount) === Number(r.TotalAmt) &&
-              Number(r.UnappliedAmt ?? 0) === 0
-              ? link.TxnId
-              : undefined
-            : r.Invoice?.InvoiceID;
-          const date = r.TxnDate ?? r.DateString ?? r.Date;
-          const xeroDate = typeof date === 'string' && /\/Date\((\d+)/.exec(date);
-          changes.push({
-            kind,
-            id: qbo && entity === 'RefundReceipt' ? 'receipt/' + remoteId : String(remoteId),
-            version: String(version),
-            title: r.DisplayName ?? r.Name,
-            email: r.PrimaryEmailAddr?.Address ?? r.EmailAddress,
-            priceMinor: minor(r.UnitPrice ?? r.SalesDetails?.UnitPrice),
-            amountMinor: minor(r.TotalAmt ?? r.Amount ?? r.Total),
-            currency,
-            invoiceRef,
-            customerRef: r.CustomerRef?.value ?? r.Invoice?.Contact?.ContactID,
-            inactive:
-              r.Active === false || ['VOIDED', 'DELETED', 'ARCHIVED'].includes(r.Status ?? r.ContactStatus),
-            invoiceEvidence: kind === 'invoice' ? invoiceEvidence(c.provider, r) : undefined,
-            day: xeroDate ? new Date(Number(xeroDate[1])).toISOString().slice(0, 10) : date?.slice(0, 10),
-            raw: r,
-          });
-        }
-        if ((!qbo && kind === 'item') || rows.length < (qbo ? 500 : 100)) break;
+      } else {
+        headers['Xero-tenant-id'] = c.account;
+        headers['If-Modified-Since'] = start.replace('T', ' ').slice(0, 19);
+        if (kind !== 'item') url.searchParams.set('page', String(page));
       }
+      const response = await jsonFetch(url, { headers });
+      const rows: Json[] = qbo ? (response.QueryResponse?.[entity] ?? []) : response[collection];
+      if (!Array.isArray(rows)) throw new BookError('temporary', 'Invalid provider change page.');
+      for (const r of rows) {
+        if (
+          !qbo &&
+          ((kind === 'invoice' && r.Type !== 'ACCREC') ||
+            (kind === 'payment' && r.PaymentType !== 'ACCRECPAYMENT') ||
+            (kind === 'refund' && r.Type !== 'ACCRECCREDIT'))
+        )
+          continue;
+        if (entity === 'JournalEntry' && !journalRefunds.has(String(r.Id))) continue;
+        const remoteId = qbo ? r.Id : r[key],
+          version = qbo ? r.SyncToken : r.UpdatedDateUTC;
+        if (!remoteId || version == null)
+          throw new BookError('temporary', 'Provider change has no identifier or version.');
+        const currency = r.CurrencyRef?.value ?? r.Invoice?.CurrencyCode ?? r.CurrencyCode ?? homeCurrency;
+        const minor = (v: unknown) =>
+          v == null ? undefined : String(Math.round(Number(v) * 10 ** places(currency)));
+        const line = r.Line?.length === 1 ? r.Line[0] : undefined;
+        const link = line?.LinkedTxn?.length === 1 ? line.LinkedTxn[0] : undefined;
+        const invoiceRef = qbo
+          ? link?.TxnType === 'Invoice' &&
+            Number(line.Amount) === Number(r.TotalAmt) &&
+            Number(r.UnappliedAmt ?? 0) === 0
+            ? link.TxnId
+            : undefined
+          : r.Invoice?.InvoiceID;
+        const date = r.TxnDate ?? r.DateString ?? r.Date;
+        const xeroDate = typeof date === 'string' && /\/Date\((\d+)/.exec(date);
+        changes.push({
+          kind,
+          id: qbo && entity === 'RefundReceipt' ? 'receipt/' + remoteId : String(remoteId),
+          version: String(version),
+          title: r.DisplayName ?? r.Name,
+          email: r.PrimaryEmailAddr?.Address ?? r.EmailAddress,
+          priceMinor: minor(r.UnitPrice ?? r.SalesDetails?.UnitPrice),
+          amountMinor: minor(r.TotalAmt ?? r.Amount ?? r.Total),
+          currency,
+          invoiceRef,
+          customerRef: r.CustomerRef?.value ?? r.Invoice?.Contact?.ContactID,
+          inactive:
+            r.Active === false || ['VOIDED', 'DELETED', 'ARCHIVED'].includes(r.Status ?? r.ContactStatus),
+          invoiceEvidence: kind === 'invoice' ? invoiceEvidence(c.provider, r) : undefined,
+          day: xeroDate ? new Date(Number(xeroDate[1])).toISOString().slice(0, 10) : date?.slice(0, 10),
+          raw: r,
+        });
+      }
+      const fullPage=(qbo || kind!=='item') && rows.length >= (qbo ? 500 : 100);
+      const nextEntity=fullPage ? index : index+1;
+      if (nextEntity<entities.length) return {
+        cursor:JSON.stringify({start,until,entity:nextEntity,page:fullPage ? page+1 : 1}),changes,more:true,
+      };
     }
     return { cursor: until, changes };
   }
-  async directory(_db: PoolClient, c: BookConnection, kind: 'customer' | 'item') {
+  async directory(_db: PoolClient, c: BookConnection, kind: 'customer' | 'item', offset?: number) {
     if (c.provider !== 'qbo') throw new BookError('validation', 'Xero has no initial directory import.');
     const name = kind === 'customer' ? 'Customer' : 'Item',
       result: DirectoryEntry[] = [];
-    for (let start = 1; ; start += 500) {
+    for (let start = 1 + (offset ?? 0); ; start += 500) {
       const url = new URL(qboBase(c.account) + 'query');
       url.searchParams.set('query', 'SELECT * FROM ' + name + ' STARTPOSITION ' + start + ' MAXRESULTS 500');
       const r = await jsonFetch(url, {
@@ -665,7 +682,7 @@ class LiveBooks implements BookRail {
           email: x.PrimaryEmailAddr?.Address,
         });
       }
-      if (rows.length < 500) break;
+      if (offset !== undefined || rows.length < 500) break;
     }
     return result;
   }
@@ -768,19 +785,19 @@ class LiveBooks implements BookRail {
   }
 }
 class LocalBooks implements BookRail {
-  async pullChanges(db: PoolClient, c: BookConnection, cursor: string | null) {
+  async pullChanges(db: PoolClient, c: BookConnection, cursor: string | null, _since:Date,singlePage=false) {
     const rows=(await db.query(`SELECT entity,external_ref,remote_version,change_sequence,data FROM accounting_sim_objects
-      WHERE tenant_id=$1 AND connection_id=$2 AND change_sequence>$3 ORDER BY change_sequence`,[c.tenant,c.id,cursor ?? '0'])).rows;
-    return {cursor:String(rows.at(-1)?.change_sequence ?? cursor ?? '0'), changes:rows.map(r=>({
+      WHERE tenant_id=$1 AND connection_id=$2 AND change_sequence>$3 ORDER BY change_sequence LIMIT $4`,[c.tenant,c.id,cursor ?? '0',singlePage ? 500 : null])).rows;
+    return {cursor:String(rows.at(-1)?.change_sequence ?? cursor ?? '0'), more:singlePage && rows.length===500,changes:rows.map(r=>({
       ...r.data,kind:r.entity,id:r.external_ref,version:String(r.remote_version)
     }) as RemoteChange)};
   }
-  async directory(db: PoolClient, c: BookConnection, kind: 'customer' | 'item') {
+  async directory(db: PoolClient, c: BookConnection, kind: 'customer' | 'item', offset?: number) {
     if (c.provider !== 'qbo') throw new BookError('validation', 'Xero has no initial directory import.');
     return (
       await db.query(
-        'SELECT external_ref AS id,remote_version::text AS version,data FROM accounting_sim_objects WHERE tenant_id=$1 AND connection_id=$2 AND entity=$3 ORDER BY external_ref',
-        [c.tenant, c.id, kind],
+        'SELECT external_ref AS id,remote_version::text AS version,data FROM accounting_sim_objects WHERE tenant_id=$1 AND connection_id=$2 AND entity=$3 ORDER BY external_ref LIMIT $4 OFFSET $5',
+        [c.tenant, c.id, kind, offset === undefined ? null : 500, offset ?? 0],
       )
     ).rows.map((r) => ({
       id: r.id,

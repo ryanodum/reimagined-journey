@@ -75,7 +75,7 @@ async function atomic<T>(db: PoolClient, fn: () => Promise<T>) {
   }
 }
 type FieldImportPolicy = { fieldsEnabled:boolean; fieldGrants:string[] };
-async function requireAdmin(db: PoolClient, actor: Actor, action: 'import' | 'export') {
+export async function requireCrmTransferAdmin(db: PoolClient, actor: Actor, action: 'import' | 'export') {
   const t = id(actor.tenantId);
   // Hold the same tenant lock as subscription, record mutation, and access changes until commit.
   await db.query('SELECT id FROM tenants WHERE id=$1 AND id=fsm.tenant_id() FOR UPDATE', [t]);
@@ -420,7 +420,7 @@ async function setOpening(
 
 export async function importClients(db: PoolClient, actor: Actor, input: ClientImport): Promise<ImportResult> {
   return atomic(db, async () => {
-    const config = await requireAdmin(db, actor, 'import'),
+    const config = await requireCrmTransferAdmin(db, actor, 'import'),
       t = actor.tenantId;
     const bytes = decodeSource(input.contentBase64),
       mapping = input.mapping ?? [];
@@ -568,9 +568,38 @@ function enrichFlat(row: Row) {
     row[k] = String(property?.[k] ?? '');
   return row;
 }
+export async function* clientExportParts(db: PoolClient,t: string, format:'csv'|'vcard',currency:string,tag?:string|null) {
+  let cursor:string|null=null, part=0;
+  for (;;) {
+    const result = await db.query<Row>(exportQuery,[t,tag ?? null,currency,cursor]);
+    const rows:Row[]=result.rows.map(enrichFlat);
+    if (!rows.length && part) break;
+    for (const chunk of splitClientRows(rows,format)) {
+      const name='clients-'+String(++part).padStart(3,'0')+(format==='csv'?'.csv':'.vcf');
+      yield {name,...chunk};
+    }
+    if (rows.length<1499) break;
+    cursor=rows[rows.length-1].clientId;
+  }
+}
+
+export function* splitClientRows(rows: Row[], format:'csv'|'vcard') {
+  const header = format==='csv' ? csvFile([]) : Buffer.alloc(0);
+  let parts=[header], size=header.length, ids:string[]=[];
+  for (const row of rows) {
+    const bytes=format==='csv' ? csvFile([row]).subarray(header.length) : vcardFile([row]);
+    if (header.length+bytes.length>=2_500_000) invalid('A single client exceeds the import file size limit.');
+    if (size+bytes.length>=2_500_000 || ids.length===1499) {
+      yield {content:Buffer.concat(parts),ids};
+      parts=[header]; size=header.length; ids=[];
+    }
+    parts.push(bytes); size+=bytes.length; ids.push(row.clientId);
+  }
+  yield {content:Buffer.concat(parts),ids};
+}
 export async function exportClients(db: PoolClient, actor: Actor, input: ClientExport): Promise<ExportResult> {
   return atomic(db, async () => {
-    const config = await requireAdmin(db, actor, 'export'),
+    const config = await requireCrmTransferAdmin(db, actor, 'export'),
       t = actor.tenantId;
     if (input.format !== 'csv' && input.format !== 'vcard') invalid('Choose CSV or vCard.');
     const tag = optional(input.tag, 100),
@@ -587,33 +616,24 @@ export async function exportClients(db: PoolClient, actor: Actor, input: ClientE
         files: parts.rows.map((p) => ({ name: p.name, contentBase64: p.content.toString('base64') }))
       };
     }
-    let cursor: string | null = null,
-      clientCount = 0;
-    const files: FileResult[] = [];
-    const contentHash = createHash('sha256');
-    for (;;) {
-      const result = await db.query<Row>(exportQuery, [t, tag, config.currency, cursor]);
-      const rows: Row[] = result.rows.map(enrichFlat);
-      if (!rows.length && files.length) break;
-      const name =
-        'clients-' + String(files.length + 1).padStart(3, '0') + (input.format === 'csv' ? '.csv' : '.vcf');
-      const content = input.format === 'csv' ? csvFile(rows) : vcardFile(rows);
+    let clientCount=0;
+    const files:FileResult[]=[];
+    const contentHash=createHash('sha256');
+    for await (const {name,content,ids} of clientExportParts(db,t,input.format,config.currency,tag)) {
       await db.query(
         'INSERT INTO crm_transfer_files(tenant_id,transfer_id,part,name,content) VALUES($1,$2,$3,$4,$5)',
         [t, transfer, files.length + 1, name, content]
       );
-      if (rows.length)
+      if (ids.length)
         await db.query(
           `INSERT INTO data_transfer_rows(tenant_id,transfer_id,row_number,raw_values,entity_kind,entity_id,committed_revision)
         SELECT $1,$2,($3::integer+x.n)::integer,'{}','client',c.id,c.revision FROM unnest($4::uuid[]) WITH ORDINALITY x(id,n)
         JOIN clients c ON c.tenant_id=$1 AND c.id=x.id`,
-          [t, transfer, clientCount, rows.map((r) => r.clientId)]
+          [t, transfer, clientCount, ids]
         );
       contentHash.update(content);
       files.push({ name, contentBase64: content.toString('base64') });
-      clientCount += rows.length;
-      if (rows.length < 1499) break;
-      cursor = rows[rows.length - 1].clientId;
+      clientCount += ids.length;
     }
     await finish(db, t, transfer, { tag, result: { clientCount } }, contentHash.digest());
     return { transferId: transfer, clientCount, files };

@@ -299,9 +299,10 @@ export async function allocateTip(
   const date = day(i.earnedOn),
     t = c.actor.tenantId;
   return command(db, c, 'payroll.tip', i, async () => {
+    await db.query('SELECT id FROM payments WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[t,id(i.paymentId)]);
     const r = (
       await db.query(
-        `SELECT p.tip_minor,p.currency,p.client_id,to_char(p.received_at AT TIME ZONE a.timezone,'YYYY-MM-DD') received,
+        `SELECT fsm.net_payroll_tip(p.tenant_id,p.id) AS tip_minor,p.currency,p.client_id,to_char(p.received_at AT TIME ZONE a.timezone,'YYYY-MM-DD') received,
  EXISTS(SELECT FROM payment_attempts x WHERE (x.tenant_id,x.id)=(p.tenant_id,p.attempt_id) AND x.job_id=$3) OR
  EXISTS(SELECT FROM payment_allocations x JOIN invoice_sources s ON(s.tenant_id,s.invoice_id)=(x.tenant_id,x.invoice_id) WHERE x.tenant_id=p.tenant_id AND x.payment_id=p.id AND s.job_id=$3) tied
  FROM payments p JOIN tenants a ON a.id=p.tenant_id WHERE p.tenant_id=$1 AND p.id=$2`,
