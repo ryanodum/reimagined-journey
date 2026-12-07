@@ -50,6 +50,10 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
     }
   }
   return {
+    close() {
+      pending.clear();
+      for (const file of staging.list()) if (file instanceof File) file.delete();
+    },
     release(hash) {
       pending.delete(hash);
     },

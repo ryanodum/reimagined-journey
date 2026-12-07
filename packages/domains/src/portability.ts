@@ -1,3 +1,4 @@
+import { readStoredObject } from './media-storage.ts';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { authorize, authorizeNamed } from '../../policy/src/index.ts';
@@ -266,7 +267,7 @@ export async function requestDataExport(db: PoolClient, c: CentralContext, input
   }
   const attachments = (
     await db.query(
-      `SELECT im.id,im.invoice_id,m.id asset_id,m.display_name,m.mime_type,m.byte_length,m.sha256,m.scan_state FROM invoice_media im JOIN media_assets m ON(m.tenant_id,m.id)=(im.tenant_id,im.asset_id) WHERE im.tenant_id=$1 ORDER BY im.invoice_id,im.display_order`,
+      `SELECT im.id,im.invoice_id,m.id asset_id,m.display_name,m.mime_type,m.byte_length,m.sha256,m.scan_state,m.storage_offloaded,m.storage_driver,m.storage_key FROM invoice_media im JOIN media_assets m ON(m.tenant_id,m.id)=(im.tenant_id,im.asset_id) WHERE im.tenant_id=$1 ORDER BY im.invoice_id,im.display_order`,
       [t],
     )
   ).rows;
@@ -280,7 +281,7 @@ export async function requestDataExport(db: PoolClient, c: CentralContext, input
       '/' +
       a.display_name.replaceAll(/[^\p{L}\p{N}._ -]/gu, '_').replace(/^\.+/, '_');
     if (done.has(a.path)) continue;
-    const parts = (
+    const parts = a.storage_offloaded ? [{content:await readStoredObject(t,a)}] : (
       await db.query(
         'SELECT content FROM field_asset_chunks WHERE tenant_id=$1 AND asset_id=$2 ORDER BY position',
         [t, a.asset_id],

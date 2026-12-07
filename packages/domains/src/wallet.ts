@@ -87,6 +87,11 @@ async function existingSetup(
   return row;
 }
 
+// A successful setup binds the card to its portal contact. Legacy staff-vaulted cards have no setup.
+function visibleCard(contactParameter: '$4' | '$5' | '$6') {
+  return `(EXISTS (SELECT FROM wallet_setups s WHERE s.tenant_id=p.tenant_id AND s.method_id=p.id AND s.contact_id=${contactParameter})
+    OR NOT EXISTS (SELECT FROM wallet_setups s WHERE s.tenant_id=p.tenant_id AND s.method_id=p.id))`;
+}
 export function listHubWallet(pool: Pool, token: string) {
   return withWalletSession(pool, token, false, async (db, c, gid) => {
     const merchant = await walletGateway(db, c.tenantId, gid);
@@ -96,8 +101,8 @@ export function listHubWallet(pool: Pool, token: string) {
       (SELECT count(*)::int FROM autopay_instructions a WHERE a.tenant_id=p.tenant_id AND a.payment_method_id=p.id AND a.state='active') AS "autopayCount"
       FROM payment_methods p LEFT JOIN wallet_customers w ON(w.tenant_id,w.client_id,w.gateway_id)=(p.tenant_id,p.client_id,p.gateway_id)
       WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.gateway_id=$3 AND p.type='card' AND p.disabled_at IS NULL
-      ORDER BY "isDefault" DESC,p.consented_at,p.id`,
-      [c.tenantId, c.clientId, gid]
+      AND ${visibleCard('$4')} ORDER BY "isDefault" DESC,p.consented_at,p.id`,
+      [c.tenantId, c.clientId, gid, c.contactId]
     );
     return { mode: walletRail(db, merchant).mode, methods: methods.rows };
   });
@@ -230,8 +235,8 @@ export function completeHubWalletSetup(pool: Pool, token: string, input: { setup
         ).rows[0] ??
         (
           await db.query<{ id: string }>(
-            'SELECT id FROM payment_methods WHERE tenant_id=$1 AND client_id=$2 AND gateway_id=$3 AND provider_token=$4 AND disabled_at IS NULL',
-            [c.tenantId, c.clientId, gid, verified.token]
+            `SELECT id FROM payment_methods p WHERE tenant_id=$1 AND client_id=$2 AND gateway_id=$3 AND provider_token=$4 AND disabled_at IS NULL AND ${visibleCard('$5')}`,
+            [c.tenantId, c.clientId, gid, verified.token, c.contactId]
           )
         ).rows[0];
       if (!saved) throw conflict('This payment method can no longer be saved.');
@@ -282,8 +287,8 @@ async function activeMethod(db: PoolClient, c: Customer, gid: string, method: st
       `SELECT p.id,p.provider_token,p.mandate_ref,
     EXISTS(SELECT FROM wallet_setups s WHERE s.tenant_id=p.tenant_id AND s.method_id=p.id) AS from_wallet
     FROM payment_methods p WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.gateway_id=$3 AND p.id=$4
-      AND p.type='card' AND p.disabled_at IS NULL FOR UPDATE OF p`,
-      [c.tenantId, c.clientId, gid, method]
+      AND p.type='card' AND p.disabled_at IS NULL AND ${visibleCard('$5')} FOR UPDATE OF p`,
+      [c.tenantId, c.clientId, gid, method, c.contactId]
     )
   ).rows[0];
   if (!card) throw new HubError('NOT_FOUND', 'Card unavailable.');
@@ -325,8 +330,8 @@ export function setHubWalletDefault(
       await db.query(
         `UPDATE autopay_instructions a SET payment_method_id=$4,consent_ref=$5
         FROM payment_methods p WHERE (p.tenant_id,p.id,p.client_id)=(a.tenant_id,a.payment_method_id,a.client_id)
-          AND a.tenant_id=$1 AND a.client_id=$2 AND p.gateway_id=$3 AND p.type='card' AND a.state='active' AND p.id<>$4`,
-        [c.tenantId, c.clientId, gid, method, 'wallet:' + id(input.commandId)]
+          AND a.tenant_id=$1 AND a.client_id=$2 AND p.gateway_id=$3 AND p.type='card' AND a.state='active' AND p.id<>$4 AND ${visibleCard('$6')}`,
+        [c.tenantId, c.clientId, gid, method, 'wallet:' + id(input.commandId),c.contactId]
       );
     }
     await db.query(
@@ -359,10 +364,10 @@ export function removeHubWalletMethod(
       throw conflict('Choose a replacement card for automatic payments before removing this one.');
     if (card.default_method_id === method)
       await db.query(
-        `UPDATE wallet_customers SET default_method_id=(SELECT id FROM payment_methods WHERE tenant_id=$1
-      AND client_id=$2 AND gateway_id=$3 AND type='card' AND disabled_at IS NULL AND id<>$4 ORDER BY consented_at,id LIMIT 1)
+        `UPDATE wallet_customers SET default_method_id=(SELECT id FROM payment_methods p WHERE tenant_id=$1
+      AND client_id=$2 AND gateway_id=$3 AND type='card' AND disabled_at IS NULL AND id<>$4 AND ${visibleCard('$5')} ORDER BY consented_at,id LIMIT 1)
       WHERE tenant_id=$1 AND client_id=$2 AND gateway_id=$3`,
-        [c.tenantId, c.clientId, gid, method]
+        [c.tenantId, c.clientId, gid, method,c.contactId]
       );
     await db.query('UPDATE payment_methods SET disabled_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2', [
       c.tenantId,

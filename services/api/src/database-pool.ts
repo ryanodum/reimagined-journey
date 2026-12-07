@@ -1,3 +1,4 @@
+import { globalStorageLimit } from '../../../packages/connectors/src/object-storage.ts';
 import { Pool } from 'pg';
 
 export function apiDatabasePool(
@@ -7,6 +8,7 @@ export function apiDatabasePool(
 ) {
   const pool = new Pool({
     connectionString,
+    options: globalStorageLimit() !== undefined ? '-c fsm.max_total_storage_bytes=' + globalStorageLimit() : undefined,
     max,
     connectionTimeoutMillis: 5000,
     lock_timeout: 4000,

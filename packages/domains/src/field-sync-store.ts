@@ -178,6 +178,7 @@ interface OpsRow {
   photos: string;
 }
 export class FieldDayStore {
+  private signedOut = false;
   private lock: Promise<unknown> = Promise.resolve();
   private flight: Promise<void> | null = null;
   private sql: LocalSql;
@@ -202,6 +203,7 @@ export class FieldDayStore {
   }
   private tx<T>(fn: () => Promise<T>) {
     return this.serialize(async () => {
+      if (this.signedOut) throw new SyncIssue('UNAUTHENTICATED','Your session has expired. Sign in again.');
       await this.sql.exec('BEGIN IMMEDIATE');
       try {
         const r = await fn();
@@ -238,6 +240,18 @@ export class FieldDayStore {
       await this.pruneHistory();
     });
     await this.cleanup();
+  }
+  async signOut() {
+    this.signedOut = true;
+    // Serialize with already-running writes. Stale snapshot responses and sync
+    // callbacks cannot repopulate the store after the account has signed out.
+    await this.serialize(async () => {
+      await this.sql.exec(`PRAGMA secure_delete=ON; BEGIN IMMEDIATE;
+        DELETE FROM op_photos; DELETE FROM visit_drafts; DELETE FROM remote_photos;
+        DELETE FROM field_ops; DELETE FROM spool_files; DELETE FROM visit_previews;
+        DELETE FROM local_snapshot; DELETE FROM field_visit_state; DELETE FROM installation; COMMIT;`);
+      for (const key of await this.spool.keys()) await this.spool.remove(key);
+    });
   }
   async revokeReadCache() {
     await this.tx(async () => {
@@ -418,11 +432,6 @@ export class FieldDayStore {
            value ->> '$.activeTimerId',value -> '$.checklistIds',? FROM json_each(?)`,
         snapshotTime(snapshot.asOf),
         JSON.stringify(visits),
-      );
-      const ids = snapshot.visits.filter((v) => v.allowNotes && !v.completed).map((v) => v.id);
-      await this.sql.run(
-        'DELETE FROM visit_drafts WHERE visit_id NOT IN (SELECT value FROM json_each(?))',
-        JSON.stringify(ids),
       );
       const visible = snapshot.visits.flatMap((v) => visitMedia(v).map((a) => [v.id, a.id]));
       await this.sql.run(

@@ -10,6 +10,9 @@ const base = (
 ).replace(/\/$/, '');
 const key = 'com.fieldwork.fsm.access';
 let bearer: string | undefined;
+let revoke: Promise<void> | undefined;
+let clearing: Promise<void> | undefined;
+let sessionVersion = 0;
 const local = /^http:\/\/(?:127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d+)?$/.test(base);
 export function url(path: string) {
   if (web) return '/mobile-api' + path;
@@ -19,6 +22,13 @@ export function url(path: string) {
 }
 class SignInRequired extends Error {readonly code='UNAUTHENTICATED';}
 export async function request<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const version = sessionVersion;
+  const login = path === '/v1/session/login' || path === '/v1/security/confirm-login';
+  if (login) {
+    await finishPendingWipe();
+    if (revoke) await revoke;
+  }
+  if (web && !login && localStorage.getItem(key+'.signed-out')) throw new SignInRequired(t('Your session has expired. Sign in again.'));
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (!web && bearer) headers.authorization = 'Bearer ' + bearer;
@@ -29,6 +39,7 @@ export async function request<T>(path: string, method: string, body?: unknown): 
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: web ? 'same-origin' : 'omit',
   });
+  if (version !== sessionVersion) throw new SignInRequired(t('Your session has expired. Sign in again.'));
   const output = response.status === 204 ? {} : await response.json();
   if (!response.ok) {
     if (response.status === 401 && !path.endsWith('/login')) {
@@ -39,13 +50,53 @@ export async function request<T>(path: string, method: string, body?: unknown): 
   }
   return output as T;
 }
-async function clear() {
-  const {clearVehicle}=await import('./vehicle/driver');
-  await clearVehicle().catch(()=>{});
+function clear() {
+  if (!clearing) clearing = clearLocal().finally(()=>{clearing=undefined;});
+  return clearing;
+}
+export function onBrowserSignout(hideCustomerData: () => void, report: (error:unknown) => void) {
+  if (!web) return;
+  const listener=(event: StorageEvent)=>{
+    if (event.key===key+'.signed-out' && event.newValue==='1') {
+      hideCustomerData();
+      void clear().catch(report);
+    }
+  };
+  window.addEventListener('storage',listener);
+  return ()=>window.removeEventListener('storage',listener);
+}
+const wipeKey = key+'.pending-wipe';
+async function pendingViewer() {
+  return web ? localStorage.getItem(wipeKey) : SecureStore.getItemAsync(wipeKey);
+}
+async function finishPendingWipe() {
+  if (clearing) await clearing;
+  else if (await pendingViewer()) await clear();
+}
+async function clearLocal() {
+  sessionVersion++;
   bearer = undefined;
+  if (web) localStorage.setItem(key+'.signed-out','1');
+  const raw = web ? sessionStorage.getItem(key+'.viewer') : await SecureStore.getItemAsync(key+'.viewer');
+  const pending=await pendingViewer();
+  const viewer: StorageOwner | undefined = raw ? JSON.parse(raw).viewer : pending ? JSON.parse(pending) : undefined;
+  if (viewer) {
+    const scope=JSON.stringify({tenantId:viewer.tenantId,memberId:viewer.memberId});
+    if (web) localStorage.setItem(wipeKey,scope);
+    else await SecureStore.setItemAsync(wipeKey,scope,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+  }
+  if (web) {
+    sessionStorage.removeItem(key+'.viewer');
+    for (const name of Object.keys(sessionStorage)) if (name.startsWith('field-nav:')) sessionStorage.removeItem(name);
+  } else {
+    await Promise.all([SecureStore.deleteItemAsync(key),SecureStore.deleteItemAsync(key+'.viewer')]);
+  }
+  const {eraseFieldStorage}=await import('./field/local');
+  const {erasePaymentIntents}=await import('./payment-intents');
+  const {clearVehicle}=await import('./vehicle/driver');
   const {forgetLocation}=await import('./field/location-driver');
-  await forgetLocation().catch(()=>{});
-  if(web)sessionStorage.removeItem(key+'.viewer');else {await SecureStore.deleteItemAsync(key);await SecureStore.deleteItemAsync(key+'.viewer');}
+  await Promise.all([eraseFieldStorage(viewer),erasePaymentIntents(viewer),clearVehicle(),forgetLocation()]);
+  if (web) localStorage.removeItem(wipeKey); else await SecureStore.deleteItemAsync(wipeKey);
 }
 export interface Viewer {
   memberId: string;
@@ -53,6 +104,7 @@ export interface Viewer {
   roleKey: string;
   invitedLanguage?:'en'|'es'|null;
 }
+export type StorageOwner = Pick<Viewer,'tenantId'|'memberId'>;
 async function loadViewer(){
  const viewer=await request<Viewer>('/v1/me','GET');
  const language=await request<{locale:'en'|'es'|null}>('/v1/session/invited-language','GET');
@@ -60,7 +112,12 @@ async function loadViewer(){
 }
 async function remembered(){const raw=web?sessionStorage.getItem(key+'.viewer'):await SecureStore.getItemAsync(key+'.viewer');if(!raw)return null;const value=JSON.parse(raw) as {expiresAt:string;viewer:Viewer};return Date.parse(value.expiresAt)>Date.now()?value.viewer:null;}
 export async function restore(){
- try{if(web&&!(await request<{authenticated:boolean}>('/session','GET')).authenticated){await clear();return null;}
+ await finishPendingWipe();
+ try{if(web&&localStorage.getItem(key+'.signed-out')){
+   if(localStorage.getItem(key+'.revoke')&&navigator.onLine)queueRevoke({});
+   return null;
+ }
+ if(web&&!(await request<{authenticated:boolean}>('/session','GET')).authenticated){await clear();return null;}
  if(!web){bearer=(await SecureStore.getItemAsync(key))??undefined;if(!bearer)return null;}
  return await loadViewer();
  }catch(e){if(e instanceof SignInRequired)return null;if(e instanceof TypeError){const saved=await remembered();if(saved)return saved;}throw e;}
@@ -78,12 +135,22 @@ export async function login(tenantId: string, email: string, password: string) {
   if(data.verificationRequired&&data.handle)throw new SmsSignIn(data.handle,data.maskedPhone??'');
   return installSession(data);
 }
+function queueRevoke(headers: Record<string,string>) {
+  if (revoke) return;
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),5000);
+  revoke=fetch(url('/v1/session/logout'), {method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}',
+    credentials:web?'same-origin':'omit',signal:controller.signal}).then(response=>{
+      if(web && (response.ok || response.status===401))localStorage.removeItem(key+'.revoke');
+    }).catch(()=>{}).finally(()=>{clearTimeout(timeout);revoke=undefined;});
+}
 export async function logout() {
-  try {
-    await request('/v1/session/logout', 'POST', {});
-  } finally {
-    await clear();
-  }
+  const headers: Record<string,string> = {};
+  if (!web && bearer) headers.authorization='Bearer '+bearer;
+  if (web) localStorage.setItem(key+'.revoke','1');
+  const erase = clear();
+  queueRevoke(headers);
+  await erase;
 }
 export class QuoteConflict extends Error {}
 export async function graph<T>(query: string, variables: Record<string, unknown> = {}) {
@@ -120,6 +187,7 @@ async function installSession(data:{accessToken?:string;expiresAt:string;viewer?
     });
     bearer = data.accessToken;
   }
+  if(web){localStorage.removeItem(key+'.signed-out');localStorage.removeItem(key+'.revoke');}
   const record=data.viewer??await loadViewer();
   const saved=JSON.stringify({viewer:record,expiresAt:data.expiresAt});
   if(web)sessionStorage.setItem(key+'.viewer',saved);else await SecureStore.setItemAsync(key+'.viewer',saved,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
@@ -130,6 +198,9 @@ export async function switchLocation(tenantId:string){
   if(data.verificationRequired&&data.handle)throw new SmsSignIn(data.handle,data.maskedPhone??'');
   const {forgetLocation}=await import('./field/location-driver');
   const {clearVehicle}=await import('./vehicle/driver');
-  await Promise.all([forgetLocation(),clearVehicle()].map(operation=>operation.catch(()=>{})));
+  const {eraseFieldStorage}=await import('./field/local');
+  const {erasePaymentIntents}=await import('./payment-intents');
+  const previous=await remembered();
+  await Promise.all([forgetLocation(),clearVehicle(),eraseFieldStorage(previous??undefined),erasePaymentIntents(previous??undefined)]);
   return installSession(data);
 }

@@ -143,7 +143,12 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
     onRequest:async req=>{await checkForm(req.params.token,requestSource(req));}
   },async(req,reply)=>{
     await published(req.params.token,req.body.booking?'OPS028':'OPS024',Object.keys(req.body),async()=>undefined);
-    const result=await submitIntake(pool,req.params.token,req.body);
+    const result=await submitIntake(pool,req.params.token,req.body,async form=>{
+      const caller=await admit(pool,'booking_source',requestSource(req),1);
+      if(!caller.allowed)throw new PublicLimit(caller.wait_seconds);
+      const formBudget=await admit(pool,'booking_form',form,1);
+      if(!formBudget.allowed)throw new PublicLimit(formBudget.wait_seconds);
+    });
     return reply.code(201).send(result);
   });
 }

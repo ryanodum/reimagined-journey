@@ -40,7 +40,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { drainQuoteDelivery, drainQuoteReceipt, drainSimQuoteCallback } from './quote-delivery.ts';
 import { drainWalletDetachment } from '../../../packages/domains/src/wallet.ts';
-import { OutboxWorker, readTenants } from './delivery.ts';
+import { globalStorageLimit, storageDriver } from '../../../packages/connectors/src/object-storage.ts';
+import { offloadMedia } from '../../../packages/domains/src/media-storage.ts';
+import { OutboxWorker, readTenants, activeWorkerTenants } from './delivery.ts';
 import { connectConsumer, connectRelay, enqueue, openQueueConnections } from './queue.ts';
 
 function required(name: string): string {
@@ -48,11 +50,14 @@ function required(name: string): string {
   if (!value) throw new Error(`Missing ${name}`);
   return value;
 }
-const tenants = readTenants(required('FSM_WORKER_TENANTS'));
+const pinned = process.env.FSM_WORKER_TENANTS ? readTenants(process.env.FSM_WORKER_TENANTS) : undefined;
+const tenants = new Set<string>();
+const externalStorage = storageDriver() !== 'postgres';
 const redisUrl = required('FSM_REDIS_URL');
 const pool = new pg.Pool({
   connectionString: required('FSM_WORKER_DATABASE_URL'),
   max: 12,
+  options: globalStorageLimit() !== undefined ? '-c fsm.max_total_storage_bytes=' + globalStorageLimit() : undefined,
   lock_timeout: 4000,
   idle_in_transaction_session_timeout: 15000,
   connectionTimeoutMillis: 5000
@@ -62,7 +67,8 @@ const stop = new AbortController();
 process.once('SIGTERM', () => stop.abort());
 process.once('SIGINT', () => stop.abort());
 const queueConnections = openQueueConnections(redisUrl);
-const assignments = [...tenants].map((tenantId) => {
+function assign(tenantId: string) {
+  tenants.add(tenantId);
   const queue = connectRelay(queueConnections.relay, tenantId);
   const worker = connectConsumer(queueConnections.consumer, tenantId, runtime);
   // Error messages from transports can contain endpoint or connection details.
@@ -78,209 +84,226 @@ const assignments = [...tenants].map((tenantId) => {
     }
   });
   worker.on('failed', (job) => console.error('Event consumption failed', tenantId, job?.id));
-  return { tenantId, queue, worker };
-});
+  const controller = new AbortController();
+  const failed = () => { process.exitCode = 1; stop.abort(); };
+  const processing = worker.run().catch(failed);
+  const polling = poll(tenantId,queue,controller.signal).catch(failed);
+  return async () => {
+    controller.abort();
+    await polling;
+    await worker.close();
+    await processing;
+    await queue.close();
+    tenants.delete(tenantId);
+    for (const key of subsystemRetries.keys()) if (key.startsWith(tenantId+'/')) subsystemRetries.delete(key);
+  };
+}
 
 pool.on('connect', client => client.on('error', () => {}));
 pool.on('error', () => console.error('Idle worker database connection lost'));
-const processing = assignments.map(({ worker }) =>
-  worker.run().catch(() => {
-    process.exitCode = 1;
-    stop.abort();
-  })
-);
 const subsystemRetries=new Map<string,{after:number,attempt:number}>();
-let polling: Promise<void>[] = [];
-try {
-  // Each assignment owns its polling cadence. A slow claim or provider call
-  // cannot hold another tenant at a shared end-of-pass barrier.
-  polling = assignments.map(
-    async ({ tenantId, queue }) => {
-      while (!stop.signal.aborted) {
-        try {
-          await runtime.relay(tenantId, (pointer) => enqueue(queue, pointer));
-        } catch {
-          console.error('Tenant outbox reconciliation failed', tenantId);
-        }
-        if (await batchReady(pool, tenantId, 'messages')) {
-          try {
-            await drainQuoteReceipt(pool, tenantId);
-            await drainQuoteDelivery(pool, tenantId);
-            await drainSimQuoteCallback(pool, tenantId);
-          } catch {
-            console.error('Quote delivery reconciliation failed', tenantId);
-          }
-          try {
-            await drainTerminalCallback(pool, tenantId);
-          } catch {
-            console.error('Local terminal delivery failed', tenantId);
-          }
-          try {
-            await drainInvoiceCallback(pool, tenantId);
-          } catch {
-            console.error('Invoice callback delivery failed', tenantId);
-          }
-          try {
-            await drainVehicleArrivals(pool, tenantId);
-          } catch {
-            console.error('Arrival notice delivery failed', tenantId);
-          }
-          try {
-            await drainExpenseOcr(pool, tenantId);
-          } catch {
-            console.error('Expense OCR processing failed', tenantId);
-          }
-          try {
-            await drainCommunicationTexts(pool, tenantId);
-          } catch {
-            console.error('Communication delivery failed', tenantId);
-          }
-          try {
-            await drainAutomation(pool, tenantId);
-            await drainAutomationNotice(pool, tenantId);
-            await drainAutomationCallback(pool, tenantId);
-          } catch {
-            console.error('Automation processing failed', tenantId);
-          }
-          try {
-            await drainDeveloperExport(pool, tenantId);
-            await drainDeveloperHook(pool, tenantId,process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:'+(process.env.FSM_PORT ?? 4000));
-          } catch {
-            console.error('Developer export processing failed', tenantId);
-          }
-        }
-        if (await batchReady(pool, tenantId, 'engagement')) {
-          try {
-            await drainRetention(pool, tenantId);
-          } catch {
-            console.error('Marketing delivery failed', tenantId);
-          }
-          try {
-            await drainReportExport(pool, tenantId);
-          } catch {
-            console.error('Report export delivery failed', tenantId);
-          }
-          try {
-            await drainRequestAi(pool,tenantId);
-          } catch {
-            console.error('Request quote drafting or cleanup failed',tenantId);
-          }
-          try {
-            await drainMarketing(pool, tenantId);
-          } catch {
-            console.error('Marketing schedule processing failed', tenantId);
-          }
-          try {
-            await drainManagedBooks(pool, tenantId);
-          } catch {
-            console.error('Bookkeeping feed and notice processing failed', tenantId);
-          }
-        }
-        const integrationsReady = await batchReady(pool, tenantId, 'integrations');
-        for (const [name, processTenant] of [
-          ['Membership renewals',drainMembershipRenewals],
-          ['Membership billing and benefits',processMemberships],
-          ['Report scheduling',drainReportSchedule],
-          ['Expired Central report downloads',pruneCentralExports],
-          ['Site publication', drainSitePublications],
-          ['Account recovery delivery', drainSecurityRecovery],
-          ['Partner synchronization', runPartnerWork],
-          ['EagleView roof reports',drainRoofOrders],
-          ['ResponsiBid linked contacts',drainResponsibidContacts],
-          ['Partner marketing delivery',runMarketingDelivery],
-          ['Hatch and Broadly dispatch',runCustomerPartner],
-          ['Money services', drainMoneyServiceQueue],
-          ['Invoice delivery and reminders',drainInvoiceNotices],
-          ['Instant payout submissions',drainInstantPayouts],
-          ['Appointment notifications', drainServiceNotices],
-        ] as const) {
-          // Central cleanup has its own narrow database privilege and expiry index.
-          if (!integrationsReady && processTenant !== pruneCentralExports) continue;
-          const key=tenantId+'/'+name,previous=subsystemRetries.get(key);
-          if(previous&&previous.after>Date.now())continue;
-          try { await processTenant(pool, tenantId); subsystemRetries.delete(key); }
-          catch (error) {
-            const attempt=(previous?.attempt??0)+1;subsystemRetries.set(key,{attempt,after:Date.now()+Math.min(300000,2500*2**Math.min(attempt,7))});
-            const sqlState = error && typeof error === 'object' && 'code' in error && /^[A-Z0-9]{5}$/.test(String(error.code)) ? error.code : '';
-            console.error(name + ' failed', tenantId, sqlState);
-          }
-        }
-        try {
-          await drainMediaIndex(pool, tenantId);
-        } catch {
-          console.error('Media index update failed', tenantId);
-        }
-        if (await batchReady(pool, tenantId, 'finance')) {
-          try {
-            await drainAccountingPull(pool, tenantId);
-          } catch {
-            console.error('Accounting pull failed', tenantId);
-          }
-          try {
-            await drainAccounting(pool, tenantId);
-          } catch {
-            console.error('Accounting export failed', tenantId);
-          }
-          try {
-            await drainBookCallback(
-              pool,
-              tenantId,
-              process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:' + (process.env.FSM_PORT ?? 4000)
-            );
-          } catch {
-            console.error('Accounting reconciliation failed', tenantId);
-          }
-          try {
-            await drainSimulatedSettlement(
-              pool,
-              tenantId,
-              process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:' + (process.env.FSM_PORT ?? 4000)
-            );
-          } catch {
-            console.error('Processor settlement delivery failed', tenantId);
-          }
-          try {
-            await drainRecurringBilling(pool, tenantId);
-            await drainMandateSms(pool, tenantId);
-            await drainMandateSmsCallback(pool, tenantId);
-          } catch {
-            console.error('Recurring invoice reconciliation failed', tenantId);
-          }
-          try {
-            await drainJobRecurrence(pool, tenantId);
-          } catch {
-            console.error('Recurring visit generation failed', tenantId);
-          }
-          try {
-            await flushWorkforceWorker(pool, tenantId);
-          } catch {
-            console.error('Workforce reconciliation failed', tenantId);
-          }
-          try {
-            await drainFieldShare(pool, tenantId);
-            await drainFieldPush(pool, tenantId);
-          } catch {
-            console.error('Field document delivery failed', tenantId);
-          }
-          try {
-            await drainWalletDetachment(pool, tenantId);
-          } catch {
-            console.error('Wallet detachment reconciliation failed', tenantId);
-          }
-        }
-        await delay(500, undefined, { signal: stop.signal }).catch(() => {});
+async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, signal: AbortSignal) {
+  while (!signal.aborted && !stop.signal.aborted) {
+    try {
+      await runtime.relay(tenantId, (pointer) => enqueue(queue, pointer));
+    } catch {
+      console.error('Tenant outbox reconciliation failed', tenantId);
+    }
+    if (await batchReady(pool, tenantId, 'messages')) {
+      try {
+        await drainQuoteReceipt(pool, tenantId);
+        await drainQuoteDelivery(pool, tenantId);
+        await drainSimQuoteCallback(pool, tenantId);
+      } catch {
+        console.error('Quote delivery reconciliation failed', tenantId);
+      }
+      try {
+        await drainTerminalCallback(pool, tenantId);
+      } catch {
+        console.error('Local terminal delivery failed', tenantId);
+      }
+      try {
+        await drainInvoiceCallback(pool, tenantId);
+      } catch {
+        console.error('Invoice callback delivery failed', tenantId);
+      }
+      try {
+        await drainVehicleArrivals(pool, tenantId);
+      } catch {
+        console.error('Arrival notice delivery failed', tenantId);
+      }
+      try {
+        await drainExpenseOcr(pool, tenantId);
+      } catch {
+        console.error('Expense OCR processing failed', tenantId);
+      }
+      try {
+        await drainCommunicationTexts(pool, tenantId);
+      } catch {
+        console.error('Communication delivery failed', tenantId);
+      }
+      try {
+        await drainAutomation(pool, tenantId);
+        await drainAutomationNotice(pool, tenantId);
+        await drainAutomationCallback(pool, tenantId);
+      } catch {
+        console.error('Automation processing failed', tenantId);
+      }
+      try {
+        await drainDeveloperExport(pool, tenantId);
+        await drainDeveloperHook(pool, tenantId,process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:'+(process.env.FSM_PORT ?? 4000));
+      } catch {
+        console.error('Developer export processing failed', tenantId);
       }
     }
-  );
-  await Promise.all(polling);
+    if (await batchReady(pool, tenantId, 'engagement')) {
+      try {
+        await drainRetention(pool, tenantId);
+      } catch {
+        console.error('Marketing delivery failed', tenantId);
+      }
+      try {
+        await drainReportExport(pool, tenantId);
+      } catch {
+        console.error('Report export delivery failed', tenantId);
+      }
+      try {
+        await drainRequestAi(pool,tenantId);
+      } catch {
+        console.error('Request quote drafting or cleanup failed',tenantId);
+      }
+      try {
+        await drainMarketing(pool, tenantId);
+      } catch {
+        console.error('Marketing schedule processing failed', tenantId);
+      }
+      try {
+        await drainManagedBooks(pool, tenantId);
+      } catch {
+        console.error('Bookkeeping feed and notice processing failed', tenantId);
+      }
+    }
+    const integrationsReady = await batchReady(pool, tenantId, 'integrations');
+    for (const [name, processTenant] of [
+      ['Membership renewals',drainMembershipRenewals],
+      ['Membership billing and benefits',processMemberships],
+      ['Report scheduling',drainReportSchedule],
+      ['Expired Central report downloads',pruneCentralExports],
+      ['Site publication', drainSitePublications],
+      ['Account recovery delivery', drainSecurityRecovery],
+      ['Partner synchronization', runPartnerWork],
+      ['EagleView roof reports',drainRoofOrders],
+      ['ResponsiBid linked contacts',drainResponsibidContacts],
+      ['Partner marketing delivery',runMarketingDelivery],
+      ['Hatch and Broadly dispatch',runCustomerPartner],
+      ['Money services', drainMoneyServiceQueue],
+      ['Invoice delivery and reminders',drainInvoiceNotices],
+      ['Instant payout submissions',drainInstantPayouts],
+      ['Appointment notifications', drainServiceNotices],
+    ] as const) {
+      // Central cleanup has its own narrow database privilege and expiry index.
+      if (!integrationsReady && processTenant !== pruneCentralExports) continue;
+      const key=tenantId+'/'+name,previous=subsystemRetries.get(key);
+      if(previous&&previous.after>Date.now())continue;
+      try { await processTenant(pool, tenantId); subsystemRetries.delete(key); }
+      catch (error) {
+        const attempt=(previous?.attempt??0)+1;subsystemRetries.set(key,{attempt,after:Date.now()+Math.min(300000,2500*2**Math.min(attempt,7))});
+        const sqlState = error && typeof error === 'object' && 'code' in error && /^[A-Z0-9]{5}$/.test(String(error.code)) ? error.code : '';
+        console.error(name + ' failed', tenantId, sqlState);
+      }
+    }
+    if (externalStorage) {
+      try { await offloadMedia(pool,tenantId); }
+      catch { console.error('Media offload failed',tenantId); }
+    }
+    try {
+      await drainMediaIndex(pool, tenantId);
+    } catch {
+      console.error('Media index update failed', tenantId);
+    }
+    if (await batchReady(pool, tenantId, 'finance')) {
+      try {
+        await drainAccountingPull(pool, tenantId);
+      } catch {
+        console.error('Accounting pull failed', tenantId);
+      }
+      try {
+        await drainAccounting(pool, tenantId);
+      } catch {
+        console.error('Accounting export failed', tenantId);
+      }
+      try {
+        await drainBookCallback(
+          pool,
+          tenantId,
+          process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:' + (process.env.FSM_PORT ?? 4000)
+        );
+      } catch {
+        console.error('Accounting reconciliation failed', tenantId);
+      }
+      try {
+        await drainSimulatedSettlement(
+          pool,
+          tenantId,
+          process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:' + (process.env.FSM_PORT ?? 4000)
+        );
+      } catch {
+        console.error('Processor settlement delivery failed', tenantId);
+      }
+      try {
+        await drainRecurringBilling(pool, tenantId);
+        await drainMandateSms(pool, tenantId);
+        await drainMandateSmsCallback(pool, tenantId);
+      } catch {
+        console.error('Recurring invoice reconciliation failed', tenantId);
+      }
+      try {
+        await drainJobRecurrence(pool, tenantId);
+      } catch {
+        console.error('Recurring visit generation failed', tenantId);
+      }
+      try {
+        await flushWorkforceWorker(pool, tenantId);
+      } catch {
+        console.error('Workforce reconciliation failed', tenantId);
+      }
+      try {
+        await drainFieldShare(pool, tenantId);
+        await drainFieldPush(pool, tenantId);
+      } catch {
+        console.error('Field document delivery failed', tenantId);
+      }
+      try {
+        await drainWalletDetachment(pool, tenantId);
+      } catch {
+        console.error('Wallet detachment reconciliation failed', tenantId);
+      }
+    }
+    await delay(500, undefined, { signal }).catch(() => {});
+  }
+}
+
+const assignments = new Map<string, () => Promise<void>>();
+try {
+  const interval = Number(process.env.FSM_WORKER_DISCOVERY_INTERVAL_MS ?? 30000);
+  if (!Number.isSafeInteger(interval) || interval < 100 || interval > 3600000) throw new Error('Invalid worker discovery interval');
+  do {
+    let desired = pinned;
+    if (!desired) {
+      try { desired = await activeWorkerTenants(pool); }
+      catch { console.error('Worker tenant discovery unavailable'); }
+    }
+    if (desired) {
+      for (const [id, release] of assignments) {
+        if (!desired.has(id)) { await release(); assignments.delete(id); }
+      }
+      for (const id of desired) if (!assignments.has(id)) assignments.set(id,assign(id));
+    }
+    await delay(interval,undefined,{signal:stop.signal}).catch(() => {});
+  } while (!stop.signal.aborted);
 } finally {
-  // An unexpected rejection in one tenant must also stop and join its peers
-  // before the transports they share are closed.
   stop.abort();
-  await Promise.allSettled(polling);
-  await Promise.all(assignments.map(({ worker }) => worker.close()));
-  await Promise.all(processing);
-  await Promise.all(assignments.map(({ queue }) => queue.close()));
+  await Promise.all([...assignments.values()].map(release => release()));
   queueConnections.close();
   await pool.end();
 }

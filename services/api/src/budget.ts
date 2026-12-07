@@ -124,9 +124,10 @@ export function documentCost(body: GraphBody): number {
   return analyzeDocument(body).cost;
 }
 
-export type BudgetKind = 'staff_graphql' | 'login_account' | 'login_source';
+export type BudgetKind = 'staff_graphql' | 'staff_member' | 'login_account' | 'login_source'
+  | 'sms_sender' | 'sms_tenant' | 'booking_source' | 'booking_form' | 'site_visit' | 'hub_mail_source' | 'hub_recipient';
 interface Admission { allowed: boolean; remaining: number; cost_remaining: number; wait_seconds: number }
-export async function admit(pool: Pool, kind: BudgetKind, subject: string, cost: number): Promise<Admission> {
+export async function admit(pool: Pick<Pool,'query'>, kind: BudgetKind, subject: string, cost: number): Promise<Admission> {
   const digest = createHash('sha256').update(subject).digest('hex');
   const result = await pool.query<Admission>('SELECT * FROM fsm_api_guard.admit($1,$2,$3)', [kind,digest,cost]);
   return result.rows[0];

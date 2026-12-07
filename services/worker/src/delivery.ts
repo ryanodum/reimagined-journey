@@ -22,6 +22,11 @@ interface StoredEvent {
 }
 interface Enqueue { (pointer: EventPointer): Promise<void> }
 
+export async function activeWorkerTenants(pool: Pool): Promise<ReadonlySet<string>> {
+  const {rows} = await pool.query<{id:string}>('SELECT fsm.list_active_worker_tenants() AS id');
+  return new Set(rows.map(row => row.id));
+}
+
 export function readTenants(value: string): ReadonlySet<string> {
   const tenants = value.trim().split(/,|\r?\n/).map((x) => x.trim().toLowerCase());
   if (!tenants.every((id) => uuid.test(id))) throw new Error('FSM_WORKER_TENANTS requires a list of tenant UUIDs');

@@ -1,3 +1,4 @@
+import { uploadDriver } from './media-storage.ts';
 import { CrmError } from './crm.ts';
 import { estimateFinancingOptions, financingEnabled } from './money-services.ts';
 import { readChangeOrders, transitionChangeOrder } from './change-orders.ts';
@@ -400,12 +401,14 @@ async function principal(db: PoolClient, token: string, allowExpired = false): P
     delegateSession: session.delegate_session_id
   };
 }
-export async function requestHubReverification(pool: Pool, token: string, returnInvoiceId?: string, browserNonce?: string) {
+export async function requestHubReverification(pool: Pool, token: string, returnInvoiceId?: string, browserNonce?: string,
+  admitRecipient?: (db:PoolClient,tenant:string,email:string)=>Promise<boolean>) {
   try {
     const p = parts('hs1', token);
     return await tx(pool, p.tenant, async (db) => {
       const c = await principal(db, token, true);
       if (c.preview) throw new HubError('FORBIDDEN', 'A preview cannot request a customer sign-in link');
+      if (admitRecipient && !(await admitRecipient(db,c.tenantId,c.email))) return { accepted: true };
       if (c.quoteScope) {
         await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
           c.tenantId + '/quote-reverify/' + c.contactId
@@ -1367,9 +1370,9 @@ export async function submitHubRequest(pool: Pool, token: string, input: HubSubm
     for (const [index, photo] of photos.entries()) {
       const asset = randomUUID();
       await db.query(
-        `INSERT INTO media_assets(tenant_id,id,storage_key,byte_length,mime_type,display_name,sha256,scan_state)
-       VALUES($1,$2,$3,$4,$5,$6,$7,'ready')`,
-        [c.tenantId, asset, 'intake/' + asset, photo.bytes.length, photo.mimeType, photo.name, photo.sha256]
+        `INSERT INTO media_assets(tenant_id,id,storage_key,byte_length,mime_type,display_name,sha256,scan_state,storage_driver)
+       VALUES($1,$2,$3,$4,$5,$6,$7,'ready',$8)`,
+        [c.tenantId, asset, 'intake/' + asset, photo.bytes.length, photo.mimeType, photo.name, photo.sha256, await uploadDriver(db)]
       );
       await db.query('INSERT INTO intake_image_content(tenant_id,id,content) VALUES($1,$2,$3)', [
         c.tenantId,

@@ -21,16 +21,27 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
     const result=await admit(pool,'login_source','hub-login|'+ip,1);
     if(!result.allowed) throw new PublicLimit(result.wait_seconds);
   };
+  const mailSource=async(req:FastifyRequest)=>{
+    const result=await admit(pool,'hub_mail_source',requestSource(req),1);
+    if(!result.allowed)throw new PublicLimit(result.wait_seconds);
+  };
   app.post<{Body:{tenantId:string;email:string;returnInvoiceId?:string}}>('/hub/access/request',{
     schema:{body:object({tenantId:id,email:{...text,maxLength:320},returnInvoiceId:id},['tenantId','email'])}
-  },async(req,reply)=>{await throttle(requestSource(req));await hub.requestHubLogin(pool,{...req.body,browserNonce:browserBinding(req.headers['x-hub-browser'])});return reply.code(202).send({accepted:true});});
+  },async(req,reply)=>{
+    await mailSource(req);
+    const recipient=await admit(pool,'hub_recipient',req.body.tenantId.toLowerCase()+'/'+req.body.email.trim().toLowerCase(),1);
+    if (recipient.allowed) await hub.requestHubLogin(pool,{...req.body,browserNonce:browserBinding(req.headers['x-hub-browser'])});
+    return reply.code(202).send({accepted:true});
+  });
   app.post<{Body:{token:string;confirmDifferentBrowser?:boolean}}>('/hub/access/exchange',{schema:{body:object({token:text,confirmDifferentBrowser:{type:'boolean'}},['token'])}},
     async req=>{await throttle(requestSource(req));return hub.exchangeBrowserHubLink(pool,req.body.token,{portalExchange:req.headers['x-hub-portal-exchange']==='1',browserNonce:browserBinding(req.headers['x-hub-browser']),confirmDifferentBrowser:req.body.confirmDifferentBrowser});});
   app.post<{Body:{returnInvoiceId?:string}}>('/hub/access/reverify',{
     preValidation:async req=>{req.body ??= {};},
     schema:{body:object({returnInvoiceId:id},[])}
   },async(req,reply)=>{
-    await throttle(requestSource(req));await hub.requestHubReverification(pool,bearer(req),req.body?.returnInvoiceId,browserBinding(req.headers['x-hub-browser']));return reply.code(202).send({accepted:true});
+    await mailSource(req);
+    await hub.requestHubReverification(pool,bearer(req),req.body?.returnInvoiceId,browserBinding(req.headers['x-hub-browser']),
+      async (db,tenant,email)=>(await admit(db,'hub_recipient',tenant+'/'+email.trim().toLowerCase(),1)).allowed);return reply.code(202).send({accepted:true});
   });
   app.post('/hub/access/logout',async(req,reply)=>{await hub.revokeHubSession(pool,bearer(req));return reply.code(204).send();});
   app.get('/hub/memberships',req=>hub.listHubMemberships(pool,bearer(req)));

@@ -1,3 +1,5 @@
+import { admit } from './budget.ts';
+import { requestSource } from './source.ts';
 import type { Pool, PoolClient } from 'pg';
 import { GraphQLError } from 'graphql';
 import type { FastifyInstance } from 'fastify';
@@ -338,6 +340,10 @@ export function registerMarketingRoutes(app: FastifyInstance, pool: Pool) {
           .code(code === 'NOT_FOUND' ? 404 : code === 'FORBIDDEN' ? 403 : code === 'CONFLICT' ? 409 : 400)
           .send({ error: code });
       throw e;
+    });
+    api.addHook('onRequest',async (req,reply) => {
+      const budget=await admit(pool,'site_visit',requestSource(req),1);
+      if (!budget.allowed) return reply.header('retry-after',budget.wait_seconds).code(429).send({error:'RATE_LIMITED'});
     });
     api.post<{ Params: { host: string }; Body: Parameters<typeof recordSiteVisit>[2] }>(
       '/public/sites/:host/visits',

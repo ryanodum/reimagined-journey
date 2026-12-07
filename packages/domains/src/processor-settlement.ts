@@ -163,21 +163,35 @@ export async function requestRefund(
       [t, pay, key],
     )
   ).rows[0];
+  // Inquiries do not withhold principal. A live or lost chargeback commits these
+  // funds independently of refund allocations, including on legacy settlements.
+  const disputed = (await db.query<{amount:string}>(
+    `SELECT coalesce(sum(amount_minor),0)::text amount FROM payment_disputes
+     WHERE tenant_id=$1 AND payment_id=$2 AND state IN ('needs_response','submitted','lost')`, [t,pay]
+  )).rows[0].amount;
   const available =
-      BigInt(r.principal_minor) + BigInt(r.tip_minor) - BigInt(prior.principal) - BigInt(prior.tip),
+      BigInt(r.principal_minor) + BigInt(r.tip_minor) - BigInt(prior.principal) - BigInt(prior.tip) - BigInt(disputed),
     requested = principal + tip;
-  await financialPermission(db, p, 'FIN-068', true, {
-    id: pay,
-    customer: r.client_id,
-    balance: available,
-    requested,
-  });
+  const replay = old && old.state !== 'paused';
+  const evidence = {id:pay, customer:r.client_id, balance:replay ? requested : available, requested};
+  await financialPermission(db,p,'FIN-068',true,evidence);
+  if (alloc) await financialPermission(db,p,'FIN-069',true,evidence);
+  if (
+    old &&
+    (old.payment_id !== pay ||
+      old.allocation_id !== alloc ||
+      old.credit_id !== credit ||
+      old.principal_minor !== principal.toString() ||
+      old.tip_minor !== tip.toString())
+  )
+    fail('CONFLICT', 'Refund request ID already identifies different terms.');
+  if (old && old.state !== 'paused') return { id: old.id, state: old.state, reference: old.provider_ref };
+  if (requested > available) fail('CONFLICT','Refund exceeds the remaining undisputed payment amount.');
   if (
     principal > BigInt(r.principal_minor) - BigInt(prior.principal) ||
     tip > BigInt(r.tip_minor) - BigInt(prior.tip)
   )
     fail('CONFLICT', 'Refund exceeds remaining principal or tip.');
-  if(alloc)await financialPermission(db,p,'FIN-069',true,{id:pay,customer:r.client_id,balance:available,requested});
   if (alloc || credit) {
     const remaining = (
       await db.query(
@@ -190,16 +204,6 @@ export async function requestRefund(
     if (!remaining || BigInt(remaining.available) < principal)
       fail('CONFLICT', 'Selected allocation or credit lacks refundable principal.');
   }
-  if (
-    old &&
-    (old.payment_id !== pay ||
-      old.allocation_id !== alloc ||
-      old.credit_id !== credit ||
-      old.principal_minor !== principal.toString() ||
-      old.tip_minor !== tip.toString())
-  )
-    fail('CONFLICT', 'Refund request ID already identifies different terms.');
-  if (old && old.state !== 'paused') return { id: old.id, state: old.state, reference: old.provider_ref };
   const port = settlementRail(g),
     funds = await port.available(db, g, r.currency);
   const holds=await pendingProcessorDebits(db,g,r.currency,key);

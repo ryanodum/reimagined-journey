@@ -290,7 +290,7 @@ async function render(
 /** Resize once on profile save. Re-encoding strips image metadata before public delivery. */
 export async function arrivalAvatar(db:PoolClient,tenant:string,assetId:string){
   const asset=(await db.query(`SELECT m.id,m.display_name name,m.mime_type "mimeType",m.byte_length::int "byteCount",q.preview,
- EXISTS(SELECT FROM field_asset_chunks f WHERE(f.tenant_id,f.asset_id)=(m.tenant_id,m.id)) AS stored
+ (m.storage_offloaded OR EXISTS(SELECT FROM field_asset_chunks f WHERE(f.tenant_id,f.asset_id)=(m.tenant_id,m.id))) AS stored
  FROM media_assets m LEFT JOIN quote_asset_content q ON(q.tenant_id,q.id)=(m.tenant_id,m.id)
  WHERE m.tenant_id=$1 AND m.id=$2 AND m.scan_state='ready' AND m.mime_type IN ('image/png','image/jpeg','image/webp')`,[tenant,assetId])).rows[0];
   if(!asset) return deny('INVALID_INPUT','Choose a scanned technician photo.');

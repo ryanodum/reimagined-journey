@@ -394,8 +394,8 @@ test('visit drafts survive reopening and transfer their original files exactly o
   await store.saveDraft(visit.id, 'Private draft', photo);
   assert.ok(files.has(photo.hash));
   await store.saveSnapshot({ ...snapshot, visits: [] });
-  assert.equal(files.size, 0);
-  assert.equal((await store.draft(visit.id)).body, '');
+  assert.equal(files.size, 1);
+  assert.deepEqual(await store.draft(visit.id), {body:'Private draft',files:[photo]});
 });
 
 test('offline previews follow fresh record permission and share the hard device budget with draft originals', async (t) => {

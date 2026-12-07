@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import { receiptStore, type Change } from './receipt-store';
-import type { Viewer } from './transport';
+import type { StorageOwner } from './transport';
 
 let opened: Promise<IDBDatabase> | undefined;
 function database() {
@@ -41,9 +41,21 @@ function withReceipt<T>(
     };
   });
 }
-export async function paymentIntents(viewer: Viewer) {
+export async function paymentIntents(viewer: StorageOwner) {
   const db = await database();
   return receiptStore((invoiceId, write, change) =>
     withReceipt(db, [viewer.tenantId, viewer.memberId, invoiceId], write ? 'readwrite' : 'readonly', change),
     Crypto.randomUUID);
+}
+
+export async function erasePaymentIntents(viewer?: StorageOwner) {
+  if (!viewer) return;
+  const db=await database();
+  await new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction('receipts','readwrite');
+    tx.oncomplete=()=>resolve();
+    tx.onabort=()=>reject(tx.error);
+    const prefix=[viewer.tenantId,viewer.memberId];
+    tx.objectStore('receipts').delete(IDBKeyRange.bound(prefix,[...prefix,[]]));
+  });
 }

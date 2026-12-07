@@ -1,3 +1,4 @@
+import { uploadDriver, readStoredObject, storageChunkSize, type StoredObject } from './media-storage.ts';
 import { checklistPhotoMimeTypes as imageKinds } from '../../contracts/src/field-records.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -25,6 +26,26 @@ type Input = {
 };
 export function mediaLimit(purpose: string) {
   return purpose === 'checklist' ? 49999999 : 500000000;
+}
+// Readers may cross the offload commit between two chunks. Keep every
+// nonfinal database part aligned with the same range in the immutable object.
+async function* storageParts(chunks: AsyncIterable<Buffer> | Iterable<Buffer>) {
+  let tail: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of chunks) {
+    for (let offset = 0; offset < chunk.length;) {
+      const part = chunk.subarray(offset, offset + storageChunkSize - length);
+      tail.push(part);
+      length += part.length;
+      offset += part.length;
+      if (length === storageChunkSize) {
+        yield tail.length === 1 ? part : Buffer.concat(tail, length);
+        tail = [];
+        length = 0;
+      }
+    }
+  }
+  if (length) yield tail.length === 1 ? tail[0] : Buffer.concat(tail, length);
 }
 async function saveSource(
   db: PoolClient,
@@ -59,8 +80,8 @@ async function saveSource(
       const id = randomUUID(),
         t = ctx.actor.tenantId;
       await db.query(
-        "INSERT INTO media_assets(tenant_id,id,created_by,storage_key,byte_length,mime_type,display_name,sha256,scan_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'ready')",
-        [t, id, ctx.actor.memberId, 'field/' + id, size, input.mimeType, name, hash]
+        "INSERT INTO media_assets(tenant_id,id,created_by,storage_key,byte_length,mime_type,display_name,sha256,scan_state,storage_driver) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'ready',$9)",
+        [t, id, ctx.actor.memberId, 'field/' + id, size, input.mimeType, name, hash, await uploadDriver(db)]
       );
       await db.query(
         'INSERT INTO field_asset_uploads(tenant_id,id,author_id,parent_kind,parent_id,purpose) VALUES($1,$2,$3,$4,$5,$6)',
@@ -69,16 +90,14 @@ async function saveSource(
       let written = 0,
         position = 0;
       const checksum = createHash('sha256');
-      for await (const chunk of chunks) {
-        for (let offset = 0; offset < chunk.length; offset += 1048576) {
-          const part = chunk.subarray(offset, offset + 1048576);
-          written += part.length;
-          checksum.update(part);
-          await db.query(
-            'INSERT INTO field_asset_chunks(tenant_id,asset_id,position,content) VALUES($1,$2,$3,$4)',
-            [t, id, position++, part]
-          );
-        }
+      for await (const part of storageParts(chunks)) {
+        written += part.length;
+        if (written > size) fail('CONFLICT', 'Attachment changed during upload.');
+        checksum.update(part);
+        await db.query(
+          'INSERT INTO field_asset_chunks(tenant_id,asset_id,position,content) VALUES($1,$2,$3,$4)',
+          [t, id, position++, part]
+        );
       }
       if (written !== size || !checksum.digest().equals(hash))
         fail('CONFLICT', 'Attachment changed during upload.');
@@ -195,10 +214,13 @@ export async function getFieldAsset(
   return { id: row.id, name, mimeType, byteCount };
 }
 export async function getFieldChunk(db: PoolClient, tenant: string, id: string, index: number) {
-  return (
-    await db.query<{ content: Buffer }>(
-      'SELECT content FROM field_asset_chunks WHERE tenant_id=$1 AND asset_id=$2 AND position=$3',
-      [tenant, id, index]
-    )
-  ).rows[0]?.content;
+  const asset = (await db.query<StoredObject & {storage_offloaded:boolean; size:number; content:Buffer|null}>(
+    `SELECT m.storage_offloaded,m.storage_driver,m.storage_key,m.sha256,m.byte_length::int size,c.content
+     FROM media_assets m LEFT JOIN field_asset_chunks c ON(c.tenant_id,c.asset_id,c.position)=(m.tenant_id,m.id,$3)
+     WHERE m.tenant_id=$1 AND m.id=$2`, [tenant,id,index]
+  )).rows[0];
+  if (!asset?.storage_offloaded) return asset?.content ?? undefined;
+  const start = index * storageChunkSize;
+  if (start >= asset.size) return undefined;
+  return readStoredObject(tenant,asset,{start,end:Math.min(asset.size,start+storageChunkSize)-1});
 }

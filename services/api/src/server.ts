@@ -157,13 +157,14 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const failedAdmission = new WeakMap<FastifyRequest, BudgetKind>();
   async function admitRequest(request: FastifyRequest, stage: BudgetKind, subject: string, cost: number) {
     try {
-      return await admit(stage === 'staff_graphql' ? appPool : publicPool, stage, subject, cost);
+      return await admit(stage.startsWith('staff_') ? appPool : publicPool, stage, subject, cost);
     } catch (error) {
       failedAdmission.set(request, stage);
       throw error;
     }
   }
   app.setErrorHandler((err, request, reply) => {
+    if ((err as {code?:string}).code === 'QU001') return failure(reply,413,'STORAGE_QUOTA_EXCEEDED','Storage quota exceeded.');
     if (err instanceof WorkspaceChanged) return failure(reply,409,'WORKSPACE_CHANGED',err.message);
     if(err instanceof WorkError)return failure(reply,{INVALID_INPUT:400,NOT_FOUND:404,FORBIDDEN:403,CONFLICT:409}[err.code],err.code,err.message);
     if(err instanceof InvoiceRailError)return failure(reply,503,'PROCESSOR_UNAVAILABLE',err.message);
@@ -289,6 +290,11 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     let cost=1;
     let documentError: unknown;
     try { cost=documentCost(request.body); } catch (err) { documentError=err; }
+    const member=await admitRequest(request,'staff_member',actor.tenantId+'/'+actor.memberId,cost);
+    if (!member.allowed) {
+      reply.header('retry-after',member.wait_seconds);
+      return failure(reply,429,'rate_limited','Your staff API budget is exhausted.');
+    }
     const budget=await admitRequest(request,'staff_graphql',actor.tenantId,cost);
     reply.header('x-ratelimit-limit',2500).header('x-ratelimit-remaining',budget.remaining)
       .header('x-ratelimit-window',300).header('x-query-cost',cost)

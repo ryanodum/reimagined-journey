@@ -35,6 +35,7 @@ import {
   describe,
   login,
   logout,
+  onBrowserSignout,
   restore,
   SmsSignIn,
   confirmSmsLogin,
@@ -201,18 +202,17 @@ function Frame() {
     setInk(false);
     top();
   }
+  useEffect(()=>onBrowserSignout(hideCustomerData,e=>setError(describe(e))),[]);
+  function hideCustomerData() {
+    setViewer(null);
+    setWorkspace('field');
+    setFieldStart('Today');
+    leave();
+  }
   async function signout() {
-    setError('');
-    try {
-      await logout();
-    } catch (e) {
-      setError(describe(e));
-    } finally {
-      setViewer(null);
-      setWorkspace('field');
-      setFieldStart('Today');
-      leave();
-    }
+    hideCustomerData();
+    try { await logout(); }
+    catch (e) { setError(describe(e)); }
   }
   const tabs: Page[] = ['Details', 'Items', 'Proposal', 'Approve'];
   const locationControl = viewer && (

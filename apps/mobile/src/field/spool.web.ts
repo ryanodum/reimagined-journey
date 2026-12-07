@@ -25,6 +25,10 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
     await completed;
   }
   return {
+    close() {
+      pending.clear();
+      db.close();
+    },
     release(hash) {
       pending.delete(hash);
     },

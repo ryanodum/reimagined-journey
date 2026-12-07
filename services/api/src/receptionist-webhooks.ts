@@ -1,3 +1,4 @@
+import { admit } from './budget.ts';
 import {ringCall} from './voip.ts';
 import {logInbound} from '../../../packages/domains/src/voip.ts';
 import { voiceProfiles } from '../../../packages/connectors/src/receptionist-audio.ts';
@@ -271,6 +272,9 @@ export function registerReceptionist(
           ).rows[0];
           if (prior && !prior.inbound_pending) return;
           if (!prior && body && (await inboundStop(db, t, to, from, sid, body))) return;
+          const sender = await admit(db,'sms_sender',t.toLowerCase()+'/'+from,1);
+          const budget = sender.allowed ? await admit(db,'sms_tenant',t.toLowerCase(),1) : sender;
+          if (!budget.allowed) return { limited: budget.wait_seconds };
           const hasDialogue = (
             await db.query(
               "SELECT FROM receptionist_conversations c JOIN phone_numbers n ON (n.tenant_id,n.id)=(c.tenant_id,c.number_id) WHERE c.tenant_id=$1 AND n.e164=$2 AND c.remote_address=$3 AND c.channel='sms' AND c.state='engaged' AND c.stream_expires>now() AND c.sms_dialogue IS NOT NULL",
@@ -333,6 +337,7 @@ export function registerReceptionist(
           return { received, n, agent, client, hasDialogue };
         });
         if (!inbound) return xml(rep, '');
+        if (inbound.limited !== undefined) return rep.header('retry-after',inbound.limited).code(429).send();
         const { received, n, agent, client, hasDialogue } = inbound;
         let issue: 'media_unavailable' | 'reply_unavailable' = 'media_unavailable';
         try {

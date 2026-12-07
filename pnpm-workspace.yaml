@@ -6,3 +6,7 @@ allowBuilds:
   '@stripe/stripe-terminal-react-native': false
   msgpackr-extract: false
   protobufjs: false
+
+overrides:
+  dompurify: 3.5.1
+  minimatch: 11.0.10

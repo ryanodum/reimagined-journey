@@ -1,3 +1,4 @@
+import { uploadDriver, readStoredObject, type StoredObject } from './media-storage.ts';
 import {randomUUID,createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import sharp from 'sharp';
@@ -188,7 +189,8 @@ export async function intakeEligibility(
   if (!(await bookingAreaEligibility(db, t, { formId: form.id, ...input.address })))
     throw new IntakeError('OUTSIDE_AREA', 'Address is outside the service area.');
 }
-export async function submitIntake(pool: Pool, token: string, input: SubmissionInput): Promise<Receipt> {
+export async function submitIntake(pool: Pool, token: string, input: SubmissionInput,
+  admitCreation?: (formId:string)=>Promise<void>): Promise<Receipt> {
   const hash = submissionDigest(input);
   const snapshot = await withPublishedIntake(
     pool,
@@ -200,6 +202,7 @@ export async function submitIntake(pool: Pool, token: string, input: SubmissionI
     true
   );
   if (snapshot.prior) return snapshot.prior;
+  if (admitCreation) await admitCreation(snapshot.form.id);
   const photos = await prepareSubmission(input, snapshot.form.pages);
   return withPublishedIntake(pool, token, (db, form) => submitPublishedIntake(db, form, input, hash, photos));
 }
@@ -245,8 +248,8 @@ export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,i
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[t,requestId,service.id,quantity,service.durationMinutes,service.unitPriceMinor,service.currency,service.name,service.description]);
     for(const [i,photo] of photos.entries()){
       const assetId=randomUUID();
-      await db.query(`INSERT INTO media_assets(tenant_id,id,storage_key,byte_length,mime_type,display_name,sha256,scan_state)
-        VALUES($1,$2,$3,$4,$5,$6,$7,'ready')`,[t,assetId,'intake/'+assetId,photo.bytes.length,photo.mimeType,photo.name,photo.sha256]);
+      await db.query(`INSERT INTO media_assets(tenant_id,id,storage_key,byte_length,mime_type,display_name,sha256,scan_state,storage_driver)
+        VALUES($1,$2,$3,$4,$5,$6,$7,'ready',$8)`,[t,assetId,'intake/'+assetId,photo.bytes.length,photo.mimeType,photo.name,photo.sha256,await uploadDriver(db)]);
       await db.query('INSERT INTO intake_image_content(tenant_id,id,content) VALUES($1,$2,$3)',[t,assetId,photo.bytes]);
       await db.query('INSERT INTO request_uploads(tenant_id,request_id,asset_id,slot,mime_type,byte_count,question_id) VALUES($1,$2,$3,$4,$5,$6,$7)',[t,requestId,assetId,i+1,photo.mimeType,photo.bytes.length,photo.questionId]);
     }
@@ -308,11 +311,14 @@ export async function getIntakeRequest(db:PoolClient,actor:TeamActor,id:string) 
 }
 export async function readIntakePhoto(db:PoolClient,actor:TeamActor,requestId:string,assetId:string) {
   await scopedRequest(db,actor,requestId,'read');
-  const row=(await db.query<{mimeType:string;name:string;bytes:Buffer}>(`SELECT u.mime_type AS "mimeType",m.display_name AS name,b.content AS bytes
+  const row=(await db.query<StoredObject & {storage_offloaded:boolean;mimeType:string;name:string;bytes:Buffer|null}>(`SELECT m.storage_offloaded,m.storage_driver,m.storage_key,m.sha256, u.mime_type AS "mimeType",m.display_name AS name,b.content AS bytes
     FROM request_uploads u JOIN media_assets m ON (m.tenant_id,m.id)=(u.tenant_id,u.asset_id)
-    JOIN intake_image_content b ON (b.tenant_id,b.id)=(u.tenant_id,u.asset_id)
+    LEFT JOIN intake_image_content b ON (b.tenant_id,b.id)=(u.tenant_id,u.asset_id)
     WHERE u.tenant_id=$1 AND u.request_id=$2 AND u.asset_id=$3 AND m.scan_state='ready'`,[actor.tenantId,requestId,uuid(assetId)])).rows[0];
-  if(!row)throw new IntakeError('NOT_FOUND','Attachment unavailable.');return row;
+  if(!row)throw new IntakeError('NOT_FOUND','Attachment unavailable.');
+  const bytes=row.storage_offloaded?await readStoredObject(actor.tenantId,row):row.bytes;
+  if(!bytes)throw new IntakeError('NOT_FOUND','Attachment unavailable.');
+  return {mimeType:row.mimeType,name:row.name,bytes};
 }
 export async function reviewIntakeRequest(db:PoolClient,actor:TeamActor,input:{requestId:string;action:'approve'|'decline'|'match';candidateClientId?:string}) {
   if(!['approve','decline','match'].includes(input.action))invalid('Invalid review action.');

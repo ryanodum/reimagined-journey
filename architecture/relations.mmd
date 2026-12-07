@@ -276,6 +276,7 @@ erDiagram
   media_embeddings
   media_index_jobs
   media_library_reuses
+  media_object_deletions
   member_notification_preferences
   member_permissions
   members
@@ -563,6 +564,7 @@ erDiagram
   tax_profiles
   tax_rates
   team_command_receipts
+  tenant_storage_usage
   tenants
   terminal_sessions
   terminal_sim_intents
@@ -2032,6 +2034,7 @@ erDiagram
   tenants ||..o{ media_embeddings : "tenant_id"
   tenants ||..o{ media_index_jobs : "tenant_id"
   tenants ||..o{ media_library_reuses : "tenant_id"
+  tenants ||..o{ media_object_deletions : "tenant_id"
   tenants ||..o{ member_notification_preferences : "tenant_id"
   tenants ||..o{ member_permissions : "tenant_id"
   tenants ||..o{ members : "tenant_id"
@@ -2291,6 +2294,7 @@ erDiagram
   tenants ||..o{ tax_profiles : "tenant_id"
   tenants ||..o{ tax_rates : "tenant_id"
   tenants ||..o{ team_command_receipts : "tenant_id"
+  tenants ||..o{ tenant_storage_usage : "tenant_id"
   tenants ||..o{ terminal_sessions : "tenant_id"
   tenants ||..o{ time_categories : "tenant_id"
   tenants ||..o{ time_entries : "tenant_id"

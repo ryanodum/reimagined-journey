@@ -1,3 +1,4 @@
+import { getFieldChunk } from './field-records-media.ts';
 import type { PoolClient } from 'pg';
 import type { QuoteContext } from './quotes-types.ts';
 import {
@@ -95,11 +96,12 @@ export async function reuseGalleryPhoto(
       "INSERT INTO quote_asset_content(tenant_id,id,preview,preview_mime) VALUES($1,$2,$3,'image/jpeg') ON CONFLICT DO NOTHING",
       [t, origin.id, preview],
     );
-    await db.query(
-      `INSERT INTO quote_asset_parts(tenant_id,asset_id,part,content)
-      SELECT tenant_id,asset_id,position,content FROM field_asset_chunks WHERE tenant_id=$1 AND asset_id=$2 ON CONFLICT DO NOTHING`,
-      [t, origin.id],
-    );
+    for (let part=0; ; part++) {
+      const bytes=await getFieldChunk(db,t,origin.id,part);
+      if (!bytes) break;
+      await db.query('INSERT INTO quote_asset_parts(tenant_id,asset_id,part,content) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+        [t,origin.id,part,bytes]);
+    }
   }
   await db.query(
     `INSERT INTO quote_asset_links(tenant_id,quote_id,asset_id,kind,member_id,command_id)
