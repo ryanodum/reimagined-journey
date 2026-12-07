@@ -57,7 +57,7 @@ export function Login() {
   return (
     <main className="login office-login">
       <section className="login-brand">
-        <OfficeBrand/>
+        <OfficeBrand />
         <div className="login-title">Staff workspace</div>
       </section>
       <div className="login-panel">
@@ -68,7 +68,9 @@ export function Login() {
             {challenge ? (
               <>
                 <label>
-                  SMS code sent to {challenge.maskedPhone}
+                  {challenge.maskedPhone
+                    ? 'SMS code sent to ' + challenge.maskedPhone
+                    : 'Enter the code from your authenticator app'}
                   <input
                     name="verification"
                     autoComplete="one-time-code"
@@ -77,12 +79,14 @@ export function Login() {
                     required
                   />
                 </label>
-                <label>
-                  <span>
-                    <input type="checkbox" name="remember" />
-                    Remember this device for 30 days
-                  </span>
-                </label>
+                {challenge.maskedPhone && (
+                  <label>
+                    <span>
+                      <input type="checkbox" name="remember" />
+                      Remember this device for 30 days
+                    </span>
+                  </label>
+                )}
               </>
             ) : (
               <>
@@ -107,7 +111,8 @@ export function Login() {
             </button>
           </form>
           <p>
-            <a href="/account/recover">Forgot your password?</a> <a href="/account/recover-phone">Recover your verification phone</a>
+            <a href="/account/recover">Forgot your password?</a>{' '}
+            <a href="/account/recover-phone">Recover your verification phone</a>
           </p>
         </div>
       </div>

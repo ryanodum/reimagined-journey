@@ -1,8 +1,10 @@
+import enterprise from './es-enterprise.json';
 import office from './es-office.json';
 import operations from './es-operations.json';
 import shell from './es-workspace-shell.json';
 /** Translate application labels only. Customer, job and custom field content retain the author's language. */
 export const spanish: Readonly<Record<string,string>> = {
+  ...enterprise,
   ...operations,
   ...office,
   ...shell,

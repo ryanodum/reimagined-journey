@@ -16,6 +16,8 @@ const scopes = [
   'upsert_property',
   'create_request',
   'create_quote',
+  'manage_clients','manage_jobs','manage_quotes','manage_invoices',
+  'create_job','issue_invoice','read_inventory','read_memberships',
   'api:read',
   'sync:export',
   'hooks:manage',

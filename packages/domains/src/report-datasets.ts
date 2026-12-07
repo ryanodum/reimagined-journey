@@ -169,7 +169,7 @@ export const reportDatasets: ReportDataset[] = [
  LEFT JOIN job_visit_earnings e ON(e.tenant_id,e.visit_id)=(v.tenant_id,v.id) WHERE v.tenant_id=$1`,
     'OPS109',
     ['jobs', 'schedule', 'clients'],
-    ['jobId', 'durationMinutes', 'completedAt', 'assignees']
+    ['jobId', 'durationMinutes', 'completedAt', 'assignees'],
   ),
   pieces(
     'requests',
@@ -178,7 +178,7 @@ export const reportDatasets: ReportDataset[] = [
  (SELECT min(j.created_at) FROM jobs j LEFT JOIN quotes q ON(q.tenant_id,q.id)=(j.tenant_id,j.quote_id) WHERE j.tenant_id=r.tenant_id AND (j.request_id=r.id OR q.request_id=r.id)) "convertedAt" FROM requests r WHERE r.tenant_id=$1`,
     'OPS110',
     ['requests', 'clients', 'jobs', 'quotes'],
-    ['origin', 'quotedAt', 'convertedAt']
+    ['origin', 'quotedAt', 'convertedAt'],
   ),
   pieces(
     'clients',
@@ -189,37 +189,45 @@ export const reportDatasets: ReportDataset[] = [
  FROM clients c JOIN tenants t ON t.id=c.tenant_id LEFT JOIN LATERAL(SELECT * FROM client_attributions WHERE tenant_id=c.tenant_id AND client_id=c.id ORDER BY captured_at,id LIMIT 1)a ON true WHERE c.tenant_id=$1 AND c.merged_into IS NULL`,
     'OPS111',
     ['clients', 'invoices', 'jobs', 'quotes'],
-    ['utmCampaign', 'utmSource', 'utmMedium', 'convertedAt', 'quotes', 'jobs'], [], clientDates
+    ['utmCampaign', 'utmSource', 'utmMedium', 'convertedAt', 'quotes', 'jobs'],
+    [],
+    clientDates,
   ),
   {
     ...pieces(
       'lead-sources',
-      `SELECT c.id,c.id client_id,coalesce(s.name,'Unattributed') label,c.lifecycle status,${tenantDate('c.created_at')} event_date,${convertedDate},coalesce(i.currency,t.currency) currency,coalesce(i.total_minor,0) amount_minor,1::int "leadCount" FROM clients c JOIN tenants t ON t.id=c.tenant_id LEFT JOIN lead_sources s ON(s.tenant_id,s.id)=(c.tenant_id,c.lead_source_id) LEFT JOIN LATERAL(SELECT currency,total_minor FROM invoices WHERE tenant_id=c.tenant_id AND client_id=c.id AND state IN('issued','paid','written_off') ORDER BY issued_on,id LIMIT 1)i ON true WHERE c.tenant_id=$1 AND c.merged_into IS NULL`,
+      `SELECT c.id,c.id client_id,coalesce(s.name,'Unattributed') label,c.lifecycle status,${tenantDate('c.created_at')} event_date,${convertedDate},coalesce(i.currency,t.currency) currency,coalesce(i.total_minor,0) amount_minor,1::int "leadCount",0::int "trackedCalls" FROM clients c JOIN tenants t ON t.id=c.tenant_id LEFT JOIN lead_sources s ON(s.tenant_id,s.id)=(c.tenant_id,c.lead_source_id) LEFT JOIN LATERAL(SELECT currency,total_minor FROM invoices WHERE tenant_id=c.tenant_id AND client_id=c.id AND state IN('issued','paid','written_off') ORDER BY issued_on,id LIMIT 1)i ON true WHERE c.tenant_id=$1 AND c.merged_into IS NULL
+       UNION ALL SELECT v.id,v.client_id,coalesce(nullif(s.lead_source,''),s.name),'call',${tenantDate('v.started_at')},NULL::date,t.currency,0,0,1
+       FROM voip_calls v JOIN call_tracking_sources s ON(s.tenant_id,s.id)=(v.tenant_id,v.call_tracking_source_id)
+       JOIN tenants t ON t.id=v.tenant_id WHERE v.tenant_id=$1 AND v.direction='inbound'`,
       'OPS112',
-      ['clients', 'invoices'], ['leadCount'], [], clientDates
+      ['clients', 'invoices'],
+      ['leadCount', 'trackedCalls'],
+      [],
+      clientDates,
     ),
-    aggregate: 'source'
+    aggregate: 'source',
   },
   pieces(
     'reengagement',
     `SELECT c.id,c.id client_id,c.display_name label,CASE WHEN EXISTS(SELECT FROM jobs WHERE tenant_id=c.tenant_id AND client_id=c.id AND kind='recurring' AND status NOT IN('closed','archived')) THEN 'active_recurring' ELSE 'inactive' END status,${cutoff} event_date,NULL::text currency,NULL::numeric amount_minor,closed.last_date::text "lastClosedOn" FROM clients c LEFT JOIN LATERAL(SELECT max(${jobClosed}) last_date FROM jobs j WHERE j.tenant_id=c.tenant_id AND j.client_id=c.id AND j.status='closed') closed ON true WHERE c.tenant_id=$1 AND c.lifecycle='client' AND c.archived_at IS NULL AND (closed.last_date IS NULL OR closed.last_date<${cutoff}-interval '12 months')`,
     'OPS113',
     ['clients', 'jobs'],
-    ['lastClosedOn']
+    ['lastClosedOn'],
   ),
   pieces(
     'checklist-responses',
     `SELECT x.id,j.client_id,s.title label,'saved' status,${tenantDate('x.saved_at')} event_date,NULL::text currency,NULL::numeric amount_minor,v.template_id "templateId",x.version_id "templateVersion",x.job_id "jobId",coalesce((SELECT jsonb_object_agg(question_id,value) FROM checklist_answers WHERE tenant_id=x.tenant_id AND instance_id=x.id),'{}') answers FROM checklist_instances x JOIN checklist_versions v ON(v.tenant_id,v.id)=(x.tenant_id,x.version_id) JOIN schedule_items s ON(s.tenant_id,s.id)=(x.tenant_id,x.schedule_item_id) LEFT JOIN jobs j ON(j.tenant_id,j.id)=(x.tenant_id,x.job_id) WHERE x.tenant_id=$1 AND x.saved_at IS NOT NULL`,
     'OPS114',
     ['checklists', 'schedule'],
-    ['templateId', 'templateVersion', 'jobId', 'answers']
+    ['templateId', 'templateVersion', 'jobId', 'answers'],
   ),
   pieces(
     'timesheets',
     `SELECT e.id,j.client_id,m.display_name label,CASE WHEN e.paid_at IS NOT NULL THEN 'paid' WHEN e.approved_at IS NOT NULL THEN 'approved' WHEN e.ended_at IS NOT NULL THEN 'stopped' ELSE 'running' END status,(e.started_at AT TIME ZONE t.timezone)::date event_date,e.currency,NULL::numeric amount_minor,e.member_id "workerId",e.job_id "jobId",e.label_snapshot activity,e.source,round(extract(epoch FROM e.ended_at-e.started_at))::int seconds,e.is_payable payable FROM time_entries e JOIN members m ON(m.tenant_id,m.id)=(e.tenant_id,e.member_id) JOIN tenants t ON t.id=e.tenant_id LEFT JOIN jobs j ON(j.tenant_id,j.id)=(e.tenant_id,e.job_id) WHERE e.tenant_id=$1`,
     'OPS115',
     ['timesheets'],
-    ['workerId','jobId', 'activity', 'source', 'seconds', 'payable']
+    ['workerId', 'jobId', 'activity', 'source', 'seconds', 'payable'],
   ),
   {
     ...pieces(
@@ -227,8 +235,8 @@ export const reportDatasets: ReportDataset[] = [
       `SELECT w.id,j.client_id,m.display_name label,w.kind status,(w.observed_at AT TIME ZONE t.timezone)::date event_date,NULL::text currency,NULL::numeric amount_minor,ST_Y(w.point) latitude,ST_X(w.point) longitude,w.member_id "workerId",w.accuracy_m::text "accuracyMeters",w.observed_at "observedAt" FROM field_waypoints w JOIN tenants t ON t.id=w.tenant_id JOIN members m ON(m.tenant_id,m.id)=(w.tenant_id,w.member_id) LEFT JOIN visits v ON(v.tenant_id,v.schedule_item_id)=(w.tenant_id,w.schedule_item_id) LEFT JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) WHERE w.tenant_id=$1`,
       'OPS115',
       ['waypoints'],
-      ['workerId','latitude', 'longitude', 'accuracyMeters', 'observedAt']
-    )
+      ['workerId', 'latitude', 'longitude', 'accuracyMeters', 'observedAt'],
+    ),
   },
   pieces(
     'quote-conversion',
@@ -240,19 +248,33 @@ export const reportDatasets: ReportDataset[] = [
     ['quotes', 'clients', 'pricing'],
     ['revision', 'sentAt', 'convertedAt', 'approvedAt', 'depositMinor', 'recipients', 'lineItems', 'senders'],
     ['depositMinor'],
-    { sent: 'event_date', created: 'created_date', converted:'converted_date' }
+    { sent: 'event_date', created: 'created_date', converted: 'converted_date' },
   ),
   pieces(
     'invoices',
     invoiceBase,
     'OPS-SUP03',
     ['invoices', 'clients', 'properties', 'pricing'],
-    ['jobId', 'taxMinor', 'discountMinor', 'outstandingMinor', 'issuedOn', 'dueOn','contacts','recipientAddresses','visitAssignees','daysToPaid','depositMinor','tipMinor','hubViewed'],
-    ['taxMinor', 'discountMinor', 'outstandingMinor','depositMinor','tipMinor'],
-    { issued: 'event_date', created: 'created_date', due: 'due_date', paid: 'paid_date' }
+    [
+      'jobId',
+      'taxMinor',
+      'discountMinor',
+      'outstandingMinor',
+      'issuedOn',
+      'dueOn',
+      'contacts',
+      'recipientAddresses',
+      'visitAssignees',
+      'daysToPaid',
+      'depositMinor',
+      'tipMinor',
+      'hubViewed',
+    ],
+    ['taxMinor', 'discountMinor', 'outstandingMinor', 'depositMinor', 'tipMinor'],
+    { issued: 'event_date', created: 'created_date', due: 'due_date', paid: 'paid_date' },
   ),
   aging(false),
-  aging(true)
+  aging(true),
 ];
 
 const tax = (cash: boolean): ReportDataset => ({

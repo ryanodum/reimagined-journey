@@ -308,8 +308,15 @@ export async function threadTarget(db: PoolClient, p: TrustedPolicyContext, id: 
 export async function staffThreads(
   db: PoolClient,
   p: TrustedPolicyContext,
-  q: { search?: string; unread?: boolean; after?: string; limit?: number; archived?: boolean },
-  human: boolean
+  q: {
+    search?: string;
+    unread?: boolean;
+    after?: string;
+    limit?: number;
+    archived?: boolean;
+    smsOnly?: boolean;
+  },
+  human: boolean,
 ) {
   const t = p.account.id,
     hn = await humanNumber(db, t),
@@ -323,7 +330,7 @@ export async function staffThreads(
   while (allowed.length < limit) {
     const rows = (
       await db.query<{ id: string; name: string | null; remote: string; unread: boolean; archived: boolean }>(
-        `SELECT th.id,cl.display_name name,th.remote_address remote,th.unread,th.archived_at IS NOT NULL archived FROM communication_threads th LEFT JOIN clients cl ON(cl.tenant_id,cl.id)=(th.tenant_id,th.client_id) WHERE th.tenant_id=$1 AND NOT th.removed AND ($2::text IS NULL OR position(lower($2) in lower(coalesce(cl.display_name,'')||' '||th.remote_address))>0) AND ($3::boolean IS NULL OR th.unread=$3) AND (th.archived_at IS NOT NULL)=$4 AND ($5::uuid IS NULL OR (th.latest_activity_at,th.id)<(SELECT latest_activity_at,id FROM communication_threads WHERE tenant_id=$1 AND id=$5)) AND ($6::uuid IS NULL OR EXISTS(SELECT FROM phone_numbers pn WHERE pn.tenant_id=th.tenant_id AND pn.id=th.local_number_id AND pn.registration_state='verified' AND pn.provisioned_for IN('human','both'))) AND (EXISTS(SELECT FROM communication_messages m WHERE m.tenant_id=th.tenant_id AND m.thread_id=th.id AND m.alert_member_id IS NULL AND m.recorded_at>th.hidden_through AND ($7 OR m.direction='outbound')) OR ($7 AND NOT EXISTS(SELECT FROM communication_messages m WHERE m.tenant_id=th.tenant_id AND m.thread_id=th.id AND m.recorded_at>th.hidden_through))) ORDER BY th.latest_activity_at DESC,th.id DESC LIMIT $8`,
+        `SELECT th.id,cl.display_name name,th.remote_address remote,th.unread,th.archived_at IS NOT NULL archived FROM communication_threads th LEFT JOIN clients cl ON(cl.tenant_id,cl.id)=(th.tenant_id,th.client_id) WHERE th.tenant_id=$1 AND NOT th.removed AND (NOT $9::boolean OR EXISTS(SELECT FROM communication_messages sms WHERE sms.tenant_id=th.tenant_id AND sms.thread_id=th.id AND sms.channel IN ('sms','mms') AND sms.direction='inbound' AND sms.alert_member_id IS NULL AND sms.recorded_at>th.hidden_through)) AND ($2::text IS NULL OR position(lower($2) in lower(coalesce(cl.display_name,'')||' '||th.remote_address))>0) AND ($3::boolean IS NULL OR th.unread=$3) AND (th.archived_at IS NOT NULL)=$4 AND ($5::uuid IS NULL OR (th.latest_activity_at,th.id)<(SELECT latest_activity_at,id FROM communication_threads WHERE tenant_id=$1 AND id=$5)) AND ($6::uuid IS NULL OR EXISTS(SELECT FROM phone_numbers pn WHERE pn.tenant_id=th.tenant_id AND pn.id=th.local_number_id AND pn.registration_state='verified' AND pn.provisioned_for IN('human','both'))) AND (EXISTS(SELECT FROM communication_messages m WHERE m.tenant_id=th.tenant_id AND m.thread_id=th.id AND m.alert_member_id IS NULL AND m.recorded_at>th.hidden_through AND ($7 OR m.direction='outbound')) OR ($7 AND NOT EXISTS(SELECT FROM communication_messages m WHERE m.tenant_id=th.tenant_id AND m.thread_id=th.id AND m.recorded_at>th.hidden_through))) ORDER BY th.latest_activity_at DESC,th.id DESC LIMIT $8`,
         [
           t,
           q.search ?? null,
@@ -332,8 +339,9 @@ export async function staffThreads(
           cursor,
           human ? (hn?.id ?? null) : null,
           human,
-          batchSize
-        ]
+          batchSize,
+          !!q.smsOnly,
+        ],
       )
     ).rows;
     for (const row of rows) {

@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { graph, message, staffPost, titleCase } from '../lib/staff';
+import { LiveCommsBanner } from './LiveCommsBanner';
 import { WorkspaceContext } from './WorkspaceContext';
 import { useWebLocale } from './WebLocale';
 import { officeContext, type StaffCard, type ReportTools } from './workspace/OfficeContext';
@@ -73,6 +74,7 @@ export function Shell({
   const [search, setSearch] = useState(''),
     [hits, setHits] = useState<ClientHit[]>([]),
     [searchState, setSearchState] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const [unread,setUnread]=useState(0);
   const role = card?.roleKey ?? initialRole;
   const dialog = useRef<HTMLDialogElement>(null);
   const has = (area?: string) => !area || Boolean(card?.areas.includes(area));
@@ -194,6 +196,7 @@ export function Shell({
   tool(card?.tools.includes('workspaceExport'), '/settings/exports', 'Data exports');
   tool(admin, '/settings/client-hub', 'Client Hub settings');
   tool(card?.tools.includes('accountSecurity'), '/settings/security', 'Account security');
+  tool(!!card && !card.tools.includes('accountSecurity'),'/me/authenticator','Authenticator app');
   tool(admin && access?.terminalEnrollmentAccess, '/settings/imports/invoices', 'Invoice imports');
   tool(admin && access?.terminalEnrollmentAccess, '/settings/field-terminals', 'Field terminals');
   tool(admin, '/settings/accounting', 'Accounting connections');
@@ -226,6 +229,9 @@ export function Shell({
       >
         <OfficeIcon name={p.icon} />
         <span>{t(p.label)}</span>
+        {p.href === '/communications' && unread > 0 && (
+          <b aria-label={unread + ' unread conversations'}>{unread}</b>
+        )}
       </Link>
     );
   }
@@ -314,6 +320,7 @@ export function Shell({
             key={(path==='/billing' || path.startsWith('/reports')) ? card?.accessVersion : undefined}
             id="office-main"
           >
+            <LiveCommsBanner onUnread={setUnread} />
             {gate && accessDecision !== true ? (
               <section className="wf-page">
                 <h1>{t(gate.title)}</h1>

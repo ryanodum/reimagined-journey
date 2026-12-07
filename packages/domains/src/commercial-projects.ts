@@ -1,3 +1,7 @@
+import { signingContacts, inviteSigner } from './service-waivers.ts';
+import { financePdf } from './financial-exports.ts';
+import { lienWaiverTerms } from './project-waiver-terms.ts';
+import { formatMinor } from './quote-pdf.ts';
 import type { PoolClient } from 'pg';
 import { issueInvoiceDocument } from './financial-invoices.ts';
 import { financialCommand, money, postJournal } from './financial-ledger.ts';
@@ -212,7 +216,7 @@ export async function listProjectInvoices(db: Db, c: Context, i: ProjectKey) {
   scope(c);
   return (
     await db.query(
-      `SELECT v.id,v.number,v.total_minor::text "totalMinor",d.released_entry_id IS NOT NULL "isRelease"
+      `SELECT v.id,v.number,v.total_minor::text "totalMinor",d.released_entry_id IS NOT NULL "isRelease",d.sov_snapshot IS NOT NULL "hasSov"
     FROM project_billing_documents d JOIN invoices v ON (v.tenant_id,v.id)=(d.tenant_id,d.invoice_id)
     WHERE d.tenant_id=$1 AND d.project_id=$2 ORDER BY v.issued_on DESC,v.number DESC`,
       [c.actor.tenantId, id(i.projectId)],
@@ -220,13 +224,35 @@ export async function listProjectInvoices(db: Db, c: Context, i: ProjectKey) {
   ).rows;
 }
 
-export async function issueProjectProgressInvoice(db: Db, c: Context, i: Billing & ProjectKey) {
+export async function issueProjectProgressInvoice(
+  db: Db,
+  c: Context,
+  i: Omit<Billing, 'amountMinor'> & ProjectKey & { amountMinor?: string; useSov?: boolean },
+) {
   scope(c, true);
   return financialCommand(db, c, 'project.draw', i, async () => {
     const p = await project(db, c, i.projectId),
       t = c.actor.tenantId;
-    const gross = money(i.amountMinor, true),
+    const schedule = i.useSov ? (await sovWorkspace(db, c, i)).lines : [];
+    const gross = money(
+        i.useSov
+          ? schedule
+              .reduce((sum, l) => sum + BigInt(l.current_billed_minor) + BigInt(l.materials_stored_minor), 0n)
+              .toString()
+          : (i.amountMinor ?? ''),
+        true,
+      ),
       retained = (gross * BigInt(p.retainageBps) + 5000n) / 10000n;
+    const previous = i.useSov
+      ? (
+          await db.query(
+            `SELECT
+      coalesce((SELECT sum(o.total_delta_minor) FROM job_change_orders o JOIN project_jobs j ON(j.tenant_id,j.job_id)=(o.tenant_id,o.job_id) WHERE j.tenant_id=$1 AND j.project_id=$2 AND o.status='approved'),0)::text changes,
+      coalesce((SELECT sum(r.retained_minor-r.released_minor) FROM project_retainage_entries r WHERE r.tenant_id=$1 AND r.project_id=$2),0)::text held`,
+            [t, p.id],
+          )
+        ).rows[0]
+      : null;
     const lines = [
       {
         description: p.projectNumber + ' progress billing',
@@ -255,9 +281,28 @@ export async function issueProjectProgressInvoice(db: Db, c: Context, i: Billing
       lines,
     });
     await db.query(
-      'INSERT INTO project_billing_documents(tenant_id,project_id,invoice_id) VALUES($1,$2,$3)',
-      [t, p.id, invoice.id],
+      'INSERT INTO project_billing_documents(tenant_id,project_id,invoice_id,sov_snapshot) VALUES($1,$2,$3,$4)',
+      [
+        t,
+        p.id,
+        invoice.id,
+        i.useSov
+          ? JSON.stringify({
+              project: p,
+              lines: schedule,
+              previous,
+              retainage: retained.toString(),
+              issuedOn: i.issuedOn,
+            })
+          : null,
+      ],
     );
+    if (i.useSov)
+      await db.query(
+        `UPDATE project_sov_lines SET previous_billed_minor=previous_billed_minor+current_billed_minor+materials_stored_minor,
+      current_billed_minor=0,materials_stored_minor=0,updated_at=now() WHERE tenant_id=$1 AND project_id=$2`,
+        [t, p.id],
+      );
     let retainageEntryId: string | null = null;
     if (retained) {
       const journal = await postJournal(db, {
@@ -465,6 +510,211 @@ export async function signProjectLienWaiver(
           ],
         )
       ).rows[0] ?? conflict('Waiver cannot be signed.'),
+  );
+}
+
+export async function sovWorkspace(db: Db, c: Context, i: ProjectKey) {
+  scope(c);
+  const p = await project(db, c, i.projectId);
+  const lines = (
+    await db.query(
+      `SELECT *,round(100.0*(previous_billed_minor+current_billed_minor+materials_stored_minor)/scheduled_value_minor,2)::text percent_complete
+    FROM project_sov_lines WHERE tenant_id=$1 AND project_id=$2 ORDER BY position,item_code`,
+      [c.actor.tenantId, p.id],
+    )
+  ).rows;
+  return { lines, contacts: await signingContacts(db, c.actor.tenantId, p.clientId, p.propertyId) };
+}
+export async function saveSovLine(
+  db: Db,
+  c: Context,
+  i: Command &
+    ProjectKey & {
+      id?: string;
+      position: number;
+      code: string;
+      description: string;
+      scheduled: string;
+      percentBps: number;
+      stored: string;
+    },
+) {
+  scope(c, true);
+  return command(db, c, 'project.sov.save', i, async () => {
+    const p = await project(db, c, i.projectId);
+    if (!Number.isInteger(i.percentBps) || i.percentBps < 0 || i.percentBps > 10000)
+      return bad('Enter a percentage between 0 and 100.');
+    const total = money(i.scheduled, true),
+      stored = money(i.stored);
+    const completed = (total * BigInt(i.percentBps) + 5000n) / 10000n;
+    if (stored > completed) return bad('Stored materials exceed completed value.');
+    const args = [
+      c.actor.tenantId,
+      p.id,
+      i.position,
+      required(i.code, 80),
+      required(i.description, 1000),
+      total,
+      completed - stored,
+      stored,
+    ];
+    if (i.id)
+      return (
+        (
+          await db.query(
+            `UPDATE project_sov_lines SET position=$3,item_code=$4,description=$5,scheduled_value_minor=$6,
+      current_billed_minor=$7-previous_billed_minor,materials_stored_minor=$8,updated_at=now()
+      WHERE tenant_id=$1 AND project_id=$2 AND id=$9 AND previous_billed_minor<=$7 RETURNING id`,
+            [...args, id(i.id)],
+          )
+        ).rows[0] ?? conflict('Completed work cannot fall below earlier billings.')
+      );
+    return (
+      await db.query(
+        `INSERT INTO project_sov_lines(tenant_id,project_id,position,item_code,description,scheduled_value_minor,current_billed_minor,materials_stored_minor)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+        args,
+      )
+    ).rows[0];
+  });
+}
+export async function deleteSovLine(db: Db, c: Context, i: Command & ProjectKey & { id: string }) {
+  scope(c, true);
+  return command(
+    db,
+    c,
+    'project.sov.delete',
+    i,
+    async () =>
+      (
+        await db.query(
+          'DELETE FROM project_sov_lines WHERE tenant_id=$1 AND project_id=$2 AND id=$3 AND previous_billed_minor=0 RETURNING id',
+          [c.actor.tenantId, id(i.projectId), id(i.id)],
+        )
+      ).rows[0] ?? conflict('Only unbilled lines can be removed.'),
+  );
+}
+export async function sendLienWaiver(
+  db: Db,
+  c: Context,
+  i: Command & { waiverId: string; contactId: string },
+) {
+  scope(c, true);
+  return command(db, c, 'project.waiver.send', i, async () => {
+    const w =
+      (
+        await db.query(
+          "UPDATE project_lien_waivers SET status='sent',updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status='draft' RETURNING id,project_id",
+          [c.actor.tenantId, id(i.waiverId)],
+        )
+      ).rows[0] ?? conflict('Choose a draft waiver.');
+    const p = await project(db, c, w.project_id);
+    await inviteSigner(db, c, p.clientId, p.propertyId, id(i.contactId));
+    return w;
+  });
+}
+export async function renderAiaG702G703Pdf(db: Db, c: Context, key: string) {
+  scope(c);
+  const row =
+    (
+      await db.query(
+        `SELECT d.sov_snapshot s,i.number FROM project_billing_documents d JOIN invoices i ON(i.tenant_id,i.id)=(d.tenant_id,d.invoice_id)
+    WHERE d.tenant_id=$1 AND d.invoice_id=$2 AND d.sov_snapshot IS NOT NULL`,
+        [c.actor.tenantId, id(key)],
+      )
+    ).rows[0] ?? lost('Application unavailable.');
+  const { project: p, lines, retainage, issuedOn } = row.s;
+  const fmt = (v: bigint | string) => formatMinor(v.toString(), p.currency);
+  let previous = 0n,
+    current = 0n,
+    stored = 0n;
+  for (const line of lines) {
+    previous += BigInt(line.previous_billed_minor);
+    current += BigInt(line.current_billed_minor);
+    stored += BigInt(line.materials_stored_minor);
+  }
+  const gross = current + stored,
+    earned = previous + gross;
+  const changes = BigInt(row.s.previous?.changes ?? 0),
+    contract = BigInt(p.contractValueMinor) + changes;
+  const held = BigInt(row.s.previous?.held ?? 0),
+    totalRetainage = held + BigInt(retainage);
+  return financePdf('Application for payment ' + row.number, (doc) => {
+    doc
+      .fontSize(20)
+      .text('Application for payment · G702')
+      .moveDown()
+      .fontSize(12)
+      .text(p.projectNumber + ' · ' + p.name)
+      .text('Application ' + row.number + ' · ' + issuedOn)
+      .moveDown()
+      .text('1. Original contract sum   ' + fmt(p.contractValueMinor))
+      .text('2. Net change by change orders   ' + fmt(changes))
+      .text('3. Contract sum to date   ' + fmt(contract))
+      .text('4. Total completed and stored to date   ' + fmt(earned))
+      .text('5. Retainage   ' + fmt(totalRetainage))
+      .text('6. Total earned less retainage   ' + fmt(earned - totalRetainage))
+      .text('7. Less previous certificates for payment   ' + fmt(previous - held))
+      .text('8. Current payment due   ' + fmt(gross - BigInt(retainage)))
+      .text('9. Balance to finish including retainage   ' + fmt(contract - earned + totalRetainage));
+    doc.addPage().fontSize(18).text('Continuation sheet · G703').moveDown().fontSize(11);
+    for (const l of lines) {
+      const total =
+        BigInt(l.previous_billed_minor) + BigInt(l.current_billed_minor) + BigInt(l.materials_stored_minor);
+      if (doc.y > 600) doc.addPage();
+      doc
+        .text(l.item_code + '   ' + l.description)
+        .text('Scheduled ' + fmt(l.scheduled_value_minor) + '   Previous ' + fmt(l.previous_billed_minor))
+        .text(
+          'Current ' +
+            fmt(l.current_billed_minor) +
+            '   Stored ' +
+            fmt(l.materials_stored_minor) +
+            '   Complete ' +
+            l.percent_complete +
+            '%',
+        )
+        .text(
+          'Total completed and stored ' +
+            fmt(total) +
+            '   Balance to finish ' +
+            fmt(BigInt(l.scheduled_value_minor) - total),
+        )
+        .moveDown();
+    }
+  });
+}
+export async function renderLienWaiverPdf(db: Db, c: Context, key: string) {
+  scope(c);
+  const w =
+    (
+      await db.query(
+        'SELECT w.*,p.name FROM project_lien_waivers w JOIN commercial_projects p ON(p.tenant_id,p.id)=(w.tenant_id,w.project_id) WHERE w.tenant_id=$1 AND w.id=$2',
+        [c.actor.tenantId, id(key)],
+      )
+    ).rows[0] ?? lost('Waiver unavailable.');
+  return financePdf('Lien waiver', (doc) =>
+    doc
+      .fontSize(18)
+      .text(w.waiver_kind.replaceAll('_', ' ') + ' lien waiver')
+      .moveDown()
+      .fontSize(12)
+      .text(
+        lienWaiverTerms(
+          w.waiver_kind,
+          w.name,
+          w.through_date.toISOString().slice(0, 10),
+          w.amount_minor,
+          w.currency,
+        ),
+      )
+      .moveDown()
+      .text('Status ' + w.status)
+      .text(
+        w.signed_at
+          ? 'Signed by ' + w.signed_by_name + ' on ' + w.signed_at.toISOString()
+          : 'Awaiting signature',
+      ),
   );
 }
 

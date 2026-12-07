@@ -1,6 +1,7 @@
 import { admit } from './budget.ts';
 import {ringCall} from './voip.ts';
-import {logInbound} from '../../../packages/domains/src/voip.ts';
+import {redirectVoice} from '../../../packages/connectors/src/voip.ts';
+import {logInbound,voiceMode} from '../../../packages/domains/src/voip.ts';
 import { voiceProfiles } from '../../../packages/connectors/src/receptionist-audio.ts';
 import { routeIncoming } from '../../../packages/domains/src/receptionist-operations.ts';
 import { yesReply } from '../../../packages/domains/src/service-notices.ts';
@@ -58,8 +59,8 @@ const xml = (r: FastifyReply, s: string) =>
     .type('text/xml; charset=utf-8')
     .header('cache-control', 'no-store')
     .send('<?xml version="1.0" encoding="UTF-8"?><Response>' + s + '</Response>');
-function sig(h: Record<string, unknown>) {
-  const s = h[telephonyMode() === 'simulator' ? 'x-fsm-telephony-signature' : 'x-twilio-signature'];
+function sig(h: Record<string, unknown>,mode=telephonyMode()) {
+  const s = h[mode === 'simulator' ? 'x-fsm-telephony-signature' : 'x-twilio-signature'];
   return typeof s === 'string' ? s : '';
 }
 async function txn<T>(pool: Pool, t: string, fn: (db: PoolClient) => Promise<T>) {
@@ -181,7 +182,7 @@ export function registerReceptionist(
       kind: string,
       id: string | undefined,
       reqBody: string,
-      signature: string,
+      headers: Record<string,unknown>,
       rep: FastifyReply
     ) {
       if (
@@ -192,19 +193,30 @@ export function registerReceptionist(
         return rep.code(404).send();
       const d = new URLSearchParams(reqBody);
       const path = providerPath(t, kind as Parameters<typeof providerPath>[1], id);
+      const mode=await vehicleTransaction(pool,t,db=>voiceMode(db,t));
       const verified = await vehicleTransaction(pool, t, (db) =>
-        providerVerified(db, t, phoneOrigin() + path, d, signature)
+        providerVerified(db, t, phoneOrigin(mode) + path, d, sig(headers,mode),mode)
       );
       if (!verified) return rep.code(403).send();
       const param = (name: string) => d.get(name) ?? '';
       if (kind === 'call') {
-        const routing = await txn(pool, t, (db) =>
-          routeIncoming(db, t, param('To'), param('From'), param('ForwardedFrom'))
-        );
-        if(routing.route==='ring_group') return xml(rep,await txn(pool,t,async db=>{
-          const call=await logInbound(db,t,{providerCallSid:param('CallSid'),fromE164:param('From'),toE164:param('To')});
-          return ringCall(db,t,call.id);
-        }));
+        const routing = await txn(pool, t, async (db) => {
+          const route = await routeIncoming(db, t, param('To'), param('From'), param('ForwardedFrom'));
+          if (route.route === 'disabled') return { ...route, twiml: null };
+          const call = await logInbound(db, t, {
+            providerCallSid: param('CallSid'),
+            fromE164: param('From'),
+            toE164: param('To'),
+          });
+          if (route.route === 'ring_group') return { ...route, twiml: await ringCall(db, t, call.id) };
+          if (route.route === 'receptionist')
+            await db.query(
+              "UPDATE voip_calls SET state='in_progress',answered_at=coalesce(answered_at,now()) WHERE tenant_id=$1 AND id=$2 AND state='ringing'",
+              [t, call.id],
+            );
+          return { ...route, twiml: null };
+        });
+        if (routing.twiml) return xml(rep, routing.twiml);
         if (routing.route === 'disabled') return xml(rep, '<Reject reason="busy"/>');
         if (routing.route === 'forward' && routing.number)
           return xml(
@@ -219,7 +231,7 @@ export function registerReceptionist(
               ? '<Dial>' + escapeXml(c.forward) + '</Dial>'
               : '<Say>' + escapeXml(c.message) + '</Say><Hangup/>'
           );
-        const url = phoneOrigin().replace(/^http/, 'ws') + `/v1/voice/stream/${t}/${c.id}`;
+        const url = phoneOrigin(mode).replace(/^http/, 'ws') + `/v1/voice/stream/${t}/${c.id}`;
         return xml(
           rep,
           (c.delay ? `<Pause length="${Math.min(60, c.delay)}"/>` : '') +
@@ -522,7 +534,7 @@ export function registerReceptionist(
     }
     for (const path of ['/webhooks/telephony/:tenant/:kind', '/webhooks/telephony/:tenant/:kind/:id'])
       api.post<{ Params: Path; Body: string }>(path, (r, rep) =>
-        webhook(r.params.tenant, r.params.kind, r.params.id, r.body, sig(r.headers), rep)
+        webhook(r.params.tenant, r.params.kind, r.params.id, r.body, r.headers, rep)
       );
     api.get<{ Params: { tenant: string; id: string } }>(
       '/v1/voice/stream/:tenant/:id',
@@ -531,14 +543,22 @@ export function registerReceptionist(
         preValidation: async (req, rep) => {
           const { tenant: t, id } = req.params;
           if (!validId(t) || !validId(id)) return rep.code(404).send();
-          const base = phoneOrigin() + `/v1/voice/stream/${t}/${id}`;
-          const signature = sig(req.headers);
+          const mode=await vehicleTransaction(pool,t,db=>voiceMode(db,t));
+          const base = phoneOrigin(mode) + `/v1/voice/stream/${t}/${id}`;
+          const signature = sig(req.headers,mode);
           const ok = await vehicleTransaction(
             pool,
             t,
             async (db) =>
-              (await providerVerified(db, t, base, new URLSearchParams(), signature)) ||
-              (await providerVerified(db, t, base.replace(/^http/, 'ws'), new URLSearchParams(), signature))
+              (await providerVerified(db, t, base, new URLSearchParams(), signature, mode)) ||
+              (await providerVerified(
+                db,
+                t,
+                base.replace(/^http/, 'ws'),
+                new URLSearchParams(),
+                signature,
+                mode,
+              )),
           );
           if (!ok) return rep.code(403).send();
         }
@@ -659,10 +679,40 @@ export function registerReceptionist(
                 const option = await txn(pool, t, async (db) => {
                   const c = await conv(db, t, id);
                   await engage(db, t, c);
-                  if (digit === '*' && (await configuration(db, t)).record_calls) {
+                  const o = (
+                    await db.query(
+                      'SELECT action,ring_group_id FROM receptionist_ivr_options WHERE tenant_id=$1 AND greeting_id=$2 AND digit=$3',
+                      [t, c.greeting_id, digit],
+                    )
+                  ).rows[0];
+                  if (o?.action === 'ring_group') {
+                    const local = (
+                      await db.query('SELECT e164 FROM phone_numbers WHERE tenant_id=$1 AND id=$2', [
+                        t,
+                        c.number_id,
+                      ])
+                    ).rows[0];
+                    const call = await logInbound(db, t, {
+                      providerCallSid: c.provider_session_id,
+                      toE164: local.e164,
+                      fromE164: c.remote_address,
+                    });
+                    await db.query(
+                      "UPDATE voip_calls SET ring_group_id=$3,state='ringing' WHERE tenant_id=$1 AND id=$2 AND state IN ('ringing','in_progress')",
+                      [t, call.id, o.ring_group_id],
+                    );
+                    await redirectVoice(
+                      t,
+                      c.provider_session_id,
+                      await ringCall(db, t, call.id),
+                      await voiceMode(db, t),
+                    );
+                    return 'ring_group';
+                  }
+                  if (!o && digit === '*' && (await configuration(db, t)).record_calls) {
                     await db.query(
                       'UPDATE receptionist_conversations SET consent_recorded_at=coalesce(consent_recorded_at,now()) WHERE tenant_id=$1 AND id=$2',
-                      [t, id]
+                      [t, id],
                     );
                     await appendTurn(
                       db,
@@ -670,16 +720,10 @@ export function registerReceptionist(
                       id,
                       'recording-consent',
                       'tool',
-                      'Caller opted in to recording on the keypad.'
+                      'Caller opted in to recording on the keypad.',
                     );
                     return 'recording';
                   }
-                  const o = (
-                    await db.query(
-                      'SELECT action FROM receptionist_ivr_options WHERE tenant_id=$1 AND greeting_id=$2 AND digit=$3',
-                      [t, c.greeting_id, digit]
-                    )
-                  ).rows[0];
                   await appendTurn(
                     db,
                     t,
@@ -699,7 +743,12 @@ export function registerReceptionist(
                   await runTool(pool, t, id, 'ivr-transfer:' + seq, 'escalate', {
                     reason: 'human transfer'
                   });
-                await agent.digit(digit);
+                if (option !== 'ring_group')
+                  await agent.digit(
+                    option === 'intake' || option === 'booking'
+                      ? digit + ' — caller selected ' + option
+                      : digit,
+                  );
               } else if (event.event === 'stop') {
                 await recording.finish();
                 await txn(pool, t, (db) => finishCall(db, t, call));

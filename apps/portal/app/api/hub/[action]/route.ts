@@ -10,6 +10,7 @@ const upstream: Record<string, string> = {
   logo: '/hub/logo',
   pdf: '/hub/documents',
   document: '/hub/documents',
+  signWaiver:'/hub/waivers/sign',
   answerChangeOrder: "/hub/change-orders/respond",
   overview: '/hub/overview',
   invite: '/hub/access/request',

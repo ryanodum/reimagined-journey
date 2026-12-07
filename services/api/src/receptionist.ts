@@ -50,7 +50,8 @@ export const receptionistSchema = `
  type AgentTimeline { summary:String!,conversation:AgentActivity!, turns:[AgentTurn!]!, callbacks:[AgentCallback!]!, transferState:String,recorded:Boolean! }
  type AgentConfig { ambient:String!,delaySeconds:Int!, number:String!, formId:ID, timezone:String!, pauseAtCap:Boolean!, fallback:String!, voice:String!, voiceEnabled:Boolean!, smsEnabled:Boolean!, recoveryEnabled:Boolean!, allowCancel:Boolean!,allowReschedule:Boolean!,recordCalls:Boolean! }
  input AgentConfigInput { number:String!, formId:ID, timezone:String!, pauseAtCap:Boolean!, fallback:String!, voice:String!, voiceEnabled:Boolean!, smsEnabled:Boolean!, recoveryEnabled:Boolean!, delaySeconds:Int, ambient:String, callbackOwner:ID,allowCancel:Boolean,allowReschedule:Boolean,recordCalls:Boolean }
- input AgentMenuInput { priority:Int!, audience:String!, days:[Int!]!, start:String!, end:String!, greeting:String!, digit:String, action:String }
+ input MenuKeyInput {digit:String!,action:String!,ringGroupId:ID}
+ input AgentMenuInput { options:[MenuKeyInput!],ringGroupId:ID, priority:Int!, audience:String!, days:[Int!]!, start:String!, end:String!, greeting:String!, digit:String, action:String }
  input AgentRuleInput {keyword:String!,action:String!,destination:String,memberId:ID}
  type TextThread {id:ID!,name:String,remote:String!,unread:Boolean!,archived:Boolean!}
  type MessageWork {kind:String!,path:String!,href:String}
@@ -66,7 +67,7 @@ export const receptionistSchema = `
  type AssignedCallback {id:ID!,reason:String!,remote:String!,state:String!}
  type ReceptionistRule {keyword:String!,action:String!,memberId:ID,destination:String}
  type AlertMember {id:ID!,name:String!,canText:Boolean!}
- extend type Query {myReceptionistCallbacks:[AssignedCallback!]!,receptionistRules:[ReceptionistRule!]!,receptionistAlertMembers(search:String):[AlertMember!]!}
+ extend type Query {receptionistPhoneMenus:Answers!,myReceptionistCallbacks:[AssignedCallback!]!,receptionistRules:[ReceptionistRule!]!,receptionistAlertMembers(search:String):[AlertMember!]!}
  extend type Mutation {removeCustomerThread(id:ID!):Boolean!,finishMyReceptionistCallback(id:ID!):Boolean!,setMyReceptionistAlertPhone(number:String!):Boolean!}
  type CommunicationAccess { manageCustomer:Boolean!,receptionist:Boolean!, human:Boolean!, history:Boolean! }
  extend type Query {communicationAccess:CommunicationAccess!,receptionistUsage:PhoneUsage!,receptionistConfiguration:AgentConfig,receptionistActivity(limit:Int=30,after:ID):[AgentActivity!]!,receptionistConversation(id:ID!):AgentTimeline!,searchMessageThreads(search:String,unread:Boolean,archived:Boolean,after:ID,limit:Int):[TextThread!]!,communicationInbox(search:String,after:ID,limit:Int):[TextThread!]!,visibleThreadMessages(id:ID!,human:Boolean=true,before:ID,limit:Int):[TextMessage!]!}
@@ -198,7 +199,7 @@ export const receptionistResolvers = {
         const rows = (
           await db.query(
             "SELECT cb.id,cb.reason,cb.state,c.remote_address remote FROM receptionist_callbacks cb JOIN receptionist_conversations c ON(c.tenant_id,c.id)=(cb.tenant_id,cb.conversation_id) WHERE cb.tenant_id=$1 AND cb.member_id=$2 AND cb.state IN('open','acknowledged') AND c.remote_address IS NOT NULL ORDER BY cb.due_at,cb.id LIMIT 50",
-            [p.account.id, p.principal.id]
+            [p.account.id, p.principal.id],
           )
         ).rows;
         return rows.filter((row) => {
@@ -211,13 +212,32 @@ export const receptionistResolvers = {
           }
         });
       }),
+    receptionistPhoneMenus: (_: unknown, _args: unknown, ctx: ApiContext) =>
+      staff(ctx, true, async (db, p) => {
+        permission(p, 'AP-069', 'write', target(p));
+        const t = p.account.id;
+        const menus = (
+          await db.query(
+            `SELECT g.*,coalesce((SELECT jsonb_agg(jsonb_build_object('digit',o.digit,'action',o.action,'ringGroupId',o.ring_group_id) ORDER BY digit)
+      FROM receptionist_ivr_options o WHERE (o.tenant_id,o.greeting_id)=(g.tenant_id,g.id)),'[]') options FROM receptionist_greetings g WHERE tenant_id=$1 ORDER BY priority`,
+            [t],
+          )
+        ).rows;
+        const groups = (
+          await db.query(
+            'SELECT id,name,active FROM voip_ring_groups WHERE tenant_id=$1 AND active ORDER BY name',
+            [t],
+          )
+        ).rows;
+        return { menus, groups };
+      }),
     receptionistRules: (_: unknown, _a: unknown, ctx: ApiContext) =>
       staff(ctx, true, async (db, p) => {
         permission(p, 'AP-069', 'write', target(p));
         return (
           await db.query(
             'SELECT keyword,action,member_id AS "memberId",forward_to_e164 destination FROM receptionist_rules WHERE tenant_id=$1 ORDER BY keyword',
-            [p.account.id]
+            [p.account.id],
           )
         ).rows;
       }),
@@ -227,7 +247,7 @@ export const receptionistResolvers = {
         return (
           await db.query(
             `SELECT m.id,m.display_name name,n.member_id IS NOT NULL AS "canText" FROM members m LEFT JOIN notice_staff_phones n ON (n.tenant_id,n.member_id)=(m.tenant_id,m.id) WHERE m.tenant_id=$1 AND m.state='active' AND position(lower($2) IN lower(m.display_name))>0 ORDER BY m.display_name,m.id LIMIT 100`,
-            [p.account.id, a.search ?? '']
+            [p.account.id, a.search ?? ''],
           )
         ).rows;
       }),
@@ -241,7 +261,7 @@ export const receptionistResolvers = {
               feature,
               'read',
               { tenantId: p.account.id, id: p.account.id, collection: true },
-              { humanBoundNumber: !!number }
+              { humanBoundNumber: !!number },
             );
             return true;
           } catch (e) {
@@ -253,7 +273,7 @@ export const receptionistResolvers = {
           manageCustomer: ['owner', 'admin'].includes(p.principal.role ?? '') && allowed('AP-100'),
           receptionist: allowed('AP-079'),
           human: allowed('AP-100'),
-          history: allowed('CC-017')
+          history: allowed('CC-017'),
         };
       }),
     receptionistUsage: (_: unknown, _a: unknown, ctx: ApiContext) =>
@@ -264,7 +284,7 @@ export const receptionistResolvers = {
           r = (
             await db.query<{ used: number; cost: number; pause: boolean }>(
               `SELECT c.used_count used,coalesce((SELECT sum(x.amount_minor)::int FROM receptionist_charges x WHERE x.tenant_id=c.tenant_id AND x.cycle_id=c.id),0) cost,coalesce(s.pause_at_cap,true) pause FROM receptionist_cycles c LEFT JOIN receptionist_settings s ON s.tenant_id=c.tenant_id WHERE c.tenant_id=$1 AND now()>=starts_at AND now()<ends_at ORDER BY starts_at DESC LIMIT 1`,
-              [t]
+              [t],
             )
           ).rows[0];
         return {
@@ -272,7 +292,7 @@ export const receptionistResolvers = {
           allowance: tier === 'Plus' ? null : 100,
           overageMinor: r?.cost ?? 0,
           pauseAtCap: r?.pause ?? true,
-          unlimited: tier === 'Plus'
+          unlimited: tier === 'Plus',
         };
       }),
     receptionistConfiguration: (_: unknown, _a: unknown, ctx: ApiContext) =>
@@ -286,7 +306,7 @@ export const receptionistResolvers = {
         return (
           await db.query(
             `SELECT ${activityColumns} FROM receptionist_conversations c WHERE c.tenant_id=$1 AND ($2::uuid IS NULL OR (c.started_at,c.id)<(SELECT started_at,id FROM receptionist_conversations WHERE tenant_id=$1 AND id=$2)) ORDER BY c.started_at DESC,c.id DESC LIMIT $3`,
-            [p.account.id, a.after ?? null, Math.min(100, Math.max(1, a.limit))]
+            [p.account.id, a.after ?? null, Math.min(100, Math.max(1, a.limit))],
           )
         ).rows;
       }),
@@ -297,20 +317,20 @@ export const receptionistResolvers = {
           conversation = (
             await db.query(
               `SELECT ${activityColumns} FROM receptionist_conversations c WHERE c.tenant_id=$1 AND c.id=$2`,
-              [t, id]
+              [t, id],
             )
           ).rows[0];
         if (!conversation) fail('NOT_FOUND', 'Conversation unavailable.');
         const turns = (
             await db.query(
               'SELECT speaker,sequence,recorded_at,transcript_ciphertext FROM receptionist_turns WHERE tenant_id=$1 AND conversation_id=$2 ORDER BY sequence',
-              [t, id]
+              [t, id],
             )
           ).rows,
           callbacks = (
             await db.query(
               'SELECT id,member_id assignee,reason,state FROM receptionist_callbacks WHERE tenant_id=$1 AND conversation_id=$2',
-              [t, id]
+              [t, id],
             )
           ).rows;
         const transcript = await (async () => {
@@ -320,7 +340,7 @@ export const receptionistResolvers = {
               speaker: r.speaker,
               sequence: r.sequence,
               at: r.recorded_at.toISOString(),
-              text: await reveal(db, t, id, r.transcript_ciphertext)
+              text: await reveal(db, t, id, r.transcript_ciphertext),
             });
           return list;
         })();
@@ -329,13 +349,13 @@ export const receptionistResolvers = {
             (x) =>
               x.speaker === 'caller' &&
               !/^CALL [0-9A-F]{10}$/i.test(x.text) &&
-              !/^(yes|confirm|[0-9]+)$/i.test(x.text)
+              !/^(yes|confirm|[0-9]+)$/i.test(x.text),
           )
           .slice(0, 1);
         const outcomes = (
           await db.query(
             "SELECT DISTINCT kind,result FROM receptionist_tool_results WHERE tenant_id=$1 AND conversation_id=$2 AND kind IN ('book_appointment','change_appointment','create_request') ORDER BY kind,result",
-            [t, id]
+            [t, id],
           )
         ).rows;
         const facts = new Set<string>();
@@ -344,7 +364,7 @@ export const receptionistResolvers = {
             facts.add(
               row.result.status === 'pending_assessment'
                 ? 'Appointment requested for approval.'
-                : 'Appointment booked.'
+                : 'Appointment booked.',
             );
           if (row.kind === 'create_request') facts.add('Service request recorded.');
           if (row.kind === 'change_appointment')
@@ -355,7 +375,7 @@ export const receptionistResolvers = {
           ? (
               await db.query('SELECT summary FROM requests WHERE tenant_id=$1 AND id=$2', [
                 t,
-                conversation.requestId
+                conversation.requestId,
               ])
             ).rows[0]?.summary
           : null;
@@ -374,16 +394,16 @@ export const receptionistResolvers = {
           recorded: !!(
             await db.query(
               'SELECT FROM receptionist_audio_segments WHERE tenant_id=$1 AND conversation_id=$2 LIMIT 1',
-              [t, id]
+              [t, id],
             )
           ).rowCount,
           transferState:
             (
               await db.query(
                 'SELECT state FROM receptionist_transfers WHERE tenant_id=$1 AND conversation_id=$2',
-                [t, id]
+                [t, id],
               )
-            ).rows[0]?.state ?? null
+            ).rows[0]?.state ?? null,
         };
       }),
     searchMessageThreads: (_: unknown, a: Parameters<typeof staffThreads>[2], ctx: ApiContext) =>
@@ -393,35 +413,39 @@ export const receptionistResolvers = {
     visibleThreadMessages: (
       _: unknown,
       a: { id: string; human: boolean; before?: string; limit?: number },
-      ctx: ApiContext
-    ) => staff(ctx, false, (db, p) => staffMessages(db, p, a.id, a.human, a))
+      ctx: ApiContext,
+    ) => staff(ctx, false, (db, p) => staffMessages(db, p, a.id, a.human, a)),
   },
   Mutation: {
     configureAgentVoice: (
       _: unknown,
       a: { voice: string; ambient: string; delaySeconds: number },
-      c: ApiContext
+      c: ApiContext,
     ) => staff(c, true, (db, p) => setVoice(db, p, a)),
     beginLineVerification: (
       _: unknown,
       a: { lineId: string; number: string; purpose: string },
-      c: ApiContext
+      c: ApiContext,
     ) => staff(c, true, (db, p) => startLineProof(db, p, a)),
     verifyForwardedLine: (_: unknown, a: { id: string; code: string }, c: ApiContext) =>
       staff(c, true, (db, p) => verifyLine(db, p, a.id, a.code)),
     saveReceptionistKnowledge: (
       _: unknown,
       a: { kind: string; body: string; revisesId?: string },
-      c: ApiContext
+      c: ApiContext,
     ) => staff(c, true, (db, p) => saveKnowledge(db, p, a)),
     setReceptionistKnowledgePublished: (_: unknown, a: { id: string; active: boolean }, c: ApiContext) =>
       staff(c, true, (db, p) => publishDraft(db, p, a.id, a.active)),
     importReceptionistWebsiteFAQ: async (_: unknown, a: { url: string }, c: ApiContext) => {
-      const url=await staff(c,true,async(_db,p)=>authorizeFaqSource(p,a.url));
-      let items:string[] | undefined;
-      try {if (telephonyMode() !== 'simulator') items=await fetchFaqItems(url);}
-      catch(e){if(e instanceof VoiceError) throw new GraphQLError(e.message,{extensions:{code:e.code}}); throw e;}
-      return staff(c,true,(db,p)=>importFaq(db,p,a.url,items));
+      const url = await staff(c, true, async (_db, p) => authorizeFaqSource(p, a.url));
+      let items: string[] | undefined;
+      try {
+        if (telephonyMode() !== 'simulator') items = await fetchFaqItems(url);
+      } catch (e) {
+        if (e instanceof VoiceError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
+        throw e;
+      }
+      return staff(c, true, (db, p) => importFaq(db, p, a.url, items));
     },
     receiveReceptionistText: async (_: unknown, a: { commandId: string; body: string }, c: ApiContext) => {
       const from = '+12025550119',
@@ -438,14 +462,14 @@ export const receptionistResolvers = {
           (
             await db.query(
               "SELECT FROM contact_methods WHERE tenant_id=$1 AND kind='phone' AND normalized_value=$2",
-              [t, from]
+              [t, from],
             )
           ).rowCount
         )
           fail('CONFLICT', 'The reserved simulator identity belongs to a customer.');
         await db.query(
           'INSERT INTO receptionist_test_numbers(tenant_id,e164,verified_at,approved_by) VALUES($1,$2,now(),$3) ON CONFLICT DO NOTHING',
-          [t, from, p.principal.id]
+          [t, from, p.principal.id],
         );
         return { t, to: cfg.number, key: await localKey(db, t) };
       });
@@ -453,7 +477,7 @@ export const receptionistResolvers = {
         To: auth.to,
         From: from,
         MessageSid: sid,
-        Body: a.body
+        Body: a.body,
       });
       if (!response.ok)
         throw new GraphQLError('The text could not be received.', { extensions: { code: 'CONFLICT' } });
@@ -461,7 +485,7 @@ export const receptionistResolvers = {
         guard(p, 'AP-080');
         const r = await db.query(
           'SELECT c.id FROM receptionist_conversations c JOIN receptionist_turns r ON(r.tenant_id,r.conversation_id)=(c.tenant_id,c.id) WHERE c.tenant_id=$1 AND r.event_key=$2 AND c.remote_address=$3',
-          [auth.t, sid, from]
+          [auth.t, sid, from],
         );
         if (!r.rowCount) fail('CONFLICT', 'This message did not start a conversation.');
         return r.rows[0].id;
@@ -480,14 +504,14 @@ export const receptionistResolvers = {
           (
             await db.query(
               "SELECT FROM contact_methods WHERE tenant_id=$1 AND kind='phone' AND normalized_value=$2",
-              [t, number]
+              [t, number],
             )
           ).rowCount
         )
           fail('CONFLICT', 'The reserved local test number matches a customer.');
         await db.query(
           'INSERT INTO receptionist_test_numbers(tenant_id,e164,verified_at,approved_by) VALUES($1,$2,now(),$3) ON CONFLICT DO NOTHING',
-          [t, number, p.principal.id]
+          [t, number, p.principal.id],
         );
         return { t, number, to: config.number, key: await localKey(db, t) };
       });
@@ -512,7 +536,7 @@ export const receptionistResolvers = {
           (
             await db.query(
               'SELECT FROM receptionist_test_challenges WHERE tenant_id=$1 AND e164=$2 AND expires_at>now() AND consumed_at IS NULL',
-              [t, number]
+              [t, number],
             )
           ).rowCount
         )
@@ -521,7 +545,7 @@ export const receptionistResolvers = {
         const r = (
           await db.query(
             "INSERT INTO receptionist_test_challenges(tenant_id,requested_by,e164,code_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '10 minutes') RETURNING expires_at",
-            [t, p.principal.id, number, createHash('sha256').update(code).digest()]
+            [t, p.principal.id, number, createHash('sha256').update(code).digest()],
           )
         ).rows[0];
         return { code: 'VERIFY ' + code, expiresAt: r.expires_at.toISOString() };
@@ -529,7 +553,7 @@ export const receptionistResolvers = {
     configureInboundCallRoute: (
       _: unknown,
       a: { numberId: string; route: string; forward?: string },
-      ctx: ApiContext
+      ctx: ApiContext,
     ) =>
       staff(ctx, true, async (db, p) => {
         permission(p, 'AP-105', 'write', target(p));
@@ -544,7 +568,7 @@ export const receptionistResolvers = {
             (
               await db.query(
                 "SELECT FROM phone_numbers WHERE tenant_id=$1 AND e164=$2 AND registration_state='verified'",
-                [p.account.id, a.forward]
+                [p.account.id, a.forward],
               )
             ).rowCount
           )
@@ -553,7 +577,7 @@ export const receptionistResolvers = {
         if (a.route === 'forward' && !(await validForward(db, p.account.id, a.numberId, a.forward!)))
           fail(
             'INVALID_INPUT',
-            'Verify the business destination and remove inbound forwarding before connecting calls.'
+            'Verify the business destination and remove inbound forwarding before connecting calls.',
           );
         if (a.route !== 'forward' && a.forward)
           fail('INVALID_INPUT', 'A destination applies only to business forwarding.');
@@ -563,7 +587,7 @@ export const receptionistResolvers = {
             !(
               await db.query(
                 'SELECT FROM receptionist_settings WHERE tenant_id=$1 AND number_id=$2 AND voice_enabled',
-                [p.account.id, a.numberId]
+                [p.account.id, a.numberId],
               )
             ).rowCount
           )
@@ -571,7 +595,7 @@ export const receptionistResolvers = {
         }
         const r = await db.query(
           "UPDATE phone_numbers SET inbound_target=$3,forward_to_e164=$4 WHERE tenant_id=$1 AND id=$2 AND registration_state='verified' AND provisioned_for IN ('human','both') RETURNING id",
-          [p.account.id, a.numberId, a.route, a.forward ?? null]
+          [p.account.id, a.numberId, a.route, a.forward ?? null],
         );
         if (!r.rowCount) fail('NOT_FOUND', 'Registered staff number unavailable.');
         return a.numberId;
@@ -599,7 +623,7 @@ export const receptionistResolvers = {
           !(
             await db.query("SELECT FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND status='published'", [
               t,
-              i.formId
+              i.formId,
             ])
           ).rowCount
         )
@@ -609,7 +633,7 @@ export const receptionistResolvers = {
           !(
             await db.query("SELECT FROM members WHERE tenant_id=$1 AND id=$2 AND state='active'", [
               t,
-              i.callbackOwner
+              i.callbackOwner,
             ])
           ).rowCount
         )
@@ -630,12 +654,12 @@ export const receptionistResolvers = {
             i.recoveryEnabled,
             i.delaySeconds ?? 0,
             i.callbackOwner ?? null,
-            i.ambient ?? null
-          ]
+            i.ambient ?? null,
+          ],
         );
         await db.query(
           'UPDATE receptionist_settings SET cancel_enabled=coalesce($2,cancel_enabled),reschedule_enabled=coalesce($3,reschedule_enabled),record_calls=coalesce($4,record_calls) WHERE tenant_id=$1',
-          [t, i.allowCancel ?? null, i.allowReschedule ?? null, i.recordCalls ?? null]
+          [t, i.allowCancel ?? null, i.allowReschedule ?? null, i.recordCalls ?? null],
         );
         await currentCycle(db, t, p.account.subscription?.plan ?? '');
         return (await db.query(cfgSql, [t])).rows[0];
@@ -643,7 +667,7 @@ export const receptionistResolvers = {
     configureGreetingMenu: (
       _: unknown,
       {
-        input: i
+        input: i,
       }: {
         input: {
           priority: number;
@@ -654,9 +678,11 @@ export const receptionistResolvers = {
           greeting: string;
           digit?: string;
           action?: string;
+          ringGroupId?: string;
+          options?: { digit: string; action: string; ringGroupId?: string }[];
         };
       },
-      ctx: ApiContext
+      ctx: ApiContext,
     ) =>
       staff(ctx, true, async (db, p) => {
         permission(p, 'AP-069', 'write', target(p));
@@ -670,27 +696,52 @@ export const receptionistResolvers = {
           i.greeting.length > 1000 ||
           (i.digit &&
             (!/^[\d*#]$/.test(i.digit) ||
-              !['booking', 'intake', 'transfer', 'callback'].includes(i.action ?? '')))
+              !['booking', 'intake', 'transfer', 'callback', 'ring_group'].includes(i.action ?? '')))
         )
           fail('INVALID_INPUT', 'Invalid greeting or keypad option.');
         const t = p.account.id,
           g = (
             await db.query(
               'INSERT INTO receptionist_greetings(tenant_id,audience,local_weekdays,local_starts,local_ends,priority,greeting) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(tenant_id,priority) DO UPDATE SET audience=excluded.audience,local_weekdays=excluded.local_weekdays,local_starts=excluded.local_starts,local_ends=excluded.local_ends,greeting=excluded.greeting RETURNING id',
-              [t, i.audience, i.days, i.start, i.end, i.priority, i.greeting]
+              [t, i.audience, i.days, i.start, i.end, i.priority, i.greeting],
             )
           ).rows[0];
-        if (i.digit)
+        const keys =
+          i.options ?? (i.digit ? [{ digit: i.digit, action: i.action, ringGroupId: i.ringGroupId }] : []);
+        if (keys.length > 12 || new Set(keys.map((k) => k.digit)).size !== keys.length)
+          fail('INVALID_INPUT', 'Choose distinct menu keys.');
+        if (i.options)
+          await db.query('DELETE FROM receptionist_ivr_options WHERE tenant_id=$1 AND greeting_id=$2', [
+            t,
+            g.id,
+          ]);
+        for (const k of keys) {
+          if (
+            !/^[0-9*#]$/.test(k.digit) ||
+            !['booking', 'intake', 'callback', 'transfer', 'ring_group'].includes(k.action ?? '')
+          )
+            fail('INVALID_INPUT', 'Invalid menu key.');
+          if (
+            k.action === 'ring_group' &&
+            !(
+              await db.query('SELECT FROM voip_ring_groups WHERE tenant_id=$1 AND id=$2 AND active', [
+                t,
+                k.ringGroupId,
+              ])
+            ).rowCount
+          )
+            fail('INVALID_INPUT', 'Choose an active ring group.');
           await db.query(
-            'INSERT INTO receptionist_ivr_options(tenant_id,greeting_id,digit,action) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,greeting_id,digit) DO UPDATE SET action=excluded.action',
-            [t, g.id, i.digit, i.action]
+            'INSERT INTO receptionist_ivr_options(tenant_id,greeting_id,digit,action,ring_group_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,greeting_id,digit) DO UPDATE SET action=excluded.action,ring_group_id=excluded.ring_group_id',
+            [t, g.id, k.digit, k.action, k.action === 'ring_group' ? k.ringGroupId : null],
           );
+        }
         return g.id;
       }),
     setReceptionistRule: (
       _: unknown,
       { input: i }: { input: { keyword: string; action: string; destination?: string; memberId?: string } },
-      ctx: ApiContext
+      ctx: ApiContext,
     ) =>
       staff(ctx, true, async (db, p) => {
         permission(p, 'AP-069', 'write', target(p));
@@ -704,7 +755,7 @@ export const receptionistResolvers = {
           const targetMember = (
             await db.query(
               "SELECT m.id,p.callback_e164 FROM members m LEFT JOIN notice_staff_phones p ON (p.tenant_id,p.member_id)=(m.tenant_id,m.id) WHERE m.tenant_id=$1 AND m.id=$2 AND m.state='active'",
-              [p.account.id, i.memberId ?? null]
+              [p.account.id, i.memberId ?? null],
             )
           ).rows[0];
           if (!targetMember) fail('INVALID_INPUT', 'Select an active callback recipient.');
@@ -717,7 +768,7 @@ export const receptionistResolvers = {
             (
               await db.query(
                 "SELECT FROM phone_numbers WHERE tenant_id=$1 AND e164=$2 AND registration_state='verified'",
-                [p.account.id, i.destination]
+                [p.account.id, i.destination],
               )
             ).rowCount
           )
@@ -731,8 +782,8 @@ export const receptionistResolvers = {
               i.keyword.trim().toLowerCase(),
               i.action,
               i.destination ?? null,
-              i.memberId ?? null
-            ]
+              i.memberId ?? null,
+            ],
           )
         ).rows[0].id;
       }),
@@ -741,7 +792,7 @@ export const receptionistResolvers = {
     assignReceptionistCallback: (
       _: unknown,
       a: { id: string; memberId: string; state: string },
-      ctx: ApiContext
+      ctx: ApiContext,
     ) =>
       staff(ctx, true, async (db, p) => {
         if (!['open', 'acknowledged', 'complete'].includes(a.state))
@@ -749,7 +800,7 @@ export const receptionistResolvers = {
         const existing = (
           await db.query<{ member_id: string }>(
             'SELECT member_id FROM receptionist_callbacks WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
-            [p.account.id, a.id]
+            [p.account.id, a.id],
           )
         ).rows[0];
         if (!existing) fail('NOT_FOUND', 'Callback unavailable.');
@@ -757,13 +808,13 @@ export const receptionistResolvers = {
           tenantId: p.account.id,
           id: a.id,
           memberIds: [existing.member_id],
-          ownerId: existing.member_id
+          ownerId: existing.member_id,
         });
         if (a.memberId !== existing.member_id && decision.scope !== 'all')
           fail('FORBIDDEN', 'Reassignment requires access to all callbacks.');
         const r = await db.query(
           "UPDATE receptionist_callbacks cb SET member_id=m.id,state=$4,completed_at=CASE WHEN $4='complete' THEN now() END FROM members m WHERE cb.tenant_id=$1 AND cb.id=$2 AND m.tenant_id=cb.tenant_id AND m.id=$3 AND m.state='active' RETURNING cb.id",
-          [p.account.id, a.id, a.memberId, a.state]
+          [p.account.id, a.id, a.memberId, a.state],
         );
         if (!r.rowCount) fail('NOT_FOUND', 'Callback unavailable.');
         return a.id;
@@ -773,14 +824,14 @@ export const receptionistResolvers = {
         const row = (
           await db.query(
             "SELECT id,state FROM receptionist_callbacks WHERE tenant_id=$1 AND member_id=$2 AND id=$3 AND state IN('open','acknowledged') FOR UPDATE",
-            [p.account.id, p.principal.id, a.id]
+            [p.account.id, p.principal.id, a.id],
           )
         ).rows[0];
         if (!row) return false;
         assignedCallbackAccess(p, row.id, row.state, true);
         await db.query(
           "UPDATE receptionist_callbacks SET state='complete',completed_at=now() WHERE tenant_id=$1 AND member_id=$2 AND id=$3",
-          [p.account.id, p.principal.id, a.id]
+          [p.account.id, p.principal.id, a.id],
         );
         return true;
       }),
@@ -794,14 +845,14 @@ export const receptionistResolvers = {
           fail('INVALID_INPUT', 'Choose your own phone, outside the business messaging lines.');
         await db.query(
           'INSERT INTO notice_staff_phones(tenant_id,member_id,callback_e164) VALUES($1,$2,$3) ON CONFLICT(tenant_id,member_id) DO UPDATE SET callback_e164=excluded.callback_e164',
-          [p.account.id, p.principal.id, n]
+          [p.account.id, p.principal.id, n],
         );
         return true;
       }),
     startCustomerThread: (
       _: unknown,
       { clientId, contactId }: { clientId: string; contactId: string },
-      ctx: ApiContext
+      ctx: ApiContext,
     ) => staff(ctx, true, (db, p) => startCustomerThread(db, p, clientId, contactId)),
     registerStaffNumber: (_: unknown, a: { number: string }, ctx: ApiContext) =>
       staff(ctx, true, async (db, p) => {
@@ -817,23 +868,23 @@ export const receptionistResolvers = {
         permission(p, 'AP-101', 'write', target, { humanBoundNumber: !!hn });
         await db.query(
           'UPDATE communication_threads SET hidden_through=clock_timestamp(),removed=true,archived_at=NULL,unread=false WHERE tenant_id=$1 AND id=$2',
-          [p.account.id, a.id]
+          [p.account.id, a.id],
         );
         await db.query(
           "INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,request_id) VALUES($1,$2,'member','communication_thread.deleted','communication_thread',$3,gen_random_uuid())",
-          [p.account.id, p.principal.id, a.id]
+          [p.account.id, p.principal.id, a.id],
         );
         return true;
       }),
     updateThreadIdentity: (
       _: unknown,
       a: { id: string; clientId?: string; unread?: boolean; archived?: boolean },
-      ctx: ApiContext
+      ctx: ApiContext,
     ) =>
       staff(ctx, true, async (db, p) => {
         await staffMessages(db, p, a.id, true, { limit: 1 });
         permission(p, 'AP-101', 'write', (await threadTarget(db, p, a.id)).target, {
-          humanBoundNumber: true
+          humanBoundNumber: true,
         });
         if (a.clientId && !['admin', 'owner'].includes(p.principal.role ?? ''))
           fail('FORBIDDEN', 'Assigning a different customer requires administrator access.');
@@ -846,12 +897,12 @@ export const receptionistResolvers = {
             p.account.id,
             prior.remote_address,
             prior.local_number_id,
-            a.clientId
+            a.clientId,
           );
           if (prior.client_id !== a.clientId) {
             await db.query(
               "UPDATE comms_sms_queue q SET state='suppressed' FROM communication_messages m WHERE m.tenant_id=$1 AND m.thread_id=$2 AND (q.tenant_id,q.message_id)=(m.tenant_id,m.id) AND m.source='manual' AND q.state='queued'",
-              [p.account.id, a.id]
+              [p.account.id, a.id],
             );
             await db.query(
               "INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,request_id,safe_diff) VALUES($1,$2,'member','communication_thread.reassigned','communication_thread',$3,gen_random_uuid(),$4)",
@@ -859,16 +910,16 @@ export const receptionistResolvers = {
                 p.account.id,
                 p.principal.id,
                 a.id,
-                { from: prior.client_id, to: a.clientId, textConsent: live.purposeAllowed && !live.optedOut }
-              ]
+                { from: prior.client_id, to: a.clientId, textConsent: live.purposeAllowed && !live.optedOut },
+              ],
             );
           }
         }
         await db.query(
           'UPDATE communication_threads SET client_id=coalesce($3,client_id),unread=coalesce($4,unread),archived_at=CASE WHEN $5::boolean THEN now() WHEN $5=false THEN NULL ELSE archived_at END WHERE tenant_id=$1 AND id=$2',
-          [p.account.id, a.id, a.clientId ?? null, a.unread ?? null, a.archived ?? null]
+          [p.account.id, a.id, a.clientId ?? null, a.unread ?? null, a.archived ?? null],
         );
         return a.id;
-      })
-  }
+      }),
+  },
 };

@@ -11,8 +11,8 @@ export function telephonyMode(): TelephonyMode {
     throw new Error('Configure the telephony provider');
   return value;
 }
-export function phoneOrigin() {
-  const sim = telephonyMode() === 'simulator';
+export function phoneOrigin(mode:TelephonyMode=telephonyMode()) {
+  const sim = mode === 'simulator';
   const url = new URL(
     sim
       ? (process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000')
@@ -61,12 +61,12 @@ export async function providerVerified(
   t: string,
   url: string,
   fields: URLSearchParams,
-  sig?: string
+  sig?: string,
+  mode:TelephonyMode=telephonyMode()
 ) {
   if (!sig || sig.length > 128 || [...fields.keys()].some((k) => fields.getAll(k).length !== 1))
     return false;
-  const mode = telephonyMode(),
-    a = mode === 'production' ? twilioAccount(t) : undefined;
+  const a = mode === 'production' ? twilioAccount(t) : undefined;
   if (
     mode === 'production' &&
     (!a?.authToken || (fields.has('AccountSid') && fields.get('AccountSid') !== a.accountSid))
@@ -127,7 +127,7 @@ export interface TelephonyRail {
   send(db: PoolClient, m: TextEnvelope): Promise<SmsResult>;
   transfer(localKey: Buffer | null, m: TransferEnvelope): Promise<'submitted' | 'failed' | 'uncertain'>;
 }
-async function twilio(t: string, path: string, params: URLSearchParams, method = 'POST') {
+export async function twilio(t: string, path: string, params: URLSearchParams, method = 'POST') {
   const a = twilioAccount(t);
   if (!/^AC[0-9a-f]{32}$/i.test(a?.accountSid ?? '') || !a.authToken)
     throw new Error('Configure the Twilio account');

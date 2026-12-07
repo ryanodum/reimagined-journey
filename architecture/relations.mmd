@@ -285,6 +285,7 @@ erDiagram
   member_notification_preferences
   member_permissions
   member_skills
+  member_totp_factors
   members
   membership_benefit_reminders
   membership_benefits
@@ -382,6 +383,7 @@ erDiagram
   project_jobs
   project_lien_waivers
   project_retainage_entries
+  project_sov_lines
   promo_rates
   properties
   property_contacts
@@ -532,9 +534,11 @@ erDiagram
   service_notice_sim_mailbox
   service_receipt_mail
   service_rounds
+  service_waiver_templates
   services
   showcase_media
   showcase_web_photos
+  signed_service_waivers
   site_chat_sessions
   site_domain_events
   site_domains
@@ -597,6 +601,7 @@ erDiagram
   voip_calls
   voip_ring_group_members
   voip_ring_groups
+  voip_tenant_settings
   voip_voicemails
   wallet_changes
   wallet_customers
@@ -842,6 +847,7 @@ erDiagram
   clients ||..o{ satisfaction_surveys : "tenant_id,client_id"
   clients ||..o{ service_memberships : "tenant_id,client_id"
   clients ||..o{ service_notice_files : "tenant_id,client_id"
+  clients ||..o{ signed_service_waivers : "tenant_id,client_id"
   clients |o..o{ social_post_media : "tenant_id,source_client_id"
   clients |o..o{ statement_exports : "tenant_id,client_id"
   clients |o..o{ voip_calls : "tenant_id,client_id"
@@ -851,6 +857,7 @@ erDiagram
   commercial_projects ||..o{ project_jobs : "tenant_id,project_id"
   commercial_projects ||..o{ project_lien_waivers : "tenant_id,project_id"
   commercial_projects ||..o{ project_retainage_entries : "tenant_id,project_id"
+  commercial_projects ||..o{ project_sov_lines : "tenant_id,project_id"
   commission_rules ||..o{ commission_entries : "tenant_id,rule_id"
   commission_rules ||..o{ commission_tiers : "tenant_id,rule_id"
   communication_messages |o..o{ appointment_notices : "tenant_id,message_id"
@@ -1109,6 +1116,7 @@ erDiagram
   jobs ||..o{ retention_job_bookings : "tenant_id,job_id"
   jobs ||..o{ satisfaction_surveys : "tenant_id,job_id"
   jobs |o..o{ service_notice_deliveries : "tenant_id,job_id"
+  jobs |o..o{ signed_service_waivers : "tenant_id,job_id"
   jobs |o..o{ time_entries : "tenant_id,job_id"
   jobs ||..o{ visit_patterns : "tenant_id,job_id"
   jobs ||..o{ visits : "tenant_id,job_id"
@@ -1336,6 +1344,7 @@ erDiagram
   members ||..o{ member_permissions : "tenant_id,member_id"
   members ||..o{ member_skills : "tenant_id,member_id"
   members |o..o{ member_skills : "tenant_id,verified_by"
+  members ||..o{ member_totp_factors : "tenant_id,member_id"
   members ||..o{ message_templates : "tenant_id,updated_by"
   members ||..o{ note_mentions : "tenant_id,member_id"
   members ||..o{ notice_staff_phones : "tenant_id,member_id"
@@ -1581,6 +1590,7 @@ erDiagram
   phone_numbers ||..o{ receptionist_external_lines : "tenant_id,line_id"
   phone_numbers |o..o{ receptionist_settings : "tenant_id,number_id"
   phone_numbers ||..o{ voip_calls : "tenant_id,phone_number_id"
+  phone_numbers |o..o{ voip_tenant_settings : "tenant_id,caller_id"
   pipeline_opportunities ||..o{ opportunity_tasks : "tenant_id,opportunity_id"
   pipeline_opportunities ||..o{ pipeline_stage_events : "tenant_id,opportunity_id"
   pipeline_stages ||..o{ pipeline_opportunities : "tenant_id,stage_id"
@@ -1787,6 +1797,7 @@ erDiagram
   service_notice_deliveries ||..o{ service_notice_links : "tenant_id,message_id"
   service_notice_deliveries ||..o{ service_notice_sim_mailbox : "tenant_id,id"
   service_rounds |o..o{ visits : "tenant_id,service_round_id"
+  service_waiver_templates ||..o{ signed_service_waivers : "tenant_id,template_id"
   services ||..o{ booking_form_services : "tenant_id,service_id"
   services ||..o{ marketing_priorities : "tenant_id,service_id"
   services ||..o{ membership_benefits : "tenant_id,service_id"
@@ -2175,6 +2186,7 @@ erDiagram
   tenants ||..o{ project_jobs : "tenant_id"
   tenants ||..o{ project_lien_waivers : "tenant_id"
   tenants ||..o{ project_retainage_entries : "tenant_id"
+  tenants ||..o{ project_sov_lines : "tenant_id"
   tenants ||..o{ properties : "tenant_id"
   tenants ||..o{ property_contacts : "tenant_id"
   tenants ||..o{ property_equipment : "tenant_id"
@@ -2313,9 +2325,11 @@ erDiagram
   tenants ||..o{ service_notice_sim_mailbox : "tenant_id"
   tenants ||..o{ service_receipt_mail : "tenant_id"
   tenants ||..o{ service_rounds : "tenant_id"
+  tenants ||..o{ service_waiver_templates : "tenant_id"
   tenants ||..o{ services : "tenant_id"
   tenants ||..o{ showcase_media : "tenant_id"
   tenants ||..o{ showcase_web_photos : "tenant_id"
+  tenants ||..o{ signed_service_waivers : "tenant_id"
   tenants ||..o{ site_chat_sessions : "tenant_id"
   tenants ||..o{ site_domain_events : "tenant_id"
   tenants ||..o{ site_domains : "tenant_id"
@@ -2373,6 +2387,7 @@ erDiagram
   tenants ||..o{ voip_calls : "tenant_id"
   tenants ||..o{ voip_ring_group_members : "tenant_id"
   tenants ||..o{ voip_ring_groups : "tenant_id"
+  tenants ||..o{ voip_tenant_settings : "tenant_id"
   tenants ||..o{ voip_voicemails : "tenant_id"
   tenants ||..o{ wallet_changes : "tenant_id"
   tenants ||..o{ wallet_customers : "tenant_id"
@@ -2426,6 +2441,7 @@ erDiagram
   voip_calls ||..o{ call_qa_scorecards : "tenant_id,call_id"
   voip_calls ||..o{ voip_voicemails : "tenant_id,call_id"
   voip_ring_groups |o..o{ phone_numbers : "tenant_id,ring_group_id"
+  voip_ring_groups |o..o{ receptionist_ivr_options : "tenant_id,ring_group_id"
   voip_ring_groups |o..o{ voip_calls : "tenant_id,ring_group_id"
   voip_ring_groups ||..o{ voip_ring_group_members : "tenant_id,ring_group_id"
   wallet_customers ||..o{ wallet_setups : "tenant_id,client_id,gateway_id"

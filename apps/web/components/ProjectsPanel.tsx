@@ -1,4 +1,5 @@
 'use client';
+import {useWebLocale} from './WebLocale';
 import { useState } from 'react';
 import { amount, minor, today, val } from './workforce/model';
 import { Choices, OperationForm, usePanelQuery } from './enterprise-forms';
@@ -22,20 +23,21 @@ type Directory = {
 const directory = `{listCommercialProjects{id projectNumber clientId name currency status phases{jobId phaseName budgetMinor}}
   clientDirectory(limit:100){id displayName} jobs(limit:100){id title clientId currency}}`;
 export function ProjectsPanel() {
+  const {t}=useWebLocale();
   const { data, error, refresh } = usePanelQuery<Directory>(directory),
     [selected, select] = useState('');
   const rows = data?.listCommercialProjects ?? [],
     p = rows.find((r) => r.id === selected) ?? rows[0];
   return (
     <main className="panel">
-      <h1>Commercial projects</h1>
+      <h1>{t("Commercial projects")}</h1>
       {error && <p role="alert">{error}</p>}
       <details>
-        <summary>Create project</summary>
+        <summary>{t("Create project")}</summary>
         <OperationForm
           name="createCommercialProject"
           type="CommercialProjectInput"
-          label="Create project"
+          label={t("Create project")}
           after={async (id) => {
             select(id);
             await refresh();
@@ -50,28 +52,28 @@ export function ProjectsPanel() {
           })}
         >
           <label>
-            Project number
+            {t("Project number")}
             <input required name="number" />
           </label>
           <label>
-            Project name
+            {t("Project name")}
             <input required name="name" />
           </label>
           <Choices
             name="client"
-            label="Customer"
+            label={t("Customer")}
             options={(data?.clientDirectory ?? []).map((c) => ({ id: c.id, name: c.displayName }))}
           />
           <label>
-            Currency
+            {t("Currency")}
             <input required name="currency" pattern="[A-Z]{3}" defaultValue="USD" />
           </label>
           <label>
-            Contract value
+            {t("Contract value")}
             <input required inputMode="decimal" name="value" />
           </label>
           <label>
-            Retainage (%)
+            {t("Retainage (%)")}
             <input type="number" name="rate" min="0" max="50" step=".01" defaultValue="0" />
           </label>
         </OperationForm>
@@ -79,7 +81,7 @@ export function ProjectsPanel() {
       {p ? (
         <>
           <label>
-            Project
+            {t("Project")}
             <select value={p.id} onChange={(e) => select(e.target.value)}>
               {rows.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -91,7 +93,7 @@ export function ProjectsPanel() {
           <ProjectDetails key={p.id} project={p} jobs={data!.jobs} refreshDirectory={refresh} />
         </>
       ) : (
-        data && <p>No projects yet.</p>
+        data && <p>{t("No projects yet.")}</p>
       )}
     </main>
   );
@@ -107,8 +109,25 @@ const wipFields = {
   overbillingMinor: 'Overbilling',
   retainageHeldMinor: 'Retainage held',
 };
+type SovLine = {
+  id: string;
+  position: number;
+  item_code: string;
+  description: string;
+  scheduled_value_minor: string;
+  previous_billed_minor: string;
+  materials_stored_minor: string;
+  percent_complete: string;
+};
 type Details = {
-  listProjectInvoices: { id: string; number: string; totalMinor: string; isRelease: boolean }[];
+  sovWorkspace: { lines: SovLine[]; contacts: { id: string; name: string }[] };
+  listProjectInvoices: {
+    id: string;
+    number: string;
+    totalMinor: string;
+    hasSov: boolean;
+    isRelease: boolean;
+  }[];
   projectWipReport: Record<keyof typeof wipFields, string> & { percentCompleteBps: number };
   listProjectRetainage: { id: string; number: string; sourceInvoiceId: string; heldMinor: string }[];
   listProjectLienWaivers: {
@@ -120,9 +139,9 @@ type Details = {
     signedByName: string | null;
   }[];
 };
-const detail = `query($i:CommercialProjectKey!){projectWipReport(input:$i){${Object.keys(wipFields).join(' ')} percentCompleteBps}
+const detail = `query($i:CommercialProjectKey!){sovWorkspace(input:$i) projectWipReport(input:$i){${Object.keys(wipFields).join(' ')} percentCompleteBps}
  listProjectRetainage(input:$i){id number sourceInvoiceId heldMinor}
- listProjectInvoices(input:$i){id number totalMinor isRelease}
+ listProjectInvoices(input:$i){id number totalMinor isRelease hasSov}
  listProjectLienWaivers(input:$i){id waiverKind throughDate amountMinor status signedByName}}`;
 function ProjectDetails({
   project: p,
@@ -133,6 +152,7 @@ function ProjectDetails({
   jobs: Job[];
   refreshDirectory: () => Promise<void>;
 }) {
+  const {t}=useWebLocale();
   const { data, error, refresh } = usePanelQuery<Details>(detail, { i: { projectId: p.id } });
   const billing = (f: FormData) => ({
     projectId: p.id,
@@ -143,18 +163,26 @@ function ProjectDetails({
   const dates = (
     <>
       <label>
-        Amount ({p.currency})<input name="amount" required inputMode="decimal" />
+        {t("Amount (")} {p.currency})<input name="amount" required inputMode="decimal" />
       </label>
       <label>
-        Issue date
+        {t("Issue date")}
         <input name="issued" type="date" required defaultValue={today()} />
       </label>
       <label>
-        Due date
+        {t("Due date")}
         <input name="due" type="date" required defaultValue={today()} />
       </label>
     </>
   );
+  const [lineId, selectLine] = useState('');
+  const line = data?.sovWorkspace.lines.find((l) => l.id === lineId);
+  const displayMinor = (value: string | undefined) => {
+    const places =
+      new Intl.NumberFormat('en', { style: 'currency', currency: p.currency }).resolvedOptions()
+        .maximumFractionDigits ?? 2;
+    return value ? (Number(value) / 10 ** places).toFixed(places) : '';
+  };
   const holds = data?.listProjectRetainage ?? [];
   return (
     <section>
@@ -163,25 +191,25 @@ function ProjectDetails({
       <OperationForm
         name="updateCommercialProject"
         type="CommercialProjectUpdate"
-        label="Update status"
+        label={t('Update status')}
         after={refreshDirectory}
         input={(f) => ({ projectId: p.id, status: val(f, 'status') })}
       >
         <label>
-          Status
+          {t('Status')}
           <select name="status" defaultValue={p.status}>
             {['planning', 'active', 'on_hold', 'completed', 'closed'].map((s) => (
               <option key={s} value={s}>
-                {titleCase(s)}
+                {t(titleCase(s))}
               </option>
             ))}
           </select>
         </label>
       </OperationForm>
-      <h3>Work in progress</h3>
+      <h3>{t('Work in progress')}</h3>
       {data && (
         <dl>
-          <dt>Percent complete</dt>
+          <dt>{t('Percent complete')}</dt>
           <dd>{data.projectWipReport.percentCompleteBps / 100}%</dd>
           {Object.entries(wipFields).map(([k, label]) => (
             <div key={k}>
@@ -191,7 +219,7 @@ function ProjectDetails({
           ))}
         </dl>
       )}
-      <h3>Job phases</h3>
+      <h3>{t('Job phases')}</h3>
       <ul>
         {p.phases.map((phase) => (
           <li key={phase.jobId}>
@@ -200,11 +228,11 @@ function ProjectDetails({
         ))}
       </ul>
       <details>
-        <summary>Link a phase</summary>
+        <summary>{t('Link a phase')}</summary>
         <OperationForm
           name="linkProjectJob"
           type="CommercialPhaseInput"
-          label="Link job"
+          label={t('Link job')}
           after={async () => {
             await Promise.all([refresh(), refreshDirectory()]);
           }}
@@ -218,37 +246,145 @@ function ProjectDetails({
         >
           <Choices
             name="job"
-            label="Job"
+            label={t('Job')}
             options={jobs
               .filter((j) => j.clientId === p.clientId && j.currency === p.currency)
               .map((j) => ({ id: j.id, name: j.title }))}
           />
           <label>
-            Phase name
+            {t('Phase name')}
             <input name="phase" required />
           </label>
           <label>
-            Phase position
+            {t('Phase position')}
             <input name="position" required type="number" min="1" defaultValue={p.phases.length + 1} />
           </label>
           <label>
-            Budget ({p.currency})<input name="budget" required inputMode="decimal" />
+            {t('Budget (')} {p.currency})<input name="budget" required inputMode="decimal" />
           </label>
         </OperationForm>
       </details>
-      <h3>Progress billing</h3>
+      <h3>{t('Schedule of values')}</h3>
+      <label>
+        {t('Line item')}{' '}
+        <select value={lineId} onChange={(e) => selectLine(e.target.value)}>
+          <option value="">{t('Add line')}</option>
+          {data?.sovWorkspace.lines.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.item_code} · {l.description} · {l.percent_complete}%
+            </option>
+          ))}
+        </select>
+      </label>
+      <OperationForm
+        key={lineId}
+        name="saveSovLine"
+        type="SovLineInput"
+        label={t('Save line')}
+        after={async () => {
+          selectLine('');
+          await refresh();
+        }}
+        input={(f) => ({
+          projectId: p.id,
+          id: lineId || null,
+          position: Number(val(f, 'position')),
+          code: val(f, 'code'),
+          description: val(f, 'description'),
+          scheduled: minor(val(f, 'scheduled'), p.currency),
+          percentBps: Math.round(Number(val(f, 'percent')) * 100),
+          stored: minor(val(f, 'stored'), p.currency),
+        })}
+      >
+        <label>
+          {t('Position')}{' '}
+          <input
+            type="number"
+            required
+            min="1"
+            name="position"
+            defaultValue={line?.position ?? (data?.sovWorkspace.lines.length ?? 0) + 1}
+          />
+        </label>
+        <label>
+          {t('Item code')} <input required name="code" defaultValue={line?.item_code} />
+        </label>
+        <label>
+          {t('Description')} <input required name="description" defaultValue={line?.description} />
+        </label>
+        <label>
+          {t('Scheduled value (')} {p.currency})
+          <input
+            required
+            name="scheduled"
+            inputMode="decimal"
+            defaultValue={displayMinor(line?.scheduled_value_minor)}
+          />
+        </label>
+        <label>
+          {t('Total complete including stored materials (%)')}{' '}
+          <input
+            required
+            name="percent"
+            type="number"
+            min="0"
+            max="100"
+            step=".01"
+            defaultValue={line?.percent_complete ?? 0}
+          />
+        </label>
+        <label>
+          {t('Stored materials this period (')} {p.currency})
+          <input
+            required
+            name="stored"
+            inputMode="decimal"
+            defaultValue={displayMinor(line?.materials_stored_minor) || '0'}
+          />
+        </label>
+      </OperationForm>
+      {line?.previous_billed_minor === '0' && (
+        <OperationForm
+          name="deleteSovLine"
+          type="DeleteSovInput"
+          label={t('Remove unbilled line')}
+          input={() => ({ projectId: p.id, id: line.id })}
+          after={async () => {
+            selectLine('');
+            await refresh();
+          }}
+        />
+      )}
+      {!!data?.sovWorkspace.lines.length && (
+        <OperationForm
+          name="issueProjectProgressInvoice"
+          type="ProjectProgressInput"
+          label={t('Issue schedule of values draw')}
+          after={refresh}
+          input={(f) => ({ projectId: p.id, useSov: true, issuedOn: val(f, 'issued'), dueOn: val(f, 'due') })}
+        >
+          <label>
+            {t('Issue date')} <input required name="issued" type="date" defaultValue={today()} />
+          </label>
+          <label>
+            {t('Due date')} <input required name="due" type="date" defaultValue={today()} />
+          </label>
+        </OperationForm>
+      )}
+      <h3>{t('Progress billing')}</h3>
       <ul>
         {data?.listProjectInvoices.map((v) => (
           <li key={v.id}>
             {v.number} · {v.isRelease ? 'Retainage release' : 'Progress draw'} ·{' '}
-            {amount(v.totalMinor, p.currency)}
+            {amount(v.totalMinor, p.currency)}{' '}
+            {v.hasSov && <a href={'/api/projects/aia/' + v.id}>{t('Download G702/G703 PDF')}</a>}
           </li>
         ))}
       </ul>
       <OperationForm
         name="issueProjectProgressInvoice"
         type="ProjectProgressInput"
-        label="Issue progress invoice"
+        label={t('Issue progress invoice')}
         after={refresh}
         input={billing}
       >
@@ -256,17 +392,17 @@ function ProjectDetails({
       </OperationForm>
       {holds.some((h) => h.heldMinor !== '0') && (
         <details>
-          <summary>Release retainage</summary>
+          <summary>{t('Release retainage')}</summary>
           <OperationForm
             name="releaseProjectRetainage"
             type="ProjectReleaseInput"
-            label="Issue release invoice"
+            label={t('Issue release invoice')}
             after={refresh}
             input={(f) => ({ ...billing(f), retainageEntryId: val(f, 'entry') })}
           >
             <Choices
               name="entry"
-              label="Original invoice"
+              label={t('Original invoice')}
               options={holds
                 .filter((h) => h.heldMinor !== '0')
                 .map((h) => ({
@@ -278,43 +414,33 @@ function ProjectDetails({
           </OperationForm>
         </details>
       )}
-      <h3>Lien waivers</h3>
+      <h3>{t('Lien waivers')}</h3>
       <ul>
         {data?.listProjectLienWaivers.map((w) => (
           <li key={w.id}>
-            {titleCase(w.waiverKind)} through {w.throughDate} · {amount(w.amountMinor, p.currency)} ·{' '}
-            {w.signedByName ?? w.status}
+            {t(titleCase(w.waiverKind))} {t('through')} {w.throughDate} · {amount(w.amountMinor, p.currency)}{' '}
+            · {w.signedByName ?? w.status}
+            <a href={'/api/projects/lien/' + w.id}>{t('Download lien waiver PDF')}</a>
             {w.status === 'draft' && (
               <OperationForm
-                name="signProjectLienWaiver"
-                type="ProjectWaiverSignature"
-                label="Sign waiver"
+                name="sendLienWaiver"
+                type="SendLienInput"
+                label={t('Send for signature')}
                 after={refresh}
-                input={(f) => ({
-                  waiverId: w.id,
-                  signedByName: val(f, 'signer'),
-                  signatureData: val(f, 'signature'),
-                })}
+                input={(f) => ({ waiverId: w.id, contactId: val(f, 'contact') })}
               >
-                <label>
-                  Signer name
-                  <input required name="signer" />
-                </label>
-                <label>
-                  Type your signature
-                  <input required name="signature" />
-                </label>
+                <Choices name="contact" label={t('Send to')} options={data?.sovWorkspace.contacts ?? []} />
               </OperationForm>
             )}
           </li>
         ))}
       </ul>
       <details>
-        <summary>Create waiver</summary>
+        <summary>{t('Create waiver')}</summary>
         <OperationForm
           name="createProjectLienWaiver"
           type="ProjectWaiverInput"
-          label="Create waiver"
+          label={t('Create waiver')}
           after={refresh}
           input={(f) => ({
             projectId: p.id,
@@ -326,26 +452,26 @@ function ProjectDetails({
         >
           <Choices
             name="kind"
-            label="Waiver type"
+            label={t('Waiver type')}
             options={[
               'conditional_progress',
               'unconditional_progress',
               'conditional_final',
               'unconditional_final',
-            ].map((id) => ({ id, name: titleCase(id) }))}
+            ].map((id) => ({ id, name: t(titleCase(id)) }))}
           />
           <Choices
             name="invoice"
-            label="Invoice (optional)"
+            label={t('Invoice (optional)')}
             optional
             options={data?.listProjectInvoices.map((v) => ({ id: v.id, name: v.number })) ?? []}
           />
           <label>
-            Through date
+            {t('Through date')}
             <input required type="date" name="through" defaultValue={today()} />
           </label>
           <label>
-            Waiver amount ({p.currency})<input required name="amount" inputMode="decimal" />
+            {t('Waiver amount (')} {p.currency})<input required name="amount" inputMode="decimal" />
           </label>
         </OperationForm>
       </details>

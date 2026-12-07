@@ -52,6 +52,7 @@ if [[ "$mode" == browser-test ]]; then
   bash tools/core-database.sh browser-run backoffice
   bash tools/core-database.sh browser-run developer
   bash tools/core-database.sh browser-run reporting
+  bash tools/core-database.sh browser-run enterprise
   bash tools/core-database.sh browser-run engagement
   bash tools/core-database.sh browser-run servicing
   bash tools/core-database.sh browser-run marketplace
@@ -80,6 +81,7 @@ if [[ "$mode" == browser-run ]]; then
     money) suites=(tests/browser/financial_services.py) ;;
     reporting) suites=(tests/browser/reports.py tests/browser/custom_reports.py tests/browser/tax_expenses.py tests/browser/report_schedules.py tests/browser/office_design.py tests/browser/request_bucket.py) ;;
     developer) suites=(tests/browser/assistant_access.py tests/browser/developer_console.py tests/browser/assistant_insights.py) ;;
+    enterprise) suites=(tests/browser/enterprise_panels.py); export FSM_SEED_FIELD_DAY=true ;;
     engagement) suites=(tests/browser/automations.py tests/browser/receptionist.py tests/browser/retention.py tests/browser/receptionist_operations.py) ;;
     central) suites=(tests/browser/central.py) ;;
     backoffice) suites=(tests/browser/bookkeeping.py tests/browser/support_security.py) ;;

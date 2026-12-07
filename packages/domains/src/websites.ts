@@ -119,6 +119,7 @@ export type SiteSection = {
   images?: { id: string; alt: string }[];
   button?: { label: string; page: string };
   formId?: string;
+  autoReviews?:boolean;
   reviewIds?: string[];
 };
 export type SitePage = {
@@ -499,10 +500,21 @@ async function validateSection(
       'testimonials',
       'form',
       'reviews',
-      'showcase'
+      'showcase',
     ].includes(s.kind) ||
     Object.keys(s).some(
-      (k) => !['kind', 'heading', 'body', 'items', 'images', 'button', 'formId', 'reviewIds'].includes(k)
+      (k) =>
+        ![
+          'kind',
+          'heading',
+          'body',
+          'items',
+          'images',
+          'button',
+          'formId',
+          'reviewIds',
+          'autoReviews',
+        ].includes(k),
     )
   )
     rejectSite('INVALID_INPUT', 'Choose a supported website section.');
@@ -532,6 +544,12 @@ async function validateSection(
     if (!assetId(s.formId) || !(await db.query(publishedForms + ' AND f.id=$2', [t, s.formId])).rowCount)
       rejectSite('INVALID_INPUT', 'Select a published intake form.');
   } else if (s.formId) rejectSite('INVALID_INPUT', 'Forms belong in form sections.');
+  if (s.autoReviews !== undefined && (s.kind !== 'reviews' || typeof s.autoReviews !== 'boolean'))
+    rejectSite('INVALID_INPUT', 'Invalid automatic reviews option.');
+  if (s.kind === 'reviews' && s.autoReviews) {
+    content.autoReviews = true;
+    return content;
+  }
   if (s.kind === 'reviews') {
     if (
       !Array.isArray(s.reviewIds) ||
@@ -717,14 +735,16 @@ export async function renderSitePage(
   for (const section of page.sections) {
     const { formId, reviewIds, ...publicContent } = section;
     const form = formId ? (await db.query(publishedForms + ' AND f.id=$2', [t, formId])).rows[0] : null,
-      reviews = reviewIds
-        ? (
-            await db.query(
-              reviewSelection + ' AND g.id=ANY($2::uuid[]) ORDER BY array_position($2::uuid[],g.id)',
-              [t, reviewIds]
-            )
-          ).rows
-        : [];
+      reviews = section.autoReviews
+        ? (await db.query(reviewSelection + ' ORDER BY g.reviewed_at DESC,g.id LIMIT 6', [t])).rows
+        : reviewIds
+          ? (
+              await db.query(
+                reviewSelection + ' AND g.id=ANY($2::uuid[]) ORDER BY array_position($2::uuid[],g.id)',
+                [t, reviewIds],
+              )
+            ).rows
+          : [];
     sections.push({ ...publicContent, form: form ? { name: form.name, token: form.token } : null, reviews });
   }
   return {

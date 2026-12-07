@@ -321,7 +321,10 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                 </label>
                 <label>
                   Subject or headline
-                  <input value={step.subject ?? ''} onChange={(e) => changeStep({ subject: e.target.value })} />
+                  <input
+                    value={step.subject ?? ''}
+                    onChange={(e) => changeStep({ subject: e.target.value })}
+                  />
                 </label>
                 <label>
                   Message
@@ -344,8 +347,8 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                   ...(draft.steps?.length
                     ? draft.steps
                     : [{ channel: draft.channel ?? 'email', delayDays: 0, body: draft.body }]),
-                  { channel: 'sms', delayDays: 1, body: '' }
-                ]
+                  { channel: 'sms', delayDays: 1, body: '' },
+                ],
               })
             }
           >
@@ -371,7 +374,7 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                   'Opens',
                   'Clicks',
                   'Failures',
-                  'Unsubscribes'
+                  'Unsubscribes',
                 ].map((h) => (
                   <th key={h}>{h}</th>
                 ))}
@@ -428,8 +431,15 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
           </label>
           <label>
             Campaign channel
-            <select value={draft.channel ?? 'email'} onChange={e=>change({channel:e.target.value as CampaignStep['channel']})}>
-              {['email','sms','postcard'].map(v=><option value={v} key={v}>{v==='sms'?'SMS':v}</option>)}
+            <select
+              value={draft.channel ?? 'email'}
+              onChange={(e) => change({ channel: e.target.value as CampaignStep['channel'] })}
+            >
+              {['email', 'sms', 'postcard'].map((v) => (
+                <option value={v} key={v}>
+                  {v === 'sms' ? 'SMS' : v}
+                </option>
+              ))}
             </select>
           </label>
           <label>
@@ -445,6 +455,42 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
               onChange={(e) => change({ body: e.target.value })}
             />
           </label>
+          {draft.channel === 'postcard' && (
+            <section aria-label="Postcard preview">
+              <h3>Postcard preview</h3>
+              <article
+                style={{
+                  aspectRatio: '6 / 4',
+                  maxWidth: 420,
+                  background: '#e8efe7',
+                  padding: '2rem',
+                  display: 'grid',
+                  alignItems: 'center',
+                }}
+              >
+                <h2>{draft.subject}</h2>
+              </article>
+              <article
+                style={{
+                  aspectRatio: '6 / 4',
+                  maxWidth: 420,
+                  background: '#fffaf0',
+                  border: '1px solid #ccc',
+                  padding: '2rem',
+                  whiteSpace: 'pre-wrap',
+                }}
+              >
+                {draft.body}
+              </article>
+              <p>
+                Estimated printing and postage at $1.00 per card
+                {audience
+                  ? ' · $' + audience.length.toFixed(2) + ' for ' + audience.length + ' recipients'
+                  : ''}
+                . Final price depends on the mailing provider.
+              </p>
+            </section>
+          )}
           <h3>Audience filters</h3>
           <p>Recipients must match every filter and have an opted-in primary email.</p>
           {draft.filters.map((f, index) => (
@@ -463,10 +509,10 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                               op: ['upcoming_visit', 'work_history'].includes(e.target.value)
                                 ? 'after'
                                 : 'is',
-                              value: ''
+                              value: '',
                             }
-                          : v
-                      )
+                          : v,
+                      ),
                     })
                   }
                 >
@@ -484,7 +530,7 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                   value={f.op}
                   onChange={(e) =>
                     change({
-                      filters: draft.filters.map((v, n) => (n === index ? { ...v, op: e.target.value } : v))
+                      filters: draft.filters.map((v, n) => (n === index ? { ...v, op: e.target.value } : v)),
                     })
                   }
                 >
@@ -508,8 +554,8 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                   onChange={(e) =>
                     change({
                       filters: draft.filters.map((v, n) =>
-                        n === index ? { ...v, value: e.target.value } : v
-                      )
+                        n === index ? { ...v, value: e.target.value } : v,
+                      ),
                     })
                   }
                 />
@@ -542,7 +588,7 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                       const other = key === 'includeIds' ? 'excludeIds' : 'includeIds';
                       change({
                         [key]: [...new Set([...draft[key], exception.id])],
-                        [other]: draft[other].filter((k) => k !== exception.id)
+                        [other]: draft[other].filter((k) => k !== exception.id),
                       });
                     }
                   }}
@@ -570,7 +616,7 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                 const saved = await save();
                 const list = await graph<{ retentionAudience: { name: string; email: string }[] }>(
                   'query($id:ID!){retentionAudience(campaignId:$id){name email}}',
-                  { id: saved.id }
+                  { id: saved.id },
                 );
                 setAudience(list.retentionAudience);
               }, 'Audience preview loaded.')
@@ -601,7 +647,7 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                     campaignId: saved.id,
                     expectedRevision: saved.revision,
                     approve: true,
-                    scheduledAt: new Date(schedule).toISOString()
+                    scheduledAt: new Date(schedule).toISOString(),
                   });
                   await edit(saved.id);
                 }, 'Campaign approved and scheduled.')
@@ -616,7 +662,7 @@ function Campaigns({ run, busy, rows, scope }: Actions & { rows: Stats[]; scope:
                   await mutate('decideRetentionCampaign', 'RetentionDecisionInput', {
                     campaignId: draft.id,
                     expectedRevision: draft.revision,
-                    approve: false
+                    approve: false,
                   });
                   await edit(draft.id!);
                 }, 'Campaign declined.')

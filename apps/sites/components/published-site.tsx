@@ -21,9 +21,22 @@ export interface PublicPage {
     reviews?: { id: string; author: string; rating: number; body: string }[];
   }[];
 }
-export function PublishedSite({ data, host, prefix }: { data: PublicPage; host: string; prefix: string }) {
+export function PublishedSite({
+  data,
+  host,
+  prefix,
+  preview,
+}: {
+  data: PublicPage;
+  host: string;
+  prefix: string;
+  preview?: string;
+}) {
   const pageLink = (slug: string) => prefix + (slug === 'home' ? '/' : '/' + encodeURIComponent(slug)),
-    image = (id: string) => '/api/site/' + encodeURIComponent(host) + '/images/' + encodeURIComponent(id);
+    image = (id: string) =>
+      preview
+        ? '/api/staff/websites/' + preview + '/' + encodeURIComponent(id)
+        : '/api/site/' + encodeURIComponent(host) + '/images/' + encodeURIComponent(id);
   return (
     <main
       className={'published-site font-' + data.theme.font}
@@ -75,7 +88,8 @@ export function PublishedSite({ data, host, prefix }: { data: PublicPage; host: 
                   <cite>{v.author}</cite>
                 </blockquote>
               ))}
-              {section.form && (
+              {preview && section.form && <p>{section.form.name}</p>}
+              {!preview && section.form && (
                 <iframe
                   loading="lazy"
                   className="site-intake"
@@ -97,16 +111,18 @@ export function PublishedSite({ data, host, prefix }: { data: PublicPage; host: 
           );
         })}
       </article>
-      {data.chatEnabled && (
+      {!preview && data.chatEnabled && (
         <SiteChat host={host} forms={data.sections.flatMap((s) => (s.form ? [s.form] : []))} />
       )}
       <footer>
         {data.theme.businessName}
-        <VisitConsent
-          host={host}
-          slug={data.slug}
-          forms={data.sections.flatMap((s) => (s.form ? [s.form.token] : []))}
-        />
+        {!preview && (
+          <VisitConsent
+            host={host}
+            slug={data.slug}
+            forms={data.sections.flatMap((s) => (s.form ? [s.form.token] : []))}
+          />
+        )}
         <a href={pageLink('home')}>Home</a>
       </footer>
     </main>

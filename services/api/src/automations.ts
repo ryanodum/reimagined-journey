@@ -10,7 +10,7 @@ import { TeamError } from '../../../packages/domains/src/team.ts';
 export const automationSchema = `
  input AutomationCondition{field:String!,comparison:String!,operand:String!}
  input AutomationAction{action:String!,tag:String,subject:String,body:String,payload:Answers}
- input AutomationRule{stableKey:ID!,expectedVersion:Int!,name:String!,objectKind:String!,trigger:String!,days:Int!,localHour:Int,enabled:Boolean!,conditions:[AutomationCondition!]!,actions:[AutomationAction!]!}
+ input AutomationRule{stableKey:ID!,expectedVersion:Int!,name:String!,objectKind:String!,trigger:String!,days:Int!,delayDirection:String,localHour:Int,enabled:Boolean!,conditions:[AutomationCondition!]!,actions:[AutomationAction!]!}
  type AutomationRevision{stableKey:ID!,version:Int!,id:ID!}
  extend type Query{automationWorkspace:Answers! automationAvailable:Boolean!}
  extend type Mutation{publishAutomation(input:AutomationRule!):AutomationRevision!,setAutomationSchedule(stableKey:ID!,expectedVersion:Int!,days:Int!,localHour:Int):AutomationRevision!,setAutomationConditions(stableKey:ID!,expectedVersion:Int!,conditions:[AutomationCondition!]!):AutomationRevision!,setAutomationActions(stableKey:ID!,expectedVersion:Int!,actions:[AutomationAction!]!):AutomationRevision!}

@@ -129,6 +129,11 @@ export function CommunicationInbox({ human }: { human: boolean }) {
     confirmRemoval(false);
     read().catch((e) => setError(message(e)));
   }, [read]);
+  useEffect(()=>{
+    const refresh=()=>{void Promise.all([list(),read()]).catch(e=>setError(message(e)));};
+    window.addEventListener('workspace-sms',refresh);
+    return ()=>window.removeEventListener('workspace-sms',refresh);
+  },[list,read]);
   const manage = async (input: { client?: string; unread?: boolean; archived?: boolean }) => {
     if (!id) return;
     try {

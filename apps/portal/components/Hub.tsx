@@ -563,23 +563,24 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
             }
           }}
         >
-          {!hub.sharedQuoteId && (
-            [
-              'Overview',
-              'Appointments',
-              'Requests',
-              ...(docs || doc ? ['Documents'] : []),
-              ...(hub.walletAvailable && !hub.preview ? ['Wallet'] : []),
-            ] as Tab[]
-          ).map((item) => (
-            <button
-              key={item}
-              aria-current={item === tab ? 'page' : undefined}
-              onClick={() => navigate(item)}
-            >
-              {item}
-            </button>
-          ))}
+          {!hub.sharedQuoteId &&
+            (
+              [
+                'Overview',
+                'Appointments',
+                'Requests',
+                ...(docs || doc ? ['Documents'] : []),
+                ...(hub.walletAvailable && !hub.preview ? ['Wallet'] : []),
+              ] as Tab[]
+            ).map((item) => (
+              <button
+                key={item}
+                aria-current={item === tab ? 'page' : undefined}
+                onClick={() => navigate(item)}
+              >
+                {item}
+              </button>
+            ))}
           <button className="signout" onClick={logout} disabled={busy}>
             {hub.preview ? 'Exit preview' : 'Sign out'}
           </button>
@@ -610,27 +611,148 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
             }
           />
         )}
-        {tab === 'Overview' && !!hub.memberships?.length && <section className="panel"><h2>Service memberships</h2>{hub.memberships.map(m=><article key={m.id}>
-          <h3>{m.name}</h3><p>{m.state} &middot; Renews {m.renewsOn}</p>{m.discountMode==='percent' && <p>Member discount {m.discountBps/100}%{m.discountCategoryName && " on "+m.discountCategoryName}</p>}
-          {m.discountMode==='fixed' && <p>Fixed savings of {cash(m.discountFixedMinor,m.currency)}{m.discountCategoryName && " on "+m.discountCategoryName}</p>}{m.priorityBooking && m.state==='active' && <p>Priority booking included</p>}
-          {m.benefits.map(b=><p key={b.id}>{b.serviceName} &middot; {b.remainingQuantity} included visits remaining</p>)}{m.equipmentIds.map(id=><p key={id}>{hub.equipment?.find(e=>e.id===id)?.model}</p>)}</article>)}</section>}
-        {tab === 'Overview' && !!hub.changeOrders?.length && <section className="panel"><h2>Change orders</h2>{hub.changeOrders.map(o=><article key={o.id}>
-          <h3>{o.number} &middot; {o.title}</h3><p>{o.scopeSummary}</p><ul>{o.lines.map((l,n)=><li key={n}>{l.action} &middot; {l.quantity} &times; {l.description}</li>)}</ul>
-          <p>{o.status} &middot; Scope change {cash(o.totalDeltaMinor,o.currency)}</p>
-          {!hub.preview && o.status==='sent' && <form onSubmit={e=>{e.preventDefault();const name=String(new FormData(e.currentTarget).get('signature'));
-            void run(async()=>{await hubApi('answerChangeOrder',{id:o.id,action:'approved',name,signature:name,consent:true});await fetchHub();});}}>
-            <label>Sign with your full name<input name="signature" required maxLength={160}/></label><button>Sign and approve</button>
-            <button type="button" onClick={()=>void run(async()=>{await hubApi('answerChangeOrder',{id:o.id,action:'declined'});await fetchHub();})}>Decline</button></form>}</article>)}</section>}
-        {tab === 'Overview' && !!hub.equipment?.length && <section className="panel">
-          <h2>Property equipment</h2>
-          {hub.equipment.map(asset => <article key={asset.id}>
-            <h3>{[asset.manufacturer,asset.model].filter(Boolean).join(' ')}</h3>
-            <p>{hub.properties.find(p => p.id === asset.propertyId)?.address}</p>
-            <p>{[asset.equipmentType,'Serial '+asset.serialNumber].filter(Boolean).join(' · ')}</p>
-            {asset.installedOn && <p>Installed {asset.installedOn}</p>}
-            {asset.warrantyExpiresOn && <p>Warranty expires {asset.warrantyExpiresOn}</p>}
-          </article>)}
-        </section>}
+        {tab === 'Overview' && !!hub.memberships?.length && (
+          <section className="panel">
+            <h2>Service memberships</h2>
+            {hub.memberships.map((m) => (
+              <article key={m.id}>
+                <h3>{m.name}</h3>
+                <p>
+                  {m.state} &middot; Renews {m.renewsOn}
+                </p>
+                {m.discountMode === 'percent' && (
+                  <p>
+                    Member discount {m.discountBps / 100}%
+                    {m.discountCategoryName && ' on ' + m.discountCategoryName}
+                  </p>
+                )}
+                {m.discountMode === 'fixed' && (
+                  <p>
+                    Fixed savings of {cash(m.discountFixedMinor, m.currency)}
+                    {m.discountCategoryName && ' on ' + m.discountCategoryName}
+                  </p>
+                )}
+                {m.priorityBooking && m.state === 'active' && <p>Priority booking included</p>}
+                {m.benefits.map((b) => (
+                  <p key={b.id}>
+                    {b.serviceName} &middot; {b.remainingQuantity} included visits remaining
+                  </p>
+                ))}
+                {m.equipmentIds.map((id) => (
+                  <p key={id}>{hub.equipment?.find((e) => e.id === id)?.model}</p>
+                ))}
+              </article>
+            ))}
+          </section>
+        )}
+        {tab === 'Overview' && !!hub.waivers?.length && (
+          <section className="panel">
+            <h2>Agreements and waivers</h2>
+            {hub.waivers.map((w) => (
+              <article key={w.id}>
+                <h3>{w.title}</h3>
+                <p style={{ whiteSpace: 'pre-wrap' }}>{w.body}</p>
+                {w.status === 'signed' ? (
+                  <p>Signed by {w.signer_name}</p>
+                ) : (
+                  !hub.preview && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const name = new FormData(e.currentTarget).get('name');
+                        void run(async () => {
+                          await hubApi('signWaiver', { id: w.id, kind: w.kind, name, consent: true });
+                          await fetchHub();
+                        });
+                      }}
+                    >
+                      <label>
+                        Full name
+                        <input name="name" maxLength={160} required />
+                      </label>
+                      <label>
+                        <input type="checkbox" required />I have read and agree to this document.
+                      </label>
+                      <button>{w.require_signature ? 'Sign electronically' : 'Acknowledge agreement'}</button>
+                    </form>
+                  )
+                )}
+              </article>
+            ))}
+          </section>
+        )}
+        {tab === 'Overview' && !!hub.changeOrders?.length && (
+          <section className="panel">
+            <h2>Change orders</h2>
+            {hub.changeOrders.map((o) => (
+              <article key={o.id}>
+                <h3>
+                  {o.number} &middot; {o.title}
+                </h3>
+                <p>{o.scopeSummary}</p>
+                <ul>
+                  {o.lines.map((l, n) => (
+                    <li key={n}>
+                      {l.action} &middot; {l.quantity} &times; {l.description}
+                    </li>
+                  ))}
+                </ul>
+                <p>
+                  {o.status} &middot; Scope change {cash(o.totalDeltaMinor, o.currency)}
+                </p>
+                {!hub.preview && o.status === 'sent' && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const name = String(new FormData(e.currentTarget).get('signature'));
+                      void run(async () => {
+                        await hubApi('answerChangeOrder', {
+                          id: o.id,
+                          action: 'approved',
+                          name,
+                          signature: name,
+                          consent: true,
+                        });
+                        await fetchHub();
+                      });
+                    }}
+                  >
+                    <label>
+                      Sign with your full name
+                      <input name="signature" required maxLength={160} />
+                    </label>
+                    <button>Sign and approve</button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void run(async () => {
+                          await hubApi('answerChangeOrder', { id: o.id, action: 'declined' });
+                          await fetchHub();
+                        })
+                      }
+                    >
+                      Decline
+                    </button>
+                  </form>
+                )}
+              </article>
+            ))}
+          </section>
+        )}
+        {tab === 'Overview' && !!hub.equipment?.length && (
+          <section className="panel">
+            <h2>Property equipment</h2>
+            {hub.equipment.map((asset) => (
+              <article key={asset.id}>
+                <h3>{[asset.manufacturer, asset.model].filter(Boolean).join(' ')}</h3>
+                <p>{hub.properties.find((p) => p.id === asset.propertyId)?.address}</p>
+                <p>{[asset.equipmentType, 'Serial ' + asset.serialNumber].filter(Boolean).join(' · ')}</p>
+                {asset.installedOn && <p>Installed {asset.installedOn}</p>}
+                {asset.warrantyExpiresOn && <p>Warranty expires {asset.warrantyExpiresOn}</p>}
+              </article>
+            ))}
+          </section>
+        )}
         {tab === 'Wallet' && hub.walletAvailable && !hub.preview && (
           <>
             <Wallet />
@@ -661,13 +783,21 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
                 <div className="pager">
                   <button
                     disabled={busy || pastOffset === 0}
-                    onClick={() => run(async () => { await fetchHub(Math.max(0, pastOffset - 5)); })}
+                    onClick={() =>
+                      run(async () => {
+                        await fetchHub(Math.max(0, pastOffset - 5));
+                      })
+                    }
                   >
                     Previous five
                   </button>
                   <button
                     disabled={busy || !hub.hasMorePast}
-                    onClick={() => run(async () => { await fetchHub(pastOffset + 5); })}
+                    onClick={() =>
+                      run(async () => {
+                        await fetchHub(pastOffset + 5);
+                      })
+                    }
                   >
                     Next five
                   </button>
@@ -713,30 +843,35 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
         {tab === 'Documents' &&
           (doc ? (
             <section className="document-detail">
-              {!hub.sharedQuoteId && <button className="back" onClick={() => navigate('Documents')}>
-                ← All documents
-              </button>}
+              {!hub.sharedQuoteId && (
+                <button className="back" onClick={() => navigate('Documents')}>
+                  ← All documents
+                </button>
+              )}
               {doc.kind === 'quote' ? (
                 <HubQuote key={doc.item.id} document={doc.item} preview={hub.preview} />
               ) : (
                 <>
                   <InvoiceSummary item={doc.item} receipt={doc.kind === 'receipt'} />
                   {doc.kind === 'invoice' && <InvoiceFiles id={doc.item.id} />}
-                  {doc.kind === 'invoice' && doc.item.status === 'issued' && !hub.preview && doc.item.currentRevision !== false && (
-                    <InvoicePayment
-                      key={doc.item.id}
-                      invoice={doc.item.id}
-                      business={hub.business.name}
-                      contact={hub.business.contact}
-                      paid={async () => {
-                        await fetchHub();
-                        setDoc({
-                          kind: 'invoice',
-                          item: await hubApi<DocumentSummary>('document?kind=invoice&id=' + doc.item.id),
-                        });
-                      }}
-                    />
-                  )}
+                  {doc.kind === 'invoice' &&
+                    doc.item.status === 'issued' &&
+                    !hub.preview &&
+                    doc.item.currentRevision !== false && (
+                      <InvoicePayment
+                        key={doc.item.id}
+                        invoice={doc.item.id}
+                        business={hub.business.name}
+                        contact={hub.business.contact}
+                        paid={async () => {
+                          await fetchHub();
+                          setDoc({
+                            kind: 'invoice',
+                            item: await hubApi<DocumentSummary>('document?kind=invoice&id=' + doc.item.id),
+                          });
+                        }}
+                      />
+                    )}
                   <p>
                     <a
                       target="_blank"

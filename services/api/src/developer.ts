@@ -197,12 +197,12 @@ const origin = (kind: 'api' | 'web') => {
     throw new DeveloperError('server_error', 'Configure HTTPS public API and web origins.');
   return u.origin;
 };
-const token = (req: FastifyRequest) => {
+export const token = (req: FastifyRequest) => {
   const s = /^Bearer ([^ ]+)$/i.exec(req.headers.authorization ?? '');
   if (!s) return stop('invalid_token', 'A bearer token is required.');
   return s[1];
 };
-async function budget(db: PoolClient, d: Delegation, cost: number, reply: FastifyReply) {
+export async function budget(db: PoolClient, d: Delegation, cost: number, reply: FastifyReply) {
   if (!Number.isSafeInteger(cost) || cost < 1 || cost > 5000)
     stop('invalid_request', 'Query is too complex.');
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [d.actor.tenantId + '/' + d.app]);
@@ -241,7 +241,7 @@ function decodeOAuthClient(value: string) {
     return stop('invalid_client', 'Invalid client authorization.');
   }
 }
-function denied(reply: FastifyReply, e: unknown) {
+export function denied(reply: FastifyReply, e: unknown) {
   const known = e instanceof DeveloperError,
     code = known ? e.code : e instanceof DocumentLimit ? 'invalid_request' : 'server_error',
     status =

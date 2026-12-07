@@ -10,11 +10,23 @@ import { beginOwnership, confirmOwnership } from '../../../packages/domains/src/
 import * as sec from '../../../packages/domains/src/account-security.ts';
 export const securitySchema = `
  input OwnerVerificationInput {handle:String!,code:String!,schedule:String,purpose:String}
- extend type Query {securityStatus:Answers!}
+ extend type Query {securityStatus:Answers!,myAuthenticatorEnabled:Boolean!}
  extend type Mutation {issuePayoutVerification(schedule:String!):Answers!,verifyOwnerChallenge(input:OwnerVerificationInput!):Answers!}
 `;
 export const securityResolvers = {
   Query: {
+    myAuthenticatorEnabled: (_: unknown, _args: unknown, c: ApiContext) =>
+      withStaffContext(
+        c,
+        false,
+        async (db) =>
+          !!(
+            await db.query(
+              'SELECT FROM member_totp_factors WHERE tenant_id=$1 AND member_id=$2 AND totp_enabled_at IS NOT NULL',
+              [c.actor.tenantId, c.actor.memberId],
+            )
+          ).rowCount,
+      ),
     securityStatus: (_: unknown, _v: unknown, c: ApiContext) =>
       withStaffContext(c, false, (db, p) => sec.status(db, p, c.actor)),
   },
@@ -76,6 +88,29 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
       return reply.header('cache-control','no-store').send(value);
     } catch(e) {return transferFailure(reply,e);}
   });
+  for (const action of ['enroll', 'verify', 'disable'] as const) {
+    app.post<{ Body: { password?: string; code?: string } }>(
+      '/v1/security/totp/' + action,
+      async (req, r) => {
+        try {
+          const a = await authenticate(identity, token(req));
+          const rate = await admit(publicPool, 'login_account', 'totp/' + a.tenantId + '/' + a.memberId, 1);
+          if (!rate.allowed) return r.header('retry-after', rate.wait_seconds).code(429).send();
+          return r
+            .header('cache-control', 'no-store')
+            .send(
+              await withStaffContext<unknown>(actorCtx(a), true, (db) =>
+                action === 'enroll'
+                  ? sec.beginTotp(db, identity, a, req.body.password ?? '')
+                  : sec.confirmTotp(db, a, req.body.code ?? '', action === 'disable'),
+              ),
+            );
+        } catch (e) {
+          return ownerFailure(r, e);
+        }
+      },
+    );
+  }
   app.post<{Body:{phone:string;password:string}}>('/v1/security/enroll',async(req,r)=>{
     try {const a=await authenticate(identity,token(req)); return await withStaffContext(actorCtx(a),true,(db,p)=>sec.enroll(db,p,a,identity,req.body));}
     catch(e){return ownerFailure(r,e);}
