@@ -1,5 +1,11 @@
 # Field service platform handoff
 
+## Combined Fix Packs 1–4 · December 7, 2026
+
+Remediation commit `2db4ad77516c45ecef4548c39650502f06219696` follows the combined `42feca0` baseline. Apply `db/257-opus-review-remediation.sql` before deploying the updated API and workers. Configure `FSM_HUB_ORIGIN` for production automation links. Dispatchers can opt into cross-day rebalancing and choose whether an arrival SMS includes a tracking link.
+
+The fresh WSL verification applied 190 migrations, applied zero on repeat and reproduced the catalog ERD. All 448 features reconciled. The 9 SQL, 475 Python, 19 policy, 7 worker and 432 runtime/domain checks passed, along with eight TypeScript targets, five Next.js builds, both mobile Chromium workflows and the enterprise browser script. The frozen install passed and pnpm reported zero advisories. Physical background GPS and live provider reconciliation remain device and vendor acceptance items. [Per-finding evidence and verification details](GAP_VERIFICATION_REPORT.md#combined-review-remediation--december-7-2026)
+
 The December 6 reliability revision fixes offline overnight clock-out and covers 18 additional journeys. Upgrading from `87b5207` adds five database migrations, including an accountant review for unresolved legacy Xero refund exports. [Journey results and rollout](audits/DECEMBER-6-RELIABILITY.md) · [Verification record](audits/evidence/reliability/verification.json)
 
 The functional parity revision addresses the 39 workflow findings from `cb525a1` and adds equipment service-history and membership-renewal operations. Apply the 14 additional migrations before starting the revised API and workers. All 12 benchmark scenarios, 60 desktop journeys and 12 phone browser workflows passed. [Functional parity repair register](audits/FUNCTIONAL-PARITY-REMEDIATION.md) · [Verification evidence](audits/evidence/functional-parity-revisions.json)

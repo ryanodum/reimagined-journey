@@ -1,5 +1,9 @@
 # Field Service Platform — Jobber and Housecall Pro parity audit
 
+## Combined remediation verification · December 7, 2026
+
+Commit `2db4ad77516c45ecef4548c39650502f06219696` resolves the 14 follow-up findings on merged main `42feca0`. The combined run reconciled 448 benchmark features, applied 190 migrations with zero on repeat, and reproduced the LF catalog ERD. All 9 SQL blueprints, 475 Python blueprints, 19 policy tests, 7 Redis worker tests and 432 runtime/domain tests passed. The frozen install, zero-advisory audit, eight TypeScript targets, five production builds, two mobile Chromium workflows and enterprise Chromium script passed. The run used local providers and Expo Web. [Findings, test evidence and gate counts](GAP_VERIFICATION_REPORT.md#combined-review-remediation--december-7-2026)
+
 ## Wave 4 verification · 2026-12-06
 
 All **55 capabilities** across 12 domains and **six structural foundations** are marked complete. All **12 lifecycle scenarios** passed against the API, PostgreSQL and local provider simulators. The generated manifest preserves all **448 benchmark features** in their original order. [Capability and foundation evidence](architecture/unified-parity.json) · [Generated manifest](parity-manifest.json)
