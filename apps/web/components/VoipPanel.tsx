@@ -20,6 +20,7 @@ type Call = {
 type Workspace = {
   simulation: boolean;
   settings: {
+    simulatorEnabled: boolean;
     provider_mode: string;
     caller_id: string | null;
     forward_to: string | null;
@@ -364,7 +365,7 @@ export default function VoipPanel() {
                 {t('Provider')}{' '}
                 <select name="mode" defaultValue={data.settings.provider_mode}>
                   <option value="twilio">{t('Twilio')}</option>
-                  <option value="simulator">{t('Local simulator')}</option>
+                  {data.settings.simulatorEnabled && <option value="simulator">{t('Local simulator')}</option>}
                 </select>
               </label>
               <label>

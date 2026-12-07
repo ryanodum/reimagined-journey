@@ -1,3 +1,4 @@
+import { arrivalOptions, reportArrivalFix, watchArrival } from './arrival-location';
 import { t, bindLanguage, currentLanguage } from '../locale';
 import * as Location from 'expo-location';
 import * as Tasks from 'expo-task-manager';
@@ -50,6 +51,7 @@ async function stopFences() {
   if (await Location.hasStartedGeofencingAsync(task)) await Location.stopGeofencingAsync(task);
 }
 export async function forgetLocation() {
+  await stopArrival();
   await stopFences();
   await SecureStore.deleteItemAsync(key);
 }
@@ -180,3 +182,44 @@ if (!Tasks.isTaskDefined(task))
       });
     }
   });
+
+const arrivalTask = 'fieldwork-live-arrival';
+async function stopArrival() {
+  await SecureStore.deleteItemAsync(arrivalTask);
+  if (await Location.hasStartedLocationUpdatesAsync(arrivalTask))
+    await Location.stopLocationUpdatesAsync(arrivalTask);
+}
+if (!Tasks.isTaskDefined(arrivalTask))
+  Tasks.defineTask<{locations: Location.LocationObject[]}>(arrivalTask, async ({data,error}) => {
+    const raw = await SecureStore.getItemAsync(arrivalTask);
+    if (!raw || error || !data?.locations.length) return;
+    const share = JSON.parse(raw);
+    if (Date.now() >= share.expires) return stopArrival();
+    if (!(await online())) return;
+    const actor = await restore();
+    if (!actor || actor.tenantId !== share.tenantId || actor.memberId !== share.memberId) return stopArrival();
+    if (!(await reportArrivalFix(share.visitId, data.locations[data.locations.length-1]))) await stopArrival();
+  });
+
+export async function startArrivalLocation(visitId: string, ended: () => void, failed: (e: unknown) => void) {
+  if (!(await Location.requestForegroundPermissionsAsync()).granted) throw Error(t('Allow location access.'));
+  if (await Tasks.isAvailableAsync()) {
+    try {
+      if ((await Location.requestBackgroundPermissionsAsync()).granted) {
+        const actor = await restore();
+        if (!actor) throw Error(t('Sign in to share your location.'));
+        await SecureStore.setItemAsync(arrivalTask, JSON.stringify({visitId,tenantId:actor.tenantId,
+          memberId:actor.memberId,expires:Date.now()+24*3600000}), {
+          keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+        });
+        await Location.startLocationUpdatesAsync(arrivalTask, { ...arrivalOptions,
+          pausesUpdatesAutomatically:false,showsBackgroundLocationIndicator:true,
+          foregroundService:{notificationTitle:t('Live arrival tracking'),notificationBody:t('Sharing your location for this visit.')} });
+        return () => { void stopArrival().catch(failed); };
+      }
+    } catch {
+      await SecureStore.deleteItemAsync(arrivalTask);
+    }
+  }
+  return watchArrival(visitId,ended,failed);
+}

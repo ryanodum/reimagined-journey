@@ -158,10 +158,11 @@ function JobBilling({ initial, day }: { initial: Job; day: string }) {
     [invoice, setInvoice] = useState('');
   const action = useAction(),
     dirty = lines !== job.lines;
-  const permission = useQuery<{ financialChoices: { items: Choice[] } }>(
+  const permission = useQuery<{ financialChoices: { items: (Choice & {invoiceState?: string})[] } }>(
     'query($id:ID!){financialChoices(input:{kind:"jobs",purpose:"create",id:$id,first:1})}',
     job.id,
   );
+  const billing = permission.data?.financialChoices.items.find(item => item.id === job.id);
   const edit = job.canEdit && job.canPrice;
   function change(index: number, patch: Partial<Line>) {
     setLines(lines.map((l, i) => (i === index ? { ...l, ...patch } : l)));
@@ -217,7 +218,6 @@ function JobBilling({ initial, day }: { initial: Job; day: string }) {
                 );
                 setJob(r.reviseJob);
                 setLines(r.reviseJob.lines);
-                setInvoice('');
               }, 'Job lines saved')
             }
           >
@@ -226,12 +226,13 @@ function JobBilling({ initial, day }: { initial: Job; day: string }) {
         </>
       )}
       <Notice text={permission.error} error />
-      {permission.data?.financialChoices.items.some((j) => j.id === job.id) && (
+      {billing?.invoiceState && <Notice text={t(billing.invoiceState === 'recurring' ? 'This job has a recurring billing schedule.' : 'This job already has an invoice.')} />}
+      {billing && !billing.invoiceState && (
         <Button
           disabled={action.busy || dirty || !!invoice || !lines.length}
           onPress={() =>
             void action.run(async () => {
-              const input = { jobId: job.id, clientId: job.clientId, issuedOn: day, currency: job.currency };
+              const input = { requireUnbilledJob: true, jobId: job.id, clientId: job.clientId, issuedOn: day, currency: job.currency };
               const r = await graph<{ issueFinancialInvoice: { number: string } }>(
                 'mutation($input:FinancialIssue!){issueFinancialInvoice(input:$input)}',
                 { input: { ...input, commandId: action.key.current(input) } },
@@ -305,7 +306,7 @@ function Equipment({ job, visit }: { job: Job; visit: DayVisit }) {
       <Notice text={error} error />
       {data && (
         <Choices
-          label="Property equipment"
+          label={t('Property equipment')}
           items={data.listPropertyEquipment.map((u) => ({
             id: u.id,
             name: u.model + ' / ' + u.serialNumber,
@@ -322,7 +323,7 @@ function Equipment({ job, visit }: { job: Job; visit: DayVisit }) {
       {data?.propertyEquipmentEditable && job.canEdit && (
         <>
           <Choices
-            label="Service performed"
+            label={t('Service performed')}
             items={['maintenance', 'inspection', 'repair'].map((id) => ({ id, name: t(id) }))}
             value={kind}
             onChange={setKind}
@@ -395,7 +396,7 @@ function Memberships({ client, day }: { client: string; day: string }) {
       {data?.canEnrollMembership && (
         <>
           <Choices
-            label="Membership offers"
+            label={t('Membership offers')}
             value={offer}
             onChange={setOffer}
             items={data.listMembershipOffers
@@ -452,13 +453,13 @@ function Treatment({ job, member }: { job: string; member: string }) {
       {data && (
         <>
           <Choices
-            label="Registered product mixture"
+            label={t('Registered product mixture')}
             items={data.treatmentChoices.mixtures}
             value={mix}
             onChange={setMix}
           />
           <Choices
-            label="Applicator license"
+            label={t('Applicator license')}
             items={data.treatmentChoices.licenses
               .filter((l) => !l.memberId || l.memberId === member)
               .map((l) => ({ id: l.id, name: l.holder + ' / ' + l.number }))}

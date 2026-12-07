@@ -198,7 +198,7 @@ export class UnsyncedWork extends Error {
   readonly count: number;
   constructor(count: number) { super(`Discard ${count} unsynced field actions or drafts?`); this.count = count; }
 }
-export async function logout(confirmDiscardUnsynced = false) {
+async function guardUnsynced(confirmDiscardUnsynced: boolean) {
   const owner = await previousOwner();
   if (owner && !confirmDiscardUnsynced) {
     const {fieldStorage} = await import('./field/local');
@@ -206,6 +206,9 @@ export async function logout(confirmDiscardUnsynced = false) {
     const count = await (await fieldStorage(owner)).store.unsyncedCount() + await pendingPaymentCount(owner);
     if (count) throw new UnsyncedWork(count);
   }
+}
+export async function logout(confirmDiscardUnsynced = false) {
+  await guardUnsynced(confirmDiscardUnsynced);
   const headers: Record<string,string> = {};
   if (!web && bearer) headers.authorization='Bearer '+bearer;
   if (web) localStorage.setItem(key+'.revoke','1');
@@ -263,7 +266,8 @@ async function installSession(data:{accessToken?:string;expiresAt:string;viewer?
   }
   return record;
 }
-export async function switchLocation(tenantId:string){
+export async function switchLocation(tenantId:string, {confirmDiscardUnsynced = false} = {}){
+  await guardUnsynced(confirmDiscardUnsynced);
   const data=await request<{accessToken?:string;expiresAt:string;viewer:Viewer;verificationRequired?:boolean;handle?:string;maskedPhone?:string}>('/v1/session/switch-location','POST',{tenantId});
   if(data.verificationRequired&&data.handle)throw new SmsSignIn(data.handle,data.maskedPhone??'');
   return installSession(data);

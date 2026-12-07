@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { FieldText as Text } from './FieldText';
 import { View } from 'react-native';
-import { request, switchLocation, describe, SmsSignIn, confirmSmsLogin, type Viewer } from './transport';
+import { request, switchLocation, UnsyncedWork, describe, SmsSignIn, confirmSmsLogin, type Viewer } from './transport';
 import { t } from './locale';
 import { Button, Input, Notice, s } from './ui';
 export function LocationSwitcher({ viewer, changed }: { viewer: Viewer; changed: (v: Viewer) => void }) {
   const [challenge, step] = useState<SmsSignIn | null>(null),
     [digits, setDigits] = useState('');
+  const [discard, setDiscard] = useState('');
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>([]),
     [open, setOpen] = useState(false),
     [pending, setPending] = useState(false),
@@ -25,14 +26,18 @@ export function LocationSwitcher({ viewer, changed }: { viewer: Viewer; changed:
     };
   }, [viewer.tenantId, viewer.memberId]);
   if (accounts.length < 2) return null;
-  async function go(id: string) {
+  async function go(id: string, confirmDiscardUnsynced = false) {
+    setDiscard('');
     setPending(true);
     setError('');
     try {
-      changed(await switchLocation(id));
+      changed(await switchLocation(id, { confirmDiscardUnsynced }));
     } catch (e) {
       if (e instanceof SmsSignIn) step(e);
-      else setError(describe(e));
+      else {
+        if (e instanceof UnsyncedWork) setDiscard(id);
+        setError(describe(e));
+      }
       setPending(false);
     }
   }
@@ -44,6 +49,7 @@ export function LocationSwitcher({ viewer, changed }: { viewer: Viewer; changed:
       {open && (
         <>
           <Text accessibilityRole="header">{t('Linked locations')}</Text>
+          {!!discard && <Button disabled={pending} onPress={() => go(discard, true)}>{t('Discard unsynced work')}</Button>}
           {accounts.map((a) =>
             a.id === viewer.tenantId ? (
               <Text key={a.id}>

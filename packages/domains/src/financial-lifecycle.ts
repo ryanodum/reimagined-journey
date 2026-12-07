@@ -168,6 +168,8 @@ export async function reverseOfflinePayment(
       'INSERT INTO offline_payment_reversals(tenant_id,payment_id,entry_id,reason) VALUES($1,$2,$3,$4)',
       [t, pay, entry, reason],
     );
+    // Each refund records the same reversal journal. Accounting uses that link to retire the
+    // original remote receipt for each allocation (or credit), including on historical backfill.
     const sources = [
       ...allocations.map((a) => ({ allocation: a.id, credit: null, amount: a.amount_minor })),
       ...credits.map((cr) => ({ allocation: null, credit: cr.id, amount: cr.original_minor })),

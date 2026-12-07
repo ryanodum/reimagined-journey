@@ -44,15 +44,15 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
     try {
       setError('');
       setNotice('');
-      const result = await graph<Record<string, { notificationSent?: boolean }>>(
-        'mutation($i:' + type + '!){' + op + '(input:$i){id notificationSent}}',
+      const result = await graph<Record<string, { notificationSent?: boolean; warning?: string }>>(
+        'mutation($i:' + type + '!){' + op + '(input:$i){id notificationSent warning}}',
         {
           i: { ...input, requestId: crypto.randomUUID(), jobId: job.id },
         },
       );
       if (result[op].notificationSent === false)
         setNotice(
-          'Published to the Client Hub. No eligible email or SMS contact was available. Share the PDF for on-site approval.',
+          'Published to the Client Hub. Delivery was not confirmed (' + (result[op].warning ?? 'unavailable').replaceAll('_', ' ') + '). Share the PDF for on-site approval.',
         );
       await Promise.all([refresh(), op === 'approveJobChangeOrder' && reloadJob()]);
     } catch (e) {

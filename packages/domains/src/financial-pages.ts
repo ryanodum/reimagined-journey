@@ -5,7 +5,7 @@ import { grantedScope } from '../../policy/src/facts.ts';
 import type { Scope } from '../../policy/src/types.ts';
 import { clientVisibilityPredicate } from './crm.ts';
 import { bad, id, type WorkContext, WorkError } from './workforce-access.ts';
-import { financialPermission, financialInvoicePageRows, financialPreview } from './financial-staff.ts';
+import { savedLineInvoiceState, financialPermission, financialInvoicePageRows, financialPreview } from './financial-staff.ts';
 
 export type InvoicePageInput = {
   first?: number;
@@ -378,6 +378,7 @@ export async function financialChoices(db: PoolClient, c: WorkContext, input: Ch
       schedule = visibility(c, p, 'job', 'FIN-041', true);
     fields = `j.id,j.client_id AS "clientId",j.property_id AS "propertyId",j.title,j.kind,j.status,
       ${create} AS "canCreate",${schedule} AS "canSchedule",${deposit} AS "canDeposit",j.job_number::text "sortNumber"`;
+    if (purpose === 'create' && input.id) fields += `,${savedLineInvoiceState} AS "invoiceState"`;
     from = 'jobs j JOIN fsm.job_access a ON (a.tenant_id,a.id)=(j.tenant_id,j.id)';
     where.push(
       'j.tenant_id=' + t,

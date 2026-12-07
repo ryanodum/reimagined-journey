@@ -287,6 +287,7 @@ const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
   invoiceImportHistory:{principal:'member',feature:'FIN-050',operation:'read',resource:'invoices',action:'import',scopeClass:'tenant'},
   readConsumerFinancing:{principal:'member',feature:'FIN-075',operation:'read',resource:'financing',action:'apply',scopeClass:'invoice'},
   readHubConsumerFinancing:{principal:'portal_customer',feature:'FIN-075',operation:'read',resource:'financing',action:'apply',scopeClass:'invoice'},
+  manageHubMembership:{principal:'portal_customer',feature:'CC-001',operation:'write',resource:'memberships',action:'manage',scopeClass:'client'},
   listHubWallet:{principal:'portal_customer',feature:'CC-006',operation:'read',resource:'wallet',action:'manage',scopeClass:'client'},
   createClient:{feature:'OPS001',operation:'write',resource:'clients',action:'create',scopeClass:'client'},
   editClient:{feature:'OPS001',operation:'write',resource:'clients',action:'edit',scopeClass:'client'},

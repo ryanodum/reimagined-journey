@@ -70,6 +70,7 @@ export interface BookObject {
   email?: string;
   catalogType?: string;
   lifecycle?: 'void';
+  settlementAccount?: 'bank' | 'clearing';
 }
 export interface RemoteAck {
   id: string;
@@ -179,6 +180,10 @@ export function qboRequest(
         IncomeAccountRef: contact(account(a.revenue, 'revenue')),
       },
     };
+  if (d.lifecycle === 'void' && ['payment','deposit','tip'].includes(d.kind)) {
+    if (!m) throw new BookError('manual','Reversing a receipt requires its provider ID.');
+    return { path: d.kind === 'payment' ? 'payment' : 'journalentry', body: { ...version(m) } };
+  }
   if (d.kind === 'invoice' && d.lifecycle==='void') {
     if (!m) throw new BookError('manual','Voiding requires the existing QuickBooks invoice ID.');
     return {path:'invoice',body:{...version(m)}};
@@ -227,7 +232,7 @@ export function qboRequest(
         TxnDate: d.day,
         CurrencyRef: currency,
         TotalAmt: price(d.principalMinor),
-        DepositToAccountRef: contact(account(a.clearing, 'clearing')),
+        DepositToAccountRef: contact(account(a[d.settlementAccount ?? 'clearing'], d.settlementAccount ?? 'clearing')),
         Line: [{ Amount: price(d.principalMinor), LinkedTxn: [{ TxnId: d.invoice, TxnType: 'Invoice' }] }],
       },
     };
@@ -279,6 +284,10 @@ export function xeroRequest(
         SalesDetails: { UnitPrice: price(d.priceMinor), AccountCode: account(a.revenue, 'revenue') },
       },
     };
+  if (d.kind === 'payment' && d.lifecycle === 'void') {
+    if (!m) throw new BookError('manual','Reversing a receipt requires its provider ID.');
+    return {path:'Payments/'+encodeURIComponent(m.id),key:'Payments',idField:'PaymentID',body:{Status:'DELETED'}};
+  }
   if (d.kind === 'invoice' && d.lifecycle==='void') {
     if (!m) throw new BookError('manual','Voiding requires the existing Xero invoice ID.');
     return {path:'Invoices/'+encodeURIComponent(m.id),key:'Invoices',idField:'InvoiceID',body:{InvoiceID:m.id,Status:'VOIDED'}};
@@ -333,7 +342,7 @@ export function xeroRequest(
       idField: 'PaymentID',
       body: {
         Invoice: { InvoiceID: d.invoice },
-        Account: { Code: account(a.clearing, 'clearing') },
+        Account: { Code: account(a[d.settlementAccount ?? 'clearing'], d.settlementAccount ?? 'clearing') },
         Date: d.day,
         Amount: price(d.principalMinor),
         Reference: d.title,
@@ -689,7 +698,13 @@ class LiveBooks implements BookRail {
           ...(d.lifecycle === 'void' ? {} : { sparse: true }),
         });
       }
-      if (d.lifecycle === 'void') url.searchParams.set('operation', 'void');
+      const deleteJournal = d.lifecycle === 'void' && req.path === 'journalentry';
+      if (d.lifecycle === 'void') {
+        if (d.kind === 'payment') {
+          url.searchParams.set('operation','update');
+          url.searchParams.set('include','void');
+        } else url.searchParams.set('operation',deleteJournal ? 'delete' : 'void');
+      }
       url.searchParams.set('requestid', key);
       url.searchParams.set('minorversion', '75');
       const res = await jsonFetch(url, {
@@ -705,7 +720,7 @@ class LiveBooks implements BookRail {
       if (!obj?.Id) throw new BookError('temporary', 'Missing QuickBooks acknowledgment.');
       if (
         d.lifecycle === 'void' &&
-        (String(obj.Id) !== m?.id || obj.TotalAmt == null || Number(obj.TotalAmt) !== 0)
+        (String(obj.Id) !== m?.id || (deleteJournal ? obj.status !== 'Deleted' : obj.TotalAmt == null || Number(obj.TotalAmt) !== 0))
       )
         throw new BookError('manual', 'QuickBooks did not confirm the mapped invoice was voided.');
       const evidence = d.kind === 'invoice' && invoiceEvidence('qbo', obj);
@@ -737,12 +752,12 @@ class LiveBooks implements BookRail {
     const res = await jsonFetch(url, {
       method: d.lifecycle === 'void' || (m && ['customer','item','invoice'].includes(d.kind)) ? 'POST' : 'PUT',
       headers: head,
-      body: JSON.stringify({ [req.key]: [req.body] }),
+      body: JSON.stringify(d.kind === 'payment' && d.lifecycle === 'void' ? req.body : { [req.key]: [req.body] }),
     });
     const row = res[req.key]?.[0];
     if (!row?.[req.idField] || row.HasValidationErrors)
       throw new BookError('validation', 'Xero rejected the accounting object.');
-    if (d.lifecycle === 'void' && (String(row.InvoiceID) !== m?.id || row.Status !== 'VOIDED'))
+    if (d.lifecycle === 'void' && (String(row[req.idField]) !== m?.id || row.Status !== (d.kind === 'payment' ? 'DELETED' : 'VOIDED')))
       throw new BookError('manual', 'Xero did not confirm the mapped invoice was voided.');
     const evidence = d.kind === 'invoice' && invoiceEvidence('xero', row);
     return {

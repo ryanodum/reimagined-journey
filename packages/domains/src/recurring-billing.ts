@@ -50,7 +50,7 @@ export async function currentMandate(db: PoolClient, t: string, j: string) {
 }
 const termsSql = `SELECT j.id AS "jobId",j.title,j.currency,j.client_id AS "clientId",j.property_id AS "propertyId",j.status,
  b.mode,b.rrule,b.anchor_date::text AS "anchorDate",b.tzid,b.fixed_amount_minor::text AS "amountMinor",
- CASE WHEN b.fixed_amount_minor IS NULL THEN (SELECT coalesce(sum(round(l.quantity*l.unit_price_minor)),0)::text FROM job_lines l WHERE l.tenant_id=j.tenant_id AND l.job_id=j.id) END AS "lineAmountMinor"
+ CASE WHEN b.fixed_amount_minor IS NULL THEN (SELECT coalesce(sum(round(l.quantity*l.unit_price_minor)),0)::text FROM job_lines l WHERE l.tenant_id=j.tenant_id AND l.job_id=j.id AND l.inventory_movement_id IS NULL) END AS "lineAmountMinor"
  FROM jobs j JOIN billing_schedules b ON(b.tenant_id,b.job_id)=(j.tenant_id,j.id) AND b.stopped_at IS NULL WHERE j.tenant_id=$1 AND j.id=$2 AND j.kind='recurring' AND j.status NOT IN('closed','archived') AND b.mode IN('periodic','per_visit')`;
 const sameTerms = (a: Record<string, unknown>, b: Record<string, unknown>) =>
   [

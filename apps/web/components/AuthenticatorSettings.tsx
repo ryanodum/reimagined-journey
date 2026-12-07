@@ -1,8 +1,10 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import { useState } from 'react';
 import { message, staffPost } from '../lib/staff';
 import { usePanelQuery } from './enterprise-forms';
 export function AuthenticatorSettings() {
+  const { t } = useWebLocale();
   const { data, error, refresh } = usePanelQuery<{ myAuthenticatorEnabled: boolean }>(
     '{myAuthenticatorEnabled}',
   );
@@ -12,10 +14,10 @@ export function AuthenticatorSettings() {
   const enabled = data?.myAuthenticatorEnabled;
   return (
     <section>
-      <h2>Authenticator app</h2>
+      <h2>{t("Authenticator app")}</h2>
       {setup && (
         <p>
-          Enter this setup key in your authenticator app <code>{setup}</code>
+          {t("Enter this setup key in your authenticator app")} <code>{setup}</code>
         </p>
       )}
       {(error || feedback) && <p role="status">{error || feedback}</p>}
@@ -34,7 +36,7 @@ export function AuthenticatorSettings() {
                 await staffPost(enabled ? 'disableTotp' : 'verifyTotp', { code: f.get('code') });
                 setSetup('');
                 await refresh();
-                notify(enabled ? 'Authenticator disabled.' : 'Authenticator enabled.');
+                notify(enabled ? t("Authenticator disabled.") : t("Authenticator enabled."));
               }
             } catch (e) {
               notify(message(e));
@@ -45,12 +47,12 @@ export function AuthenticatorSettings() {
         >
           {enabled || setup ? (
             <label>
-              Authenticator code
+              {t("Authenticator code")}
               <input key="code" name="code" required pattern="[0-9]{6}" autoComplete="one-time-code" />
             </label>
           ) : (
             <label>
-              Current password
+              {t("Current password")}
               <input
                 key="password"
                 type="password"
@@ -61,7 +63,7 @@ export function AuthenticatorSettings() {
             </label>
           )}
           <button disabled={busy}>
-            {enabled ? 'Disable authenticator' : setup ? 'Verify authenticator' : 'Set up authenticator'}
+            {enabled ? t("Disable authenticator") : setup ? t("Verify authenticator") : t("Set up authenticator")}
           </button>
         </form>
       )}

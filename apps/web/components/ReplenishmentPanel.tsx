@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import { Choices, OperationForm, usePanelQuery } from './enterprise-forms';
 import { val } from './workforce/model';
 import { titleCase } from '../lib/staff';
@@ -24,16 +25,17 @@ type Data = {
 const query = `{listInventoryLocations{id name kind active} listVendors{id name active} listReplenishmentRuns{id runNumber warehouseName status
   lines{id targetName itemName actionKind onHandSnapshot reorderPointSnapshot suggestedQuantity approvedQuantity vendorId purchaseOrderId}}}`;
 export function ReplenishmentPanel() {
+  const { t } = useWebLocale();
   const { data, error, refresh } = usePanelQuery<Data>(query);
   const vendors = data?.listVendors.filter((v) => v.active) ?? [];
   return (
     <main className="panel">
-      <h1>Truck replenishment</h1>
+      <h1>{t("Truck replenishment")}</h1>
       {error && <p role="alert">{error}</p>}
       <OperationForm
         name="generateReplenishmentRun"
         type="GenerateReplenishmentInput"
-        label="Generate pick ticket"
+        label={t("Generate pick ticket")}
         after={refresh}
         input={(f) => ({
           warehouseLocationId: val(f, 'warehouse'),
@@ -42,16 +44,16 @@ export function ReplenishmentPanel() {
       >
         <Choices
           name="warehouse"
-          label="Source warehouse"
+          label={t("Source warehouse")}
           options={data?.listInventoryLocations.filter((l) => l.active && l.kind === 'warehouse') ?? []}
         />
-        <Choices name="vendor" label="Default vendor" optional options={vendors} />
+        <Choices name="vendor" label={t("Default vendor")} optional options={vendors} />
       </OperationForm>
-      {data?.listReplenishmentRuns.length === 0 && <p>No replenishment runs yet.</p>}
+      {data?.listReplenishmentRuns.length === 0 && <p>{t("No replenishment runs yet.")}</p>}
       {data?.listReplenishmentRuns.map((r) => (
         <section key={r.id}>
           <h2>
-            {r.warehouseName} · {titleCase(r.status)}
+            {r.warehouseName} · {t(titleCase(r.status))}
           </h2>
           <p>{r.runNumber}</p>
           <table>
@@ -59,7 +61,7 @@ export function ReplenishmentPanel() {
               <tr>
                 {['Item', 'Destination', 'Action', 'On hand', 'Reorder point', 'Suggested', 'Approved'].map(
                   (s) => (
-                    <th key={s}>{s}</th>
+                    <th key={s}>{t(s)}</th>
                   ),
                 )}
               </tr>
@@ -69,7 +71,7 @@ export function ReplenishmentPanel() {
                 <tr key={l.id}>
                   <th>{l.itemName}</th>
                   <td>{l.targetName}</td>
-                  <td>{l.actionKind === 'vendor_po' ? 'Purchase order' : 'Transfer'}</td>
+                  <td>{l.actionKind === 'vendor_po' ? t("Purchase order") : t("Transfer")}</td>
                   <td>{l.onHandSnapshot}</td>
                   <td>{l.reorderPointSnapshot}</td>
                   <td>{l.suggestedQuantity}</td>
@@ -78,12 +80,12 @@ export function ReplenishmentPanel() {
               ))}
             </tbody>
           </table>
-          {!r.lines.length && <p>Stock meets the configured levels.</p>}
+          {!r.lines.length && <p>{t("Stock meets the configured levels.")}</p>}
           {r.status === 'draft' && (
             <OperationForm
               name="approveReplenishmentRun"
               type="ApproveReplenishmentInput"
-              label="Approve run"
+              label={t("Approve run")}
               after={refresh}
               input={(f) => ({
                 runId: r.id,
@@ -97,7 +99,7 @@ export function ReplenishmentPanel() {
               {r.lines.map((l) => (
                 <div key={l.id}>
                   <label>
-                    {l.targetName} · {l.itemName} quantity
+                    {l.targetName} · {l.itemName} {t("quantity")}
                     <input
                       required
                       name={l.id}
@@ -110,9 +112,9 @@ export function ReplenishmentPanel() {
                   </label>
                   {l.actionKind === 'vendor_po' && (
                     <label>
-                      Vendor
+                      {t("Vendor")}
                       <select name={'vendor-' + l.id} defaultValue={l.vendorId ?? ''}>
-                        <option value="">Choose vendor…</option>
+                        <option value="">{t("Choose vendor…")}</option>
                         {vendors.map((v) => (
                           <option key={v.id} value={v.id}>
                             {v.name}
@@ -131,7 +133,7 @@ export function ReplenishmentPanel() {
               type="ReplenishmentRunAction"
               input={() => ({ runId: r.id })}
               after={refresh}
-              label="Transfer stock and draft orders"
+              label={t("Transfer stock and draft orders")}
             />
           )}
           {['draft', 'approved'].includes(r.status) && (
@@ -140,7 +142,7 @@ export function ReplenishmentPanel() {
               type="ReplenishmentRunAction"
               input={() => ({ runId: r.id })}
               after={refresh}
-              label="Cancel run"
+              label={t("Cancel run")}
             />
           )}
         </section>

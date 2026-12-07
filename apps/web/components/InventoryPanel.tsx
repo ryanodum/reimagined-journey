@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { graph, message } from '../lib/staff';
 import { useWorkspace } from './WorkspaceContext';
@@ -51,17 +52,18 @@ const options = (rows: Choice[]) =>
       {row.name}
     </option>
   ));
-const pick = (label: string, name: string, rows: Choice[], optional = false) => (
-  <label>
-    {label}
-    <select name={name} required={!optional} defaultValue="">
-      <option value="">{optional ? 'Unassigned' : 'Choose…'}</option>
-      {options(rows)}
-    </select>
-  </label>
-);
 const value = (f: FormData, k: string) => String(f.get(k) ?? '').trim();
 export function InventoryPanel() {
+  const { t, systemValue } = useWebLocale();
+  const pick = (label: string, name: string, rows: Choice[], optional = false) => (
+    <label>
+      {t(label)}
+      <select name={name} required={!optional} defaultValue="">
+        <option value="">{optional ? t("Unassigned") : t("Choose…")}</option>
+        {options(rows)}
+      </select>
+    </label>
+  );
   const { role } = useWorkspace(),
     admin = ['owner', 'admin'].includes(role),
     office = admin || role === 'manager';
@@ -111,35 +113,34 @@ export function InventoryPanel() {
     vendors = data?.listVendors?.filter((v) => v.active) ?? [];
   return (
     <main className="panel">
-      <h1>Inventory</h1>
+      <h1>{t("Inventory")}</h1>
       {error && <p role="alert">{error}</p>}
       {data && (
         <fieldset disabled={busy}>
           <section>
-            <h2>Warehouse and truck stock</h2>
+            <h2>{t("Warehouse and truck stock")}</h2>
             <label>
-              Location
+              {t("Location")}
               <select value={selected} onChange={(e) => setSelected(e.target.value)}>
-                <option value="">All accessible locations</option>
+                <option value="">{t("All accessible locations")}</option>
                 {options(locations)}
               </select>
             </label>
             <label>
-              <input type="checkbox" checked={low} onChange={(e) => setLow(e.target.checked)} /> Low stock
-              only
+              <input type="checkbox" checked={low} onChange={(e) => setLow(e.target.checked)} /> {t("Low stock only")}
             </label>
             <label>
-              Find stock by item or SKU
+              {t("Find stock by item or SKU")}
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
             </label>
             <table>
               <thead>
                 <tr>
-                  <th>Location</th>
-                  <th>Item</th>
-                  <th>On hand</th>
-                  <th>Allocated</th>
-                  <th>Reorder point</th>
+                  <th>{t("Location")}</th>
+                  <th>{t("Item")}</th>
+                  <th>{t("On hand")}</th>
+                  <th>{t("Allocated")}</th>
+                  <th>{t("Reorder point")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -170,18 +171,18 @@ export function InventoryPanel() {
                     notes: value(f, 'notes'),
                   }))}
                 >
-                  <h2>Cycle count adjustment</h2>
+                  <h2>{t("Cycle count adjustment")}</h2>
                   {pick('Location', 'location', locations)}
                   {pick('Item', 'item', items)}
                   <label>
-                    Quantity difference
+                    {t("Quantity difference")}
                     <input required name="qty" type="number" step=".0001" />
                   </label>
                   <label>
-                    Reason
+                    {t("Reason")}
                     <input required name="notes" />
                   </label>
-                  <button>Post adjustment</button>
+                  <button>{t("Post adjustment")}</button>
                 </form>
                 <form
                   onSubmit={(e) => {
@@ -196,7 +197,7 @@ export function InventoryPanel() {
                     });
                   }}
                 >
-                  <h2>Job materials</h2>
+                  <h2>{t("Job materials")}</h2>
                   {pick(
                     'Job',
                     'job',
@@ -205,35 +206,35 @@ export function InventoryPanel() {
                   {pick('Location', 'location', locations)}
                   {pick('Item', 'item', items)}
                   <label>
-                    Action
+                    {t("Action")}
                     <select name="op">
-                      <option value="allocateJobMaterial">Allocate</option>
-                      <option value="releaseJobMaterial">Release</option>
-                      <option value="deductJobMaterial">Consume</option>
+                      <option value="allocateJobMaterial">{t("Allocate")}</option>
+                      <option value="releaseJobMaterial">{t("Release")}</option>
+                      <option value="deductJobMaterial">{t("Consume")}</option>
                     </select>
                   </label>
                   <label>
-                    Quantity
+                    {t("Quantity")}
                     <input type="number" required name="qty" min=".0001" step=".0001" />
                   </label>
                   <label>
-                    <input type="checkbox" name="bill" defaultChecked /> Bill consumed material to job
+                    <input type="checkbox" name="bill" defaultChecked /> {t("Bill consumed material to job")}
                   </label>
-                  <button>Apply</button>
+                  <button>{t("Apply")}</button>
                 </form>
               </>
             )}
-            <h2>Low-stock alerts</h2>
+            <h2>{t("Low-stock alerts")}</h2>
             {data.listInventoryAlerts
               .filter((a) => a.status !== 'resolved')
               .map((a) => (
                 <p key={a.id}>
-                  {a.itemName} · {a.locationName} · {a.quantityOnHand} on hand · {a.status}
+                  {a.itemName} · {a.locationName} · {a.quantityOnHand} {t("on hand ·")} {systemValue(a.status)}
                   {a.status === 'open' && (
                     <button
                       onClick={() => run('acknowledgeInventoryAlert', 'InventoryRecordAction', { id: a.id })}
                     >
-                      Acknowledge
+                      {t("Acknowledge")}
                     </button>
                   )}
                 </p>
@@ -242,21 +243,21 @@ export function InventoryPanel() {
           {office && (
             <>
               <section>
-                <h2>Transfer stock</h2>
+                <h2>{t("Transfer stock")}</h2>
                 <form onSubmit={submit('transferStock', 'StockTransferInput', (f) => Object.fromEntries(f))}>
                   {pick('From', 'locationId', locations)}
                   {pick('To', 'destinationLocationId', locations)}
                   {pick('Item', 'catalogItemId', items)}
                   <label>
-                    Quantity
+                    {t("Quantity")}
                     <input required type="number" min="0.0001" step="0.0001" name="quantity" />
                   </label>
-                  <button>Transfer</button>
+                  <button>{t("Transfer")}</button>
                 </form>
               </section>
               {admin && (
                 <section>
-                  <h2>Stock settings</h2>
+                  <h2>{t("Stock settings")}</h2>
                   <form
                     onSubmit={submit('saveInventoryLocation', 'InventoryLocationInput', (f) => ({
                       ...Object.fromEntries(f),
@@ -264,18 +265,18 @@ export function InventoryPanel() {
                     }))}
                   >
                     <label>
-                      Location name
+                      {t("Location name")}
                       <input name="name" required />
                     </label>
                     <label>
-                      Kind
+                      {t("Kind")}
                       <select name="kind">
-                        <option value="warehouse">Warehouse</option>
-                        <option value="truck">Truck</option>
+                        <option value="warehouse">{t("Warehouse")}</option>
+                        <option value="truck">{t("Truck")}</option>
                       </select>
                     </label>
                     {pick('Truck technician', 'memberId', data.inventoryChoices!.members, true)}
-                    <button>Add location</button>
+                    <button>{t("Add location")}</button>
                   </form>
                   <form
                     onSubmit={submit('configureStockLevel', 'InventoryLevelInput', (f) => ({
@@ -291,7 +292,7 @@ export function InventoryPanel() {
                       ['reorderQuantity', 'Reorder quantity'],
                     ].map(([k, s]) => (
                       <label key={k}>
-                        {s}
+                        {t(s)}
                         <input
                           required={k !== 'initialQuantity'}
                           name={k}
@@ -301,19 +302,19 @@ export function InventoryPanel() {
                         />
                       </label>
                     ))}
-                    <button>Save stock level</button>
+                    <button>{t("Save stock level")}</button>
                   </form>
                 </section>
               )}
               <section>
-                <h2>Vendors</h2>
+                <h2>{t("Vendors")}</h2>
                 <ul>
                   {vendors.map((v) => (
                     <li key={v.id}>
-                      {v.name} {admin && <button onClick={() => setEditing(v)}>Edit</button>}{' '}
+                      {v.name} {admin && <button onClick={() => setEditing(v)}>{t("Edit")}</button>}{' '}
                       {admin && (
                         <button onClick={() => run('archiveVendor', 'InventoryRecordAction', { id: v.id })}>
-                          Archive
+                          {t("Archive")}
                         </button>
                       )}
                     </li>
@@ -328,7 +329,7 @@ export function InventoryPanel() {
                     }))}
                   >
                     <label>
-                      Vendor name
+                      {t("Vendor name")}
                       <input required name="name" defaultValue={editing?.name} />
                     </label>
                     {(
@@ -343,7 +344,7 @@ export function InventoryPanel() {
                       ] as const
                     ).map(([key, label]) => (
                       <label key={key}>
-                        {label}
+                        {t(label)}
                         <input
                           name={key}
                           type={key === 'email' ? 'email' : 'text'}
@@ -351,17 +352,17 @@ export function InventoryPanel() {
                         />
                       </label>
                     ))}
-                    <button>{editing ? 'Save vendor' : 'Add vendor'}</button>
+                    <button>{editing ? t("Save vendor") : t("Add vendor")}</button>
                     {editing && (
                       <button type="button" onClick={() => setEditing(undefined)}>
-                        New vendor
+                        {t("New vendor")}
                       </button>
                     )}
                   </form>
                 )}
               </section>
               <section>
-                <h2>Purchase orders</h2>
+                <h2>{t("Purchase orders")}</h2>
                 <form
                   onSubmit={submit('createInternalPurchaseOrder', 'InternalOrderInput', (f) => ({
                     vendorId: value(f, 'vendorId'),
@@ -378,23 +379,23 @@ export function InventoryPanel() {
                   {pick('Vendor', 'vendorId', vendors)}
                   {pick('Destination', 'destinationLocationId', locations)}
                   <label>
-                    Expected on
+                    {t("Expected on")}
                     <input type="date" name="expectedOn" />
                   </label>
                   <label>
-                    Order notes
+                    {t("Order notes")}
                     <input name="notes" />
                   </label>
                   {lineIds.map((key) => (
                     <fieldset key={key}>
-                      <legend>Order line</legend>
+                      <legend>{t("Order line")}</legend>
                       {pick('Item', 'item-' + key, items)}
                       <label>
-                        Quantity
+                        {t("Quantity")}
                         <input name={'qty-' + key} type="number" step="0.0001" min=".0001" required />
                       </label>
                       <label>
-                        Unit cost (minor units)
+                        {t("Unit cost (minor units)")}
                         <input name={'cost-' + key} type="number" min="0" step="1" required />
                       </label>
                       {lineIds.length > 1 && (
@@ -402,22 +403,22 @@ export function InventoryPanel() {
                           type="button"
                           onClick={() => setLineIds((ids) => ids.filter((id) => id !== key))}
                         >
-                          Remove line
+                          {t("Remove line")}
                         </button>
                       )}
                     </fieldset>
                   ))}
                   <button type="button" onClick={() => setLineIds((ids) => [...ids, crypto.randomUUID()])}>
-                    Add line
+                    {t("Add line")}
                   </button>
-                  <button>Create order</button>
+                  <button>{t("Create order")}</button>
                 </form>
                 {data.listInternalPurchaseOrders?.map((p) => (
                   <article key={p.id}>
                     <h3>{p.number}</h3>
-                    <a href={'/api/order-pdf/purchase-orders/' + p.id}>Download purchase order PDF</a>
+                    <a href={'/api/order-pdf/purchase-orders/' + p.id}>{t("Download purchase order PDF")}</a>
                     <p>
-                      {p.vendorName} → {p.locationName} · {p.status.replace('_', ' ')}
+                      {p.vendorName} → {p.locationName} · {systemValue(p.status)}
                       {p.deliveryRef && ' · Vendor email submitted'}
                     </p>
                     {p.status === 'draft' && (
@@ -427,8 +428,8 @@ export function InventoryPanel() {
                         }
                       >
                         {data.listVendors?.find((v) => v.id === p.vendorId)?.email
-                          ? 'Email purchase order'
-                          : 'Issue for manual delivery'}
+                          ? t("Email purchase order")
+                          : t("Issue for manual delivery")}
                       </button>
                     )}
                     {['draft', 'sent'].includes(p.status) && (
@@ -437,12 +438,12 @@ export function InventoryPanel() {
                           run('cancelInternalPurchaseOrder', 'InternalOrderAction', { orderId: p.id })
                         }
                       >
-                        Cancel order
+                        {t("Cancel order")}
                       </button>
                     )}
                     {p.lines.map((l) => (
                       <div key={l.id}>
-                        {l.name} · {l.receivedQuantity} of {l.quantity} received
+                        {l.name} · {l.receivedQuantity} {t("of")} {l.quantity} {t("received")}
                         {['sent', 'partially_received'].includes(p.status) &&
                           Number(l.quantity) > Number(l.receivedQuantity) && (
                             <form
@@ -456,7 +457,7 @@ export function InventoryPanel() {
                               )}
                             >
                               <label>
-                                Received now
+                                {t("Received now")}
                                 <input
                                   name="quantity"
                                   required
@@ -466,7 +467,7 @@ export function InventoryPanel() {
                                   max={Number(l.quantity) - Number(l.receivedQuantity)}
                                 />
                               </label>
-                              <button>Receive</button>
+                              <button>{t("Receive")}</button>
                             </form>
                           )}
                       </div>

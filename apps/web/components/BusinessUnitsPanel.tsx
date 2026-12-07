@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import { useEffect, useState } from 'react';
 import { message } from '../lib/staff';
 import { useWorkspaceGraph } from './WorkspaceActor';
@@ -38,6 +39,7 @@ const query = `query($i:DivisionalPnlFilter!){listBusinessUnits{id name code div
   grossProfitMinor grossMarginPct quoteConversionPct averageTicketMinor goalAttainmentPct}}`;
 const pct = (n: number | null) => (n === null ? '—' : n + '%');
 export function BusinessUnitsPanel() {
+  const { t,systemValue } = useWebLocale();
   const graph = useWorkspaceGraph();
   const { role } = useWorkspace(),
     admin = ['owner', 'admin'].includes(role);
@@ -76,9 +78,9 @@ export function BusinessUnitsPanel() {
   const showCosts = data?.divisionalPnlReport.some((r) => r.grossProfitMinor !== null);
   return (
     <main className="panel">
-      <h1>Business units</h1>
+      <h1>{t("Business units")}</h1>
       {error && <p role="alert">{error}</p>}
-      <h2>Divisional P&amp;L</h2>
+      <h2>{t("Divisional P&L")}</h2>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -88,32 +90,32 @@ export function BusinessUnitsPanel() {
         }}
       >
         <label>
-          From <input type="date" name="from" required defaultValue={range.startDate} />
+          {t("From")} <input type="date" name="from" required defaultValue={range.startDate} />
         </label>
         <label>
-          Through <input type="date" name="to" required defaultValue={range.endDate} />
+          {t("Through")} <input type="date" name="to" required defaultValue={range.endDate} />
         </label>
-        <button>Run report</button>
+        <button>{t("Run report")}</button>
       </form>
       {data && (
         <table>
           <thead>
             <tr>
-              <th>Division</th>
-              <th>Net invoiced</th>
-              <th>Collected</th>
+              <th>{t("Division")}</th>
+              <th>{t("Net invoiced")}</th>
+              <th>{t("Collected")}</th>
               {showCosts && (
                 <>
-                  <th>Materials</th>
-                  <th>Labor</th>
-                  <th>Expenses</th>
-                  <th>Gross profit</th>
-                  <th>Margin</th>
+                  <th>{t("Materials")}</th>
+                  <th>{t("Labor")}</th>
+                  <th>{t("Expenses")}</th>
+                  <th>{t("Gross profit")}</th>
+                  <th>{t("Margin")}</th>
                 </>
               )}
-              <th>Conversion</th>
-              <th>Average ticket</th>
-              <th>Goal attained</th>
+              <th>{t("Conversion")}</th>
+              <th>{t("Average ticket")}</th>
+              <th>{t("Goal attained")}</th>
             </tr>
           </thead>
           <tbody>
@@ -144,24 +146,24 @@ export function BusinessUnitsPanel() {
           </tbody>
         </table>
       )}
-      <h2>Divisions</h2>
+      <h2>{t("Divisions")}</h2>
       <ul>
         {data?.listBusinessUnits.map((u) => (
           <li key={u.id}>
-            {u.name} · {u.code} · {u.glClassCode || 'No GL class'} ·{' '}
-            {amount(u.monthlyRevenueGoalMinor, u.currency)} monthly goal
+            {u.name} · {u.code} · {u.glClassCode || t('No GL class')} ·{' '}
+            {amount(u.monthlyRevenueGoalMinor, u.currency)} {t("monthly goal")}
             {!u.active && ' · Archived'}{' '}
             {admin && (
               <>
                 <button disabled={busy} onClick={() => setEdit(u)}>
-                  Edit {u.name}
+                  {t("Edit")} {u.name}
                 </button>
                 {u.active && (
                   <button
                     disabled={busy}
                     onClick={() => save('archiveBusinessUnit', 'DivisionRecordAction', { id: u.id })}
                   >
-                    Archive
+                    {t("Archive")}
                   </button>
                 )}
               </>
@@ -171,7 +173,7 @@ export function BusinessUnitsPanel() {
       </ul>
       {admin && (
         <fieldset disabled={busy}>
-          <legend>{edit ? 'Edit division' : 'New division'}</legend>
+          <legend>{edit ? t("Edit division") : t("New division")}</legend>
           <form
             key={edit?.id ?? revision}
             onSubmit={(e) => {
@@ -187,28 +189,28 @@ export function BusinessUnitsPanel() {
             }}
           >
             <label>
-              Name <input name="name" defaultValue={edit?.name} required />
+              {t("Name")} <input name="name" defaultValue={edit?.name} required />
             </label>
             <label>
-              Code <input name="code" defaultValue={edit?.code} required />
+              {t("Code")} <input name="code" defaultValue={edit?.code} required />
             </label>
             <label>
-              Kind{' '}
+              {t("Kind")}{' '}
               <select name="divisionKind" defaultValue={edit?.divisionKind}>
                 {['service', 'install', 'maintenance', 'commercial', 'other'].map((k) => (
-                  <option key={k}>{k}</option>
+                  <option key={k} value={k}>{systemValue(k)}</option>
                 ))}
               </select>
             </label>
             <label>
-              GL class <input name="glClassCode" defaultValue={edit?.glClassCode ?? ''} />
+              {t("GL class")} <input name="glClassCode" defaultValue={edit?.glClassCode ?? ''} />
             </label>
             <label>
-              Phone number{' '}
+              {t("Phone number")}{' '}
               <RecordPicker kind="phone" name="phoneNumberId" initial={edit?.phoneNumberId ?? ''} />
             </label>
             <label>
-              Default warehouse{' '}
+              {t("Default warehouse")}{' '}
               <RecordPicker
                 kind="warehouse"
                 name="defaultWarehouseId"
@@ -216,11 +218,11 @@ export function BusinessUnitsPanel() {
               />
             </label>
             <label>
-              Currency{' '}
+              {t("Currency")}{' '}
               <input name="currency" pattern="[A-Z]{3}" defaultValue={edit?.currency ?? 'USD'} required />
             </label>
             <label>
-              Monthly goal in minor units{' '}
+              {t("Monthly goal in minor units")}{' '}
               <input
                 name="monthlyRevenueGoalMinor"
                 pattern="[0-9]+"
@@ -228,10 +230,10 @@ export function BusinessUnitsPanel() {
                 required
               />
             </label>
-            <button>Save division</button>
+            <button>{t("Save division")}</button>
             {edit && (
               <button type="button" onClick={() => setEdit(undefined)}>
-                Cancel
+                {t("Cancel")}
               </button>
             )}
           </form>
@@ -247,22 +249,22 @@ export function BusinessUnitsPanel() {
               });
             }}
           >
-            <h3>Assign a record</h3>
+            <h3>{t("Assign a record")}</h3>
             <label>
-              Record type{' '}
+              {t("Record type")}{' '}
               <select name="kind" value={kind} onChange={(e) => setKind(e.target.value)}>
                 {['client', 'quote', 'job', 'invoice', 'member'].map((k) => (
-                  <option key={k}>{k}</option>
+                  <option key={k} value={k}>{systemValue(k)}</option>
                 ))}
               </select>
             </label>
             <label>
-              Record <RecordPicker key={kind} kind={kind} name="record" required />
+              {t("Record")} <RecordPicker key={kind} kind={kind} name="record" required />
             </label>
             <label>
-              Division{' '}
+              {t("Division")}{' '}
               <select name="unit">
-                <option value="">Unassigned</option>
+                <option value="">{t("Unassigned")}</option>
                 {data?.listBusinessUnits
                   .filter((u) => u.active)
                   .map((u) => (
@@ -273,9 +275,9 @@ export function BusinessUnitsPanel() {
               </select>
             </label>
             <label>
-              Dispatch zone for job <input name="zone" />
+              {t("Dispatch zone for job")} <input name="zone" />
             </label>
-            <button>Save assignment</button>
+            <button>{t("Save assignment")}</button>
           </form>
         </fieldset>
       )}
@@ -297,6 +299,7 @@ function RecordPicker({
   initial?: string;
   required?: boolean;
 }) {
+  const { t,systemValue } = useWebLocale();
   const graph = useWorkspaceGraph(),
     [search, setSearch] = useState(''),
     [rows, setRows] = useState<RecordChoice[]>([]),
@@ -346,7 +349,7 @@ function RecordPicker({
   return (
     <>
       <input
-        aria-label={'Search ' + kind}
+        aria-label={t("Search ") + systemValue(kind)}
         type="search"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
@@ -357,7 +360,7 @@ function RecordPicker({
         onChange={(e) => setSelected(rows.find((r) => r.id === e.target.value))}
         required={required}
       >
-        <option value="">Select {kind}</option>
+        <option value="">{t("Select")} {systemValue(kind)}</option>
         {selected && !rows.some((r) => r.id === selected.id) && (
           <option value={selected.id}>{selected.name}</option>
         )}
@@ -372,6 +375,7 @@ function RecordPicker({
   );
 }
 export function RecordBusinessUnit({ kind, id }: { kind: string; id: string }) {
+  const { t,systemValue } = useWebLocale();
   const graph = useWorkspaceGraph(),
     { role } = useWorkspace();
   const [units, setUnits] = useState<Unit[]>([]),
@@ -419,9 +423,9 @@ export function RecordBusinessUnit({ kind, id }: { kind: string; id: string }) {
   if (!admin) return null;
   return (
     <label>
-      Business unit{' '}
+      {t("Business unit")}{' '}
       <select value={unit} disabled={busy} onChange={(e) => assign(e.target.value)}>
-        <option value="">Unassigned</option>
+        <option value="">{t("Unassigned")}</option>
         {units
           .filter((u) => u.active || u.id === unit)
           .map((u) => (

@@ -306,35 +306,33 @@ export async function listClientMemberships(db: PoolClient, c: JobContext, clien
   membershipAccess(c, 'read');
   return membershipDetails(db, c.actor.tenantId, client);
 }
-function transition(state: 'paused' | 'active' | 'canceled', from: string[]) {
+const previousStates = {
+  paused: ['active'],
+  active: ['paused'],
+  canceled: ['active','paused','past_due'],
+} as const;
+export async function updateMembershipState(
+  db: PoolClient, tenant: string, membership: string, state: keyof typeof previousStates, reason?: string,
+) {
+  return (await db.query(
+    `UPDATE service_memberships SET state=$3,updated_at=now(),
+      canceled_at=CASE WHEN $3='canceled' THEN now() END,cancel_reason=$4
+     WHERE tenant_id=$1 AND id=$2 AND state=ANY($5) RETURNING id,state`,
+    [tenant,membership,state,reason ?? null,previousStates[state]],
+  )).rows[0] ?? conflict('Invalid membership transition.');
+}
+function transition(state: keyof typeof previousStates) {
   return async (
-    db: PoolClient,
-    c: JobContext,
-    i: { membershipId: string; reason?: string; requestId: string },
+    db: PoolClient, c: JobContext, i: {membershipId:string; reason?:string; requestId:string},
   ) => {
-    membershipAccess(c, 'edit');
-    return crmMutation(
-      db,
-      c.actor,
-      'membership.' + state,
-      i,
-      'service_membership',
-      i.membershipId,
-      async () =>
-        (
-          await db.query(
-            `UPDATE service_memberships
-      SET state=$3,updated_at=now(),canceled_at=CASE WHEN $3='canceled' THEN now() END,cancel_reason=$4
-      WHERE tenant_id=$1 AND id=$2 AND state=ANY($5) RETURNING id,state`,
-            [c.actor.tenantId, i.membershipId, state, i.reason ?? null, from],
-          )
-        ).rows[0] ?? conflict('Invalid membership transition.'),
-    );
+    membershipAccess(c,'edit');
+    return crmMutation(db,c.actor,'membership.'+state,i,'service_membership',i.membershipId,
+      () => updateMembershipState(db,c.actor.tenantId,i.membershipId,state,i.reason));
   };
 }
-export const pauseMembership = transition('paused', ['active']),
-  resumeMembership = transition('active', ['paused']),
-  cancelMembership = transition('canceled', ['active', 'paused', 'past_due']);
+export const pauseMembership = transition('paused'),
+  resumeMembership = transition('active'),
+  cancelMembership = transition('canceled');
 export async function redeemMembershipBenefit(db: PoolClient, t: string, visit: string, benefitId?: string) {
   const visitPeriod = benefitPeriod('(v.completed_at AT TIME ZONE n.timezone)::date');
   const b = (

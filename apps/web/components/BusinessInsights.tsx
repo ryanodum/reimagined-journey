@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import {xyzStreetMap} from './schedule/map-tiles';
 import { useOffice } from './workspace/OfficeContext';
 import Link from 'next/link';
@@ -30,6 +31,7 @@ const fmt = (value: string) => {
   return (v < 0n ? '-' : '') + (n / 100n).toLocaleString() + '.' + String(n % 100n).padStart(2, '0');
 };
 function RevenueMap({ buckets }: { buckets: Bucket[] }) {
+  const { t } = useWebLocale();
   const canvas = useRef<HTMLCanvasElement>(null);
   const images = useRef(new Map<string, HTMLImageElement>()),
     [revision, redraw] = useState(0);
@@ -85,11 +87,12 @@ function RevenueMap({ buckets }: { buckets: Bucket[] }) {
     };
     const x = (lon: number) => 350 + (worldX(lon) - view.cx) * view.scale,
       y = (lat: number) => 155 + (mercator(lat) - view.cy) * view.scale;
-    const streets = xyzStreetMap(
-      process.env.NEXT_PUBLIC_FSM_MAP_TILE_URL ?? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    const tileUrl = process.env.NEXT_PUBLIC_FSM_MAP_TILE_URL;
+    const streets = tileUrl && xyzStreetMap(
+      tileUrl,
       process.env.NEXT_PUBLIC_FSM_MAP_ATTRIBUTION ?? '© OpenStreetMap contributors',
     );
-    for (const tile of streets.tiles(view, 700, 310)) {
+    for (const tile of (streets ? streets.tiles(view, 700, 310) : [])) {
       let img = images.current.get(tile.url);
       if (!img) {
         img = new Image();
@@ -140,16 +143,17 @@ function RevenueMap({ buckets }: { buckets: Bucket[] }) {
           width={700}
           height={310}
           style={{ width: '100%', maxWidth: 700, background: 'var(--fw-paper)' }}
-          aria-label="Postal revenue map. Revenue amounts are in the table below."
+          aria-label={t("Postal revenue map. Revenue amounts are in the table below.")}
         />
         <figcaption>
-          {process.env.NEXT_PUBLIC_FSM_MAP_ATTRIBUTION ?? '© OpenStreetMap contributors'}
+          {process.env.NEXT_PUBLIC_FSM_MAP_TILE_URL && (process.env.NEXT_PUBLIC_FSM_MAP_ATTRIBUTION ?? '© OpenStreetMap contributors')}
         </figcaption>
       </figure>
     )
   );
 }
 export default function BusinessInsights({ geography = false }: { geography?: boolean }) {
+  const { t } = useWebLocale();
   const tools = useOffice().card?.reportTools;
   const [year, setYear] = useState(new Date().getFullYear()),
     [from, setFrom] = useState(''),
@@ -204,7 +208,7 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
         m
       });
       await load();
-      setCheck('Annual goal saved.');
+      setCheck(t("Annual goal saved."));
     } catch (e) {
       setError(message(e));
     }
@@ -212,11 +216,11 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
   return (
     <section className="wf-page">
       <header>
-        <h1>{geography ? 'Revenue by postal area' : 'Business insights'}</h1>
+        <h1>{geography ? t("Revenue by postal area") : t("Business insights")}</h1>
         <nav className="wf-tabs">
-          <Link href="/reports">Report catalog</Link>
+          <Link href="/reports">{t("Report catalog")}</Link>
           {(geography ? tools?.insights : tools?.geography) && <Link href={geography ? '/reports/insights' : '/reports/geography'}>
-            {geography ? 'Business insights' : 'Revenue by postal area'}
+            {geography ? t("Business insights") : t("Revenue by postal area")}
           </Link>}
         </nav>
       </header>
@@ -230,15 +234,15 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
         }}
       >
         <label>
-          From
+          {t("From")}
           <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
         </label>
         <label>
-          Through
+          {t("Through")}
           <input type="date" min={from} value={to} onChange={(e) => setTo(e.target.value)} />
         </label>
         <ReportClientFilter value={client} onChange={setClient}/>
-        <button>Apply filters</button>
+        <button>{t("Apply filters")}</button>
       </form>
       {geography ? (
         <section className="wf-card">
@@ -246,9 +250,9 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
           <table>
             <thead>
               <tr>
-                <th>Postal area</th>
-                <th>Invoices</th>
-                <th>Pre-tax revenue</th>
+                <th>{t("Postal area")}</th>
+                <th>{t("Invoices")}</th>
+                <th>{t("Pre-tax revenue")}</th>
               </tr>
             </thead>
             <tbody>
@@ -270,33 +274,33 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
         stats && (
           <>
             <section className="wf-card">
-              <h2>Issued invoices</h2>
+              <h2>{t("Issued invoices")}</h2>
               {stats.financial.length ? (
                 stats.financial.map((m) => (
                   <p key={m.currency}>
-                    {m.issuedInvoices} invoices · {m.currency} {fmt(m.revenueMinor)} pre-tax revenue ·{' '}
-                    {fmt(m.taxMinor)} tax
+                    {m.issuedInvoices} {t("invoices ·")} {m.currency} {fmt(m.revenueMinor)} {t("pre-tax revenue ·")}{' '}
+                    {fmt(m.taxMinor)} {t("tax")}
                   </p>
                 ))
               ) : (
-                <p>No invoices in this period.</p>
+                <p>{t("No invoices in this period.")}</p>
               )}
-              <h2>Cash received</h2>
+              <h2>{t("Cash received")}</h2>
               {stats.cash.length ? (
                 stats.cash.map((m) => (
                   <p key={m.currency}>
-                    {m.currency} {fmt(m.principalMinor)} principal · {fmt(m.tipMinor)} tips ·{' '}
-                    {fmt(m.feeMinor)} fees
+                    {m.currency} {fmt(m.principalMinor)} {t("principal ·")} {fmt(m.tipMinor)} {t("tips ·")}{' '}
+                    {fmt(m.feeMinor)} {t("fees")}
                   </p>
                 ))
               ) : (
-                <p>No receipts in this period.</p>
+                <p>{t("No receipts in this period.")}</p>
               )}
-              <h2>Work activity</h2>
+              <h2>{t("Work activity")}</h2>
               <dl>
                 {Object.entries(stats.activity).map(([k, n]) => (
                   <div key={k}>
-                    <dt>{titleCase(k.replaceAll('-', ' '))}</dt>
+                    <dt>{t(titleCase(k.replaceAll('-', ' ')))}</dt>
                     <dd>{n}</dd>
                   </div>
                 ))}
@@ -309,9 +313,9 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
                 void save();
               }}
             >
-              <h2>Annual revenue goal</h2>
+              <h2>{t("Annual revenue goal")}</h2>
               <label>
-                Year
+                {t("Year")}
                 <input
                   type="number"
                   value={year}
@@ -326,7 +330,7 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
                 />
               </label>
               <label>
-                Target amount
+                {t("Target amount")}
                 <input
                   required
                   value={target}
@@ -334,10 +338,10 @@ export default function BusinessInsights({ geography = false }: { geography?: bo
                   inputMode="decimal"
                 />
               </label>
-              <button>Save goal</button>
+              <button>{t("Save goal")}</button>
               {goal && (
                 <p>
-                  {goal.currency} {fmt(goal.achievedMinor)} of {fmt(goal.targetMinor)}
+                  {goal.currency} {fmt(goal.achievedMinor)} {t("of")} {fmt(goal.targetMinor)}
                 </p>
               )}
             </form>

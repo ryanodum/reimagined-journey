@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { graph, message } from '../lib/staff';
@@ -21,6 +22,7 @@ type Overview = {
 };
 
 export function MembershipWorkspace() {
+  const {t, systemValue} = useWebLocale();
   const [recovery, setRecovery] = useState<{ member: Enrollment; methods: { id: string; name: string }[] }>(),
     [reload, setReload] = useState(0);
   const [filter, setFilter] = useState(''),
@@ -46,15 +48,15 @@ export function MembershipWorkspace() {
   }, [filter, reload]);
   return (
     <main>
-      <h1>Memberships &amp; plans</h1>
+      <h1>{t("Memberships & plans")}</h1>
       {error && <p role="alert">{error}</p>}
       {overview && (
         <section className="panel">
           <p>
-            Monthly recurring revenue {money(overview.mrrMinor, overview.currency)} · Annual recurring revenue{' '}
+            {t("Monthly recurring revenue")}{money(overview.mrrMinor, overview.currency)} {t("\u00b7 Annual recurring revenue")}{' '}
             {money(overview.arrMinor, overview.currency)}
           </p>
-          <h2>Past-due recovery</h2>
+          <h2>{t("Past-due recovery")}</h2>
           {overview.pastDue.length ? (
             overview.pastDue.map((m) => (
               <p key={m.id}>
@@ -75,12 +77,12 @@ export function MembershipWorkspace() {
                     }
                   }}
                 >
-                  Review payment
+                  {t("Review payment")}
                 </button>
               </p>
             ))
           ) : (
-            <p>No past-due memberships.</p>
+            <p>{t("No past-due memberships.")}</p>
           )}
           {recovery &&
             (recovery.methods.length ? (
@@ -101,7 +103,7 @@ export function MembershipWorkspace() {
                 }}
               >
                 <label>
-                  Retry {recovery.member.clientName}'s payment with
+                  {t('Retry payment with')} · {recovery.member.clientName}
                   <select name="method">
                     {recovery.methods.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -110,24 +112,24 @@ export function MembershipWorkspace() {
                     ))}
                   </select>
                 </label>
-                <button>Retry payment</button>
+                <button>{t("Retry payment")}</button>
               </form>
             ) : (
-              <p>No saved payment method for {recovery.member.clientName}.</p>
+              <p>{t('No saved payment method')} · {recovery.member.clientName}</p>
             ))}
-          <h2>Member directory</h2>
+          <h2>{t("Member directory")}</h2>
           <label>
-            State{' '}
+            {t("State")}
             <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-              <option value="">All states</option>
+              <option value="">{t("All states")}</option>
               {['active', 'paused', 'expired', 'past_due', 'canceled'].map((s) => (
-                <option key={s}>{s}</option>
+                <option key={s} value={s}>{systemValue(s)}</option>
               ))}
             </select>
           </label>
           {overview.enrollments.map((m) => (
             <p key={m.id}>
-              <Link href={'/clients/' + m.clientId}>{m.clientName}</Link> · {m.name} · {m.state} ·{' '}
+              <Link href={'/clients/' + m.clientId}>{m.clientName}</Link> · {m.name} · {systemValue(m.state)} ·{' '}
               {m.renewsOn}
             </p>
           ))}

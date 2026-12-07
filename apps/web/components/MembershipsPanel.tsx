@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import { useCallback, useEffect, useState } from 'react';
 import { graph, message } from '../lib/staff';
 import { useWorkspace } from './WorkspaceContext';
@@ -39,6 +40,7 @@ function intervalMonths(period: string) {
   return Number(period.match(/(\d+) years?/)?.[1] ?? 0) * 12 + Number(period.match(/(\d+) mons?/)?.[1] ?? 0);
 }
 export function MembershipsPanel({ clientId }: { clientId?: string }) {
+  const { t, systemValue } = useWebLocale();
   const { role } = useWorkspace(),
     [planId, setPlanId] = useState(''),
     [choices, setChoices] = useState<Choices>(),
@@ -90,17 +92,17 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
     ));
   return (
     <section className="panel">
-      <h2>{clientId ? 'Memberships' : 'Service plan offers'}</h2>
-      {clientId && <a href="/memberships">Membership workspace</a>}
+      <h2>{clientId ? t("Memberships") : t("Service plan offers")}</h2>
+      {clientId && <a href="/memberships">{t("Membership workspace")}</a>}
       {error && <p role="alert">{error}</p>}
       {members.map((m) => (
         <article key={m.id}>
           <h3>{m.name}</h3>
           <p>
-            {m.state} · Renews {m.renewsOn}
+            {systemValue(m.state)} {t("· Renews")} {m.renewsOn}
           </p>
           {m.benefits.map((b) => (
-            <p key={b.id}>{b.remainingQuantity} included visits remaining</p>
+            <p key={b.id}>{b.remainingQuantity} {t("included visits remaining")}</p>
           ))}
           {m.state === 'past_due' && choices.methods.length > 0 && (
             <form
@@ -115,14 +117,14 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
               }}
             >
               <label>
-                Retry with<select name="method">{options(choices.methods)}</select>
+                {t("Retry with")}<select name="method">{options(choices.methods)}</select>
               </label>
-              <button>Retry payment</button>
+              <button>{t("Retry payment")}</button>
             </form>
           )}
           {choices.equipment.length > 0 && (
             <details>
-              <summary>Covered equipment</summary>
+              <summary>{t("Covered equipment")}</summary>
               {choices.equipment.map((asset) => {
                 const linked = m.equipmentIds.includes(asset.id);
                 return (
@@ -149,21 +151,21 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
             <button
               onClick={() => void save('pauseMembership', 'MembershipStateInput', { membershipId: m.id })}
             >
-              Pause
+              {t("Pause")}
             </button>
           )}
           {m.state === 'paused' && (
             <button
               onClick={() => void save('resumeMembership', 'MembershipStateInput', { membershipId: m.id })}
             >
-              Resume
+              {t("Resume")}
             </button>
           )}
           {['active', 'past_due', 'paused'].includes(m.state) && (
             <button
               onClick={() => void save('cancelMembership', 'MembershipStateInput', { membershipId: m.id })}
             >
-              Cancel membership
+              {t("Cancel membership")}
             </button>
           )}
         </article>
@@ -186,7 +188,7 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
           }}
         >
           <label>
-            Plan
+            {t("Plan")}
             <select name="offer">
               {offers
                 .filter((o) => o.active)
@@ -198,9 +200,9 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
             </select>
           </label>
           <label>
-            Renewal payment
+            {t("Renewal payment")}
             <select name="method">
-              <option value="">Invoice the client</option>
+              <option value="">{t("Invoice the client")}</option>
               {options(choices.methods)}
             </select>
           </label>
@@ -211,17 +213,17 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
             </label>
           ))}
           <label>
-            Starts on
+            {t("Starts on")}
             <input type="date" name="start" required />
           </label>
           <label>
-            <input type="checkbox" name="autoRenew" defaultChecked /> Automatically renew
+            <input type="checkbox" name="autoRenew" defaultChecked /> {t("Automatically renew")}
           </label>
           <label>
-            <input type="checkbox" name="billInitialTerm" defaultChecked /> Bill initial term now
+            <input type="checkbox" name="billInitialTerm" defaultChecked /> {t("Bill initial term now")}
           </label>
-          <p>Clear this option to begin billing at renewal.</p>
-          <button>Enroll client</button>
+          <p>{t("Clear this option to begin billing at renewal.")}</p>
+          <button>{t("Enroll client")}</button>
         </form>
       )}
       {['admin', 'owner'].includes(role) &&
@@ -229,10 +231,10 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
           .filter((o) => o.active)
           .map((o) => (
             <details key={o.id}>
-              <summary>Manage {o.name}</summary>
+              <summary>{t("Manage")} {o.name}</summary>
               {o.benefits.map((b) => (
                 <p key={b.id}>
-                  {b.includedQuantity} &times;{' '}
+                  {b.includedQuantity} ×{' '}
                   {choices.services.find((s) => s.id === b.serviceId)?.name ?? 'service'}
                 </p>
               ))}
@@ -255,17 +257,17 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
                   }}
                 >
                   <label>
-                    Service<select name="service">{options(choices.services)}</select>
+                    {t("Service")}<select name="service">{options(choices.services)}</select>
                   </label>
                   <label>
-                    Included visits per term
+                    {t("Included visits per term")}
                     <input name="quantity" type="number" min="0" required />
                   </label>
                   <label>
-                    Service discount (%)
+                    {t("Service discount (%)")}
                     <input name="discount" type="number" min="0" max="100" step=".01" defaultValue="0" />
                   </label>
-                  <button>Save benefit</button>
+                  <button>{t("Save benefit")}</button>
                 </form>
               )}
               <button
@@ -273,17 +275,17 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
                   void save('archiveMembershipOffer', 'ArchiveMembershipInput', { offerId: o.id })
                 }
               >
-                Archive plan
+                {t("Archive plan")}
               </button>
             </details>
           ))}
       {['admin', 'owner'].includes(role) && (
         <details>
-          <summary>Service plan terms</summary>
+          <summary>{t("Service plan terms")}</summary>
           <label>
-            Plan to edit
+            {t("Plan to edit")}
             <select value={plan?.id ?? ''} onChange={(e) => setPlanId(e.target.value)}>
-              <option value="">Create a plan</option>
+              <option value="">{t("Create a plan")}</option>
               {options(offers.filter((o) => o.active))}
             </select>
           </label>
@@ -315,19 +317,19 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
             }}
           >
             <label>
-              Plan name
+              {t("Plan name")}
               <input name="name" defaultValue={plan?.name} required />
             </label>
             <label>
-              Description
+              {t("Description")}
               <textarea name="description" defaultValue={plan?.description ?? ''} />
             </label>
             <label>
-              Plan code
+              {t("Plan code")}
               <input name="code" defaultValue={plan?.code} required />
             </label>
             <label>
-              Billing interval
+              {t("Billing interval")}
               <select
                 name="period"
                 defaultValue={
@@ -336,14 +338,14 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
                     : (plan?.renewalPeriod ?? '1 mon')
                 }
               >
-                <option value="1 mon">Monthly</option>
-                <option value="3 mons">Quarterly</option>
-                <option value="1 year">Annual</option>
-                <option value="custom">Custom months</option>
+                <option value="1 mon">{t("Monthly")}</option>
+                <option value="3 mons">{t("Quarterly")}</option>
+                <option value="1 year">{t("Annual")}</option>
+                <option value="custom">{t("Custom months")}</option>
               </select>
             </label>
             <label>
-              Custom billing interval in months
+              {t("Custom billing interval in months")}
               <input
                 name="months"
                 type="number"
@@ -352,7 +354,7 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
               />
             </label>
             <label>
-              Benefit reset interval in months (blank uses billing interval)
+              {t("Benefit reset interval in months (blank uses billing interval)")}
               <input
                 name="benefitMonths"
                 type="number"
@@ -361,7 +363,7 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
               />
             </label>
             <label>
-              Currency
+              {t("Currency")}
               <input
                 name="currency"
                 pattern="[A-Z]{3}"
@@ -370,30 +372,30 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
               />
             </label>
             <label>
-              Fee in minor units
+              {t("Fee in minor units")}
               <input name="fee" type="number" min="0" defaultValue={plan?.feeMinor} required />
             </label>
             <label>
-              Discount type
+              {t("Discount type")}
               <select name="mode" defaultValue={plan?.discountMode ?? 'none'}>
-                <option>none</option>
-                <option>percent</option>
-                <option>fixed</option>
+                <option value="none">{t("none")}</option>
+                <option value="percent">{t("percent")}</option>
+                <option value="fixed">{t("fixed")}</option>
               </select>
             </label>
             <label>
-              Applies to
+              {t("Applies to")}
               <select name="category" defaultValue={plan?.discountCategoryId ?? ''}>
-                <option value="">All services</option>
+                <option value="">{t("All services")}</option>
                 {options(choices.categories)}
               </select>
             </label>
             <label>
-              Fixed savings in minor units
+              {t("Fixed savings in minor units")}
               <input name="fixed" type="number" min="0" defaultValue={plan?.discountFixedMinor ?? '0'} />
             </label>
             <label>
-              Member discount (%)
+              {t("Member discount (%)")}
               <input
                 type="number"
                 min="0"
@@ -405,9 +407,9 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
             </label>
             <label>
               <input type="checkbox" name="priority" defaultChecked={plan?.priorityBooking} />
-              Priority booking
+              {t("Priority booking")}
             </label>
-            <button>{plan ? 'Save plan terms' : 'Create plan'}</button>
+            <button>{plan ? t("Save plan terms") : t("Create plan")}</button>
           </form>
         </details>
       )}

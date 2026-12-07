@@ -39,7 +39,7 @@ function guard(c: WorkContext, op: 'read' | 'edit' | 'configure') {
   return c.actor.tenantId;
 }
 export async function voipSettings(db: PoolClient, t: string) {
-  return (
+  const settings = (
     (
       await db.query(
         'SELECT provider_mode,caller_id,recording_enabled,forward_to FROM voip_tenant_settings WHERE tenant_id=$1',
@@ -52,9 +52,11 @@ export async function voipSettings(db: PoolClient, t: string) {
       forward_to: null,
     }
   );
+  return { ...settings, simulatorEnabled: telephonyMode() === 'simulator' };
 }
 export async function voiceMode(db: PoolClient, t: string): Promise<TelephonyMode> {
-  return (await voipSettings(db, t)).provider_mode === 'twilio' ? 'production' : 'simulator';
+  const settings = await voipSettings(db, t);
+  return settings.simulatorEnabled && settings.provider_mode === 'simulator' ? 'simulator' : 'production';
 }
 export async function configureVoipSettings(
   db: PoolClient,
@@ -62,6 +64,7 @@ export async function configureVoipSettings(
   i: { mode: string; callerId?: string; record: boolean; forward?: string },
 ) {
   const t = guard(c, 'configure');
+  if (i.mode === 'simulator' && telephonyMode() !== 'simulator') return bad('Local call simulation is disabled.');
   if (!['twilio', 'simulator'].includes(i.mode)) return bad('Unknown voice provider.');
   if (
     i.callerId &&
@@ -102,6 +105,9 @@ export async function provisionPhoneNumber(
   i: { commandId: string; number: string; country: string },
 ) {
   const t = guard(c, 'configure');
+  const settings = await voipSettings(db,t);
+  if (settings.provider_mode === 'simulator' && !settings.simulatorEnabled)
+    return bad('Select the production voice provider before provisioning a number.');
   return command(db, c, 'voip.provision', i, async () => {
     if (!['US', 'CA', 'GB'].includes(i.country)) return bad('Unsupported country.');
     const n = phone(i.number),

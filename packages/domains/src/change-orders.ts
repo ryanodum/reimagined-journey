@@ -133,14 +133,14 @@ async function applyLines(db: PoolClient, t: string, job: string, lines: Line[])
     } else {
       const changed =
         l.action === 'remove'
-          ? await db.query('DELETE FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND id=$3', [
+          ? await db.query('DELETE FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND id=$3 AND inventory_movement_id IS NULL', [
               t,
               job,
               l.targetJobLineId,
             ])
           : await db.query(
               `UPDATE job_lines SET description=$4,quantity=$5,unit_price_minor=$6,unit_cost_minor=$7,tax_code=$8,catalog_item_id=coalesce($9,catalog_item_id),quote_line_tax_bps=NULL
-          WHERE tenant_id=$1 AND job_id=$2 AND id=$3`,
+          WHERE tenant_id=$1 AND job_id=$2 AND id=$3 AND inventory_movement_id IS NULL`,
               [
                 t,
                 job,
@@ -165,7 +165,7 @@ async function valueChange(
   preview: boolean,
 ) {
   const base = (
-    await db.query('SELECT * FROM job_lines WHERE tenant_id=$1 AND job_id=$2 ORDER BY position FOR UPDATE', [
+    await db.query('SELECT * FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND inventory_movement_id IS NULL ORDER BY position FOR UPDATE', [
       t,
       job.id,
     ])
@@ -247,7 +247,7 @@ export async function createJobChangeOrder(
       const target = l.targetJobLineId
         ? ((
             await db.query(
-              'SELECT description,quantity,unit_price_minor,unit_cost_minor,tax_code,catalog_item_id FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND id=$3',
+              'SELECT description,quantity,unit_price_minor,unit_cost_minor,tax_code,catalog_item_id FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND id=$3 AND inventory_movement_id IS NULL',
               [t, j.id, l.targetJobLineId],
             )
           ).rows[0] ?? missing())
@@ -348,27 +348,37 @@ export async function transitionChangeOrder(
     [t, id, status, input.name ?? null, input.signature ?? null, channel, input.reason ?? null],
   );
   if (status === 'sent') {
-    const notificationSent = await sendCustomerNotice(
-      db,
-      t,
-      job.client_id,
-      id,
-      'Review change order ' + o.change_order_number,
-      o.title +
-        ' — ' +
-        o.scope_summary +
-        '\nReview and approve in your Client Hub: ' +
-        hubLink(t, 'change-order-' + id),
-      'general',
-      job.property_id,
-    );
+    await db.query('SAVEPOINT customer_delivery');
+    let delivery;
+    try {
+      delivery = await sendCustomerNotice(
+        db,
+        t,
+        job.client_id,
+        id,
+        'Review change order ' + o.change_order_number,
+        o.title +
+          ' — ' +
+          o.scope_summary +
+          '\nReview and approve in your Client Hub: ' +
+          hubLink(t, 'change-order-' + id),
+        'general',
+        job.property_id,
+      );
+    } catch {
+      await db.query('ROLLBACK TO customer_delivery');
+      delivery = { delivered: false, reason: 'delivery_failed' };
+    } finally {
+      await db.query('RELEASE customer_delivery');
+    }
+    const notificationSent = delivery.delivered;
     await db.query(
       `INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,correlation_id,payload)
        VALUES($1,'job.change_order.sent','job_change_order',$2,$3,$2,
          jsonb_build_object('jobId',$4::uuid,'notificationSent',$5::boolean))`,
       [t, id, o.version, jobId, notificationSent],
     );
-    return { id, status, notificationSent };
+    return { id, status, notificationSent, deliveryStatus: notificationSent ? 'sent' : 'undelivered', warning: delivery.reason };
   }
   return { id, status };
 }

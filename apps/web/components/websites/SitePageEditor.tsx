@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from '../WebLocale';
 import { useEffect, useRef, useState } from 'react';
 import type { Page, Release, Section, Sources } from './model';
 type Props = {
@@ -10,6 +11,7 @@ type Props = {
   upload: (file: File, alt: string) => Promise<string>;
 };
 export function SitePageEditor({ release, page, sources, busy, save, upload }: Props) {
+  const { t, systemValue } = useWebLocale();
   const [sections, setSections] = useState<Section[]>(page.sections),
     [title, setTitle] = useState(page.title),
     [desc, setDesc] = useState(page.description),
@@ -57,13 +59,13 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
     <div className="site-edit">
       <h2>{page.nav}</h2>
       <fieldset disabled={busy || release.state !== 'draft'}>
-        <legend>Search results</legend>
+        <legend>{t("Search results")}</legend>
         <label>
-          Page title
+          {t("Page title")}
           <input value={title} maxLength={160} onChange={(e) => setTitle(e.target.value)} />
         </label>
         <label>
-          Meta description
+          {t("Meta description")}
           <textarea maxLength={400} value={desc} onChange={(e) => setDesc(e.target.value)} />
         </label>
         <button
@@ -71,11 +73,11 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
             save('editPageMetadata', 'SiteMetadata', { pageId: page.id, title, description: desc })
           }
         >
-          Save search metadata
+          {t("Save search metadata")}
         </button>
       </fieldset>
       <fieldset disabled={busy || release.state !== 'draft'}>
-        <legend>Page sections</legend>
+        <legend>{t("Page sections")}</legend>
         {err && <p role="alert">{err}</p>}
         {sections.map((s, n) => (
           <article
@@ -95,27 +97,27 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
             }}
           >
             <header>
-              <strong>{s.kind}</strong>
+              <strong>{systemValue(s.kind)}</strong>
               <div>
-                <button title="Move section up" disabled={!n} onClick={() => reorder(n, -1)}>
+                <button title={t("Move section up")} disabled={!n} onClick={() => reorder(n, -1)}>
                   ↑
                 </button>
                 <button
-                  title="Move section down"
+                  title={t("Move section down")}
                   disabled={n === sections.length - 1}
                   onClick={() => reorder(n, 1)}
                 >
                   ↓
                 </button>
-                <button onClick={() => setSections((v) => v.filter((_s, j) => j !== n))}>Remove</button>
+                <button onClick={() => setSections((v) => v.filter((_s, j) => j !== n))}>{t("Remove")}</button>
               </div>
             </header>
             <label>
-              Heading
+              {t("Heading")}
               <input value={s.heading ?? ''} onChange={(e) => patch(n, { heading: e.target.value })} />
             </label>
             <label>
-              Text
+              {t("Text")}
               <textarea value={s.body ?? ''} onChange={(e) => patch(n, { body: e.target.value })} />
             </label>
             {['faq', 'cards', 'testimonials', 'showcase'].includes(s.kind) && (
@@ -123,7 +125,7 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
                 {(s.items ?? []).map((it, j) => (
                   <div key={j}>
                     <label>
-                      Entry title
+                      {t("Entry title")}
                       <input
                         value={it.title}
                         onChange={(e) =>
@@ -134,7 +136,7 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
                       />
                     </label>
                     <label>
-                      Entry text
+                      {t("Entry text")}
                       <textarea
                         value={it.body}
                         onChange={(e) =>
@@ -145,12 +147,12 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
                       />
                     </label>
                     <button onClick={() => patch(n, { items: s.items!.filter((_v, k) => k !== j) })}>
-                      Remove entry
+                      {t("Remove entry")}
                     </button>
                   </div>
                 ))}
                 <button onClick={() => patch(n, { items: [...(s.items ?? []), { title: '', body: '' }] })}>
-                  Add entry
+                  {t("Add entry")}
                 </button>
               </div>
             )}
@@ -160,16 +162,16 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
                   <div key={im.id}>
                     {im.alt}
                     <button onClick={() => patch(n, { images: s.images!.filter((x) => x.id !== im.id) })}>
-                      Remove image
+                      {t("Remove image")}
                     </button>
                   </div>
                 ))}
                 <label>
-                  Image description
+                  {t("Image description")}
                   <input value={photoAlt} onChange={(e) => setPhotoAlt(e.target.value)} />
                 </label>
                 <label>
-                  Add image
+                  {t("Add image")}
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
@@ -190,9 +192,9 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
             )}
             {s.kind === 'form' && (
               <label>
-                Published form
+                {t("Published form")}
                 <select value={s.formId ?? ''} onChange={(e) => patch(n, { formId: e.target.value })}>
-                  <option value="">Choose a form</option>
+                  <option value="">{t("Choose a form")}</option>
                   {sources.forms.map((f) => (
                     <option value={f.id} key={f.id}>
                       {f.name}
@@ -209,10 +211,10 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
                     checked={!!s.autoReviews}
                     onChange={(e) => patch(n, { autoReviews: e.target.checked })}
                   />
-                  Auto-include latest verified Google reviews
+                  {t("Auto-include latest verified Google reviews")}
                 </label>
                 {sources.reviews.length === 0 && (
-                  <p>Connect a verified Google Business Profile to select reviews.</p>
+                  <p>{t("Connect a verified Google Business Profile to select reviews.")}</p>
                 )}
                 {sources.reviews.map((v) => (
                   <label key={v.id}>
@@ -234,18 +236,18 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
               </div>
             )}
             <label>
-              Button destination
+              {t("Button destination")}
               <select
                 value={s.button?.page ?? ''}
                 onChange={(e) =>
                   patch(n, {
                     button: e.target.value
-                      ? { label: s.button?.label ?? 'Learn more', page: e.target.value }
+                      ? { label: s.button?.label ?? t('Learn more'), page: e.target.value }
                       : undefined,
                   })
                 }
               >
-                <option value="">No button</option>
+                <option value="">{t("No button")}</option>
                 {release.pages.map((pg) => (
                   <option key={pg.id} value={pg.slug}>
                     {pg.nav}
@@ -255,7 +257,7 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
             </label>
             {s.button && (
               <label>
-                Button label
+                {t("Button label")}
                 <input
                   value={s.button.label}
                   onChange={(e) => patch(n, { button: { ...s.button!, label: e.target.value } })}
@@ -265,7 +267,7 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
           </article>
         ))}
         <label>
-          New section
+          {t("New section")}
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
             {[
               'hero',
@@ -279,29 +281,29 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
               'reviews',
               'showcase',
             ].map((k) => (
-              <option key={k}>{k}</option>
+              <option key={k} value={k}>{systemValue(k)}</option>
             ))}
           </select>
         </label>
-        <button onClick={() => setSections((v) => [...v, { kind }])}>Add section</button>{' '}
+        <button onClick={() => setSections((v) => [...v, { kind }])}>{t("Add section")}</button>{' '}
         <button onClick={() => save('editSiteSections', 'SiteSections', { pageId: page.id, sections })}>
-          Save sections
+          {t("Save sections")}
         </button>
       </fieldset>
       <details onToggle={(e) => openPreview(e.currentTarget.open)}>
-        <summary>Live page preview</summary>
+        <summary>{t("Live page preview")}</summary>
         <label>
-          Preview size
+          {t("Preview size")}
           <select value={viewport} onChange={(e) => setViewport(e.target.value)}>
-            <option value="desktop">Desktop</option>
-            <option value="tablet">Tablet (768px)</option>
-            <option value="mobile">Mobile</option>
+            <option value="desktop">{t("Desktop")}</option>
+            <option value="tablet">{t("Tablet (768px)")}</option>
+            <option value="mobile">{t("Mobile")}</option>
           </select>
         </label>
         {preview && (
           <iframe
             ref={frame}
-            title="Live page preview"
+            title={t("Live page preview")}
             src={'/website-preview/' + release.id + '/' + page.slug}
             style={{
               width: viewport === 'tablet' ? 768 : viewport === 'mobile' ? 390 : '100%',

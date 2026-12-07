@@ -77,7 +77,7 @@ test('Office Today uses the active tenant, local day, invoice balance and curren
   const dispatch = await read(manager.token);
   assert.deepEqual(dispatch.staffReportingTools, { insights: false, geography: true, schedules: false, custom: false });
   assert.ok(dispatch.staffWorkspaceIdentity.actions.includes('quotes'));
-  assert.deepEqual(dispatch.staffWorkspaceIdentity.tools, []);
+  assert.deepEqual(dispatch.staffWorkspaceIdentity.tools, ['memberships']);
   const crewAccess = await read(crew.token);
   assert.deepEqual(crewAccess.staffWorkspaceIdentity.tools, []);
   assert.ok(!crewAccess.staffWorkspaceIdentity.actions.includes('quotes'));

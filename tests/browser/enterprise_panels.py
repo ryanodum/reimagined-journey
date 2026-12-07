@@ -116,6 +116,16 @@ def main():
         expect(page.get_by_role("heading", name="Calidad de llamadas")).to_be_visible()
         visit("/projects")
         expect(page.get_by_role("heading", name="Proyectos comerciales")).to_be_visible()
+        for path, heading in [
+            ("/memberships", "Membresías y planes"),
+            ("/inventory", "Inventario"),
+            ("/inventory/replenishment", "Reposición de vehículos"),
+            ("/workforce/business-units", "Unidades de negocio"),
+            ("/workforce/dispatch-pro", "Despacho Pro"),
+            ("/workforce/commissions", "Comisiones de técnicos"),
+        ]:
+            visit(path)
+            expect(page.get_by_role("heading", name=heading, exact=True).first).to_be_visible()
         assert not errors, errors
         browser.close()
 

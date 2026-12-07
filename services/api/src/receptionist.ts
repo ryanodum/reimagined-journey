@@ -721,6 +721,8 @@ export const receptionistResolvers = {
             !['booking', 'intake', 'callback', 'transfer', 'ring_group'].includes(k.action ?? '')
           )
             fail('INVALID_INPUT', 'Invalid menu key.');
+          if (k.action === 'ring_group' && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(k.ringGroupId ?? ''))
+            fail('INVALID_INPUT', 'Choose a valid ring group.');
           if (
             k.action === 'ring_group' &&
             !(

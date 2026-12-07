@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import { useEffect, useState, type FormEvent } from 'react';
 import { message } from '../lib/staff';
 import { useWorkspaceGraph } from './WorkspaceActor';
@@ -77,6 +78,7 @@ export function DispatchProPanel({
   onAssigned,
   recommendOnly = false,
 }: { onAssigned?: () => void; recommendOnly?: boolean } = {}) {
+  const { t } = useWebLocale();
   const graph = useWorkspaceGraph();
   const { role } = useWorkspace(),
     admin = ['owner', 'admin'].includes(role),
@@ -155,23 +157,23 @@ export function DispatchProPanel({
     jobs = data?.dispatchProChoices.jobs;
   return (
     <main className="panel">
-      <h1>Dispatch Pro</h1>
+      <h1>{t("Dispatch Pro")}</h1>
       {error && <p role="alert">{error}</p>}
       {!recommendOnly && (
         <fieldset disabled={busy}>
-          <legend>Technician skills and certifications</legend>
+          <legend>{t("Technician skills and certifications")}</legend>
           <label>
-            Expires by <input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+            {t("Expires by")} <input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
           </label>
           <table>
             <thead>
               <tr>
-                <th>Technician</th>
-                <th>Skill</th>
-                <th>Proficiency</th>
-                <th>Certificate</th>
-                <th>Expires</th>
-                {office && <th>Actions</th>}
+                <th>{t("Technician")}</th>
+                <th>{t("Skill")}</th>
+                <th>{t("Proficiency")}</th>
+                <th>{t("Certificate")}</th>
+                <th>{t("Expires")}</th>
+                {office && <th>{t("Actions")}</th>}
               </tr>
             </thead>
             <tbody>
@@ -187,7 +189,7 @@ export function DispatchProPanel({
                   {office && (
                     <td>
                       <button onClick={() => save('removeMemberSkill', 'DivisionRecordAction', { id: s.id })}>
-                        Remove
+                        {t("Remove")}
                       </button>
                     </td>
                   )}
@@ -207,36 +209,36 @@ export function DispatchProPanel({
               }}
             >
               <label>
-                Technician{' '}
+                {t("Technician")}{' '}
                 <select name="memberId" required>
                   {options(data?.dispatchProChoices.members)}
                 </select>
               </label>
               <label>
-                Skill key <input name="skillKey" required />
+                {t("Skill key")} <input name="skillKey" required />
               </label>
               <label>
-                Label <input name="label" required />
+                {t("Label")} <input name="label" required />
               </label>
               <label>
-                Proficiency{' '}
+                {t("Proficiency")}{' '}
                 <input name="proficiency" type="number" min="1" max="5" defaultValue="3" required />
               </label>
               <label>
-                Certificate number <input name="certificationNumber" />
+                {t("Certificate number")} <input name="certificationNumber" />
               </label>
               <label>
-                Expires <input type="date" name="expiresOn" />
+                {t("Expires")} <input type="date" name="expiresOn" />
               </label>
-              <button>Save skill</button>
+              <button>{t("Save skill")}</button>
             </form>
           )}
         </fieldset>
       )}
       <fieldset disabled={busy}>
-        <legend>Assignment recommendations</legend>
+        <legend>{t("Assignment recommendations")}</legend>
         <label>
-          Job{' '}
+          {t("Job")}{' '}
           <select
             value={job}
             onChange={(e) => {
@@ -245,21 +247,21 @@ export function DispatchProPanel({
               setCandidates(undefined);
             }}
           >
-            <option value="">Choose a job</option>
+            <option value="">{t("Choose a job")}</option>
             {options(jobs)}
           </select>
         </label>
         {job && (
           <>
-            <h3>Required skills</h3>
+            <h3>{t("Required skills")}</h3>
             <ul>
               {requirements?.map((r) => (
                 <li key={r.skillKey}>
-                  {r.skillKey} · level {r.minProficiency}
-                  {r.requireValidCertification ? ' · valid certificate required' : ''}
+                  {r.skillKey} {t("· level")} {r.minProficiency}
+                  {r.requireValidCertification ? t(" · valid certificate required") : ''}
                   {office && (
                     <button onClick={() => setSkills(requirements.filter((s) => s.skillKey !== r.skillKey))}>
-                      Remove
+                      {t("Remove")}
                     </button>
                   )}
                 </li>
@@ -281,16 +283,16 @@ export function DispatchProPanel({
                 }}
               >
                 <label>
-                  Required skill key <input name="key" required />
+                  {t("Required skill key")} <input name="key" required />
                 </label>
                 <label>
-                  Minimum proficiency{' '}
+                  {t("Minimum proficiency")}{' '}
                   <input name="level" type="number" min="1" max="5" defaultValue="1" required />
                 </label>
                 <label>
-                  <input type="checkbox" name="cert" /> Require current certificate
+                  <input type="checkbox" name="cert" /> {t("Require current certificate")}
                 </label>
-                <button>Save requirement</button>
+                <button>{t("Save requirement")}</button>
               </form>
             )}
             <form
@@ -318,7 +320,7 @@ export function DispatchProPanel({
               }}
             >
               <label>
-                Day{' '}
+                {t("Day")}{' '}
                 <input
                   type="date"
                   name="day"
@@ -331,13 +333,13 @@ export function DispatchProPanel({
                 />
               </label>
               <label>
-                Start <input type="time" name="start" />
+                {t("Start")} <input type="time" name="start" />
               </label>
               <label>
-                End <input type="time" name="end" />
+                {t("End")} <input type="time" name="end" />
               </label>
               <label>
-                Open visit{' '}
+                {t("Open visit")}{' '}
                 <select
                   name="visit"
                   value={visitId}
@@ -349,24 +351,24 @@ export function DispatchProPanel({
                     setCandidates(undefined);
                   }}
                 >
-                  <option value="">Plan without a visit</option>
+                  <option value="">{t("Plan without a visit")}</option>
                   {data?.dispatchProChoices.visits
                     .filter((v) => v.jobId === job)
                     .map((v) => (
                       <option key={v.id} value={v.id}>
-                        {v.day ?? 'Unscheduled'} · {v.title}
+                        {v.day ?? t('Unscheduled')} · {v.title}
                       </option>
                     ))}
                 </select>
               </label>
-              <button>Rank technicians</button>
+              <button>{t("Rank technicians")}</button>
             </form>
           </>
         )}
         {rankedVisit && candidates && office && (
           <label>
             <input type="checkbox" checked={override} onChange={(e) => setOverride(e.target.checked)} />
-            Override required skills
+            {t("Override required skills")}
           </label>
         )}
         {candidates && (
@@ -383,7 +385,7 @@ export function DispatchProPanel({
                   'Workload / 15',
                   'Eligibility',
                 ].map((h) => (
-                  <th key={h}>{h}</th>
+                  <th key={h}>{t(h)}</th>
                 ))}
               </tr>
             </thead>
@@ -396,7 +398,10 @@ export function DispatchProPanel({
                     <td key={k}>{r.breakdown[k]}</td>
                   ))}
                   <td>
-                    {r.reasons.join(', ') || 'Eligible'} · {r.remainingMinutes} min free
+                    {r.reasons.map(reason => {
+                      const separator = reason.indexOf(': ');
+                      return separator < 0 ? t(reason) : t(reason.slice(0,separator)) + reason.slice(separator);
+                    }).join(', ') || t('Eligible')} · {r.remainingMinutes} {t("min free")}
                     {office && rankedVisit && (
                       <button
                         disabled={busy || (r.score == null && !override)}
@@ -420,7 +425,7 @@ export function DispatchProPanel({
                           })
                         }
                       >
-                        Assign technician
+                        {t("Assign technician")}
                       </button>
                     )}
                     {r.driveMinutes !== null && ' · ' + r.driveMinutes + ' min drive'}
@@ -433,15 +438,15 @@ export function DispatchProPanel({
       </fieldset>
       {office && !recommendOnly && (
         <fieldset disabled={busy}>
-          <legend>Capacity planning</legend>
+          <legend>{t("Capacity planning")}</legend>
           <ul>
             {data?.listCapacityBuckets?.map((b) => (
               <li key={b.id}>
-                {units?.find((u) => u.id === b.businessUnitId)?.name} · {b.zoneLabel} · {days[b.dayOfWeek]}{' '}
+                {units?.find((u) => u.id === b.businessUnitId)?.name} · {b.zoneLabel} · {t(days[b.dayOfWeek])}{' '}
                 {b.windowStart}–{b.windowEnd}
                 {' · '}
-                {b.maxJobs} visits / {b.maxMinutes} min{!b.active && ' · Inactive'}{' '}
-                {admin && <button onClick={() => setBucket(b)}>Edit window</button>}
+                {b.maxJobs} {t("visits /")} {b.maxMinutes} {t("min")}{!b.active && ' · Inactive'}{' '}
+                {admin && <button onClick={() => setBucket(b)}>{t("Edit window")}</button>}
               </li>
             ))}
           </ul>
@@ -461,45 +466,45 @@ export function DispatchProPanel({
               }}
             >
               <label>
-                Division{' '}
+                {t("Division")}{' '}
                 <select name="businessUnitId" defaultValue={bucket?.businessUnitId} required>
                   {options(units)}
                 </select>
               </label>
               <label>
-                Zone <input name="zoneLabel" defaultValue={bucket?.zoneLabel ?? 'default'} required />
+                {t("Zone")} <input name="zoneLabel" defaultValue={bucket?.zoneLabel ?? 'default'} required />
               </label>
               <label>
-                Weekday{' '}
+                {t("Weekday")}{' '}
                 <select name="dayOfWeek" defaultValue={bucket?.dayOfWeek ?? 1}>
                   {days.map((d, n) => (
                     <option value={n} key={d}>
-                      {d}
+                      {t(d)}
                     </option>
                   ))}
                 </select>
               </label>
               <label>
-                Opens <input type="time" name="windowStart" defaultValue={bucket?.windowStart} required />
+                {t("Opens")} <input type="time" name="windowStart" defaultValue={bucket?.windowStart} required />
               </label>
               <label>
-                Closes <input type="time" name="windowEnd" defaultValue={bucket?.windowEnd} required />
+                {t("Closes")} <input type="time" name="windowEnd" defaultValue={bucket?.windowEnd} required />
               </label>
               <label>
-                Visit limit{' '}
+                {t("Visit limit")}{' '}
                 <input type="number" min="1" name="maxJobs" defaultValue={bucket?.maxJobs} required />
               </label>
               <label>
-                Minute limit{' '}
+                {t("Minute limit")}{' '}
                 <input type="number" min="1" name="maxMinutes" defaultValue={bucket?.maxMinutes} required />
               </label>
               <label>
-                <input type="checkbox" name="active" defaultChecked={bucket?.active ?? true} /> Active
+                <input type="checkbox" name="active" defaultChecked={bucket?.active ?? true} /> {t("Active")}
               </label>
-              <button>Save window</button>
+              <button>{t("Save window")}</button>
               {bucket && (
                 <button type="button" onClick={() => setBucket(undefined)}>
-                  Cancel
+                  {t("Cancel")}
                 </button>
               )}
             </form>
@@ -524,44 +529,44 @@ export function DispatchProPanel({
             }}
           >
             <label>
-              Division{' '}
+              {t("Division")}{' '}
               <select name="businessUnitId" required>
                 {options(units)}
               </select>
             </label>
             <label>
-              Zone <input name="zoneLabel" defaultValue="default" required />
+              {t("Zone")} <input name="zoneLabel" defaultValue="default" required />
             </label>
             <label>
-              Day <input type="date" name="date" required />
+              {t("Day")} <input type="date" name="date" required />
             </label>
             <label>
-              Visit length in minutes{' '}
+              {t("Visit length in minutes")}{' '}
               <input type="number" name="durationMinutes" min="1" max="1440" defaultValue="60" required />
             </label>
             <label>
-              Job skills{' '}
+              {t("Job skills")}{' '}
               <select name="jobId">
-                <option value="">Any technician</option>
+                <option value="">{t("Any technician")}</option>
                 {options(jobs)}
               </select>
             </label>
-            <button>Check availability</button>
+            <button>{t("Check availability")}</button>
           </form>
           {windows &&
             (windows.length ? (
               <ul>
                 {windows.map((w) => (
                   <li key={w.bucketId}>
-                    {w.windowStart}–{w.windowEnd} · {w.bookedJobs} booked ({w.bookedMinutes} min) ·{' '}
-                    {w.availableJobs} available ({w.availableMinutes} min)
+                    {w.windowStart}–{w.windowEnd} · {w.bookedJobs} {t("booked (")}{w.bookedMinutes} {t("min) ·")}{' '}
+                    {w.availableJobs} {t("available (")}{w.availableMinutes} {t("min)")}
                     {' · '}
-                    {w.utilizationPct}% utilized · {w.bookable ? 'Bookable' : 'Full'}
+                    {w.utilizationPct}{t("% utilized ·")} {w.bookable ? t("Bookable") : t("Full")}
                   </li>
                 ))}
               </ul>
             ) : (
-              <p>No capacity windows on this day.</p>
+              <p>{t("No capacity windows on this day.")}</p>
             ))}
         </fieldset>
       )}

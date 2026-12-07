@@ -1,3 +1,4 @@
+import { isRecordedPaymentMethod } from '../../contracts/src/recorded-payments.ts';
 import { randomUUID, createHash, createHmac } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
@@ -442,6 +443,7 @@ async function buildDocs(
       t,
       id,
     );
+    const settlementAccount = isRecordedPaymentMethod(r.method) && !r.attempt_id ? 'bank' : 'clearing';
     const customer = await ensure('customer', r.client_id);
     const allocations = (
       await db.query(
@@ -456,7 +458,7 @@ async function buildDocs(
           customer,
           principalMinor: r.principal_minor,
           postings: [
-            { account: 'clearing', amountMinor: r.principal_minor },
+            { account: settlementAccount, amountMinor: r.principal_minor },
             { account: 'deposit', amountMinor: '-' + r.principal_minor },
           ],
         });
@@ -471,6 +473,7 @@ async function buildDocs(
             r.currency,
             r.day,
           ),
+          settlementAccount,
           invoice: await ensure('invoice', a.invoice_id),
           customer,
           principalMinor: a.amount,
@@ -487,7 +490,7 @@ async function buildDocs(
           customer,
           tipMinor: r.tip_minor,
           postings: [
-            { account: 'clearing', amountMinor: r.tip_minor },
+            { account: settlementAccount, amountMinor: r.tip_minor },
             { account: 'tips', amountMinor: '-' + r.tip_minor },
           ],
         });
@@ -495,10 +498,29 @@ async function buildDocs(
   } else if (j.kind === 'refund') {
     const r = await row(
       db,
-      `SELECT r.*,p.client_id,p.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day FROM refunds r JOIN journal_entries j ON(j.tenant_id,j.id)=(r.tenant_id,r.entry_id) JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id) WHERE r.tenant_id=$1 AND r.id=$2 AND r.state='settled'`,
+      `SELECT r.*,p.client_id,p.currency,to_char(j.effective_on,'YYYY-MM-DD') AS day,
+        EXISTS(SELECT FROM offline_payment_reversals o WHERE (o.tenant_id,o.payment_id,o.entry_id)=(r.tenant_id,r.payment_id,r.entry_id)) offline,
+        (SELECT count(*) FROM payment_allocations a WHERE (a.tenant_id,a.payment_id)=(r.tenant_id,r.payment_id)) allocations,
+        (SELECT kind FROM client_credits cc WHERE (cc.tenant_id,cc.id)=(r.tenant_id,r.credit_id)) credit_kind FROM refunds r JOIN journal_entries j ON(j.tenant_id,j.id)=(r.tenant_id,r.entry_id) JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id) WHERE r.tenant_id=$1 AND r.id=$2 AND r.state='settled'`,
       t,
       id,
     );
+    if (r.offline) {
+      if (await mapObject(db,c,'refund',id))
+        throw new BookError('manual','Reconcile the previously exported refund before reversing the original payment.');
+      // Reverse the original mapped receipt, including historical receipts posted to a different cash account.
+      if (r.allocation_id) {
+        const paymentKey = Number(r.allocations) === 1 ? r.payment_id : r.allocation_id;
+        docs.push({ ...base('payment',paymentKey,'Reverse offline payment',r.currency,r.day), lifecycle:'void' });
+      } else if (r.credit_kind === 'deposit' && c.provider === 'qbo') {
+        docs.push({ ...base('deposit',r.payment_id,'Reverse offline deposit',r.currency,r.day), lifecycle:'void' });
+      } else warnings.push('Reconcile the unapplied offline credit against its original receipt.');
+      if (BigInt(r.tip_minor) > 0n) {
+        if (c.provider === 'qbo') docs.push({ ...base('tip',r.payment_id,'Reverse offline tip',r.currency,r.day), lifecycle:'void' });
+        else warnings.push('Reconcile the offline tip against its original receipt.');
+      }
+      return { docs, warnings };
+    }
     const postings: RemotePosting[] = [];
     if (BigInt(r.principal_minor) > 0n)
       postings.push({ account: r.credit_id ? 'deposit' : 'receivable', amountMinor: r.principal_minor });
@@ -649,10 +671,12 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
               .slice(0, 48);
           if (doc.lifecycle==='void' && !prev) {
             const pending = (await db.query(
-              `SELECT FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='invoice' AND local_id=$3
-               AND direction='outbound' AND local_version NOT LIKE 'void/%' AND state IN('queued','retry')`,[tenant,c.id,doc.id]
+              `SELECT FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$4 AND local_id=CASE WHEN $4='payment' THEN
+                 (SELECT payment_id FROM refunds WHERE tenant_id=$1 AND id=$3) ELSE $3::uuid END
+               AND direction='outbound' AND local_version NOT LIKE 'void/%' AND state IN('queued','retry')`,
+              [tenant,c.id,item.local,item.kind === 'refund' ? 'payment' : 'invoice']
             )).rowCount;
-            throw new BookError(pending ? 'temporary' : 'manual',pending ? 'Waiting for the original invoice export.' : 'Reconcile the unmapped provider invoice before voiding.');
+            throw new BookError(pending ? 'temporary' : 'manual',pending ? 'Waiting for the original accounting export.' : 'Reconcile the unmapped original provider record before voiding.');
           }
           const ack = await rail.send(db, auth, doc, c.config, key, prev);
           await mapped(db, c, doc.kind, doc.id, ack, item.sequence, doc);

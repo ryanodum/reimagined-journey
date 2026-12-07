@@ -5,7 +5,7 @@ import { CrmError } from './crm.ts';
 import { estimateFinancingOptions, financingEnabled } from './money-services.ts';
 import { readChangeOrders, transitionChangeOrder } from './change-orders.ts';
 import { retryMembershipPayment } from './membership-billing.ts';
-import { enrollMembership, membershipDetails, membershipOffers } from './memberships.ts';
+import { enrollMembership, membershipDetails, membershipOffers, updateMembershipState } from './memberships.ts';
 import { readBrandLogo } from './brand-logo.ts';
 import { renderHubDocument } from './client-hub-pdf.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -560,6 +560,7 @@ async function checkPolicy(
     inputFields: []
   };
   const decision =
+    feature === 'CC-001' && write ? authorizeNamed(context,'manageHubMembership',request) :
     feature === 'CC-006' && !write
       ? authorizeNamed(context, 'listHubWallet', request)
       : feature === 'FIN-075' && !write ? authorizeNamed(context,'readHubConsumerFinancing',request) : authorize(context,request);
@@ -585,7 +586,8 @@ async function withHub<T>(
       );
     }
     const c = await principal(db, token);
-    await checkPolicy(db, c, feature, write);
+    await checkPolicy(db, c, feature, write, feature === 'CC-001' && write ?
+      {expected:c.sessionId,current:c.sessionId,permitted:!c.quoteScope && !c.preview} : undefined);
     return fn(db, c);
   });
 }
@@ -606,7 +608,7 @@ async function hubPlanChoices(db: PoolClient,c: Principal) {
 }
 export function manageHubMembership(pool:Pool,token:string,i:{action:'enroll'|'retry'|'renew'|'cancel';
   membershipId?:string;offerId?:string;paymentMethodId?:string;autoRenew?:boolean;requestId:string}) {
-  return withHub(pool,token,'CC-001',false,async(db,c)=>{
+  return withHub(pool,token,'CC-001',true,async(db,c)=>{
     const choices=await hubPlanChoices(db,c);
     if (!choices.canManage) throw new HubError('FORBIDDEN','A billing contact must manage the membership.');
     if (['enroll','retry'].includes(i.action) && !choices.methods.some(p=>p.id===i.paymentMethodId))
@@ -630,12 +632,31 @@ export function manageHubMembership(pool:Pool,token:string,i:{action:'enroll'|'r
       throw new HubError('NOT_FOUND','Membership unavailable.');
     if (i.action==='retry') return retryMembershipPayment(db,c.tenantId,{membershipId,paymentMethodId:uuid(i.paymentMethodId)});
     if (i.action==='renew' && typeof i.autoRenew!=='boolean') throw new HubError('INVALID_INPUT','Select auto-renew on or off.');
-    const result=await db.query(i.action==='cancel' ?
-      "UPDATE service_memberships SET state='canceled',canceled_at=now(),updated_at=now() WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND state IN ('active','past_due','paused') RETURNING id" :
-      "UPDATE service_memberships SET auto_renew=$4,updated_at=now() WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND state IN ('active','past_due','paused') RETURNING id",
-      [c.tenantId,c.clientId,membershipId,...(i.action==='cancel'?[]:[i.autoRenew])]);
-    if (!result.rowCount) throw new HubError('CONFLICT','This membership has ended.');
-    return result.rows[0];
+    const request = uuid(i.requestId);
+    const event = i.action === 'cancel' ? 'membership.canceled' : 'membership.auto_renew_changed';
+    const diff = { contactId: c.contactId, ...(i.action === 'renew' ? { autoRenew: i.autoRenew } : {}) };
+    const prior = (await db.query(
+      `SELECT object_id=$3 AND event_type=$4 AND safe_diff=$5::jsonb AS matches FROM audit_events
+       WHERE tenant_id=$1 AND request_id=$2 AND object_type='service_membership' AND actor_type='portal'`,
+      [c.tenantId, request, membershipId, event, diff],
+    )).rows[0];
+    if (prior?.matches) return { id: membershipId };
+    if (prior) throw new HubError('CONFLICT', 'This request ID was already used.');
+    if (i.action === 'cancel') await updateMembershipState(db,c.tenantId,membershipId,'canceled');
+    else {
+      const result = await db.query(
+        `UPDATE service_memberships SET auto_renew=$4,updated_at=now()
+         WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND state IN ('active','past_due','paused')`,
+        [c.tenantId,c.clientId,membershipId,i.autoRenew],
+      );
+      if (!result.rowCount) throw new HubError('CONFLICT','This membership has ended.');
+    }
+    await db.query(
+      `INSERT INTO audit_events(tenant_id,actor_type,event_type,object_type,object_id,safe_diff,request_id)
+       VALUES($1,'portal',$2,'service_membership',$3,$4,$5)`,
+      [c.tenantId,event,membershipId,diff,request],
+    );
+    return {id:membershipId};
   },true).catch(error=>{
     if (error instanceof CrmError) throw new HubError(error.code,error.message);
     throw error;

@@ -33,13 +33,18 @@ export async function sendCustomerNotice(
       [tenant, client, property ?? null, purpose],
     )
   ).rows;
-  for (const contact of contacts) {
-    for (const channel of ['email', 'sms'] as const) {
+  let reason = 'no_eligible_contact';
+  for (const channel of ['email', 'sms'] as const) {
+    for (const contact of contacts) {
       const target = await eligibleRecipient(db, tenant, client, contact.id, channel, purpose);
       if (!target?.allowed || target.optout) continue;
       if (channel === 'email') {
         await sendHubNotification(db, tenant, contact.id, { recipient: target.address, subject, body }, key);
       } else {
+        if (!target.consent.verifiedSender) {
+          reason = 'sender_unavailable';
+          continue;
+        }
         const result = await configuredQuoteMessenger().send(db, {
           tenantId: tenant,
           id: key,
@@ -50,10 +55,10 @@ export async function sendCustomerNotice(
           body,
           files: [],
         });
-        if (result.state !== 'sent') throw new Error('SMS delivery ' + result.state);
+        if (result.state !== 'sent') return { delivered: false, reason: result.state };
       }
-      return true;
+      return { delivered: true } as const;
     }
   }
-  return false;
+  return { delivered: false, reason };
 }

@@ -98,6 +98,7 @@ export function AppointmentActions({ id }: { id: string }) {
     [kind, type] = useState('booking'),
     [channel, medium] = useState('email'),
     [body, edit] = useState(''),
+    [includeLiveLink, setIncludeLiveLink] = useState(true),
     [eta, setEta] = useState(15),
     [preview, setPreview] = useState<Preview>(),
     [status, say] = useState(''),
@@ -122,7 +123,7 @@ export function AppointmentActions({ id }: { id: string }) {
   }, [id]);
   useEffect(() => {
     setPreview(undefined);
-  }, [kind, channel, contact, body, eta, reply]);
+  }, [kind, channel, contact, body, eta, reply, includeLiveLink]);
   async function act(action: 'preview' | 'send' | 'skip') {
     if (!slot || !contact) return;
     lock(true);
@@ -135,7 +136,7 @@ export function AppointmentActions({ id }: { id: string }) {
         channel: kind === 'on_my_way' ? 'sms' : channel,
         ...(channel === 'email' && kind !== 'on_my_way' && reply ? { replyMemberId: reply } : {}),
         ...(body ? { body } : {}),
-        ...(kind === 'on_my_way' ? { etaMinutes: eta, trackingMemberId: slot.trackingMemberId } : {}),
+        ...(kind === 'on_my_way' ? { etaMinutes: eta, includeLiveLink, trackingMemberId: slot.trackingMemberId } : {}),
       };
       if (action === 'preview') {
         const v = await graph<{ appointmentNoticePreview: Preview }>(

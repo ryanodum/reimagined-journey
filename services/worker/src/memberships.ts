@@ -1,5 +1,5 @@
 import { hubLink, sendCustomerNotice } from '../../../packages/domains/src/customer-plan-notices.ts';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { recurringTransaction as tx } from '../../../packages/domains/src/recurring-transaction.ts';
 import {
   billMembershipCycle,
@@ -11,6 +11,23 @@ const messages: Record<string, string> = {
   'membership.renewed': 'Your membership has renewed',
   'membership.payment_failed': 'Update your membership payment method',
 };
+
+async function deliverItem(
+  db: PoolClient,
+  deliver: () => ReturnType<typeof sendCustomerNotice>,
+  finish: (status: 'sent' | 'skipped' | 'failed') => Promise<unknown>,
+) {
+  await db.query('SAVEPOINT membership_notice');
+  try {
+    const result = await deliver();
+    await finish(result.delivered ? 'sent' : result.reason === 'no_eligible_contact' ? 'skipped' : 'failed');
+  } catch {
+    await db.query('ROLLBACK TO membership_notice');
+    await finish('failed');
+  } finally {
+    await db.query('RELEASE membership_notice');
+  }
+}
 
 export async function processMemberships(pool: Pool, t: string) {
   await tx(pool, t, async (db) => {
@@ -71,20 +88,25 @@ export async function processMemberships(pool: Pool, t: string) {
     ).rows;
     for (const e of events) {
       const subject = messages[e.topic];
-      const sent = await sendCustomerNotice(
+      await deliverItem(
         db,
-        t,
-        e.client_id,
-        e.event_id,
-        subject,
-        subject + ' — ' + e.name + '. ' + hubLink(t, 'memberships'),
-        e.topic === 'membership.payment_failed' ? 'invoice_followup' : 'general',
+        () =>
+          sendCustomerNotice(
+            db,
+            t,
+            e.client_id,
+            e.event_id,
+            subject,
+            subject + ' — ' + e.name + '. ' + hubLink(t, 'memberships'),
+            e.topic === 'membership.payment_failed' ? 'invoice_followup' : 'general',
+          ),
+        (status) =>
+          db.query('UPDATE membership_notice_queue SET status=$3 WHERE tenant_id=$1 AND event_id=$2', [
+            t,
+            e.event_id,
+            status,
+          ]),
       );
-      await db.query('UPDATE membership_notice_queue SET status=$3 WHERE tenant_id=$1 AND event_id=$2', [
-        t,
-        e.event_id,
-        sent ? 'sent' : 'skipped',
-      ]);
     }
     const reminders = (
       await db.query(
@@ -103,21 +125,30 @@ export async function processMemberships(pool: Pool, t: string) {
       )
     ).rows;
     for (const r of reminders) {
-      const sent =
-        r.current &&
-        (await sendCustomerNotice(
-          db,
-          t,
-          r.client_id,
-          r.id,
-          'Your included service is due',
-          r.name + ' includes ' + r.service + '. Visit your Client Hub to book. ' + hubLink(t, 'memberships'),
-          'reminder',
-        ));
-      await db.query(
-        `UPDATE membership_benefit_reminders SET status=$3,sent_at=CASE WHEN $3='sent' THEN now() END
+      await deliverItem(
+        db,
+        async () =>
+          r.current
+            ? sendCustomerNotice(
+                db,
+                t,
+                r.client_id,
+                r.id,
+                'Your included service is due',
+                r.name +
+                  ' includes ' +
+                  r.service +
+                  '. Visit your Client Hub to book. ' +
+                  hubLink(t, 'memberships'),
+                'reminder',
+              )
+            : { delivered: false, reason: 'no_eligible_contact' },
+        (status) =>
+          db.query(
+            `UPDATE membership_benefit_reminders SET status=$3,sent_at=CASE WHEN $3='sent' THEN now() END
         WHERE tenant_id=$1 AND id=$2`,
-        [t, r.id, sent ? 'sent' : 'skipped'],
+            [t, r.id, status],
+          ),
       );
     }
   });

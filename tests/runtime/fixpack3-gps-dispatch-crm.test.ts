@@ -145,6 +145,7 @@ test('Fix Pack 3 native arrival, CRM and dispatch', async (suite) => {
         expectedRevision: await version(seed.today.item),
         contactId: contact,
         channel: 'sms',
+        includeLiveLink: true,
         etaMinutes: 55,
       };
       const result = await call('sendOnMyWay', 'NoticeInput', input, 'id trackingUrl etaMinutes');
@@ -337,7 +338,17 @@ test('Fix Pack 3 native arrival, CRM and dispatch', async (suite) => {
         visitIds.map((v) => v.id).reverse(),
       );
       assert(first[0].stops[0].distanceMeters > 0);
+      await query("INSERT INTO dispatch_worker_hours(tenant_id,member_id,weekday,local_start,local_end,timezone) VALUES($1,$2,1,'09:00','17:00','America/New_York')",[owner.id]);
+      assert.deepEqual((await optimize(2,true)).map((r: {stops:unknown[]})=>r.stops.length),[3]);
+      await query("INSERT INTO dispatch_worker_hours(tenant_id,member_id,weekday,local_start,local_end,timezone) VALUES($1,$2,2,'09:00','17:00','America/New_York')",[owner.id]);
+      const timeOff = uuid();
+      await query(`INSERT INTO schedule_items(tenant_id,id,kind,title,local_day,starts_at,ends_at,tzid,duration_minutes,state) VALUES
+        ($1,$2,'event','Time off','2027-02-02','2027-02-02 09:00 America/New_York','2027-02-02 17:00 America/New_York','America/New_York',480,'open')`,[timeOff]);
+      await query('INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES($1,$2,$3)',[timeOff,owner.id]);
+      assert.deepEqual((await optimize(2,true)).map((r: {stops:unknown[]})=>r.stops.length),[3]);
+      await query("UPDATE schedule_items SET state='cancelled' WHERE tenant_id=$1 AND id=$2",[timeOff]);
       const result = await optimize(2, true);
+      assert.equal((await query("SELECT FROM audit_events WHERE tenant_id=$1 AND event_type='visit.rescheduled' AND safe_diff->>'toDay'='2027-02-02'")).rowCount,1);
       assert.deepEqual(result.map((r: { stops: unknown[] }) => r.stops.length).sort(), [1, 2]);
       assert.equal(
         (

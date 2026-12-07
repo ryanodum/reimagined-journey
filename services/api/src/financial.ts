@@ -69,7 +69,7 @@ export const financialSchema = `
  input StatementExportInput{commandId:ID!,clientId:ID!,currency:String!,from:String!,to:String!,contactId:ID}
  input FinancialLine{catalogItemId:ID,description:String!,quantity:String!,unitPriceMinor:String!,unitCostMinor:String,taxable:Boolean!,taxRateBps:Int,discountMinor:String,discountBps:Int}
  input InvoiceTerm{mode:String!,days:Int}
- input FinancialIssue{commandId:ID!,clientId:ID!,jobId:ID,propertyId:ID,issuedOn:String!,dueOn:String,term:InvoiceTerm,currency:String!,lines:[FinancialLine!],taxProfileId:ID,discountMinor:String,discountBps:Int,allowPartial:Boolean,allowCard:Boolean,allowAch:Boolean}
+ input FinancialIssue{requireUnbilledJob:Boolean,commandId:ID!,clientId:ID!,jobId:ID,propertyId:ID,issuedOn:String!,dueOn:String,term:InvoiceTerm,currency:String!,lines:[FinancialLine!],taxProfileId:ID,discountMinor:String,discountBps:Int,allowPartial:Boolean,allowCard:Boolean,allowAch:Boolean}
  input FinancialDeposit{commandId:ID!,clientId:ID!,jobId:ID,quoteId:ID,amountMinor:String!,currency:String!,receivedOn:String!,method:String!,reference:String}
  input FinancialStageSpec{label:String!,kind:String!,amountMinor:String,basisPoints:Int,dueOn:String}
  input FinancialCreatePlan{commandId:ID!,jobId:ID!,issuedOn:String!,depositCreditId:ID,depositMinor:String,stages:[FinancialStageSpec!]!}

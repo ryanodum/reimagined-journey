@@ -143,16 +143,15 @@ interface ActionRow {
   body: string;
 }
 function render(s: string, d: Document) {
+  const origin = process.env.FSM_HUB_ORIGIN ?? (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:3102');
+  if (!origin && s.includes('{{link}}')) throw new Error('Configure FSM_HUB_ORIGIN for customer links.');
   const vars: Record<string, string> = {
     client: d.client,
     document: d.label,
     business: d.business,
     amount: formatMinor(d.value_minor, d.currency),
     date: d.date,
-    link: new URL(
-      '/?tenant=' + encodeURIComponent(d.tenant_id),
-      process.env.FSM_HUB_ORIGIN ?? 'http://127.0.0.1:3102',
-    ).toString(),
+    link: origin ? new URL('/?tenant=' + encodeURIComponent(d.tenant_id),origin).href : '',
   };
   return s.replace(/\{\{(client|document|business|amount|date|link)\}\}/g, (_, k: string) => vars[k]);
 }

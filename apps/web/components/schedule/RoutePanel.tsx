@@ -28,7 +28,7 @@ export function RoutePanel({
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
-  const [rebalanceDays, setRebalance] = useState(true);
+  const [rebalanceDays, setRebalance] = useState(false);
   const [depot, setDepot] = useState({ startLat: '', startLon: '', endLat: '', endLon: '', address: '' });
   const point = (lat: string, lon: string) =>
     lat.trim() && lon.trim() ? { latitude: Number(lat), longitude: Number(lon) } : undefined;

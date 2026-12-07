@@ -316,8 +316,10 @@ export type NoticeInput = {
   decision?: 'send' | 'skip';
   replyMemberId?: string;
   trackingMemberId?: string;
+  includeLiveLink?: boolean;
 };
 type LocationReport = {
+  visitId?: string;
   latitude: number;
   longitude: number;
   headingDeg?: number;
@@ -337,6 +339,13 @@ export async function reportTechnicianLocation(db: PoolClient, p: TrustedPolicyC
     }).allowed
   )
     deny('FORBIDDEN', 'Schedule access is required to share your location.');
+  if (i.visitId && !(await db.query(
+    `SELECT FROM visit_arrival_shares a JOIN visits v ON (v.tenant_id,v.id)=(a.tenant_id,a.visit_id)
+     JOIN schedule_items s ON (s.tenant_id,s.id,s.version)=(v.tenant_id,v.schedule_item_id,a.schedule_revision)
+     JOIN schedule_assignments sa ON (sa.tenant_id,sa.schedule_item_id,sa.member_id)=(s.tenant_id,s.id,a.member_id)
+     WHERE (a.tenant_id,a.member_id,a.visit_id)=($1,$2,$3) AND a.expires_at>now()
+     AND s.state='open' AND v.completed_at IS NULL`, [p.account.id,member,uuid(i.visitId)],
+  )).rowCount) return false;
   const at = i.observedAt ? Date.parse(i.observedAt) : Date.now();
   if (
     !Number.isFinite(at) ||
@@ -378,13 +387,15 @@ async function arrivalEstimate(db: PoolClient, p: TrustedPolicyContext, i: Notic
       )
     ).rows[0];
   if (point) {
-    const seconds = await configuredBookingRoutes().seconds(
-      { latitude: point.latitude, longitude: point.longitude },
-      { latitude: point.lat, longitude: point.lon },
-    );
-    if (seconds === null)
-      deny('INVALID_INPUT', 'No driving route connects this technician to the service address.');
-    return Math.max(1, Math.ceil(seconds / 60));
+    try {
+      const seconds = await configuredBookingRoutes().seconds(
+        { latitude: point.latitude, longitude: point.longitude },
+        { latitude: point.lat, longitude: point.lon },
+      );
+      if (seconds !== null) return Math.max(1, Math.ceil(seconds / 60));
+    } catch {
+      // Dispatch can still communicate the technician's own ETA during a provider outage.
+    }
   }
   if (!Number.isInteger(i.etaMinutes) || i.etaMinutes! < 5 || i.etaMinutes! > 60)
     deny('INVALID_INPUT', 'Enter a fallback arrival time from 5 to 60 minutes.');
@@ -497,7 +508,7 @@ export async function queueAppointment(
     const { slot, eta, text } = await renderPreparedNotice(db, p, i, purpose, context, legacyShare);
     let trackingUrl: string | null = null;
     const member = purpose === 'on_my_way' && trackingMember(slot, p.principal.id, i.trackingMemberId);
-    if (member && slot.visit && eta && !legacyShare) {
+    if ((i.includeLiveLink ?? !!i.trackingMemberId) && member && slot.visit && eta && !legacyShare) {
       const token = randomBytes(32).toString('base64url');
       trackingUrl = new URL(
         '/arrival/' + token,

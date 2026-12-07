@@ -16,9 +16,9 @@ import {
 import { providerVerified, telephonyMode } from '../../../packages/connectors/src/telephony.ts';
 import { admit } from './budget.ts';
 import { requestSource } from './source.ts';
-export const serviceNoticeSchema = `input TechnicianLocationInput{latitude:Float!,longitude:Float!,headingDeg:Float,speedMps:Float,accuracyMeters:Float,observedAt:String}
+export const serviceNoticeSchema = `input TechnicianLocationInput{visitId:ID,latitude:Float!,longitude:Float!,headingDeg:Float,speedMps:Float,accuracyMeters:Float,observedAt:String}
 type NoticeResult{id:ID!,state:String!,trackingUrl:String,etaMinutes:Int} type NoticePreview{body:String!,subject:String!,callback:String!,linkEnabled:Boolean!,recipient:String!}
-input NoticeInput{commandId:ID!,scheduleId:ID!,contactId:ID!,channel:String!,expectedRevision:Int!,body:String,subject:String,etaMinutes:Int,decision:String,replyMemberId:ID,trackingMemberId:ID}
+input NoticeInput{commandId:ID!,scheduleId:ID!,contactId:ID!,channel:String!,expectedRevision:Int!,body:String,subject:String,etaMinutes:Int,decision:String,replyMemberId:ID,trackingMemberId:ID,includeLiveLink:Boolean}
 input NoticeRule {slot:Int!,channel:String!,offsetMinutes:Int!,localTime:String,enabled:Boolean!}
 input NoticeRules{commandId:ID!,kind:String!,rules:[NoticeRule!]!}
 input NoticeConfig{commandId:ID!,suppress:Boolean!,confirmAssessments:Boolean!,automaticFollowup:Boolean!,includeSurvey:Boolean!,companyEmail:String!,officePhone:String}

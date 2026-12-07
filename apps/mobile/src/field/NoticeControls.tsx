@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { FieldText as Text } from '../FieldText';
-import * as Location from 'expo-location';
+import { startArrivalLocation } from './location-driver';
 import { Linking, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { t } from '../locale';
@@ -50,45 +50,16 @@ export function NoticeControls({
     [busy, lock] = useState(false);
   const [trackingUrl, setTrackingUrl] = useState('');
   const [sharing, setSharing] = useState(false);
+  const [includeLiveLink, setIncludeLiveLink] = useState(true);
   useEffect(() => {
-    if (!sharing || !online) return;
-    let active = true,
-      subscription: Location.LocationSubscription | undefined;
-    async function start() {
-      const permission = await Location.requestForegroundPermissionsAsync();
-      if (!permission.granted) throw Error('Location permission is required to share your position.');
-      if (!active) return;
-      subscription = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.High, distanceInterval: 20, timeInterval: 15000 },
-        async (position) => {
-          if (!active) return;
-          try {
-            await graph('mutation($i:TechnicianLocationInput!){reportTechnicianLocation(input:$i)}', {
-              i: {
-                latitude: position.coords.latitude,
-                longitude: position.coords.longitude,
-                accuracyMeters: position.coords.accuracy,
-                observedAt: new Date(position.timestamp).toISOString(),
-              },
-            });
-          } catch (e) {
-            if (active) say(describe(e));
-          }
-        },
-      );
-      if (!active) subscription.remove();
-    }
-    start().catch((e) => {
-      if (active) {
-        say(describe(e));
-        setSharing(false);
-      }
-    });
-    return () => {
-      active = false;
-      subscription?.remove();
-    };
-  }, [online, sharing]);
+    if (!sharing || !trackingUrl) return;
+    let active = true, stop: (() => void) | undefined;
+    const failed = (e: unknown) => { if (active) say(describe(e)); };
+    startArrivalLocation(visitId, () => { if (active) setSharing(false); }, failed)
+      .then(cleanup => { if (active) stop = cleanup; else cleanup(); })
+      .catch(e => { failed(e); if (active) setSharing(false); });
+    return () => { active = false; stop?.(); };
+  }, [visitId, trackingUrl, sharing]);
   const channel = kind === 'on_my_way' ? 'sms' : medium;
   useEffect(() => {
     let live = true;
@@ -138,7 +109,7 @@ export function NoticeControls({
           channel,
           ...(body ? { body } : {}),
           ...(kind === 'on_my_way'
-            ? { etaMinutes: Number(eta), trackingMemberId: slot.trackingMemberId }
+            ? { etaMinutes: Number(eta), includeLiveLink, trackingMemberId: slot.trackingMemberId }
             : {}),
         };
         if (action === 'preview') {
@@ -155,7 +126,10 @@ export function NoticeControls({
             },
           );
           show('');
-          setTrackingUrl(result[kinds[kind].mutation].trackingUrl ?? '');
+          if (kind === 'on_my_way') {
+            setTrackingUrl(result[kinds[kind].mutation].trackingUrl ?? '');
+            setSharing(includeLiveLink && !!result[kinds[kind].mutation].trackingUrl);
+          }
           say(t(action === 'skip' ? 'Notification skipped.' : 'Message queued for delivery.'));
         }
       }
@@ -206,9 +180,14 @@ export function NoticeControls({
             </View>
           )}
           {kind === 'on_my_way' && (
-            <Button onPress={() => setSharing(!sharing)}>
-              {sharing ? 'Stop sharing phone GPS' : 'Share live phone GPS'}
-            </Button>
+            <>
+              <Button onPress={() => { setIncludeLiveLink(!includeLiveLink); show(''); }}>
+                {t(includeLiveLink ? 'Include live arrival link: On' : 'Include live arrival link: Off')}
+              </Button>
+              {!!trackingUrl && <Button onPress={() => setSharing(!sharing)}>
+                {t(sharing ? 'Stop sharing phone GPS' : 'Share live phone GPS')}
+              </Button>}
+            </>
           )}
           {kind === 'on_my_way' && (
             <Text style={s.small}>
@@ -281,7 +260,7 @@ export function NoticeControls({
           )}
           {trackingUrl && (
             <Button onPress={() => Linking.openURL(trackingUrl).catch((e) => say(describe(e)))}>
-              Open live arrival tracking
+              {t('Open live arrival tracking')}
             </Button>
           )}
           {!!error && <Notice text={error} />}

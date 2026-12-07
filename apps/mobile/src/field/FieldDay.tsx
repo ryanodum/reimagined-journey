@@ -796,7 +796,7 @@ function Visit({
                 <Text style={s.p}>{v.instructions}</Text>
               </View>
             )}
-            {initiallyNotify && online && <NoticeControls visitId={v.id} online={online} initiallyOpen />}
+            {initiallyNotify && !completed && online && <NoticeControls visitId={v.id} online={online} initiallyOpen />}
             <Heading small>{t('The work')}</Heading>
             {v.checklists.map((form) => (
               <ChecklistForm
@@ -920,7 +920,7 @@ function Visit({
                 <VisitServices visit={v} memberId={memberId}/>
                 <VisitRecords visitId={v.id} online={online} />
                 <JobReceipt jobId={v.jobId} />
-                {!initiallyNotify && <NoticeControls visitId={v.id} online={online} />}
+                {!initiallyNotify && !completed && <NoticeControls visitId={v.id} online={online} />}
               </>
             )}
             <CrewClock visitId={v.id} deviceId={deviceId} online={online} />

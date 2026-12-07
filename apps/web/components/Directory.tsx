@@ -35,7 +35,7 @@ type Page = {
 };
 const query =
   'query Clients($search:String,$view:String,$offset:Int,$tag:String){staffClientDirectory(search:$search,view:$view,offset:$offset,tag:$tag)}';
-export function Directory({ memberships = false }: { memberships?: boolean } = {}) {
+export function Directory() {
   const { t, locale } = useWebLocale();
   const { role } = useWorkspace();
   const { card } = useOffice();
@@ -110,7 +110,7 @@ export function Directory({ memberships = false }: { memberships?: boolean } = {
     <section className="office-directory">
       <header className="office-heading">
         <h1 aria-label={t('Client directory')}>
-          {t(memberships ? 'Memberships by client' : 'Clients')}{' '}
+          {t('Clients')}{' '}
           {page && !busy && <small>{page.total.toLocaleString(locale)}</small>}
         </h1>
         <div className="actions">
@@ -222,7 +222,7 @@ export function Directory({ memberships = false }: { memberships?: boolean } = {
                   <th scope="row">
                     <Link
                       className="client-record-link"
-                      href={'/clients/' + row.id + (memberships ? '#memberships' : '')}
+                      href={'/clients/' + row.id}
                     >
                       <Monogram name={row.name} />
                       <span>

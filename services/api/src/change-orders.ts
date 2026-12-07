@@ -20,7 +20,7 @@ export function staffOperation<I, R>(
   };
 }
 export const changeOrdersSchema = `
-  type WaveRecord {id:ID!,state:String,status:String,notificationSent:Boolean}
+  type WaveRecord {id:ID!,state:String,status:String,notificationSent:Boolean,deliveryStatus:String,warning:String}
   type ChangeOrderLine {action:String!,targetJobLineId:ID,catalogItemId:ID,description:String!,quantity:String!,unitPriceMinor:String!,taxCode:String!}
   type JobChangeOrder {id:ID!,jobId:ID!,number:String!,version:Int!,title:String!,scopeSummary:String!,status:String!,currency:String!,
     subtotalDeltaMinor:String!,taxDeltaMinor:String!,totalDeltaMinor:String!,approvedByName:String,approvalChannel:String,lines:[ChangeOrderLine!]!}

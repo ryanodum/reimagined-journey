@@ -1,4 +1,5 @@
 'use client';
+import { useWebLocale } from './WebLocale';
 import { useCallback, useEffect, useState } from 'react';
 import { useWorkspace } from './WorkspaceContext';
 import { graph, message } from '../lib/staff';
@@ -44,6 +45,7 @@ const major = (v?: string | null) =>
   v == null ? '' : BigInt(v) / 100n + '.' + String(BigInt(v) % 100n).padStart(2, '0');
 const modes = ['flat', 'percent_revenue', 'percent_gross_profit', 'tiered', 'spiff'];
 export function CommissionsPanel() {
+  const { t, systemValue } = useWebLocale();
   const { role } = useWorkspace(),
     admin = ['owner', 'admin'].includes(role),
     office = admin || role === 'manager';
@@ -114,14 +116,14 @@ export function CommissionsPanel() {
   }
   return (
     <main className="panel">
-      <h1>Technician commissions</h1>
+      <h1>{t("Technician commissions")}</h1>
       {error && <p role="alert">{error}</p>}
       {data && (
         <fieldset disabled={busy}>
           <section>
-            <h2>Earnings</h2>
+            <h2>{t("Earnings")}</h2>
             <label>
-              From{' '}
+              {t("From")}{' '}
               <input
                 type="date"
                 value={filters.from}
@@ -129,7 +131,7 @@ export function CommissionsPanel() {
               />
             </label>
             <label>
-              Through{' '}
+              {t("Through")}{' '}
               <input
                 type="date"
                 value={filters.to}
@@ -137,18 +139,18 @@ export function CommissionsPanel() {
               />
             </label>
             <label>
-              Status{' '}
+              {t("Status")}{' '}
               <select value={filters.status} onChange={(e) => filter({ ...filters, status: e.target.value })}>
-                <option value="">All statuses</option>
+                <option value="">{t("All statuses")}</option>
                 {[...new Set(data.listCommissionEntries.map((e) => e.status))].map((s) => (
-                  <option key={s}>{s}</option>
+                  <option key={s} value={s}>{systemValue(s)}</option>
                 ))}
               </select>
             </label>
             <label>
-              Technician{' '}
+              {t("Technician")}{' '}
               <select value={filters.member} onChange={(e) => filter({ ...filters, member: e.target.value })}>
-                <option value="">All technicians</option>
+                <option value="">{t("All technicians")}</option>
                 {[...new Map(data.listCommissionEntries.map((e) => [e.memberId, e.memberName]))].map(
                   ([id, name]) => (
                     <option key={id} value={id}>
@@ -159,9 +161,9 @@ export function CommissionsPanel() {
               </select>
             </label>
             <label>
-              Job{' '}
+              {t("Job")}{' '}
               <select value={filters.job} onChange={(e) => filter({ ...filters, job: e.target.value })}>
-                <option value="">All jobs</option>
+                <option value="">{t("All jobs")}</option>
                 {[...new Map(data.listCommissionEntries.map((e) => [e.jobId, e.jobName]))].map(
                   ([id, name]) =>
                     id && (
@@ -173,20 +175,20 @@ export function CommissionsPanel() {
               </select>
             </label>
             <p>
-              {entries.length} entries · Total{' '}
+              {entries.length} {t("entries · Total")}{' '}
               {Array.from(totals, ([c, n]) => amount(String(n), c)).join(' / ') || '0'}
             </p>
-            <button onClick={download}>Export filtered CSV</button>
+            <button onClick={download}>{t("Export filtered CSV")}</button>
             <table>
               <thead>
                 <tr>
-                  <th>Earned</th>
-                  <th>Technician</th>
-                  <th>Source</th>
-                  <th>Rule</th>
-                  <th>Amount</th>
-                  <th>Status</th>
-                  {admin && <th>Actions</th>}
+                  <th>{t("Earned")}</th>
+                  <th>{t("Technician")}</th>
+                  <th>{t("Source")}</th>
+                  <th>{t("Rule")}</th>
+                  <th>{t("Amount")}</th>
+                  <th>{t("Status")}</th>
+                  {admin && <th>{t("Actions")}</th>}
                 </tr>
               </thead>
               <tbody>
@@ -197,26 +199,26 @@ export function CommissionsPanel() {
                     <td>
                       {e.jobId && <a href={'/jobs/' + e.jobId}>{e.jobName}</a>}{' '}
                       {e.invoiceId && (
-                        <a href={'/billing?invoice=' + e.invoiceId}>Invoice {e.invoiceNumber}</a>
+                        <a href={'/billing?invoice=' + e.invoiceId}>{t("Invoice")} {e.invoiceNumber}</a>
                       )}
                     </td>
                     <td>{e.ruleName}</td>
                     <td>{amount(e.commissionAmountMinor, e.currency)}</td>
-                    <td>{e.status}</td>
+                    <td>{systemValue(e.status)}</td>
                     {admin && (
                       <td>
                         {e.status === 'pending' && (
                           <button
                             onClick={() => run('approveCommissionEntry', 'CommissionAction', { id: e.id })}
                           >
-                            Approve
+                            {t("Approve")}
                           </button>
                         )}
                         {['pending', 'approved'].includes(e.status) && (
                           <button
                             onClick={() => run('voidCommissionEntry', 'CommissionAction', { id: e.id })}
                           >
-                            Void
+                            {t("Void")}
                           </button>
                         )}
                       </td>
@@ -228,11 +230,11 @@ export function CommissionsPanel() {
           </section>
           {office && (
             <section>
-              <h2>Commission rules</h2>
+              <h2>{t("Commission rules")}</h2>
               <ul>
                 {data.listCommissionRules?.map((r) => (
                   <li key={r.id}>
-                    {r.name} · {r.mode.replaceAll('_', ' ')} · {r.active ? 'active' : 'archived'}
+                    {r.name} · {systemValue(r.mode)} · {r.active ? t("active") : t("archived")}
                     {admin && r.active && (
                       <>
                         <button
@@ -242,12 +244,12 @@ export function CommissionsPanel() {
                             setTierCount(r.tiers.length || 1);
                           }}
                         >
-                          Edit
+                          {t("Edit")}
                         </button>
                         <button
                           onClick={() => run('archiveCommissionRule', 'CommissionAction', { id: r.id })}
                         >
-                          Archive
+                          {t("Archive")}
                         </button>
                       </>
                     )}
@@ -287,38 +289,38 @@ export function CommissionsPanel() {
                   }}
                 >
                   <label>
-                    Rule name
+                    {t("Rule name")}
                     <input required name="name" defaultValue={selected?.name} />
                   </label>
                   <label>
-                    Mode
+                    {t("Mode")}
                     <select value={mode} onChange={(e) => setMode(e.target.value)}>
                       {modes.map((m) => (
                         <option key={m} value={m}>
-                          {m.replaceAll('_', ' ')}
+                          {systemValue(m)}
                         </option>
                       ))}
                     </select>
                   </label>
                   <label>
-                    Earn when
+                    {t("Earn when")}
                     <select name="trigger" defaultValue={selected?.triggerEvent}>
-                      <option value="job_completed">Job completed</option>
-                      <option value="invoice_paid">Invoice paid</option>
+                      <option value="job_completed">{t("Job completed")}</option>
+                      <option value="invoice_paid">{t("Invoice paid")}</option>
                     </select>
                   </label>
                   <label>
-                    Recipient
+                    {t("Recipient")}
                     <select name="split" defaultValue={selected?.splitMode}>
-                      <option value="equal">Split equally</option>
-                      <option value="assigned_only">Full amount per technician</option>
-                      <option value="salesperson">Quote salesperson</option>
+                      <option value="equal">{t("Split equally")}</option>
+                      <option value="assigned_only">{t("Full amount per technician")}</option>
+                      <option value="salesperson">{t("Quote salesperson")}</option>
                     </select>
                   </label>
                   <label>
-                    Catalog item
+                    {t("Catalog item")}
                     <select name="item" defaultValue={selected?.appliesToCatalogItemId ?? ''}>
-                      <option value="">All items</option>
+                      <option value="">{t("All items")}</option>
                       {data.commissionRuleChoices?.items.map((x) => (
                         <option key={x.id} value={x.id}>
                           {x.name}
@@ -327,9 +329,9 @@ export function CommissionsPanel() {
                     </select>
                   </label>
                   <label>
-                    Category
+                    {t("Category")}
                     <select name="category" defaultValue={selected?.appliesToCategoryId ?? ''}>
-                      <option value="">All categories</option>
+                      <option value="">{t("All categories")}</option>
                       {data.commissionRuleChoices?.categories.map((x) => (
                         <option key={x.id} value={x.id}>
                           {x.name}
@@ -338,9 +340,9 @@ export function CommissionsPanel() {
                     </select>
                   </label>
                   <label>
-                    Technician
+                    {t("Technician")}
                     <select name="member" defaultValue={selected?.appliesToMemberId ?? ''}>
-                      <option value="">All technicians</option>
+                      <option value="">{t("All technicians")}</option>
                       {data.commissionRuleChoices?.members.map((x) => (
                         <option key={x.id} value={x.id}>
                           {x.name}
@@ -349,25 +351,25 @@ export function CommissionsPanel() {
                     </select>
                   </label>
                   <label>
-                    Role
+                    {t("Role")}
                     <select name="role" defaultValue={selected?.appliesToRoleKey ?? ''}>
-                      <option value="">All roles</option>
+                      <option value="">{t("All roles")}</option>
                       {['field_crew', 'senior_field_crew', 'crew_lead', 'manager', 'admin', 'owner'].map(
                         (x) => (
                           <option key={x} value={x}>
-                            {x.replaceAll('_', ' ')}
+                            {systemValue(x)}
                           </option>
                         ),
                       )}
                     </select>
                   </label>
                   <label>
-                    Priority
+                    {t("Priority")}
                     <input required type="number" name="priority" defaultValue={selected?.priority ?? 100} />
                   </label>
                   {['flat', 'spiff'].includes(mode) && (
                     <label>
-                      Amount (dollars)
+                      {t("Amount (dollars)")}
                       <input
                         required
                         name="flat"
@@ -380,7 +382,7 @@ export function CommissionsPanel() {
                   )}
                   {mode.startsWith('percent') && (
                     <label>
-                      Rate (basis points)
+                      {t("Rate (basis points)")}
                       <input
                         required
                         name="rate"
@@ -393,11 +395,11 @@ export function CommissionsPanel() {
                   )}
                   {mode === 'tiered' && (
                     <fieldset>
-                      <legend>Commission tiers</legend>
+                      <legend>{t("Commission tiers")}</legend>
                       {Array.from({ length: tierCount }, (_, i) => (
                         <div key={i}>
                           <label>
-                            Minimum ($)
+                            {t("Minimum ($)")}
                             <input
                               required
                               type="number"
@@ -408,7 +410,7 @@ export function CommissionsPanel() {
                             />
                           </label>
                           <label>
-                            Maximum ($, optional)
+                            {t("Maximum ($, optional)")}
                             <input
                               type="number"
                               min="0"
@@ -418,7 +420,7 @@ export function CommissionsPanel() {
                             />
                           </label>
                           <label>
-                            Rate (%)
+                            {t("Rate (%)")}
                             <input
                               required
                               type="number"
@@ -432,16 +434,16 @@ export function CommissionsPanel() {
                         </div>
                       ))}
                       <button type="button" onClick={() => setTierCount((n) => n + 1)}>
-                        Add tier
+                        {t("Add tier")}
                       </button>
                       {tierCount > 1 && (
                         <button type="button" onClick={() => setTierCount((n) => n - 1)}>
-                          Remove last tier
+                          {t("Remove last tier")}
                         </button>
                       )}
                     </fieldset>
                   )}
-                  <button>{selected ? 'Save changes' : 'Create rule'}</button>
+                  <button>{selected ? t("Save changes") : t("Create rule")}</button>
                   {selected && (
                     <button
                       type="button"
@@ -450,7 +452,7 @@ export function CommissionsPanel() {
                         setMode('flat');
                       }}
                     >
-                      New rule
+                      {t("New rule")}
                     </button>
                   )}
                 </form>

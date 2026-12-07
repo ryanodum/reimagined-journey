@@ -73,3 +73,5 @@ export async function actionWaypoint(
     sourceId
   );
 }
+
+export { watchArrival as startArrivalLocation } from './arrival-location';

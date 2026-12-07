@@ -33,6 +33,7 @@ type Row = {
   visitId: string;
   itemId: string;
   propertyId: string | null;
+  minutes: number;
   movable: boolean;
   version: number;
   lat: number | null;
@@ -56,7 +57,7 @@ function project(rows: Row[], memberId: string, day: string): DispatchRoute {
 async function routeRows(db: PoolClient, t: string, members: string[], from: string, to: string) {
   return (
     await db.query<Row>(
-      `SELECT DISTINCT a.member_id AS "memberId",to_char(s.local_day,'YYYY-MM-DD') AS day,v.id AS "visitId",s.id AS "itemId",s.property_id AS "propertyId",s.version::int,
+      `SELECT DISTINCT a.member_id AS "memberId",to_char(s.local_day,'YYYY-MM-DD') AS day,v.id AS "visitId",s.id AS "itemId",s.property_id AS "propertyId",s.version::int,s.duration_minutes minutes,
     (v.pattern_id IS NULL AND NOT EXISTS(SELECT FROM schedule_crews sc WHERE(sc.tenant_id,sc.schedule_item_id)=(s.tenant_id,s.id))
      AND NOT EXISTS(SELECT FROM schedule_assignments other WHERE(other.tenant_id,other.schedule_item_id)=(s.tenant_id,s.id) AND other.member_id<>a.member_id)) movable,
     ST_Y(p.location::geometry) lat,ST_X(p.location::geometry) lon,d.pin,d.distance_from_previous_m AS "distanceMeters",d.position
@@ -197,27 +198,61 @@ export async function setRouteDepot(
     return true;
   });
 }
-async function balanceDays(db: PoolClient, t: string, rows: Row[], from: string, count: number) {
+async function balanceDays(db: PoolClient, p: TrustedPolicyContext, commandId: string, rows: Row[], from: string, count: number) {
+  const t = p.account.id;
   const days = Array.from({ length: count }, (_, i) =>
     new Date(Date.parse(from) + i * 86400000).toISOString().slice(0, 10),
   );
   for (const member of new Set(rows.map((r) => r.memberId))) {
     const work = rows.filter((r) => r.memberId === member);
     const loads = days.map((day) => ({ day, rows: work.filter((r) => r.day === day) }));
-    while (true) {
-      const light = loads.reduce((a, b) => (a.rows.length <= b.rows.length ? a : b));
-      const heavy = loads
-        .filter((d) => d.rows.length > light.rows.length + 1 && d.rows.some((r) => r.movable && !r.pin))
-        .sort((a, b) => b.rows.length - a.rows.length)[0];
-      if (!heavy) break;
-      const at = heavy.rows.indexOf([...heavy.rows].reverse().find((r) => r.movable && !r.pin)!),
-        [stop] = heavy.rows.splice(at, 1);
+    // Respect explicit dispatch hours, published booking hours and blocked calendar time.
+    const available = (await db.query<{day: string; minutes: number}>(
+      `WITH hours AS (
+         SELECT weekday,local_start,local_end,timezone FROM dispatch_worker_hours WHERE tenant_id=$1 AND member_id=$2
+         UNION ALL SELECT w.iso_weekday,w.local_start,w.local_end,f.timezone FROM booking_work_windows w
+         JOIN booking_forms f ON (f.tenant_id,f.id)=(w.tenant_id,w.form_id)
+         WHERE w.tenant_id=$1 AND w.member_id=$2 AND f.status='published'
+         AND NOT EXISTS (SELECT FROM dispatch_worker_hours WHERE tenant_id=$1 AND member_id=$2)
+       ), shifts AS (
+         SELECT d, tstzrange((d+h.local_start) AT TIME ZONE h.timezone,(d+h.local_end) AT TIME ZONE h.timezone,'[)') span
+         FROM unnest($3::date[]) d JOIN hours h ON extract(isodow FROM d)=h.weekday
+         UNION ALL SELECT d,tstzrange(d::timestamp AT TIME ZONE timezone,(d+1)::timestamp AT TIME ZONE timezone,'[)')
+         FROM tenants,unnest($3::date[]) d WHERE id=$1 AND NOT EXISTS (SELECT FROM hours)
+       ), free AS (
+         SELECT d,range_agg(span) - coalesce((SELECT range_agg(tstzrange(s.starts_at,s.ends_at,'[)'))
+           FROM schedule_assignments a JOIN schedule_items s ON (s.tenant_id,s.id)=(a.tenant_id,a.schedule_item_id)
+           WHERE a.tenant_id=$1 AND a.member_id=$2 AND s.state='open' AND s.starts_at IS NOT NULL),'{}') spans
+         FROM shifts GROUP BY d
+       ) SELECT d::text AS day,max(extract(epoch FROM upper(r)-lower(r))/60)::int minutes
+         FROM free,unnest(spans) r GROUP BY d`, [t,member,days],
+    )).rows;
+    const capacity = new Map(available.map(a => [a.day,a.minutes]));
+    function nextMove() {
+      const ordered = loads.toSorted((a,b) => a.rows.length-b.rows.length);
+      for (const light of ordered) {
+        const minutes = capacity.get(light.day) ?? 0;
+        for (const heavy of [...ordered].reverse()) {
+          if (heavy.rows.length <= light.rows.length + 1) break;
+          const stop = heavy.rows.findLast(r => r.movable && !r.pin && r.minutes <= minutes);
+          if (stop) return {stop,heavy,light};
+        }
+      }
+    }
+    for (let move = nextMove(); move; move = nextMove()) {
+      const {stop,heavy,light} = move;
+      heavy.rows.splice(heavy.rows.indexOf(stop), 1);
       const changed = await db.query(
         `UPDATE schedule_items SET local_day=$3,version=version+1 WHERE tenant_id=$1 AND id=$2
         AND version=$4 AND local_day=$5 AND state='open' AND starts_at IS NULL`,
         [t, stop.itemId, light.day, stop.version, stop.day],
       );
       if (!changed.rowCount) conflict('A visit changed during optimization.');
+      // Updating local_day/version above fires service_recalculate_after_schedule in the same transaction.
+      await db.query(`INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,safe_diff,request_id)
+        VALUES($1,$2,'member','visit.rescheduled','visit',$3,$4,$5)`,
+        [t,p.principal.memberId,stop.visitId,{fromDay:stop.day,toDay:light.day},commandId]);
+      stop.version++;
       await pruneRouteStops(db, t, [stop.itemId]);
       stop.day = light.day;
       light.rows.push(stop);
@@ -259,7 +294,7 @@ export async function optimizeAnytimeRoutes(
     const start = i.startPoint ? checkedPoint(i.startPoint) : home,
       end = i.endPoint ? checkedPoint(i.endPoint) : home;
     const candidates = await routeRows(db, t, members, from, until);
-    if (i.days > 1 && i.rebalanceDays) await balanceDays(db, t, candidates, from, i.days);
+    if (i.days > 1 && i.rebalanceDays) await balanceDays(db, p, i.commandId, candidates, from, i.days);
     for (const group of groups(candidates)) {
       const points = group.map((r) => {
         if (r.lat === null || r.lon === null)

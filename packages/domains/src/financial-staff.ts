@@ -322,6 +322,16 @@ export async function staffBillingHome(db: PoolClient, c: Viewer) {
   ).rows.filter((x) => BigInt(x.availableMinor) > 0n);
   return { ...cfg, clients, jobs, invoices, credits };
 }
+// Evaluated against the authorized job alias j, both for display and under the issue command's job lock.
+export const savedLineInvoiceState = `CASE WHEN EXISTS (
+  SELECT FROM billing_schedules b WHERE (b.tenant_id,b.job_id)=(j.tenant_id,j.id)
+  AND b.stopped_at IS NULL AND b.mode IN ('periodic','per_visit')
+) THEN 'recurring' WHEN EXISTS (
+  SELECT FROM invoices i WHERE i.tenant_id=j.tenant_id AND i.state NOT IN ('void','reverted')
+  AND (EXISTS (SELECT FROM invoice_sources s WHERE (s.tenant_id,s.invoice_id,s.job_id)=(j.tenant_id,i.id,j.id))
+    OR EXISTS (SELECT FROM invoice_lines l WHERE (l.tenant_id,l.invoice_id,l.job_id)=(j.tenant_id,i.id,j.id)))
+) THEN 'invoiced' END`;
+
 export async function staffIssueInvoice(
   db: PoolClient,
   c: Viewer,
@@ -329,6 +339,7 @@ export async function staffIssueInvoice(
     commandId: string;
     clientId: string;
     jobId?: string;
+    requireUnbilledJob?: boolean;
     issuedOn: string;
     dueOn?: string;
     term?: Term;
@@ -348,7 +359,7 @@ export async function staffIssueInvoice(
   return financialCommand(db, c, 'invoice.issue', i, async () => {
     const j = i.jobId
       ? (
-          await db.query('SELECT client_id,property_id,currency FROM jobs WHERE tenant_id=$1 AND id=$2', [
+          await db.query('SELECT client_id,property_id,currency FROM jobs WHERE tenant_id=$1 AND id=$2 FOR UPDATE', [
             t,
             i.jobId,
           ])
@@ -359,6 +370,9 @@ export async function staffIssueInvoice(
       (await db.query('SELECT FROM progress_contracts WHERE tenant_id=$1 AND job_id=$2', [t, i.jobId])).rowCount
     )
       return conflict('Issue this project through its progress schedule.');
+    if (i.requireUnbilledJob && (!j || (await db.query(
+      `SELECT ${savedLineInvoiceState} reason FROM jobs j WHERE tenant_id=$1 AND id=$2`, [t, i.jobId],
+    )).rows[0].reason)) return conflict('The job has an invoice or an active billing schedule.');
     const terms=await resolveInvoiceTerms(db,t,i.clientId,i.issuedOn,i.term,i.dueOn);
     return issueInvoiceDocument(db, {
       tenantId: t,
