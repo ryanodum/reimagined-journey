@@ -1,3 +1,4 @@
+import { BillingPager, useBillingPage, type BillingInvoice } from '../billing/billing-pages';
 import Link from 'next/link';
 import { useWebLocale } from '../WebLocale';
 import { titleCase } from '../../lib/staff';
@@ -6,6 +7,7 @@ import { localDate, type Job } from './model';
 
 export default function JobOverview({ job }: { job: Job }) {
   const { t, locale } = useWebLocale();
+  const invoices = useBillingPage<BillingInvoice>('invoices', { jobId: job.id }, job.version, job.canPrice);
   const path = '/jobs/' + job.id;
   const done = job.visits.filter((v) => v.state === 'completed').length;
   const visits = [...job.visits].sort(
@@ -104,6 +106,13 @@ export default function JobOverview({ job }: { job: Job }) {
             <Link href={'/clients/' + job.clientId}>{job.clientName}</Link>
             <p>{job.address}</p>
           </section>
+          {job.canPrice && <section className="job-card"><h2>{t('Invoices')}</h2>
+            {invoices.error && <p role="alert">{invoices.error}</p>}
+            {invoices.data?.items.length === 0 && <p>{t('No invoices yet.')}</p>}
+            <ul>{invoices.data?.items.map(i => <li key={i.id}><Link href={'/billing?invoice=' + i.id}>
+              {i.number}</Link> · {money(i.totalMinor, i.currency)}</li>)}</ul>
+            <BillingPager page={invoices} label={t('Invoices')} />
+          </section>}
           {job.instructions && (
             <section className="job-card job-crew-note">
               <h2>{t('Notes for the crew')}</h2>

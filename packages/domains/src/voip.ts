@@ -644,6 +644,28 @@ export async function recordingForPlayback(db: PoolClient, c: WorkContext, voice
 export async function voipDeviceToken(_db: PoolClient, c: WorkContext) {
   return browserVoiceToken(guard(c, 'edit'), c.actor.memberId,await voiceMode(_db,c.actor.tenantId));
 }
+export async function callChoices(db: PoolClient, c: WorkContext, i: { search?: string; offset?: number }) {
+  const t = guard(c, 'read'),
+    offset = i.offset ?? 0,
+    search = i.search?.trim().toLowerCase() ?? '';
+  if (search.length > 200 || !Number.isSafeInteger(offset) || offset < 0) bad('Invalid call search.');
+  const rows = (
+    await db.query(
+      `SELECT v.id,v.from_e164,v.started_at,v.recording_ref IS NOT NULL AS "hasRecording",
+    cl.display_name AS "clientName" FROM voip_calls v LEFT JOIN clients cl ON (cl.tenant_id,cl.id)=(v.tenant_id,v.client_id)
+    AND $4::boolean WHERE v.tenant_id=$1 AND strpos(lower(concat_ws(' ',v.from_e164,v.to_e164,cl.display_name)),$2)>0
+    ORDER BY v.started_at DESC,v.id LIMIT 26 OFFSET $3`,
+      [t, search, offset, grantedScope(c.policy.grants, 'clients', 'read') === 'all']
+    )
+  ).rows;
+  const members = (
+    await db.query(
+      "SELECT id,display_name FROM members WHERE tenant_id=$1 AND state='active' ORDER BY display_name,id",
+      [t]
+    )
+  ).rows;
+  return { calls: rows.slice(0, 25), hasMore: rows.length > 25, members };
+}
 export async function voipWorkspace(db: PoolClient, c: WorkContext) {
   const t = guard(c, 'read');
   return {

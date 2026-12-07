@@ -363,7 +363,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
   if (standalonePricing && !i.projectBilling && !i.progressStageId && !i.importId && !i.consolidatedJobIds && !i.replacesInvoiceId &&
       !i.sourceKey.startsWith('membership/') && !i.discountBps && !money(i.discountMinor ?? '0')) {
     const lines=i.lines.map((l,n)=>({...l,id:String(n)}));
-    const rules=await computeActiveMemberDiscount(db,t,i.clientId,lines);
+    const rules=await computeActiveMemberDiscount(db,t,i.clientId,lines,i.currency);
     const saving=memberSavings(priced.lines.map((l,n)=>({id:String(n),gross:l.gross,eligible:!l.item.discountBps && !l.lineDiscount})),rules);
     if(saving.membershipId) {
       appliedMembership={membershipId:saving.membershipId,name:saving.memberName,amountMinor:saving.memberTotal.toString()};

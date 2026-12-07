@@ -63,7 +63,7 @@ export default function Billing({ initial }: { initial: BillingLink }) {
     [ok, setOk] = useState(''),
     [rev, setRev] = useState(0),
     [link, setLink] = useState(initial);
-  const createClient = useBillingChoice<BillingClient>({ kind: 'clients', purpose: 'create' }, rev);
+  const createClient = useBillingChoice<BillingClient>({ kind: 'clients', purpose: 'create' }, rev, false);
   const context = createClient.page;
   const [meta, setMeta] = useState<BillingMeta>();
   useEffect(() => {
@@ -189,12 +189,18 @@ function Invoices({
   const cashDrafts = useRef(new Map<string, CashDraft>());
   const [source, setSource] = useState('manual');
   const [lines, setLines] = useState([{ description: '', quantity: '1', price: '', taxable: false, fixedDiscount:'', percentDiscount:'' }]);
+  const searchParams = useSearchParams();
+  const linkedId = searchParams.get('new') === 'job' ? searchParams.get('job') : null;
+  const linked = useBillingRead<{ items: BillingJob[] }>(
+    'query($i:BillingChoiceInput!){result:financialChoices(input:$i)}',
+    { i: { kind: 'jobs', purpose: 'create', id: linkedId, first: 1 } }, 0, !!linkedId);
+  const usedLink = useRef('');
   const [readyJob, setReadyJob] = useState<BillingJob>();
   const search = useSearchValue(link.search);
   const filters = { search, status: link.status };
   const page = useBillingPage<BillingInvoice>('invoices', filters, revision);
   const totals = useBillingRead<InvoiceTotals>(totalsQuery, { input: filters }, revision);
-  const depositClient = useBillingChoice<BillingClient>({ kind: 'clients', purpose: 'deposit' }, revision);
+  const depositClient = useBillingChoice<BillingClient>({ kind: 'clients', purpose: 'deposit' }, revision, false);
   const client = createClient.id;
   const createJob = useBillingChoice<BillingJob>(
     { kind: 'jobs', purpose: 'create', clientId: client },
@@ -209,6 +215,19 @@ function Invoices({
       setReadyJob(undefined);
     }
   }, [readyJob, client, source, createJob.select]);
+  useEffect(() => {
+    const job = linked?.data?.items[0];
+    if (!job || job.id === usedLink.current) return;
+    usedLink.current = job.id;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('new');
+    url.searchParams.delete('job');
+    window.history.replaceState(window.history.state, '', url);
+    setSource('job');
+    createClient.select(job.clientId);
+    setReadyJob(job);
+    document.getElementById('new-invoice')?.scrollIntoView();
+  }, [linked, createClient.select]);
   const filtered = search === link.search ? (page.data?.items ?? []) : [];
   const inPage = filtered.find((row) => row.id === link.invoice);
   const detail = useBillingRead<BillingInvoice | null>(
@@ -252,6 +271,7 @@ function Invoices({
         )}
       </>
     );
+  const invoiceCurrency = source === 'job' && createJob.selected ? createJob.selected.currency : h.currency;
   return (
     <>
       <div className="invoice-metrics" aria-label={t('Invoice totals')}>
@@ -276,6 +296,8 @@ function Invoices({
         {page.error ||
           totals?.error ||
           detail?.error ||
+          linked?.error ||
+          (linked?.data && !linked.data.items.length ? t('The selected job is unavailable.') : '') ||
           ready.error ||
           credits.error ||
           createClient.error ||
@@ -474,7 +496,7 @@ function Invoices({
           <button>{t('Apply credit')}</button>
         </form>
       )}
-      {!createClient.error && (!!createClient.id || createClient.invalidated) && (
+      {!createClient.error && (
         <form
           id="new-invoice"
           className="wf-card"
@@ -484,7 +506,7 @@ function Invoices({
             void run(async () => {
               await mutate('issueFinancialInvoice', 'FinancialIssue', {
                 clientId: client,
-                jobId: source === 'job' ? createJob.id : undefined,
+                ...(source === 'job' && { jobId: createJob.id, requireUnbilledJob: true }),
                 issuedOn: val(f, 'issued'),
                 dueOn: val(f, 'due') || undefined,
                 taxProfileId: val(f, 'taxProfile') || undefined,
@@ -494,29 +516,31 @@ function Invoices({
                     : val(f, 'term')
                       ? { mode: 'net', days: Number(val(f, 'term')) }
                       : undefined,
-                currency: h.currency,
+                currency: invoiceCurrency,
                 allowPartial: f.has('partial'),
                 allowCard: f.has('card'),
                 allowAch: f.has('ach'),
                 discountBps: val(f,'documentPercent') ? Math.round(Number(val(f,'documentPercent'))*100) : undefined,
-                discountMinor: val(f, 'discount') ? minor(val(f, 'discount'), h.currency) : '0',
+                discountMinor: val(f, 'discount') ? minor(val(f, 'discount'), invoiceCurrency) : '0',
                 lines:
                   source === 'manual'
                     ? lines.map((l) => ({
                         description: l.description,
                         quantity: l.quantity,
-                        unitPriceMinor: minor(l.price, h.currency),
-                        discountMinor:l.fixedDiscount ? minor(l.fixedDiscount,h.currency) : undefined,
+                        unitPriceMinor: minor(l.price, invoiceCurrency),
+                        discountMinor:l.fixedDiscount ? minor(l.fixedDiscount,invoiceCurrency) : undefined,
                         discountBps:l.percentDiscount ? Math.round(Number(l.percentDiscount)*100) : undefined,
                         taxable: l.taxable,
                       }))
                     : undefined,
               });
+              if (source === 'job') createJob.select('');
               setLines([{ description: '', quantity: '1', price: '', taxable: false, fixedDiscount:'', percentDiscount:'' }]);
             }, t('Invoice issued.'));
           }}
         >
           <h2>{t('New invoice')}</h2>
+          {!createClient.selected && <p>{t('Choose a customer to continue.')}</p>}
           <div className="wf-fields">
             <BillingPicker choice={createClient} label={t('Customer')} required format={(c) => c.name} />
             <InvoiceTaxSelect />
@@ -566,7 +590,7 @@ function Invoices({
                   </label>
                   <label>
                     {t('Unit price (')}
-                    {h.currency})
+                    {invoiceCurrency})
                     <input
                       required
                       type="number"
@@ -577,7 +601,7 @@ function Invoices({
                       }
                     />
                   </label>
-                  <label>{t('Line discount (')}{h.currency})<input type="number" min="0" step="any" value={l.fixedDiscount}
+                  <label>{t('Line discount (')}{invoiceCurrency})<input type="number" min="0" step="any" value={l.fixedDiscount}
                     onChange={e=>setLines(lines.map((x,k)=>k===n?{...x,fixedDiscount:e.target.value,percentDiscount:''}:x))}/></label>
                   <label>{t('Line discount (%)')}<input type="number" min="0" max="100" step=".01" value={l.percentDiscount}
                     onChange={e=>setLines(lines.map((x,k)=>k===n?{...x,percentDiscount:e.target.value,fixedDiscount:''}:x))}/></label>
@@ -633,7 +657,7 @@ function Invoices({
             <label>{t('Invoice discount (%)')}<input name="documentPercent" type="number" min="0" max="100" step=".01" onChange={e=>{if(e.target.value) (e.currentTarget.form!.elements.namedItem('discount') as HTMLInputElement).value='';}}/></label>
             <label>
               {t('Invoice discount (')}
-              {h.currency})<input name="discount" type="number" step="any" min="0" onChange={e=>{if(e.target.value) (e.currentTarget.form!.elements.namedItem('documentPercent') as HTMLInputElement).value='';}} />
+              {invoiceCurrency})<input name="discount" type="number" step="any" min="0" onChange={e=>{if(e.target.value) (e.currentTarget.form!.elements.namedItem('documentPercent') as HTMLInputElement).value='';}} />
             </label>
           </div>
           <div className="wf-fields">
@@ -650,12 +674,12 @@ function Invoices({
               {t(' Allow customer partial payments')}
             </label>
           </div>
-          <button disabled={!createClient.selected || (source === 'job' && !createJob.selected)}>
-            {t('Issue invoice')}
+          <button aria-label={t('Issue invoice')} aria-description={createClient.selected?.name} disabled={!createClient.selected || (source === 'job' && !createJob.selected)}>
+            {createClient.selected ? t('Issue invoice to') + ' ' + createClient.selected.name : t('Issue invoice')}
           </button>
         </form>
       )}
-      {!depositClient.error && (!!depositClient.id || depositClient.invalidated) && (
+      {!depositClient.error && (
         <form
           className="wf-card"
           onSubmit={(e) => {
@@ -681,6 +705,7 @@ function Invoices({
           }}
         >
           <h2>{t('Customer deposit')}</h2>
+          {!depositClient.selected && <p>{t('Choose a customer to continue.')}</p>}
           <div className="wf-fields">
             <BillingPicker
               choice={depositClient}
@@ -710,7 +735,7 @@ function Invoices({
               <input name="reference" />
             </label>
           </div>
-          <button disabled={!depositClient.selected}>{t('Record customer deposit')}</button>
+          <button disabled={!depositClient.selected}>{depositClient.selected ? t('Record deposit for') + ' ' + depositClient.selected.name : t('Record customer deposit')}</button>
         </form>
       )}
     </>
@@ -720,17 +745,18 @@ function Statements({ h, revision }: { h: BillingMeta; revision: number }) {
   const { t } = useWebLocale();
   const customers = useBillingChoice<BillingClient>({ kind: 'clients', purpose: 'statement' }, revision);
   const key = customers.id;
+  const [choiceCurrency, setChoiceCurrency] = useState({ client: '', currency: '' });
+  const currency = choiceCurrency.client === key ? choiceCurrency.currency : h.currency;
   const [statement, setStatement] = useState<Statement>(),
     [trial, setTrial] = useState<{ currency: string; debitsMinor: string; creditsMinor: string }[]>(),
     [err, setErr] = useState('');
   useEffect(() => {
     let active = true;
     setErr('');
-    setStatement(undefined);
     if (key)
       graph<{ financialStatement: Statement }>(
         'query($id:ID!,$c:String!){financialStatement(clientId:$id,currency:$c)}',
-        { id: key, c: h.currency }
+        { id: key, c: currency }
       )
         .then((r) => {
           if (active) setStatement(r.financialStatement);
@@ -741,20 +767,23 @@ function Statements({ h, revision }: { h: BillingMeta; revision: number }) {
     return () => {
       active = false;
     };
-  }, [key, h.currency, revision]);
+  }, [key, currency, revision]);
+  const currencies = [...new Set([h.currency,currency,...(statement?.clientId === key ? statement.availableCurrencies : [])])];
   return (
     <>
       <section className="wf-card">
         <h2>{t('Customer statement')}</h2>
         <BillingPicker choice={customers} label={t('Customer')} format={(c) => c.name} />
+        <label>{t('Currency')} <select value={currency} onChange={e => setChoiceCurrency({client:key, currency:e.target.value})}>
+          {currencies.map(c => <option key={c}>{c}</option>)}</select></label>
         <Alert>{err}</Alert>
-        {statement && (
+        {!err && statement && statement.currency === currency && statement.clientId === key && customers.selected && (
           <>
             <h3>
               {t('Balance ')}
               {amount(statement.balanceMinor, statement.currency)}
             </h3>
-            <StatementExport key={key} clientId={key} today={h.today} currency={statement.currency} />
+            <StatementExport key={key + currency} clientId={key} today={h.today} currency={statement.currency} />
             <div className="wf-scroll">
               <table>
                 <thead>

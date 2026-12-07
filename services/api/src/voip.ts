@@ -30,13 +30,15 @@ export const voipSchema = `
  input OutgoingCallInput{commandId:ID!,phoneNumberId:ID!,toE164:String!}
  input CallActionInput{callId:ID!,durationSeconds:Int,recordingRef:String}
  input VoicemailInput{callId:ID!,audioRef:String!,durationSeconds:Int,transcript:String}
- extend type Query{voipWorkspace:Answers!,listRingGroups:Answers!,listCallTrackingSources:Answers!,callerIdScreenPop(input:ScreenPopInput!):Answers!}
+ input CallChoiceFilter{search:String,offset:Int}
+ extend type Query{callChoices(input:CallChoiceFilter!):Answers!,voipWorkspace:Answers!,listRingGroups:Answers!,listCallTrackingSources:Answers!,callerIdScreenPop(input:ScreenPopInput!):Answers!}
  extend type Mutation{voipDeviceToken:String,saveRingGroup(input:RingGroupInput!):WaveRecord!,saveCallTrackingSource(input:TrackingSourceInput!):WaveRecord!,
  receiveInboundVoipCall(input:IncomingCallInput!):Answers!,placeOutboundVoipCall(input:OutgoingCallInput!):WaveRecord!,
  answerVoipCall(input:CallActionInput!):WaveRecord!,completeVoipCall(input:CallActionInput!):WaveRecord!,recordVoipVoicemail(input:VoicemailInput!):Answers!}`;
 export const voipResolvers = {
   Query: {
     searchAvailableNumbers: staffOperation(true, v.searchAvailableNumbers),
+    callChoices: staffOperation(false, v.callChoices),
     voipWorkspace: staffOperation(false, v.voipWorkspace),
     listRingGroups: staffOperation(false, v.listRingGroups),
     listCallTrackingSources: staffOperation(false, v.listCallTrackingSources),

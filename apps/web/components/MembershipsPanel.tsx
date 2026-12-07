@@ -1,4 +1,7 @@
 'use client';
+import { major, minor } from './quotes/model';
+import { ConfirmButton } from './ConfirmButton';
+import { useCommandIntent } from './command-intent';
 import { useWebLocale } from './WebLocale';
 import { useCallback, useEffect, useState } from 'react';
 import { graph, message } from '../lib/staff';
@@ -47,6 +50,8 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
     [offers, setOffers] = useState<Offer[]>(),
     [members, setMembers] = useState<Member[]>([]),
     [error, setError] = useState('');
+  const intent = useCommandIntent();
+  const [busy, setBusy] = useState(false);
   const refresh = useCallback(async () => {
     const r = await graph<{
       membershipChoices: Choices;
@@ -71,16 +76,20 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
       setError(message(e));
     });
   }, [refresh]);
-  async function save(op: string, type: string, input: object, withRequestId = true) {
+  async function save(op: string, type: string, input: object, withRequestId = true, form?: HTMLFormElement) {
+    if (busy) return;
+    setBusy(true);
     try {
       setError('');
       await graph('mutation($i:' + type + '!){' + op + '(input:$i){id}}', {
-        i: { ...(withRequestId ? { requestId: crypto.randomUUID() } : {}), ...input },
+        i: { ...(withRequestId ? { requestId: intent.id(op, input) } : {}), ...input },
       });
+      intent.acknowledge(op);
+      form?.reset();
       await refresh();
     } catch (e) {
       setError(message(e));
-    }
+    } finally { setBusy(false); }
   }
   if (!offers || !choices) return !clientId && error ? <p role="alert">{error}</p> : null;
   const plan = offers.find((o) => o.id === planId && o.active);
@@ -95,6 +104,7 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
       <h2>{clientId ? t("Memberships") : t("Service plan offers")}</h2>
       {clientId && <a href="/memberships">{t("Membership workspace")}</a>}
       {error && <p role="alert">{error}</p>}
+      <fieldset disabled={busy}>
       {members.map((m) => (
         <article key={m.id}>
           <h3>{m.name}</h3>
@@ -162,11 +172,8 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
             </button>
           )}
           {['active', 'past_due', 'paused'].includes(m.state) && (
-            <button
-              onClick={() => void save('cancelMembership', 'MembershipStateInput', { membershipId: m.id })}
-            >
-              {t("Cancel membership")}
-            </button>
+            <ConfirmButton label={t("Cancel membership")} record={m.name + ' · ' + m.id.slice(-8)}
+              onConfirm={() => void save('cancelMembership', 'MembershipStateInput', { membershipId: m.id })} />
           )}
         </article>
       ))}
@@ -184,7 +191,7 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
               autoCharge: !!f.get('method'),
               paymentMethodId: f.get('method') || null,
               equipmentIds: f.getAll('equipment'),
-            });
+            }, true, e.currentTarget);
           }}
         >
           <label>
@@ -295,6 +302,7 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
               e.preventDefault();
               const f = new FormData(e.currentTarget),
                 bps = Math.round(Number(f.get('discount')) * 100);
+              try {
               void save(
                 plan ? 'updateMembershipOffer' : 'createMembershipOffer',
                 plan ? 'UpdateMembershipOfferInput' : 'MembershipOfferInput',
@@ -306,14 +314,15 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
                   renewalPeriod: f.get('period') === 'custom' ? f.get('months') + ' months' : f.get('period'),
                   benefitPeriod: f.get('benefitMonths') ? f.get('benefitMonths') + ' months' : null,
                   currency: f.get('currency'),
-                  feeMinor: f.get('fee'),
+                  feeMinor: minor(String(f.get('fee')), String(f.get('currency'))),
                   discountMode: f.get('mode'),
                   discountBps: f.get('mode') === 'percent' ? bps : 0,
-                  discountFixedMinor: f.get('mode') === 'fixed' ? String(f.get('fixed')) : '0',
+                  discountFixedMinor: f.get('mode') === 'fixed' ? minor(String(f.get('fixed') || '0'), String(f.get('currency'))) : '0',
                   discountCategoryId: f.get('category') || null,
                   priorityBooking: f.has('priority'),
                 },
               );
+              } catch (e) { setError(message(e)); }
             }}
           >
             <label>
@@ -372,8 +381,8 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
               />
             </label>
             <label>
-              {t("Fee in minor units")}
-              <input name="fee" type="number" min="0" defaultValue={plan?.feeMinor} required />
+              {t("Plan fee")}
+              <input name="fee" type="number" min="0" step="any" defaultValue={major(plan?.feeMinor, plan?.currency ?? choices.currency)} required />
             </label>
             <label>
               {t("Discount type")}
@@ -391,8 +400,8 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
               </select>
             </label>
             <label>
-              {t("Fixed savings in minor units")}
-              <input name="fixed" type="number" min="0" defaultValue={plan?.discountFixedMinor ?? '0'} />
+              {t("Fixed savings")}
+              <input name="fixed" type="number" min="0" step="any" defaultValue={major(plan?.discountFixedMinor ?? '0', plan?.currency ?? choices.currency)} />
             </label>
             <label>
               {t("Member discount (%)")}
@@ -413,6 +422,7 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
           </form>
         </details>
       )}
+      </fieldset>
     </section>
   );
 }

@@ -40,7 +40,7 @@ import {
   trialBalance,
 } from '../../../packages/domains/src/financial-staff.ts';
 export const financialSchema = `
- input BillingInvoicePageInput{first:Int,after:String,search:String,status:String,clientId:ID,currency:String}
+ input BillingInvoicePageInput{first:Int,after:String,search:String,status:String,clientId:ID,currency:String,jobId:ID}
  input BillingChoiceInput{kind:String!,purpose:String,first:Int,after:String,search:String,clientId:ID,currency:String,id:ID}
  extend type Query{financialInvoicePage(input:BillingInvoicePageInput!):Answers!,financialInvoiceTotals(input:BillingInvoicePageInput!):Answers!,financialInvoiceDetail(invoiceId:ID!,delivery:Boolean):Answers,financialChoices(input:BillingChoiceInput!):Answers!}
  type StaffReceiptRecipient{id:ID!,name:String!,email:String!}
@@ -126,7 +126,15 @@ export const financialResolvers = {
     financialProgress: (_: unknown, a: { jobId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => staffProgress(db, c, a.jobId)),
     financialStatement: (_: unknown, a: { clientId: string; currency: string }, ctx: ApiContext) =>
-      run(ctx, false, (db, c) => staffStatement(db, c, a.clientId, a.currency)),
+      run(ctx, 'read-snapshot', async (db, c) => {
+        const statement = await staffStatement(db, c, a.clientId, a.currency);
+        const currencies = await db.query<{currency:string}>(`SELECT DISTINCT e.currency FROM journal_lines l
+          JOIN journal_entries e ON (e.tenant_id,e.id)=(l.tenant_id,l.entry_id)
+          JOIN chart_accounts a ON (a.tenant_id,a.id)=(l.tenant_id,l.account_id)
+          WHERE l.tenant_id=$1 AND l.client_id=$2 AND e.posted
+            AND a.control_role IN ('accounts_receivable','client_credit_liability') ORDER BY e.currency`,[c.actor.tenantId,a.clientId]);
+        return {...statement,availableCurrencies:currencies.rows.map(r=>r.currency)};
+      }),
     receivablesTrialBalance: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, false, trialBalance),
   },
   Mutation: {

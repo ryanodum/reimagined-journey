@@ -31,6 +31,7 @@ export interface Home {
     clientId: string;
     propertyId: string;
     title: string;
+    currency: string;
     kind: string;
     status: string;
     canCreate: boolean;
@@ -64,6 +65,8 @@ export interface Progress {
   credits: { id: string; amountMinor: string; remainingMinor: string; currency: string }[];
 }
 export interface Statement {
+  availableCurrencies:string[];
+  clientId: string;
   balanceMinor: string;
   currency: string;
   lines: { id: string; date: string; event: string; memo: string; changeMinor: string; balanceMinor: string }[];

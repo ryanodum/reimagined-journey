@@ -1,4 +1,6 @@
 'use client';
+import { RecordPicker } from './RecordPicker';
+import { useStaffRead, useSearchValue } from '../lib/use-staff-read';
 import {useWebLocale} from './WebLocale';
 import { useState } from 'react';
 import { OperationForm, usePanelQuery } from './enterprise-forms';
@@ -119,45 +121,86 @@ export function CallQaPanel() {
   );
 }
 type ChoicesData = {
-  voipWorkspace: {
-    calls: { id: string; from_e164: string; recording_ref:string|null; started_at: string }[];
-    members: { id: string; display_name: string }[];
-  };
-  jobs: { id: string; title: string }[];
+  calls: {
+    id: string;
+    from_e164: string;
+    started_at: string;
+    clientName: string | null;
+    hasRecording: boolean;
+  }[];
+  members: { id: string; display_name: string }[];
+  hasMore: boolean;
 };
 function ScoreCall({ refresh }: { refresh: () => Promise<void> }) {
-  const {t}=useWebLocale();
-  const { data, error } = usePanelQuery<ChoicesData>('{voipWorkspace jobs(limit:100){id title}}');
-  const [selected, setSelected] = useState('');
+  const { t } = useWebLocale();
+  const [search, setSearch] = useState(''),
+    [page, setPage] = useState(0),
+    [selection, setSelection] = useState<{
+      call: ChoicesData['calls'][number];
+      members: ChoicesData['members'];
+    }>();
+  const call = selection?.call;
+  const response = useStaffRead<ChoicesData>(
+    'query($i:CallChoiceFilter!){result:callChoices(input:$i)}',
+    { i: { search: useSearchValue(search), offset: page * 25 } },
+    0
+  );
+  const data = response?.data;
+  const calls = data?.calls ?? [];
+  const choices = call && !calls.some((c) => c.id === call.id) ? [call, ...calls] : calls;
   return (
     <section>
       <h2>{t('Review a call')}</h2>
-      {error && <p role="alert">{error}</p>}
+      {response?.error && <p role="alert">{response.error}</p>}
+      <label>
+        {t('Search calls')}
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(0);
+          }}
+        />
+      </label>
       <label>
         {t('Call')}
-        <select value={selected} onChange={(e) => setSelected(e.target.value)}>
+        <select
+          value={call?.id ?? ''}
+          onChange={(e) => {
+            const next = choices.find((c) => c.id === e.target.value);
+            setSelection(next && data ? { call: next, members: data.members } : undefined);
+          }}
+        >
           <option value="">{t('Choose a call…')}</option>
-          {data?.voipWorkspace.calls.map((c) => (
+          {choices.map((c) => (
             <option key={c.id} value={c.id}>
-              {new Date(c.started_at).toLocaleString()} · {c.from_e164}
+              {new Date(c.started_at).toLocaleString()} · {c.from_e164} · {c.clientName}
             </option>
           ))}
         </select>
       </label>
-      {data?.voipWorkspace.calls.find((c) => c.id === selected)?.recording_ref && (
-        <audio controls src={'/api/voip/calls/' + selected + '/recording'} />
+      {page > 0 && <button onClick={() => setPage(page - 1)}>{t('Previous')}</button>}
+      {data?.hasMore && <button onClick={() => setPage(page + 1)}>{t('Next')}</button>}
+      {call?.hasRecording && <audio controls src={'/api/voip/calls/' + call.id + '/recording'} />}
+      {selection && (
+        <ScoreEditor
+          key={selection.call.id}
+          selected={selection.call.id}
+          members={selection.members}
+          refresh={refresh}
+        />
       )}
-      {selected && data && <ScoreEditor key={selected} selected={selected} data={data} refresh={refresh} />}
     </section>
   );
 }
 function ScoreEditor({
   selected,
-  data,
+  members,
   refresh,
 }: {
   selected: string;
-  data: ChoicesData;
+  members: ChoicesData['members'];
   refresh: () => Promise<void>;
 }) {
   const {t}=useWebLocale();
@@ -200,7 +243,7 @@ function ScoreEditor({
         {t("Agent")}
         <select name="agent" defaultValue={card?.agentMemberId ?? ''}>
           <option value="">{t("Use call agent")}</option>
-          {data?.voipWorkspace.members.map((m) => (
+          {members.map((m) => (
             <option key={m.id} value={m.id}>
               {m.display_name}
             </option>
@@ -217,17 +260,7 @@ function ScoreEditor({
           ))}
         </select>
       </label>
-      <label>
-        {t("Booked job")}
-        <select name="job" defaultValue={card?.bookedJobId ?? ''}>
-          <option value="">{t("Choose if booked")}</option>
-          {data?.jobs.map((j) => (
-            <option key={j.id} value={j.id}>
-              {j.title}
-            </option>
-          ))}
-        </select>
-      </label>
+      <RecordPicker kind="job" name="job" initial={card?.bookedJobId ?? ''} label={t("Booked job")} />
       <label>
         {t("Unbooked reason")}
         <input name="reason" defaultValue={card?.unbookedReason ?? ''} />

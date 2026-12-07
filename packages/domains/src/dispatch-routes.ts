@@ -182,6 +182,18 @@ function checkedPoint(p: BookingPoint) {
     invalid('Choose valid depot coordinates.');
   return p;
 }
+export async function routeDepot(db: PoolClient, p: TrustedPolicyContext) {
+  allowed(p, 'OPS047');
+  return (
+    (
+      await db.query(
+        `SELECT route_depot_address address,ST_Y(route_depot::geometry) latitude,
+    ST_X(route_depot::geometry) longitude FROM tenants WHERE id=$1 AND route_depot IS NOT NULL`,
+        [p.account.id]
+      )
+    ).rows[0] ?? null
+  );
+}
 export async function setRouteDepot(
   db: PoolClient,
   p: TrustedPolicyContext,

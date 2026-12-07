@@ -1,4 +1,6 @@
 'use client';
+import { RecordPicker } from './RecordPicker';
+import { useOffice } from './workspace/OfficeContext';
 import {useWebLocale} from './WebLocale';
 import { useState } from 'react';
 import { amount, minor, today, val } from './workforce/model';
@@ -14,16 +16,11 @@ type Project = {
   status: string;
   phases: { jobId: string; phaseName: string; budgetMinor: string }[];
 };
-type Job = { id: string; title: string; clientId: string; currency: string };
-type Directory = {
-  listCommercialProjects: Project[];
-  clientDirectory: { id: string; displayName: string }[];
-  jobs: Job[];
-};
-const directory = `{listCommercialProjects{id projectNumber clientId name currency status phases{jobId phaseName budgetMinor}}
-  clientDirectory(limit:100){id displayName} jobs(limit:100){id title clientId currency}}`;
+type Directory = {listCommercialProjects:Project[]};
+const directory = `{listCommercialProjects{id projectNumber clientId name currency status phases{jobId phaseName budgetMinor}}}`;
 export function ProjectsPanel() {
   const {t}=useWebLocale();
+  const { card } = useOffice();
   const { data, error, refresh } = usePanelQuery<Directory>(directory),
     [selected, select] = useState('');
   const rows = data?.listCommercialProjects ?? [],
@@ -59,14 +56,10 @@ export function ProjectsPanel() {
             {t("Project name")}
             <input required name="name" />
           </label>
-          <Choices
-            name="client"
-            label={t("Customer")}
-            options={(data?.clientDirectory ?? []).map((c) => ({ id: c.id, name: c.displayName }))}
-          />
+          <RecordPicker name="client" kind="client" required label={t('Customer')} />
           <label>
             {t("Currency")}
-            <input required name="currency" pattern="[A-Z]{3}" defaultValue="USD" />
+            <input required name="currency" pattern="[A-Z]{3}" defaultValue={card?.currency} />
           </label>
           <label>
             {t("Contract value")}
@@ -90,7 +83,7 @@ export function ProjectsPanel() {
               ))}
             </select>
           </label>
-          <ProjectDetails key={p.id} project={p} jobs={data!.jobs} refreshDirectory={refresh} />
+          <ProjectDetails key={p.id} project={p} refreshDirectory={refresh} />
         </>
       ) : (
         data && <p>{t("No projects yet.")}</p>
@@ -145,11 +138,9 @@ const detail = `query($i:CommercialProjectKey!){sovWorkspace(input:$i) projectWi
  listProjectLienWaivers(input:$i){id waiverKind throughDate amountMinor status signedByName}}`;
 function ProjectDetails({
   project: p,
-  jobs,
   refreshDirectory,
 }: {
   project: Project;
-  jobs: Job[];
   refreshDirectory: () => Promise<void>;
 }) {
   const {t}=useWebLocale();
@@ -163,7 +154,7 @@ function ProjectDetails({
   const dates = (
     <>
       <label>
-        {t("Amount (")} {p.currency})<input name="amount" required inputMode="decimal" />
+        {t("Amount")} ({p.currency})<input name="amount" required inputMode="decimal" />
       </label>
       <label>
         {t("Issue date")}
@@ -213,7 +204,7 @@ function ProjectDetails({
           <dd>{data.projectWipReport.percentCompleteBps / 100}%</dd>
           {Object.entries(wipFields).map(([k, label]) => (
             <div key={k}>
-              <dt>{label}</dt>
+              <dt>{t(label)}</dt>
               <dd>{amount(data.projectWipReport[k as keyof typeof wipFields], p.currency)}</dd>
             </div>
           ))}
@@ -244,13 +235,7 @@ function ProjectDetails({
             budgetMinor: minor(val(f, 'budget'), p.currency),
           })}
         >
-          <Choices
-            name="job"
-            label={t('Job')}
-            options={jobs
-              .filter((j) => j.clientId === p.clientId && j.currency === p.currency)
-              .map((j) => ({ id: j.id, name: j.title }))}
-          />
+          <RecordPicker name="job" kind="job" required label={t('Job')} clientId={p.clientId} currency={p.currency} />
           <label>
             {t('Phase name')}
             <input name="phase" required />
@@ -260,7 +245,7 @@ function ProjectDetails({
             <input name="position" required type="number" min="1" defaultValue={p.phases.length + 1} />
           </label>
           <label>
-            {t('Budget (')} {p.currency})<input name="budget" required inputMode="decimal" />
+            {t('Budget')} ({p.currency})<input name="budget" required inputMode="decimal" />
           </label>
         </OperationForm>
       </details>
@@ -313,7 +298,7 @@ function ProjectDetails({
           {t('Description')} <input required name="description" defaultValue={line?.description} />
         </label>
         <label>
-          {t('Scheduled value (')} {p.currency})
+          {t('Scheduled value')} ({p.currency})
           <input
             required
             name="scheduled"
@@ -334,7 +319,7 @@ function ProjectDetails({
           />
         </label>
         <label>
-          {t('Stored materials this period (')} {p.currency})
+          {t('Stored materials this period')} ({p.currency})
           <input
             required
             name="stored"
@@ -345,7 +330,7 @@ function ProjectDetails({
       </OperationForm>
       {line?.previous_billed_minor === '0' && (
         <OperationForm
-          name="deleteSovLine"
+          name="deleteSovLine" confirmRecord={line.item_code + ' · ' + line.description}
           type="DeleteSovInput"
           label={t('Remove unbilled line')}
           input={() => ({ projectId: p.id, id: line.id })}
@@ -375,7 +360,7 @@ function ProjectDetails({
       <ul>
         {data?.listProjectInvoices.map((v) => (
           <li key={v.id}>
-            {v.number} · {v.isRelease ? 'Retainage release' : 'Progress draw'} ·{' '}
+            <a href={'/billing?invoice=' + v.id}>{v.number}</a> · {v.isRelease ? t('Retainage release') : t('Progress draw')} ·{' '}
             {amount(v.totalMinor, p.currency)}{' '}
             {v.hasSov && <a href={'/api/projects/aia/' + v.id}>{t('Download G702/G703 PDF')}</a>}
           </li>
@@ -407,7 +392,7 @@ function ProjectDetails({
                 .filter((h) => h.heldMinor !== '0')
                 .map((h) => ({
                   id: h.id,
-                  name: h.number + ' · ' + amount(h.heldMinor, p.currency) + ' held',
+                  name: h.number + ' · ' + t('Retainage held') + ' · ' + amount(h.heldMinor, p.currency),
                 }))}
             />
             {dates}
@@ -421,6 +406,12 @@ function ProjectDetails({
             {t(titleCase(w.waiverKind))} {t('through')} {w.throughDate} · {amount(w.amountMinor, p.currency)}{' '}
             · {w.signedByName ?? w.status}
             <a href={'/api/projects/lien/' + w.id}>{t('Download lien waiver PDF')}</a>
+            {['draft','sent'].includes(w.status) && <OperationForm name="signProjectLienWaiver" type="ProjectWaiverSignature"
+              label={t('Sign & execute lien waiver')} after={refresh}
+              input={f=>({waiverId:w.id,signedByName:val(f,'officer').trim(),signatureData:val(f,'officer').trim()})}>
+              <label>{t('Officer name')} <input name="officer" required maxLength={200}/></label>
+              <label><input type="checkbox" required/> {t('I am authorized to sign and execute this lien waiver.')}</label>
+            </OperationForm>}
             {w.status === 'draft' && (
               <OperationForm
                 name="sendLienWaiver"
@@ -471,7 +462,7 @@ function ProjectDetails({
             <input required type="date" name="through" defaultValue={today()} />
           </label>
           <label>
-            {t('Waiver amount (')} {p.currency})<input required name="amount" inputMode="decimal" />
+            {t('Waiver amount')} ({p.currency})<input required name="amount" inputMode="decimal" />
           </label>
         </OperationForm>
       </details>

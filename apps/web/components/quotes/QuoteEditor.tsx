@@ -1,4 +1,7 @@
 'use client';
+import type { DiscountRule } from '../../../../packages/domains/src/membership-discounts';
+import { useStaffRead } from '../../lib/use-staff-read';
+import { benefitsQuery, financingQuery } from './model';
 import { RecordBusinessUnit } from '../BusinessUnitsPanel';
 import { RecordCustomFields } from '../RecordCustomFields';
 import { useWebLocale } from '../WebLocale';
@@ -98,6 +101,59 @@ export function QuoteEditor({ id }: { id: string }) {
     setDraft((d) => d && { ...d, ...patch });
     setNotice('');
   };
+  const editable = !!quote?.availableFeatures.includes('FIN-002');
+  const priced = quote?.totalMinor != null;
+  const benefits = useStaffRead<DiscountRule[]>(
+    benefitsQuery,
+    { id, lines: draft?.lines.map(({ id, catalogItemId }) => ({ id, catalogItemId })) },
+    quote?.revision ?? 0,
+    priced && editable
+  );
+  const previewTier =
+    draft && quote
+      ? (draft.options.find((o) => o.id === previewOption)?.id ??
+        draft.options.find((o) => o.id === quote.selectedOptionId)?.id ??
+        draft.options.find((o) => o.isRecommended)?.id ??
+        draft.options[0]?.id)
+      : undefined;
+  let prices: ReturnType<typeof priceQuote> | undefined;
+  if (quote && draft && priced && editable && benefits?.data)
+    try {
+      const p = payload(draft, quote);
+      prices = priceQuote(
+        (p.lines ?? []).map((l) => ({
+          id: l.id!,
+          optionId: l.optionId,
+          quantity: l.quantity!,
+          unitPriceMinor: l.unitPriceMinor ?? '0',
+          unitCostMinor: l.unitCostMinor ?? '0',
+          taxBps: l.taxBps ?? 0,
+          componentRateUnits:
+            (l.useDocumentTax ?? (l.taxBps ?? 0) === 0) ? quote.documentRateUnits : undefined,
+          discountBps: l.discountBps ?? 0,
+          discountFixedMinor: l.discountFixedMinor,
+          isOptional: !!l.optional,
+          isPreselected: !!l.preselected,
+          isSelected: !l.optional || !!l.preselected,
+        })),
+        {
+          ...p,
+          memberDiscount: benefits.data,
+          selectedOptionId: previewTier,
+          discountOrder: quote.discountOrder,
+        }
+      );
+    } catch {
+      /* While a money field is being edited, wait for a complete amount. */
+    }
+  const savedOption = quote?.options?.find((option) => option.id === previewTier);
+  const amount = prices?.totalMinor ?? (!dirty ? (savedOption?.totalMinor ?? quote?.totalMinor) : null);
+  const financing = useStaffRead<StaffQuote['financingPreview']>(
+    financingQuery,
+    { id, amount },
+    quote?.revision ?? 0,
+    amount != null && quote?.currency === 'USD'
+  );
   if (!quote || !draft)
     return (
       <section className="quote-screen">
@@ -105,9 +161,37 @@ export function QuoteEditor({ id }: { id: string }) {
         {!error && <p role="status">Loading quote…</p>}
       </section>
     );
-  const features = quote.availableFeatures,
-    editable = features.includes('FIN-002'),
-    priced = quote.totalMinor !== null;
+  const features = quote.availableFeatures;
+  const memberName = prices ? prices.memberName : !dirty ? quote.memberDiscountName : null;
+  const memberAmount = prices?.memberDiscountMinor ?? quote.memberDiscountMinor;
+  const financingPreview = financing?.data;
+  const benefitsSummary = (
+    <>
+      {memberName && memberAmount && (
+        <p>
+          {t('Member savings')}: {memberName} −{money(memberAmount, quote.currency)}
+        </p>
+      )}
+      {financingPreview && (
+        <div>
+          <strong>{t('Financing estimate')}</strong>
+          {financingPreview.eligible ? (
+            financingPreview.plans.map((p) => (
+              <p key={p.months}>
+                {money(p.monthlyMinor, quote.currency)} / {t('month')} · {p.months} {t('months')} ·{' '}
+                {p.aprBps / 100}% APR
+              </p>
+            ))
+          ) : (
+            <p>
+              {t('Eligible amount range')} {money(financingPreview.minMinor, quote.currency)} –{' '}
+              {money(financingPreview.maxMinor, quote.currency)}
+            </p>
+          )}
+        </div>
+      )}
+    </>
+  );
   const comparison=latest?reconcileDraft(initial(quote),draft,initial(latest),choices):null;
   const canReapply=latest?.availableFeatures.includes('FIN-002') && latest.canEditPrices===quote.canEditPrices && latest.canEditCosts===quote.canEditCosts;
   async function save():Promise<number|null> {
@@ -146,30 +230,6 @@ export function QuoteEditor({ id }: { id: string }) {
       setBusy(false);
     }
   }
-  const previewTier = draft.options.find(o=>o.id===previewOption)?.id ?? draft.options.find(o=>o.id===quote.selectedOptionId)?.id ??
-    draft.options.find(o=>o.isRecommended)?.id ?? draft.options[0]?.id;
-  let prices: ReturnType<typeof priceQuote> | undefined;
-  if (priced && editable)
-    try {
-      const p = payload(draft, quote);
-      prices = priceQuote(
-        (p.lines ?? []).map((l) => ({
-          id: l.id!, optionId:l.optionId,
-          quantity: l.quantity!,
-          unitPriceMinor: l.unitPriceMinor ?? '0',
-          unitCostMinor: l.unitCostMinor ?? '0',
-          taxBps: l.taxBps ?? 0,
-          componentRateUnits: (l.useDocumentTax ?? (l.taxBps ?? 0) === 0) ? quote.documentRateUnits : undefined,
-          discountBps: l.discountBps ?? 0, discountFixedMinor:l.discountFixedMinor,
-          isOptional: !!l.optional,
-          isPreselected: !!l.preselected,
-          isSelected: !l.optional || !!l.preselected
-        })),
-        {...p,selectedOptionId:previewTier,discountOrder:quote.discountOrder}
-      );
-    } catch {
-      /* While a money field is being edited, wait for a complete amount. */
-    }
   return (
     <section className="quote-screen">
       <QuoteLeaveDialog dirty={dirty} busy={busy} reconciling={!!latest} save={save} quoteId={id}/>
@@ -501,6 +561,7 @@ export function QuoteEditor({ id }: { id: string }) {
                   </b>
                 </div>
               )}
+              {draft.showTotal && benefitsSummary}
               {draft.terms && <p className="quote-preview-terms">{draft.terms}</p>}
             </div>
           </section>
@@ -520,10 +581,10 @@ export function QuoteEditor({ id }: { id: string }) {
                 )}
                 <dt>{t('Total')}</dt>
                 <dd>
-                  <strong>{money(prices?.totalMinor ?? quote.totalMinor, quote.currency)}</strong>
+                  <strong>{money(amount ?? null, quote.currency)}</strong>
                 </dd>
                 <dt>Deposit</dt>
-                <dd>{money(prices?.depositMinor ?? quote.depositMinor, quote.currency)}</dd>
+                <dd>{money(prices?.depositMinor ?? (!dirty ? savedOption?.depositMinor ?? quote.depositMinor : null), quote.currency)}</dd>
                 {quote.marginMinor != null && (
                   <>
                     <dt>Internal profit</dt>
@@ -537,6 +598,8 @@ export function QuoteEditor({ id }: { id: string }) {
                   </>
                 )}
               </dl>
+              {benefitsSummary}
+              <Alert>{benefits?.error || financing?.error}</Alert>
             </section>
           )}
           <QuoteActions quote={quote} dirty={dirty} reload={load} notify={setNotice} problem={setError} />

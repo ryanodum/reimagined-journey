@@ -487,5 +487,12 @@
   "Below profit threshold": "Por debajo del umbral de beneficio",
   "Margin": "Margen",
   "Threshold": "Umbral",
-  "Job profitability": "Rentabilidad del trabajo"
+  "Job profitability": "Rentabilidad del trabajo",
+  "The selected job is unavailable.": "El trabajo seleccionado no está disponible.",
+  "Choose a customer to continue.": "Elige un cliente para continuar.",
+  "Issue invoice to": "Emitir factura a",
+  "Record deposit for": "Registrar depósito para",
+  "Create invoice": "Crear factura",
+  "Change status…": "Cambiar estado…",
+  "Currency": "Moneda"
 }

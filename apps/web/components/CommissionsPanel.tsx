@@ -1,8 +1,11 @@
 'use client';
 import { useWebLocale } from './WebLocale';
-import { useCallback, useEffect, useState } from 'react';
-import { useWorkspace } from './WorkspaceContext';
-import { graph, message } from '../lib/staff';
+import { useState } from 'react';
+import { useOffice } from './workspace/OfficeContext';
+import { percentToBasisPoints } from './commission-inputs';
+import { major as toMajor } from './quotes/model';
+import { useStaffRead } from '../lib/use-staff-read';
+import { message } from '../lib/staff';
 import { mutate, amount, minor as toMinor } from './workforce/model';
 type Entry = {
   id: string;
@@ -40,22 +43,32 @@ type Data = {
   listCommissionRules?: Rule[];
   commissionRuleChoices?: { items: Choice[]; categories: Choice[]; members: Choice[] };
 };
-const minor = (value: string) => toMinor(value, 'USD');
-const major = (v?: string | null) =>
-  v == null ? '' : BigInt(v) / 100n + '.' + String(BigInt(v) % 100n).padStart(2, '0');
 const modes = ['flat', 'percent_revenue', 'percent_gross_profit', 'tiered', 'spiff'];
 export function CommissionsPanel() {
   const { t, systemValue } = useWebLocale();
-  const { role } = useWorkspace(),
-    admin = ['owner', 'admin'].includes(role),
-    office = admin || role === 'manager';
-  const [data, setData] = useState<Data>(),
+  const { card } = useOffice();
+  const currency = card!.currency;
+  const admin = card!.tools.includes('configureCommissions');
+  const readRules = card!.tools.includes('commissionRules');
+  const major = (value?: string | null) => toMajor(value, currency);
+  const minor = (value: string) => toMinor(value, currency);
+  const [revision, refresh] = useState(0),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [mode, setMode] = useState('flat'),
     [selected, setSelected] = useState<Rule>();
   const [filters, filter] = useState({ from: '', to: '', status: '', member: '', job: '' });
   const [tierCount, setTierCount] = useState(1);
+  const entriesRead = useStaffRead<Entry[]>(
+    'query{result:listCommissionEntries{id memberId jobName invoiceNumber jobId invoiceId memberName ruleName currency commissionAmountMinor earnedOn status}}',
+    {}, revision);
+  const rulesRead = useStaffRead<Rule[]>(
+    'query{result:listCommissionRules{id name mode triggerEvent splitMode active flatAmountMinor rateBps appliesToCatalogItemId appliesToCategoryId appliesToMemberId appliesToRoleKey priority tiers{minAmountMinor maxAmountMinor rateBps}}}',
+    {}, revision, readRules);
+  const choicesRead = useStaffRead<Data['commissionRuleChoices']>(
+    'query{result:commissionRuleChoices{items{id name} categories{id name} members{id name}}}', {}, revision, admin);
+  const data = entriesRead?.data ? {listCommissionEntries:entriesRead.data,listCommissionRules:rulesRead?.data,
+    commissionRuleChoices:choicesRead?.data} : undefined;
   const entries = (data?.listCommissionEntries ?? []).filter(
     (e) =>
       (!filters.from || e.earnedOn >= filters.from) &&
@@ -93,21 +106,12 @@ export function CommissionsPanel() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  const refresh = useCallback(async () => {
-    setData(
-      await graph<Data>(`{listCommissionEntries{id memberId jobName invoiceNumber jobId invoiceId memberName ruleName currency commissionAmountMinor earnedOn status}
- ${office ? 'listCommissionRules{id name mode triggerEvent splitMode active flatAmountMinor rateBps appliesToCatalogItemId appliesToCategoryId appliesToMemberId appliesToRoleKey priority tiers{minAmountMinor maxAmountMinor rateBps}}' : ''} ${admin ? 'commissionRuleChoices{items{id name} categories{id name} members{id name}}' : ''}}`),
-    );
-  }, [admin, office]);
-  useEffect(() => {
-    refresh().catch((e) => setError(message(e)));
-  }, [refresh]);
   async function run(op: string, type: string, input: Record<string, unknown>) {
     setError('');
     setBusy(true);
     try {
-      await mutate(op, type, input, 'id');
-      await refresh();
+      await mutate(op, type, input, op.startsWith('calculate') ? 'created' : 'id');
+      refresh(n=>n+1);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -117,7 +121,7 @@ export function CommissionsPanel() {
   return (
     <main className="panel">
       <h1>{t("Technician commissions")}</h1>
-      {error && <p role="alert">{error}</p>}
+      {(error || entriesRead?.error || rulesRead?.error || choicesRead?.error) && <p role="alert">{error || entriesRead?.error || rulesRead?.error || choicesRead?.error}</p>}
       {data && (
         <fieldset disabled={busy}>
           <section>
@@ -207,6 +211,9 @@ export function CommissionsPanel() {
                     <td>{systemValue(e.status)}</td>
                     {admin && (
                       <td>
+                        {(e.invoiceId || e.jobId) && <button onClick={() => e.invoiceId
+                          ? run('calculateInvoiceCommissions', 'InvoiceCommissionInput', { invoiceId: e.invoiceId })
+                          : run('calculateJobCommissions', 'JobCommissionInput', { jobId: e.jobId })}>{t("Recalculate")}</button>}
                         {e.status === 'pending' && (
                           <button
                             onClick={() => run('approveCommissionEntry', 'CommissionAction', { id: e.id })}
@@ -228,7 +235,7 @@ export function CommissionsPanel() {
               </tbody>
             </table>
           </section>
-          {office && (
+          {readRules && (
             <section>
               <h2>{t("Commission rules")}</h2>
               <ul>
@@ -263,12 +270,13 @@ export function CommissionsPanel() {
                     e.preventDefault();
                     const f = new FormData(e.currentTarget),
                       get = (k: string) => String(f.get(k) ?? '').trim();
+                    try {
                     const tiers =
                       mode === 'tiered'
                         ? Array.from({ length: tierCount }, (_, i) => ({
                             minAmountMinor: minor(get('min' + i)),
                             maxAmountMinor: get('max' + i) ? minor(get('max' + i)) : null,
-                            rateBps: Math.round(Number(get('percent' + i)) * 100),
+                            rateBps: percentToBasisPoints(get('percent' + i)),
                           }))
                         : undefined;
                     void run('saveCommissionRule', 'CommissionRuleInput', {
@@ -278,7 +286,7 @@ export function CommissionsPanel() {
                       triggerEvent: get('trigger'),
                       splitMode: get('split'),
                       flatAmountMinor: ['flat', 'spiff'].includes(mode) ? minor(get('flat')) : null,
-                      rateBps: mode.startsWith('percent') ? Number(get('rate')) : null,
+                      rateBps: mode.startsWith('percent') ? percentToBasisPoints(get('rate')) : null,
                       appliesToCatalogItemId: get('item') || null,
                       appliesToCategoryId: get('category') || null,
                       appliesToMemberId: get('member') || null,
@@ -286,6 +294,7 @@ export function CommissionsPanel() {
                       priority: Number(get('priority')),
                       tiers,
                     });
+                    } catch (e) { setError(message(e)); }
                   }}
                 >
                   <label>
@@ -369,27 +378,27 @@ export function CommissionsPanel() {
                   </label>
                   {['flat', 'spiff'].includes(mode) && (
                     <label>
-                      {t("Amount (dollars)")}
+                      {t("Amount")} ({currency})
                       <input
                         required
                         name="flat"
                         type="number"
                         min="0"
-                        step="0.01"
+                        step="any"
                         defaultValue={major(selected?.flatAmountMinor)}
                       />
                     </label>
                   )}
                   {mode.startsWith('percent') && (
                     <label>
-                      {t("Rate (basis points)")}
+                      {t("Rate (%)")}
                       <input
                         required
                         name="rate"
                         type="number"
                         min="0"
-                        max="10000"
-                        defaultValue={selected?.rateBps ?? ''}
+                        max="100" step=".01"
+                        defaultValue={selected?.rateBps == null ? '' : selected.rateBps / 100}
                       />
                     </label>
                   )}
@@ -399,22 +408,22 @@ export function CommissionsPanel() {
                       {Array.from({ length: tierCount }, (_, i) => (
                         <div key={i}>
                           <label>
-                            {t("Minimum ($)")}
+                            {t("Minimum")} ({currency})
                             <input
                               required
                               type="number"
                               min="0"
-                              step=".01"
+                              step="any"
                               name={'min' + i}
                               defaultValue={major(selected?.tiers[i]?.minAmountMinor) || (i === 0 ? '0' : '')}
                             />
                           </label>
                           <label>
-                            {t("Maximum ($, optional)")}
+                            {t("Maximum (optional)")} ({currency})
                             <input
                               type="number"
                               min="0"
-                              step=".01"
+                              step="any"
                               name={'max' + i}
                               defaultValue={major(selected?.tiers[i]?.maxAmountMinor)}
                             />

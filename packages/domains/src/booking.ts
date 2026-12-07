@@ -610,18 +610,56 @@ interface RequestRecord {
   latitude: number | null;
   longitude: number | null;
 }
-async function lockRequest(db: PoolClient, tenant: string, requestId: string): Promise<RequestRecord> {
+async function readRequest(
+  db: PoolClient,
+  tenant: string,
+  requestId: string,
+  lock: boolean
+): Promise<RequestRecord> {
   const row = (
     await db.query<RequestRecord>(
       `SELECT r.id,r.client_id,r.property_id,r.form_id,r.form_version,r.status,r.summary,
     p.postal_code AS "postalCode",ST_Y(p.location::geometry) AS latitude,ST_X(p.location::geometry) AS longitude
     FROM requests r LEFT JOIN properties p ON (p.tenant_id,p.id)=(r.tenant_id,r.property_id)
-    WHERE r.tenant_id=$1 AND r.id=$2 FOR UPDATE OF r`,
+    WHERE r.tenant_id=$1 AND r.id=$2 ${lock ? 'FOR UPDATE OF r' : ''}`,
       [tenant, id(requestId)]
     )
   ).rows[0];
   if (!row) throw new BookingError('NOT_FOUND', 'Request not found');
   return row;
+}
+async function requestDuration(db: PoolClient, tenant: string, requestId: string) {
+  return (
+    await db.query<{ minutes: string | null; currenciesOk: boolean; serviceIds: string[] }>(
+      `SELECT sum(r.quantity::bigint*r.unit_duration_minutes)::text AS minutes,
+      coalesce(bool_and(r.currency=t.currency),true) AS "currenciesOk",coalesce(array_agg(r.service_id),ARRAY[]::uuid[]) AS "serviceIds" FROM requested_services r JOIN tenants t ON t.id=r.tenant_id
+      WHERE r.tenant_id=$1 AND r.request_id=$2`,
+      [tenant, requestId]
+    )
+  ).rows[0]!;
+}
+export async function requestSchedulingSlots(
+  db: PoolClient,
+  tenant: string,
+  input: {
+    requestId: string;
+    formId: string;
+    fromDay: string;
+    assessment: boolean;
+  },
+  routes: BookingRoutes = configuredBookingRoutes()
+) {
+  const req = await readRequest(db, tenant, input.requestId, false);
+  if (!['new', 'assessed'].includes(req.status) || req.latitude === null || req.longitude === null) return [];
+  const point = { latitude: req.latitude, longitude: req.longitude, postalCode: req.postalCode };
+  const form = await formAt(db, tenant, input.formId, point);
+  const duration = await requestDuration(db, tenant, req.id);
+  if (!input.assessment && !duration.minutes && form.booking_type === 'service') return [];
+  const minutes = input.assessment
+    ? form.assessment_duration_minutes
+    : Number(duration.minutes ?? form.assessment_duration_minutes);
+  const slots = await candidates(db, tenant, form, point, input.fromDay, 7, minutes, undefined, null, routes);
+  return [...new Set(slots.map((s) => s.startsAt))].sort();
 }
 export async function bookingConfirmation(
   db: PoolClient,
@@ -721,7 +759,7 @@ async function schedule(
     input.commandId,
     [mode, id(input.requestId), start, member ?? null, input.formId ?? null],
     async () => {
-      const req = await lockRequest(db, tenant, input.requestId);
+      const req = await readRequest(db, tenant, input.requestId, true);
       if (req.status === 'converted' && mode === 'convert') {
         const existing = await bookingConfirmation(db, tenant, req.id);
         if (existing.jobId) return existing;
@@ -739,14 +777,7 @@ async function schedule(
         throw new BookingError('CONFLICT', 'Booking form changed or does not accept scheduled bookings');
       }
       const assessment = mode === 'assessment' || (mode === 'submit' && form.booking_type === 'assessment');
-      const duration = (
-        await db.query<{ minutes: string | null; currenciesOk: boolean; serviceIds: string[] }>(
-          `SELECT sum(r.quantity::bigint*r.unit_duration_minutes)::text AS minutes,
-      coalesce(bool_and(r.currency=t.currency),true) AS "currenciesOk",coalesce(array_agg(r.service_id),ARRAY[]::uuid[]) AS "serviceIds" FROM requested_services r JOIN tenants t ON t.id=r.tenant_id
-      WHERE r.tenant_id=$1 AND r.request_id=$2`,
-          [tenant, req.id]
-        )
-      ).rows[0]!;
+      const duration = await requestDuration(db, tenant, req.id);
       if (mode === 'submit') await lockSelectedFormServices(db,tenant,form.id,duration.serviceIds);
       if (!duration.currenciesOk) invalid('Request prices must use the account currency');
       if (!assessment && !duration.minutes && form.booking_type === 'service')
@@ -855,7 +886,7 @@ async function changeAssessment(
   action: 'approve' | 'decline' | 'complete'
 ) {
   return command(db, tenant, input.commandId, [action, id(input.requestId)], async () => {
-    const req = await lockRequest(db, tenant, input.requestId);
+    const req = await readRequest(db, tenant, input.requestId, true);
     const required = action === 'complete' ? 'scheduled' : 'pending_assessment';
     if (req.status !== required)
       throw new BookingError('CONFLICT', 'The assessment is no longer in the required state');

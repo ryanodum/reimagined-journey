@@ -153,11 +153,15 @@ export function DispatchProPanel({
   function setSkills(skills: Requirement[]) {
     return save('setJobRequiredSkills', 'JobSkillsInput', { jobId: job, skills });
   }
+  const skillKeys = [...new Set([...(data?.listMemberSkills ?? []).map(s=>s.skillKey), ...(requirements ?? []).map(s=>s.skillKey)])].sort();
+  const slug = (s:string) => s.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  const skill = (input:string) => skillKeys.find(key=>slug(key)===slug(input)) ?? slug(input);
   const units = data?.listBusinessUnits,
     jobs = data?.dispatchProChoices.jobs;
   return (
     <main className="panel">
       <h1>{t("Dispatch Pro")}</h1>
+      <datalist id="dispatch-skills">{skillKeys.map(key=><option key={key} value={key}/>)}</datalist>
       {error && <p role="alert">{error}</p>}
       {!recommendOnly && (
         <fieldset disabled={busy}>
@@ -203,6 +207,7 @@ export function DispatchProPanel({
                 const f = form(e);
                 void save('upsertMemberSkill', 'MemberSkillInput', {
                   ...Object.fromEntries(f),
+                  skillKey: skill(val(f, 'skillKey')),
                   expiresOn: val(f, 'expiresOn') || null,
                   proficiency: Number(f.get('proficiency')),
                 });
@@ -215,7 +220,7 @@ export function DispatchProPanel({
                 </select>
               </label>
               <label>
-                {t("Skill key")} <input name="skillKey" required />
+                {t("Skill key")} <input list="dispatch-skills" name="skillKey" required />
               </label>
               <label>
                 {t("Label")} <input name="label" required />
@@ -271,7 +276,7 @@ export function DispatchProPanel({
               <form
                 onSubmit={(e) => {
                   const f = form(e),
-                    skillKey = val(f, 'key');
+                    skillKey = skill(val(f, 'key'));
                   void setSkills([
                     ...requirements.filter((r) => r.skillKey !== skillKey),
                     {
@@ -283,7 +288,7 @@ export function DispatchProPanel({
                 }}
               >
                 <label>
-                  {t("Required skill key")} <input name="key" required />
+                  {t("Required skill key")} <input list="dispatch-skills" name="key" required />
                 </label>
                 <label>
                   {t("Minimum proficiency")}{' '}
@@ -439,6 +444,7 @@ export function DispatchProPanel({
       {office && !recommendOnly && (
         <fieldset disabled={busy}>
           <legend>{t("Capacity planning")}</legend>
+          {units?.length === 0 && <a href="/workforce/business-units">{t("Create a business unit to plan capacity.")}</a>}
           <ul>
             {data?.listCapacityBuckets?.map((b) => (
               <li key={b.id}>

@@ -1,4 +1,7 @@
 'use client';
+import { major, minor } from './quotes/model';
+import { ConfirmButton } from './ConfirmButton';
+import { useOffice } from './workspace/OfficeContext';
 import { useWebLocale } from './WebLocale';
 import { useEffect, useState } from 'react';
 import { message } from '../lib/staff';
@@ -39,11 +42,15 @@ const query = `query($i:DivisionalPnlFilter!){listBusinessUnits{id name code div
   grossProfitMinor grossMarginPct quoteConversionPct averageTicketMinor goalAttainmentPct}}`;
 const pct = (n: number | null) => (n === null ? '—' : n + '%');
 export function BusinessUnitsPanel() {
+  const { card } = useOffice();
+  return card ? <BusinessUnitWorkspace timezone={card.timezone} currency={card.currency}/> : null;
+}
+function BusinessUnitWorkspace({ timezone, currency }: { timezone:string; currency:string }) {
   const { t,systemValue } = useWebLocale();
   const graph = useWorkspaceGraph();
   const { role } = useWorkspace(),
     admin = ['owner', 'admin'].includes(role);
-  const [today] = useState(() => new Date().toISOString().slice(0, 10));
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const [range, setRange] = useState({ startDate: today.slice(0, 8) + '01', endDate: today });
   const [revision, setRevision] = useState(0),
     [data, setData] = useState<Data>(),
@@ -159,12 +166,8 @@ export function BusinessUnitsPanel() {
                   {t("Edit")} {u.name}
                 </button>
                 {u.active && (
-                  <button
-                    disabled={busy}
-                    onClick={() => save('archiveBusinessUnit', 'DivisionRecordAction', { id: u.id })}
-                  >
-                    {t("Archive")}
-                  </button>
+                  <ConfirmButton disabled={busy} label={t("Archive")} record={u.name}
+                    onConfirm={() => save('archiveBusinessUnit', 'DivisionRecordAction', { id: u.id })} />
                 )}
               </>
             )}
@@ -179,13 +182,16 @@ export function BusinessUnitsPanel() {
             onSubmit={(e) => {
               e.preventDefault();
               const f = new FormData(e.currentTarget);
+              try {
               void save('saveBusinessUnit', 'BusinessUnitInput', {
                 ...Object.fromEntries(f),
+                monthlyRevenueGoalMinor: minor(val(f, 'goal'), val(f, 'currency')),
                 id: edit?.id,
                 active: edit?.active ?? true,
                 phoneNumberId: val(f, 'phoneNumberId') || null,
                 defaultWarehouseId: val(f, 'defaultWarehouseId') || null,
               });
+              } catch (e) { setError(message(e)); }
             }}
           >
             <label>
@@ -219,14 +225,13 @@ export function BusinessUnitsPanel() {
             </label>
             <label>
               {t("Currency")}{' '}
-              <input name="currency" pattern="[A-Z]{3}" defaultValue={edit?.currency ?? 'USD'} required />
+              <input name="currency" pattern="[A-Z]{3}" defaultValue={edit?.currency ?? currency} required />
             </label>
             <label>
-              {t("Monthly goal in minor units")}{' '}
+              {t("Monthly revenue goal")}{' '}
               <input
-                name="monthlyRevenueGoalMinor"
-                pattern="[0-9]+"
-                defaultValue={edit?.monthlyRevenueGoalMinor ?? '0'}
+                name="goal" type="number" min="0" step="any"
+                defaultValue={edit ? major(edit.monthlyRevenueGoalMinor, edit.currency) : '0'}
                 required
               />
             </label>

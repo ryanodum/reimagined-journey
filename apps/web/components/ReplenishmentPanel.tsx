@@ -1,4 +1,5 @@
 'use client';
+import { useOffice } from './workspace/OfficeContext';
 import { useWebLocale } from './WebLocale';
 import { Choices, OperationForm, usePanelQuery } from './enterprise-forms';
 import { val } from './workforce/model';
@@ -22,17 +23,20 @@ type Data = {
   listInventoryLocations: { id: string; name: string; kind: string; active: boolean }[];
   listVendors: { id: string; name: string; active: boolean }[];
 };
-const query = `{listInventoryLocations{id name kind active} listVendors{id name active} listReplenishmentRuns{id runNumber warehouseName status
+const query = `query($choices:Boolean!){listInventoryLocations @include(if:$choices){id name kind active} listVendors @include(if:$choices){id name active} listReplenishmentRuns{id runNumber warehouseName status
   lines{id targetName itemName actionKind onHandSnapshot reorderPointSnapshot suggestedQuantity approvedQuantity vendorId purchaseOrderId}}}`;
 export function ReplenishmentPanel() {
   const { t } = useWebLocale();
-  const { data, error, refresh } = usePanelQuery<Data>(query);
-  const vendors = data?.listVendors.filter((v) => v.active) ?? [];
+  const tools = useOffice().card?.tools ?? [];
+  const edit = tools.includes('editReplenishment');
+  const choices = tools.includes('replenishmentChoices');
+  const { data, error, refresh } = usePanelQuery<Data>(query, { choices });
+  const vendors = data?.listVendors?.filter((v) => v.active) ?? [];
   return (
     <main className="panel">
       <h1>{t("Truck replenishment")}</h1>
       {error && <p role="alert">{error}</p>}
-      <OperationForm
+      {choices && <OperationForm
         name="generateReplenishmentRun"
         type="GenerateReplenishmentInput"
         label={t("Generate pick ticket")}
@@ -48,7 +52,7 @@ export function ReplenishmentPanel() {
           options={data?.listInventoryLocations.filter((l) => l.active && l.kind === 'warehouse') ?? []}
         />
         <Choices name="vendor" label={t("Default vendor")} optional options={vendors} />
-      </OperationForm>
+      </OperationForm>}
       {data?.listReplenishmentRuns.length === 0 && <p>{t("No replenishment runs yet.")}</p>}
       {data?.listReplenishmentRuns.map((r) => (
         <section key={r.id}>
@@ -81,7 +85,7 @@ export function ReplenishmentPanel() {
             </tbody>
           </table>
           {!r.lines.length && <p>{t("Stock meets the configured levels.")}</p>}
-          {r.status === 'draft' && (
+          {edit && r.status === 'draft' && (
             <OperationForm
               name="approveReplenishmentRun"
               type="ApproveReplenishmentInput"
@@ -92,7 +96,7 @@ export function ReplenishmentPanel() {
                 lines: r.lines.map((l) => ({
                   lineId: l.id,
                   approvedQuantity: val(f, l.id),
-                  vendorId: val(f, 'vendor-' + l.id) || null,
+                  vendorId: choices ? val(f, 'vendor-' + l.id) || null : l.vendorId,
                 })),
               })}
             >
@@ -110,7 +114,7 @@ export function ReplenishmentPanel() {
                       defaultValue={l.approvedQuantity}
                     />
                   </label>
-                  {l.actionKind === 'vendor_po' && (
+                  {choices && l.actionKind === 'vendor_po' && (
                     <label>
                       {t("Vendor")}
                       <select name={'vendor-' + l.id} defaultValue={l.vendorId ?? ''}>
@@ -127,7 +131,7 @@ export function ReplenishmentPanel() {
               ))}
             </OperationForm>
           )}
-          {r.status === 'approved' && (
+          {edit && r.status === 'approved' && (
             <OperationForm
               name="fulfillReplenishmentRun"
               type="ReplenishmentRunAction"
@@ -136,7 +140,7 @@ export function ReplenishmentPanel() {
               label={t("Transfer stock and draft orders")}
             />
           )}
-          {['draft', 'approved'].includes(r.status) && (
+          {edit && ['draft', 'approved'].includes(r.status) && (
             <OperationForm
               name="cancelReplenishmentRun"
               type="ReplenishmentRunAction"

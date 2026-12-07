@@ -12,6 +12,7 @@ export type InvoicePageInput = {
   after?: string;
   search?: string;
   status?: string;
+  jobId?: string;
   clientId?: string;
   currency?: string;
 };
@@ -195,6 +196,10 @@ function invoiceFilter(
   if (!grantedScope(c.policy.grants, 'pricing', 'read')) sql.push('false');
   if (oneId) sql.push('i.id=' + p.add(id(oneId)));
   if (spec.clientId) sql.push('i.client_id=' + p.add(spec.clientId));
+  if (input.jobId) {
+    const job = p.add(id(input.jobId));
+    sql.push(`EXISTS (SELECT FROM invoice_sources s WHERE (s.tenant_id,s.invoice_id)=(i.tenant_id,i.id) AND s.job_id=${job})`);
+  }
   if (spec.currency) sql.push('i.currency=' + p.add(spec.currency));
   if (status === 'all') sql.push("i.state IN ('draft','issued','paid','written_off','void')");
   else if (status === 'signable') sql.push("i.state IN ('issued','paid')");
@@ -226,7 +231,7 @@ export async function financialInvoicePage(
   const page = paging(
     input,
     c,
-    ['invoices', f.status, f.spec.search, f.spec.clientId, f.spec.currency],
+    ['invoices', f.status, f.spec.search, f.spec.clientId, f.spec.currency, input.jobId ?? null],
     [
       { column: issued, cast: 'date' },
       { column: 'i.number', cast: 'text' },
@@ -376,7 +381,7 @@ export async function financialChoices(db: PoolClient, c: WorkContext, input: Ch
     const create = visibility(c, p, 'job', 'FIN-028', true),
       deposit = visibility(c, p, 'job', 'FIN-040', true),
       schedule = visibility(c, p, 'job', 'FIN-041', true);
-    fields = `j.id,j.client_id AS "clientId",j.property_id AS "propertyId",j.title,j.kind,j.status,
+    fields = `j.id,j.client_id AS "clientId",j.property_id AS "propertyId",j.title,j.kind,j.status,j.currency,
       ${create} AS "canCreate",${schedule} AS "canSchedule",${deposit} AS "canDeposit",j.job_number::text "sortNumber"`;
     if (purpose === 'create' && input.id) fields += `,${savedLineInvoiceState} AS "invoiceState"`;
     from = 'jobs j JOIN fsm.job_access a ON (a.tenant_id,a.id)=(j.tenant_id,j.id)';
@@ -386,6 +391,7 @@ export async function financialChoices(db: PoolClient, c: WorkContext, input: Ch
       visibility(c, p, 'job', 'OPS059'),
       visibility(c, p, 'job', 'FIN-037'),
     );
+    if (spec.currency) where.push('j.currency=' + p.add(spec.currency));
     if (spec.clientId) where.push('j.client_id=' + p.add(spec.clientId));
     if (purpose === 'create' || purpose === 'ready') where.push(create);
     if (purpose === 'deposit') where.push(deposit);

@@ -299,11 +299,11 @@ export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; 
                 mutate('reviseFinancialProgress', 'FinancialRevision', {
                   jobId: key,
                   expectedVersion: plan.version,
-                  changeMinor: minor(val(f, 'change'), h.currency),
+                  changeMinor: minor(val(f, 'change'), plan.currency),
                   reason: val(f, 'reason'),
                   taxable: f.has('taxable'),
                   approvedOn: val(f, 'approved'),
-                  futureStages: editStages ? decode(rows, h.currency) : undefined,
+                  futureStages: editStages ? decode(rows, plan.currency) : undefined,
                 }),
               t('Approved scope revised.')
             );
@@ -313,7 +313,7 @@ export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; 
           <div className="wf-fields">
             <label>
               {t('Price change before tax (')}
-              {h.currency})
+              {plan.currency})
               <input name="change" defaultValue="0" type="number" step="any" required />
             </label>
             <label>
@@ -333,7 +333,7 @@ export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; 
             <input type="checkbox" checked={editStages} onChange={(e) => setEditStages(e.target.checked)} />{' '}
             {t('Edit upcoming installments')}
           </label>
-          {editStages && <Stages rows={rows} set={setRows} currency={h.currency} />}
+          {editStages && <Stages rows={rows} set={setRows} currency={plan.currency} />}
           <button>{t('Apply scope revision')}</button>
         </form>
       )}

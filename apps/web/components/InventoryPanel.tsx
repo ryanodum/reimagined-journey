@@ -1,4 +1,9 @@
 'use client';
+import { RecordPicker } from './RecordPicker';
+import { ConfirmButton } from './ConfirmButton';
+import { useCommandIntent } from './command-intent';
+import { minor } from './quotes/model';
+import { useOffice } from './workspace/OfficeContext';
 import { useWebLocale } from './WebLocale';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { graph, message } from '../lib/staff';
@@ -42,7 +47,6 @@ type Data = {
   listStockLevels: Stock[];
   listInventoryAlerts: Alert[];
   inventoryChoices?: { items: Choice[]; members: Choice[] };
-  jobs?: { id: string; title: string; number: string }[];
   listVendors?: Vendor[];
   listInternalPurchaseOrders?: Order[];
 };
@@ -76,26 +80,55 @@ export function InventoryPanel() {
   const [editing, setEditing] = useState<Vendor>(),
     [lineIds, setLineIds] = useState(['first']),
     latest = useRef(0);
+  const { card } = useOffice();
+  const intent = useCommandIntent();
+  const [notice, setNotice] = useState('');
   const refresh = useCallback(async () => {
     const request = ++latest.current;
     const response = await graph<Data>(
       `query($f:InventoryFilter){
  listInventoryLocations{id name kind active} listStockLevels(input:$f){id locationId catalogItemId locationName itemName sku quantityOnHand quantityAllocated reorderPoint}
  listInventoryAlerts{id locationName itemName status quantityOnHand reorderPoint}
- ${office ? 'jobs(limit:100){id title number} inventoryChoices{items{id name} members{id name}} listVendors{id name active code contactName email phone accountNumber paymentTerms notes} listInternalPurchaseOrders{id number status vendorId deliveryRef vendorName locationName lines{id name receivedQuantity quantity}}' : ''}}`,
+ ${office ? 'inventoryChoices{items{id name} members{id name}} listVendors{id name active code contactName email phone accountNumber paymentTerms notes} listInternalPurchaseOrders{id number status vendorId deliveryRef vendorName locationName lines{id name receivedQuantity quantity}}' : ''}}`,
       { f: { locationId: selected || null, lowStockOnly: low } },
     );
     if (request === latest.current) setData(response);
+    return response;
   }, [office, selected, low]);
   useEffect(() => {
     refresh().catch((e) => setError(message(e)));
   }, [refresh]);
-  async function run(op: string, type: string, input: Record<string, unknown>) {
+  async function run(op: string, type: string, input: Record<string, unknown>, form?: HTMLFormElement) {
+    if (busy) return;
+    setNotice('');
     setError('');
     setBusy(true);
     try {
-      await mutate(op, type, input, 'id');
-      await refresh();
+      const order = op === 'createInternalPurchaseOrder';
+      const result = await mutate<{ id: string }>(
+        op,
+        type,
+        { ...input, commandId: intent.id(op, input, form) },
+        'id'
+      );
+      intent.acknowledge(op, form);
+      if (form) {
+        const label =
+          {
+            adjustStock: t('Post adjustment'),
+            transferStock: t('Transfer'),
+            allocateJobMaterial: t('Allocate'),
+            releaseJobMaterial: t('Release'),
+            deductJobMaterial: t('Consume'),
+            receiveInternalPurchaseOrder: t('Receive'),
+          }[op] ?? t('Saved');
+        setNotice(order ? t('Purchase order') + ' ' + result.id : label + ' · ' + result.id);
+        form.reset();
+        if (order) setLineIds(['first']);
+      }
+      const response = await refresh();
+      const posted = order && response.listInternalPurchaseOrders?.find((p) => p.id === result.id);
+      if (posted) setNotice(t('Purchase order') + ' ' + posted.number);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -105,7 +138,11 @@ export function InventoryPanel() {
   function submit(op: string, type: string, input: (f: FormData) => Record<string, unknown>) {
     return (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
-      void run(op, type, input(new FormData(event.currentTarget)));
+      try {
+        void run(op, type, input(new FormData(event.currentTarget)), event.currentTarget);
+      } catch (e) {
+        setError(message(e));
+      }
     };
   }
   const locations = data?.listInventoryLocations.filter((l) => l.active) ?? [],
@@ -115,6 +152,7 @@ export function InventoryPanel() {
     <main className="panel">
       <h1>{t("Inventory")}</h1>
       {error && <p role="alert">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
       {data && (
         <fieldset disabled={busy}>
           <section>
@@ -194,15 +232,11 @@ export function InventoryPanel() {
                       catalogItemId: value(f, 'item'),
                       quantity: value(f, 'qty'),
                       billToJob: f.has('bill'),
-                    });
+                    }, e.currentTarget);
                   }}
                 >
                   <h2>{t("Job materials")}</h2>
-                  {pick(
-                    'Job',
-                    'job',
-                    (data.jobs ?? []).map((j) => ({ id: j.id, name: j.number + ' · ' + j.title })),
-                  )}
+                  <RecordPicker kind="job" label={t('Job')} name="job" required />
                   {pick('Location', 'location', locations)}
                   {pick('Item', 'item', items)}
                   <label>
@@ -313,9 +347,7 @@ export function InventoryPanel() {
                     <li key={v.id}>
                       {v.name} {admin && <button onClick={() => setEditing(v)}>{t("Edit")}</button>}{' '}
                       {admin && (
-                        <button onClick={() => run('archiveVendor', 'InventoryRecordAction', { id: v.id })}>
-                          {t("Archive")}
-                        </button>
+                        <ConfirmButton record={v.name} label={t("Archive")} onConfirm={() => run('archiveVendor', 'InventoryRecordAction', { id: v.id })} />
                       )}
                     </li>
                   ))}
@@ -372,7 +404,7 @@ export function InventoryPanel() {
                     lines: lineIds.map((key) => ({
                       catalogItemId: value(f, 'item-' + key),
                       quantity: value(f, 'qty-' + key),
-                      unitCostMinor: value(f, 'cost-' + key),
+                      unitCostMinor: minor(value(f, 'cost-' + key), card!.currency),
                     })),
                   }))}
                 >
@@ -395,8 +427,8 @@ export function InventoryPanel() {
                         <input name={'qty-' + key} type="number" step="0.0001" min=".0001" required />
                       </label>
                       <label>
-                        {t("Unit cost (minor units)")}
-                        <input name={'cost-' + key} type="number" min="0" step="1" required />
+                        {t("Unit cost")} ({card?.currency})
+                        <input name={'cost-' + key} type="number" min="0" step="any" required />
                       </label>
                       {lineIds.length > 1 && (
                         <button
@@ -433,13 +465,8 @@ export function InventoryPanel() {
                       </button>
                     )}
                     {['draft', 'sent'].includes(p.status) && (
-                      <button
-                        onClick={() =>
-                          run('cancelInternalPurchaseOrder', 'InternalOrderAction', { orderId: p.id })
-                        }
-                      >
-                        {t("Cancel order")}
-                      </button>
+                      <ConfirmButton label={t("Cancel order")} record={p.number}
+                        onConfirm={() => run('cancelInternalPurchaseOrder', 'InternalOrderAction', {orderId:p.id})} />
                     )}
                     {p.lines.map((l) => (
                       <div key={l.id}>

@@ -359,7 +359,7 @@ export async function applyDraft(
   if (input.installmentTerms !== undefined && (!Array.isArray(input.installmentTerms) || input.installmentTerms.length>100))
     invalid('Use at most 100 quote installments.');
   const savedLines=(await db.query<{id:string;catalogItemId:string|null}>('SELECT id,catalog_item_id AS "catalogItemId" FROM quote_lines WHERE tenant_id=$1 AND quote_id=$2',[t,q])).rows;
-  const rules=await computeActiveMemberDiscount(db,t,quote.clientId,savedLines);
+  const rules=await computeActiveMemberDiscount(db,t,quote.clientId,savedLines,quote.currency);
   const depositMode = input.depositMode ?? quote.depositMode,
     amount = input.depositAmountMinor === undefined ? quote.depositAmountMinor : input.depositAmountMinor,
     rate = input.depositBps === undefined ? quote.depositBps : input.depositBps;

@@ -1,4 +1,5 @@
 'use client';
+import { major, minor, money } from './quotes/model';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { graph, message } from '../lib/staff';
@@ -156,7 +157,7 @@ export function RequestAiConsole() {
           setConfig(v);
           setMembers(r.quoteAiRecipients);
           setHistory(r.requestAiWork);
-          setThreshold(v.thresholdMinor ?? '');
+          setThreshold(major(v.thresholdMinor, v.currency));
           setReqDays(String(v.requestDays ?? ''));
           setQuoteDays(String(v.quoteDays ?? ''));
           setEnabled(v.autoDraft);
@@ -181,7 +182,7 @@ export function RequestAiConsole() {
           commandId: crypto.randomUUID(),
           expectedRevision: config.revision,
           autoDraft: enabled,
-          thresholdMinor: enabled && threshold ? threshold : null,
+          thresholdMinor: enabled && threshold ? minor(threshold, config.currency) : null,
           notifyMembers: enabled && threshold ? recipients : [],
           requestDays: reqDays ? Number(reqDays) : null,
           quoteDays: quoteDays ? Number(quoteDays) : null,
@@ -220,10 +221,9 @@ export function RequestAiConsole() {
             <fieldset>
               <legend>High-value alerts</legend>
               <label>
-                Threshold in minor units ({config.currency}){' '}
+                Threshold ({config.currency}){' '}
                 <input
-                  inputMode="numeric"
-                  pattern="[0-9]+"
+                  type="number" min="0" step="any"
                   value={threshold}
                   onChange={(e) => setThreshold(e.target.value)}
                   placeholder="No alert threshold"
@@ -289,7 +289,7 @@ export function RequestAiConsole() {
         ) : (
           alerts.map((a) => (
             <p key={a.id}>
-              <Link href={'/quotes/' + a.quoteId}>{a.number}</Link> · {a.amount} minor units ({a.currency})
+              <Link href={'/quotes/' + a.quoteId}>{a.number}</Link> · {money(a.amount, a.currency)}
               {!a.read && (
                 <>
                   {' '}

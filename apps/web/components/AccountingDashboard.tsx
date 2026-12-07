@@ -1,4 +1,5 @@
 'use client';
+import { ConfirmButton } from './ConfirmButton';
 import Link from 'next/link';
 import { RefundControl, DisputeControl, type SettlementReceipt, type Dispute } from './AccountingResolution';
 import { useCallback, useEffect, useState } from 'react';
@@ -325,18 +326,11 @@ export function AccountingDashboard() {
                   >
                     Save settings
                   </button>
-                  <button
-                    className="secondary"
-                    disabled={busy}
-                    onClick={() =>
-                      void act(
-                        () => graph('mutation($id:ID!){disconnectAccounting(connectionId:$id)}', { id }),
-                        'Organization disconnected.',
-                      )
-                    }
-                  >
-                    Disconnect
-                  </button>
+                  <ConfirmButton label="Disconnect" record={providerName(c.provider) + ' · ' + c.account}
+                    disabled={busy} onConfirm={() => void act(
+                      () => graph('mutation($id:ID!){disconnectAccounting(connectionId:$id)}', { id }),
+                      'Organization disconnected.',
+                    )} />
                 </div>
               </section>
               {c.provider === 'qbo' && (

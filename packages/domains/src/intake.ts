@@ -300,14 +300,38 @@ export async function getIntakeRequest(db:PoolClient,actor:TeamActor,id:string) 
     u.mime_type AS "mimeType",u.byte_count AS "byteCount" FROM request_uploads u JOIN media_assets m ON(m.tenant_id,m.id)=(u.tenant_id,u.asset_id)
     WHERE u.tenant_id=$1 AND u.request_id=$2 ORDER BY u.slot`,[actor.tenantId,id])).rows;
   // Duplicates refer to other clients. Disclose those IDs only to a member with tenant-wide client visibility.
-  let duplicateCandidateIds:string[]=[];
+  let duplicateCandidates: { id:string; name:string; contact:string|null; address:string|null }[] = [];
   if(row.duplicateCandidateCount){
     let clientScope:Scope|undefined;
     try{clientScope=await staffScope(db,actor,'clients','read');}catch(error){if(!(error instanceof IntakeError)||error.code!=='FORBIDDEN')throw error;}
-    if(clientScope==='all')duplicateCandidateIds=(await db.query<{candidate_id:string}>(
-      'SELECT candidate_id FROM intake_duplicate_candidates WHERE tenant_id=$1 AND request_id=$2 ORDER BY candidate_id',[actor.tenantId,id])).rows.map(r=>r.candidate_id);
+    if(clientScope==='all') duplicateCandidates=(await db.query(
+      `SELECT c.id,c.display_name name,
+        (SELECT concat_ws(' · ',ct.display_name,cm.normalized_value) FROM contacts ct
+         LEFT JOIN contact_methods cm ON (cm.tenant_id,cm.contact_id)=(ct.tenant_id,ct.id) AND cm.is_primary
+         WHERE (ct.tenant_id,ct.client_id)=(c.tenant_id,c.id) ORDER BY ct.billing_contact DESC,ct.id,cm.kind LIMIT 1) contact,
+        (SELECT concat_ws(', ',p.address_line,p.city,p.region,p.postal_code) FROM properties p
+         WHERE (p.tenant_id,p.client_id)=(c.tenant_id,c.id) AND p.archived_at IS NULL AND p.merged_into IS NULL ORDER BY p.id LIMIT 1) address
+       FROM intake_duplicate_candidates d JOIN clients c ON (c.tenant_id,c.id)=(d.tenant_id,d.candidate_id)
+       WHERE d.tenant_id=$1 AND d.request_id=$2 ORDER BY c.display_name,c.id`,[actor.tenantId,id])).rows;
   }
-  return {...row,uploads,duplicateCandidateIds};
+  const params=[actor.tenantId,id];
+  const labels=(await db.query(`SELECT q->>'id' id,q->>'label' label FROM requests r
+    JOIN booking_form_versions v ON (v.tenant_id,v.form_id,v.version)=(r.tenant_id,r.form_id,r.form_version)
+    CROSS JOIN LATERAL jsonb_array_elements(v.definition->'pages') page
+    CROSS JOIN LATERAL jsonb_array_elements(page->'questions') q WHERE r.tenant_id=$1 AND r.id=$2`,params)).rows;
+  const conversion = row.status === 'converted' ? (await db.query(`SELECT 'quote' target,id AS "targetId" FROM quotes
+    WHERE tenant_id=$1 AND request_id=$2 AND reverted_at IS NULL UNION ALL SELECT 'job',id FROM jobs
+    WHERE tenant_id=$1 AND request_id=$2 AND quote_id IS NULL LIMIT 1`,params)).rows[0] : null;
+  const schedulingForms = row.propertyId && ['assessed','new'].includes(row.status) ? (await db.query(`
+    SELECT f.id,f.name,f.booking_type AS "bookingType" FROM booking_forms f JOIN properties p ON p.tenant_id=f.tenant_id
+    WHERE p.tenant_id=$1 AND p.id=$2 AND p.location IS NOT NULL AND f.status='published'
+    AND (f.service_area IS NULL OR ST_Covers(f.service_area,p.location::geometry))
+    AND (coalesce(cardinality(f.allowed_postal_codes),0)=0 OR upper(trim(p.postal_code))=ANY(f.allowed_postal_codes))
+    AND EXISTS(SELECT FROM booking_work_windows w WHERE (w.tenant_id,w.form_id)=(f.tenant_id,f.id))
+    ORDER BY f.name,f.id`,[actor.tenantId,row.propertyId])).rows : [];
+  return {...row,uploads,duplicateCandidates,duplicateCandidateIds:duplicateCandidates.map(c=>c.id),
+    questionLabels:Object.fromEntries(labels.map(l=>[l.id,l.label])),conversion,schedulingForms,
+    hasServices: !!(await db.query('SELECT FROM requested_services WHERE tenant_id=$1 AND request_id=$2 LIMIT 1',params)).rowCount};
 }
 export async function readIntakePhoto(db:PoolClient,actor:TeamActor,requestId:string,assetId:string) {
   await scopedRequest(db,actor,requestId,'read');

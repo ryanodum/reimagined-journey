@@ -1,3 +1,7 @@
+import { computeActiveMemberDiscount } from '../../../packages/domains/src/membership-discounts.ts';
+import { mayPrice, requireFeature, denied, invalid, uuid } from '../../../packages/domains/src/quotes-access.ts';
+import { estimateFinancingOptions, financingEnabled } from '../../../packages/domains/src/money-services.ts';
+import { minor } from '../../../packages/domains/src/quote-pricing.ts';
 import { WorkError } from '../../../packages/domains/src/workforce-access.ts';
 import { quoteGalleryChoices, reuseGalleryPhoto, quoteSellerChoices } from '../../../packages/domains/src/quote-gallery.ts';
 import { GraphQLError } from 'graphql';
@@ -73,7 +77,9 @@ export const quoteSchema = `
   type GallerySourcePage { items:[GallerySource!]!,nextCursor:String }
   type QuoteSellerChoice { id:ID!,displayName:String! }
   input ReuseGalleryPhotoInput { quoteId:ID!,assetId:ID!,originKey:String! }
-  extend type Query {quoteGalleryChoices(quoteId:ID!,after:String):GallerySourcePage!,quoteSellerChoices(quoteId:ID!):[QuoteSellerChoice!]!,quoteNotices(unreadOnly:Boolean=false,limit:Int=30):[QuoteNotice!]!,
+  input QuoteBenefitLine {id:ID!,catalogItemId:ID}
+  extend type Query {quoteDraftBenefits(quoteId:ID!,lines:[QuoteBenefitLine!]!):Answers!,
+    quoteFinancingEstimate(quoteId:ID!,amountMinor:String!):FinancingPreview,quoteGalleryChoices(quoteId:ID!,after:String):GallerySourcePage!,quoteSellerChoices(quoteId:ID!):[QuoteSellerChoice!]!,quoteNotices(unreadOnly:Boolean=false,limit:Int=30):[QuoteNotice!]!,
     quotes(limit:Int=50,offset:Int=0):[QuoteSummary!]!,quote(id:ID!):StaffQuote!,previewQuote(id:ID!,selectedIds:[ID!],selectedOptionId:ID):PublicQuote!,
     quoteTemplates:[QuoteTemplate!]!,quoteReviewChoices(quoteId:ID!):[QuoteReview!]!,sellerConversionAccess:Boolean!,sellerConversion(sellerId:ID,from:String,to:String):[SellerConversion!]!
   }
@@ -102,8 +108,43 @@ function mutation<I, O>(fn: (db: PoolClient, bound: QuoteContext, input: I) => P
   return (_: unknown, { input }: { input: I }, ctx: ApiContext) =>
     tx(ctx, true, (db, bound) => fn(db, bound, input));
 }
+async function quotePricingContext(db: PoolClient, c: QuoteContext, quoteId: string) {
+  const auth = await staffQuoteContext(db, c, quoteId);
+  requireFeature(auth, 'FIN-013', 'read');
+  if (!mayPrice(auth)) denied();
+  const { rows: [quote] } = await db.query<{currency:string}>(
+    'SELECT currency FROM quotes WHERE tenant_id=$1 AND id=$2', [c.actor.tenantId, quoteId]
+  );
+  return { client: auth.target.customerId!, currency: quote.currency };
+}
 export const quoteResolvers = {
   Query: {
+    quoteDraftBenefits: (
+      _: unknown,
+      { quoteId, lines }: { quoteId: string; lines: { id: string; catalogItemId?: string }[] },
+      ctx: ApiContext
+    ) =>
+      tx(ctx, false, async (db, c) => {
+        const { client, currency } = await quotePricingContext(db, c, quoteId);
+        if (lines.length > 100) invalid('A quote supports at most 100 lines.');
+        for (const l of lines) {
+          uuid(l.id);
+          if (l.catalogItemId) uuid(l.catalogItemId);
+        }
+        return computeActiveMemberDiscount(db, c.actor.tenantId, client, lines, currency);
+      }),
+    quoteFinancingEstimate: (
+      _: unknown,
+      { quoteId, amountMinor }: { quoteId: string; amountMinor: string },
+      ctx: ApiContext
+    ) =>
+      tx(ctx, false, async (db, c) => {
+        const { client, currency } = await quotePricingContext(db, c, quoteId);
+        minor(amountMinor);
+        if (currency !== 'USD' || !(await financingEnabled(db, c.actor.tenantId, client)))
+          return null;
+        return estimateFinancingOptions(amountMinor, currency, true);
+      }),
     quoteGalleryChoices: (_:unknown,{quoteId,after}:{quoteId:string;after?:string},ctx:ApiContext)=>tx(ctx,false,(db,c)=>quoteGalleryChoices(db,c,quoteId,after)),
     quoteSellerChoices: (_:unknown,{quoteId}:{quoteId:string},ctx:ApiContext)=>tx(ctx,false,(db,c)=>quoteSellerChoices(db,c,quoteId)),
     quoteNotices: (

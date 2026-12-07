@@ -8,7 +8,8 @@ export const dispatchSchema = `
  type DispatchItem{id:ID!,version:Int!,kind:String!,title:String!,state:String!,day:String,startsAt:String,endsAt:String,durationMinutes:Int!,timezone:String!,propertyId:ID,address:String,latitude:Float,longitude:Float,visitId:ID,jobId:ID,arrivalWindowMinutes:Int,memberIds:[ID!]!,directMemberIds:[ID!]!,crewIds:[ID!]!,canEdit:Boolean!,canAssign:Boolean!}
  type DispatchMember {id:ID!,name:String!}
  type DispatchCrew {id:ID!,name:String!,memberIds:[ID!]!}
- type DispatchResources {timezone:String!,weekStart:Int!,members:[DispatchMember!]!,crews:[DispatchCrew!]!}
+ type DispatchDepot {address:String!,latitude:Float!,longitude:Float!}
+ type DispatchResources {routeDepot:DispatchDepot,timezone:String!,weekStart:Int!,members:[DispatchMember!]!,crews:[DispatchCrew!]!}
  type DispatchGap {startsAt:String!,endsAt:String!,travelSeconds:Int!}
  type DispatchStop {visitId:ID!,itemId:ID!,position:Int!,pin:String,distanceMeters:Int}
  type DispatchRoute {memberId:ID!, day:String!,stops:[DispatchStop!]!}
@@ -91,6 +92,10 @@ function change(feature: 'OPS038' | 'OPS043' | 'OPS050') {
   );
 }
 export const dispatchResolvers = {
+  DispatchResources: {
+    routeDepot: (_:unknown,_a:unknown,ctx:ApiContext) => tx(ctx,false,(db,p) =>
+      d.dispatchAccess(p).optimize ? d.routeDepot(db,p) : null),
+  },
   Query: {
     schedule: (_: unknown, args: d.ScheduleRange, ctx: ApiContext) =>
       tx(ctx, false, (db, p) => d.schedule(db, p, args)),

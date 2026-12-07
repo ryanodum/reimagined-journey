@@ -6,6 +6,8 @@ import type {
   StaffQuote
 } from '../../../../packages/contracts/src/quote-editor';
 export type { PublicQuote, QuoteDraftInput, QuoteSummary, StaffQuote };
+export const benefitsQuery = 'query($id:ID!,$lines:[QuoteBenefitLine!]!){result:quoteDraftBenefits(quoteId:$id,lines:$lines)}';
+export const financingQuery = 'query($id:ID!,$amount:String!){result:quoteFinancingEstimate(quoteId:$id,amountMinor:$amount){eligible minMinor maxMinor plans{months aprBps monthlyMinor}}}';
 export const sectionFields = 'id kind title body headerImageId assetIds';
 export const reviewFields = 'id author rating text publishedAt';
 export const brandFields =

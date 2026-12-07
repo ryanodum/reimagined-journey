@@ -29,7 +29,7 @@ export function RoutePanel({
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
   const [rebalanceDays, setRebalance] = useState(false);
-  const [depot, setDepot] = useState({ startLat: '', startLon: '', endLat: '', endLon: '', address: '' });
+  const [depot, setDepot] = useState(() => ({ startLat: String(resources.routeDepot?.latitude ?? ''), startLon: String(resources.routeDepot?.longitude ?? ''), endLat: '', endLon: '', address: resources.routeDepot?.address ?? '' }));
   const point = (lat: string, lon: string) =>
     lat.trim() && lon.trim() ? { latitude: Number(lat), longitude: Number(lon) } : undefined;
   const startPoint = point(depot.startLat, depot.startLon),
@@ -179,14 +179,18 @@ export function RoutePanel({
             type="button"
             disabled={!depot.address.trim() || !startPoint}
             onClick={async () => {
+              if (busy) return;
+              setBusy(true);
+              setError('');
               try {
                 await graph('mutation($i:DispatchDepotInput!){setRouteDepot(input:$i)}', {
                   i: { commandId: crypto.randomUUID(), address: depot.address, point: startPoint },
                 });
                 setNotice('Default depot saved.');
+                await refresh();
               } catch (e) {
                 setError(message(e));
-              }
+              } finally { setBusy(false); }
             }}
           >
             Save start as default depot

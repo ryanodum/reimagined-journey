@@ -12,6 +12,9 @@ import { initials, OfficeBrand, OfficeIcon, type OfficeGlyph } from './workspace
 type Page = { href: string; label: string; icon: OfficeGlyph; area?: string };
 type Gate = { title: string; reason: string; allow: (card: StaffCard) => boolean | undefined };
 const gatedPages: Record<string, Gate> = {
+  '/projects': { title: 'Commercial projects', reason: 'Your role needs permission to view this workspace.', allow: c => c.tools.includes('projects') },
+  '/inventory/replenishment': { title: 'Replenishment', reason: 'Your role needs permission to view this workspace.', allow: c => c.tools.includes('replenishment') },
+  '/workforce/commissions': { title: 'Commissions', reason: 'Your role needs permission to view this workspace.', allow: c => c.tools.includes('commissions') },
   '/quotes/new': { title: 'New quote', reason: 'Creating quotes requires quote creation permission.', allow: c => c.actions.includes('quotes') },
   '/memberships': { title: 'Memberships & plans', reason: 'This workspace requires access to all memberships.', allow: c => c.tools.includes('memberships') },
   '/clients/new': { title: 'New client', reason: 'Creating clients requires client creation permission.', allow: c => c.actions.includes('clients') },
@@ -87,7 +90,7 @@ export function Shell({
       if (reading) { repeat = true; return; }
       reading = true;
       await graph<{ staffWorkspaceIdentity: StaffCard; staffReportingTools?: ReportTools }>(
-      'query WorkspaceIdentity($reports:Boolean!){staffWorkspaceIdentity{accessVersion roleKey memberName businessName region timezone actions areas tools} staffReportingTools @include(if:$reports){insights geography schedules custom}}',
+      'query WorkspaceIdentity($reports:Boolean!){staffWorkspaceIdentity{accessVersion roleKey memberName businessName region currency timezone actions areas tools} staffReportingTools @include(if:$reports){insights geography schedules custom}}',
       { reports: path === '/reports' || path.startsWith('/reports/') }
     )
       .then((r) => {
@@ -208,12 +211,11 @@ export function Shell({
   tool(true, '/support', 'Support and onboarding', 'help');
   tool(has('quotes'),'/pricebook','Pricebook','quotes');
   tool(has('jobs'),'/inventory','Inventory','jobs');
-  tool(has('jobs'),'/inventory/replenishment','Replenishment','jobs');
+  tool(card?.tools.includes('replenishment'),'/inventory/replenishment','Replenishment','jobs');
   tool(admin || role==='manager','/workforce/business-units','Business units','team');
   tool(has('schedule'),'/workforce/dispatch-pro','Dispatch Pro','schedule');
-  tool(has('jobs'),'/projects','Commercial projects','jobs');
-  tool(has('clients'),'/memberships','Memberships','clients');
-  tool(true,'/workforce/commissions','Commissions','team');
+  tool(card?.tools.includes('projects'),'/projects','Commercial projects','jobs');
+  tool(card?.tools.includes('commissions'),'/workforce/commissions','Commissions','team');
   tool(admin,'/bookkeeping','Bookkeeping','invoices');
   tool(admin,'/financial-services','Financial services','invoices');
   const pages = [...primary, ...work, ...business, settings, ...more].filter((p) => has(p.area));
@@ -336,7 +338,7 @@ export function Shell({
           </aside>
           <main
             className={'office-main' + (path.startsWith('/today') ? ' office-home-main' : '')}
-            key={(path==='/billing' || path.startsWith('/reports')) ? card?.accessVersion : undefined}
+            key={gate ? card?.accessVersion : undefined}
             id="office-main"
           >
             <LiveCommsBanner onUnread={setUnread} />

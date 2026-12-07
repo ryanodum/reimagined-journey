@@ -27,7 +27,7 @@ const service=['id','name','unitPriceMinor','currency','durationMinutes','quanti
 const published=['formId','version','token'];
 const confirmation=['requestId','status','jobId','visitId','assessmentId','scheduleItemId','startsAt','endsAt','timezone'];
 const requestList=['id','summary','status','clientId','propertyId','createdAt','duplicateCandidateCount'];
-const requestDetail=[...requestList,'answers','uploads','duplicateCandidateIds'];
+const requestDetail=[...requestList,'answers','uploads','duplicateCandidateIds','duplicateCandidates','questionLabels','formId','conversion','schedulingForms','hasServices'];
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 function validId(value:unknown):string {
   if(typeof value!=='string'||!uuid.test(value)) throw new IntakeError('INVALID_INPUT','A UUID is required.');
@@ -139,6 +139,8 @@ export const customerResolvers={
     duplicateCandidates:staff(op('OPS001','collection',['email','phone'],summary),crm.duplicateCandidates),
     leadSources:staff(op('OPS001','collection',[],['id','name','origin'],false,'leadSources'),crm.leadSources),
     intakeRequests:staff(op('OPS022','collection',['limit','afterId','bucket'],requestList,false,'intakeRequests'),intake.listIntakeRequests),
+    requestSchedulingSlots:staff(op('OPS022','request',['requestId','formId','fromDay','assessment'],[],false,'intakeRequest'),
+      (db,a,i:Parameters<typeof booking.requestSchedulingSlots>[2])=>booking.requestSchedulingSlots(db,a.tenantId,i)),
     intakeRequest:staff(op('OPS022','request',['requestId'],requestDetail,false,'intakeRequest'),
       (db,actor,i:{requestId:string})=>intake.getIntakeRequest(db,actor,i.requestId)),
     bookableServices:staff(op('OPS029','tenant',['formId'],service,false,'bookableServices'),

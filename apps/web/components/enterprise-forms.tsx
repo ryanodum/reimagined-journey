@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ConfirmButton } from './ConfirmButton';
 import { graph, message } from '../lib/staff';
 import { mutate } from './workforce/model';
 
@@ -37,6 +38,7 @@ export function OperationForm({
   input,
   after,
   children,
+  confirmRecord,
 }: {
   name: string;
   type: string;
@@ -44,6 +46,7 @@ export function OperationForm({
   input: (f: FormData) => Record<string, unknown>;
   after: (id: string) => Promise<void> | void;
   children?: ReactNode;
+  confirmRecord?: string;
 }) {
   const [busy, setBusy] = useState(false),
     [status, setStatus] = useState('');
@@ -79,7 +82,7 @@ export function OperationForm({
     >
       <fieldset disabled={busy}>
         {children}
-        <button type="submit">{label}</button>
+        {confirmRecord ? <ConfirmButton label={label} record={confirmRecord} onConfirm={(button) => button.form?.requestSubmit()} /> : <button type="submit">{label}</button>}
       </fieldset>
       {status && <p role="status">{status}</p>}
     </form>

@@ -11,11 +11,12 @@ export async function computeActiveMemberDiscount(
   t: string,
   client: string,
   lines: { id: string; catalogItemId?: string | null }[],
+  currency: string,
 ) {
   const rules: DiscountRule[] = [];
   const offers = (
     await db.query(
-      `SELECT m.id,o.name,o.discount_mode,o.discount_bps,o.discount_fixed_minor,o.discount_category_id,
+      `SELECT m.id,o.currency,o.name,o.discount_mode,o.discount_bps,o.discount_fixed_minor,o.discount_category_id,
     coalesce((SELECT jsonb_object_agg(s.catalog_item_id,b.discount_basis_points) FROM membership_benefits b
       JOIN services s ON (s.tenant_id,s.id)=(b.tenant_id,b.service_id) WHERE b.tenant_id=o.tenant_id AND b.offer_id=o.id),'{}') benefits
     FROM service_memberships m JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
@@ -41,7 +42,7 @@ export async function computeActiveMemberDiscount(
       if (eligible) eligibleIds.push(l.id);
       rates[l.id] = Math.max(eligible ? o.discount_bps : 0, o.benefits[l.catalogItemId ?? ''] ?? 0);
     }
-    rules.push({ membershipId: o.id, name: o.name, fixedMinor: o.discount_fixed_minor, rates, eligibleIds });
+    rules.push({ membershipId: o.id, name: o.name, fixedMinor: o.currency === currency ? o.discount_fixed_minor : '0', rates, eligibleIds });
   }
   return rules;
 }

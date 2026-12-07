@@ -16,7 +16,7 @@ import { authorizeNamed, type TrustedPolicyContext } from '../../../packages/pol
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 
 export const workspaceHomeSchema = `
- type StaffIdentityCard { accessVersion:String!,roleKey:String!,memberName:String!,businessName:String!,region:String!,timezone:String!,actions:[String!]!,tools:[String!]!,areas:[String!]! }
+ type StaffIdentityCard { accessVersion:String!,roleKey:String!,memberName:String!,businessName:String!,region:String!,currency:String!,timezone:String!,actions:[String!]!,tools:[String!]!,areas:[String!]! }
  type WorkspaceCrewRow {id:ID!,name:String!,current:String,status:String!,done:Int!,total:Int!}
  type WorkspaceDay {done:Int!,inProgress:Int!,late:Int!,upcoming:Int!,people:Int!,crew:[WorkspaceCrewRow!]!,tomorrow:Int!,unassigned:Int!,showTimers:Boolean!}
  type WorkspaceMoney {currency:String!,invoiced:String!,collected:String!,owed:String!}
@@ -29,7 +29,7 @@ async function identity(db: PoolClient, p: TrustedPolicyContext) {
   const row = (
     await db.query(
       `SELECT m.display_name AS "memberName",t.display_name AS "businessName",
-    concat_ws(', ',nullif(t.subdivision,''),t.country) region,t.timezone FROM tenants t
+    concat_ws(', ',nullif(t.subdivision,''),t.country) region,t.currency,t.timezone FROM tenants t
     JOIN members m ON m.tenant_id=t.id WHERE t.id=$1 AND m.id=$2`,
       [p.account.id, p.principal.memberId]
     )
@@ -41,11 +41,49 @@ async function identity(db: PoolClient, p: TrustedPolicyContext) {
   if (dispatchAccess(p).schedule) areas.push('schedule');
   const actions = ['clients', 'jobs', 'quotes'].filter((r) => grants(r, 'create'));
   const tools: string[] = [];
-  const memberships = authorizeNamed(p, 'readMemberships', {
-    target: { tenantId: p.account.id, id: p.account.id, collection: true },
-    featureId: 'OPS001', operation: 'read', surface: 'api'
-  });
+  const tenant = { tenantId: p.account.id, id: p.account.id };
+  const collection = { ...tenant, collection: true };
+  const read = (operation: string, target = tenant) =>
+    authorizeNamed(p, operation, { target, featureId: 'OPS001', operation: 'read', surface: 'api' });
+  const preview = {
+    ...p,
+    evidence: {
+      ...p.evidence,
+      transition: { expected: 'preview', current: 'preview', permitted: p.account.access === 'open' },
+    },
+  };
+  const canWrite = (operation: string) =>
+    authorizeNamed(preview, operation, {
+      target: tenant,
+      featureId: 'OPS001',
+      operation: 'write',
+      surface: 'api',
+    }).allowed;
+  const role = p.principal.role ?? '';
+  const memberships = read('readMemberships', collection);
   if (memberships.allowed && memberships.scope === 'all') tools.push('memberships');
+  if (read('readCommercialProjects').allowed) tools.push('projects');
+  if (read('readReplenishment').allowed) {
+    tools.push('replenishment');
+    if (canWrite('editReplenishment')) {
+      tools.push('editReplenishment');
+      const inventory = read('readInventory', collection);
+      if (
+        inventory.allowed &&
+        inventory.scope === 'all' &&
+        !['field_crew', 'senior_field_crew', 'crew_lead'].includes(role)
+      )
+        tools.push('replenishmentChoices');
+    }
+  }
+  const entries = read('readCommissions', collection);
+  if (entries.allowed) {
+    tools.push('commissions');
+    if (entries.scope === 'all' && ['owner', 'admin', 'manager'].includes(role))
+      tools.push('commissionRules');
+    if (['owner', 'admin'].includes(role) && canWrite('configureCommissions'))
+      tools.push('configureCommissions');
+  }
   if (canExportWorkspace(db, p, p.account.id)) tools.push('workspaceExport');
   if (canReadSecurityStatus(p)) tools.push('accountSecurity');
   const policyGrants = p.grants.map(g => JSON.stringify([g.resource,g.action,g.scope,g.source,g.effect])).sort();

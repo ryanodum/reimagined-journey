@@ -50,8 +50,11 @@ export const customerSchema = `
   type PublishedForm { formId:ID!,version:Int!,token:String! }
   type IntakeRequest { id:ID!,summary:String!,status:String!,clientId:ID!,propertyId:ID,createdAt:String!,duplicateCandidateCount:Int! }
   type IntakeUpload { id:ID, assetId:ID, questionId:ID, name:String, mimeType:String!, byteCount:Int }
+  type IntakeCandidate {id:ID!,name:String!,contact:String,address:String}
+  type IntakeTarget {target:String!,targetId:ID!}
+  type IntakeSchedulingForm {id:ID!,name:String!,bookingType:String!}
   type IntakeRequestDetail { id:ID!,summary:String!,status:String!,clientId:ID!,propertyId:ID,createdAt:String!,duplicateCandidateCount:Int!,
-    answers:Answers!,uploads:[IntakeUpload!]!,duplicateCandidateIds:[ID!]! }
+    questionLabels:Answers!,formId:ID,conversion:IntakeTarget,duplicateCandidates:[IntakeCandidate!]!,schedulingForms:[IntakeSchedulingForm!]!,hasServices:Boolean!,answers:Answers!,uploads:[IntakeUpload!]!,duplicateCandidateIds:[ID!]! }
   type IntakeConversion { requestId:ID!,targetId:ID!,target:String! }
   type IntakeReview { id:ID!,status:String! }
   input ConvertRequestInput { requestId:ID!,target:String!,startsAt:String,memberId:ID,formId:ID,commandId:ID }
@@ -71,6 +74,7 @@ export const customerSchema = `
     leadSources:[LeadSource!]!
     duplicateCandidates(email:String,phone:String):[ClientSummary!]!
     intakeRequests(limit:Int,afterId:ID,bucket:String):[IntakeRequest!]!
+    requestSchedulingSlots(requestId:ID!,formId:ID!,fromDay:String!,assessment:Boolean!):[String!]!
     intakeRequest(requestId:ID!):IntakeRequestDetail!
     bookingConfirmation(requestId:ID!):BookingConfirmation
     bookableServices(formId:ID):[BookableService!]!

@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { graph, message } from '../../lib/staff';
+import { useStaffRead as useBillingRead, useSearchValue } from '../../lib/use-staff-read';
+export { useBillingRead, useSearchValue };
 import { useWebLocale } from '../WebLocale';
 import { Alert } from '../ui';
 import type { Home, Invoice } from './model';
@@ -15,7 +16,7 @@ type ChoiceKind = 'clients' | 'jobs' | 'credits' | 'reminders' | 'visits';
 type Purpose = 'create' | 'deposit' | 'statement' | 'progress' | 'ready';
 type Filters = { search?: string; clientId?: string; currency?: string; id?: string };
 export type ChoiceInput = Filters & { kind: ChoiceKind; purpose?: Purpose };
-export type InvoiceFilters = Filters & { status?: string };
+export type InvoiceFilters = Filters & { status?: string; jobId?: string };
 export type BillingPage<T> = BillingMeta & { items: T[]; nextCursor: string | null; totalCount?: number };
 export type CardTotals = { count: number; amounts: { currency: string; amountMinor: string }[] };
 export type InvoiceTotals = { totalCount: number; overdue: CardTotals; open: CardTotals; recent: CardTotals };
@@ -26,39 +27,6 @@ export const totalsQuery =
   'query BillingTotals($input:BillingInvoicePageInput!){result:financialInvoiceTotals(input:$input)}';
 export const invoiceQuery =
   'query BillingSelection($id:ID!,$delivery:Boolean){result:financialInvoiceDetail(invoiceId:$id,delivery:$delivery)}';
-
-export function useBillingRead<T>(
-  query: string,
-  variables: Record<string, unknown>,
-  revision: number,
-  enabled = true
-) {
-  const serialized = JSON.stringify(variables);
-  const key = JSON.stringify([query, serialized, revision]);
-  const [state, setState] = useState<{ key: string; data?: T; error?: string }>();
-  useEffect(() => {
-    if (!enabled) return;
-    const controller = new AbortController();
-    graph<{ result: T }>(query, JSON.parse(serialized), controller.signal)
-      .then(({ result }) => {
-        if (!controller.signal.aborted) setState({ key, data: result });
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted) setState({ key, error: message(e) });
-      });
-    return () => controller.abort();
-  }, [query, serialized, key, enabled]);
-  return enabled && state?.key === key ? state : undefined;
-}
-
-export function useSearchValue(input: string) {
-  const [settled, setSettled] = useState(input);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(input), 160);
-    return () => clearTimeout(timer);
-  }, [input]);
-  return input === '' ? '' : settled;
-}
 
 export function useBillingPage<T>(
   source: 'invoices' | 'choices',

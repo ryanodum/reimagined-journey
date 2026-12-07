@@ -50,6 +50,7 @@ export interface Crew extends Resource {
   memberIds: string[];
 }
 export interface Resources {
+  routeDepot?: {address:string;latitude:number;longitude:number} | null;
   members: Resource[];
   crews: Crew[];
 }
@@ -124,7 +125,7 @@ export async function bootstrap() {
     dispatchAccess: Access;
     dispatchResources: Resources & { timezone: string; weekStart: number };
   }>(
-    '{dispatchAccess{schedule edit assign crew optimize findTime scope} dispatchResources{timezone weekStart members{id name} crews{id name memberIds}}}'
+    '{dispatchAccess{schedule edit assign crew optimize findTime scope} dispatchResources{routeDepot{address latitude longitude} timezone weekStart members{id name} crews{id name memberIds}}}'
   );
 }
 export function editSchedule(changes: ScheduleChange[], commandId: string) {

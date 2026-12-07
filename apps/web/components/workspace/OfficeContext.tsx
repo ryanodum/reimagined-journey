@@ -7,6 +7,7 @@ export type StaffCard = {
   memberName: string;
   businessName: string;
   region: string;
+  currency: string;
   timezone: string;
   areas: string[];
   actions: string[];
