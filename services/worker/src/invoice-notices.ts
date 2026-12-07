@@ -194,7 +194,7 @@ export async function drainInvoiceNotices(pool: Pool, t: string, instant = new D
     const row = await next(db, t, now);
     if (!row) {
       const stale = await db.query(
-        "UPDATE invoice_notice_dispatch SET phase='unknown',reason='awaiting_provider_confirmation' WHERE tenant_id=$1 AND phase='claim' AND next_at<=$2::timestamptz-interval '2 minutes'",
+        "UPDATE invoice_notice_dispatch SET phase=CASE WHEN send_started_at IS NULL THEN 'ready' ELSE 'unknown' END,reason=CASE WHEN send_started_at IS NOT NULL THEN 'awaiting_provider_confirmation' END WHERE tenant_id=$1 AND phase='claim' AND next_at<=$2::timestamptz-interval '2 minutes'",
         [t, now]
       );
       return { worked: !!stale.rowCount || (await scheduleOne(db, t, now)) };
@@ -234,20 +234,27 @@ export async function drainInvoiceNotices(pool: Pool, t: string, instant = new D
     }
     // Persist the claim before a potentially non-idempotent SMS send. A missing response waits for its signed provider receipt.
     await db.query(
-      "UPDATE invoice_notice_dispatch SET phase='claim',attempts=attempts+1,next_at=$3 WHERE tenant_id=$1 AND id=$2",
+      "UPDATE invoice_notice_dispatch SET phase='claim',send_started_at=NULL,attempts=attempts+1,next_at=$3 WHERE tenant_id=$1 AND id=$2",
       [t, row.id, now]
     );
-    return { worked: true, sms: envelope };
+    return { worked: true, sms: envelope, attempt: row.attempts + 1 };
   });
   if (!result.sms) return result.worked;
   const sms = result.sms;
-  await transaction(pool, t, async (db) => {
+  const started = await transaction(pool, t, async (db) => {
     const prior = await next(db, t, now, sms.id);
-    if (!prior) return;
+    if (!prior || prior.attempts !== result.attempt) return;
     if (!(await prepare(db, t, prior, now))) {
       await finish(db, t, sms.id, 'suppressed', 'suppressed', null, 'authorization_changed');
       return;
     }
+    await db.query('UPDATE invoice_notice_dispatch SET send_started_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2',[t,sms.id]);
+    return prior;
+  });
+  if (!started) return true;
+  await transaction(pool, t, async (db) => {
+    const prior = await next(db,t,now,sms.id);
+    if (!prior || prior.attempts !== started.attempts) return;
     const sent = await configuredQuoteMessenger().send(db, {
       ...sms,
       channel: 'sms',

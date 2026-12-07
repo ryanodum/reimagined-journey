@@ -1,3 +1,4 @@
+import { recurringTransaction } from '../../../packages/domains/src/recurring-transaction.ts';
 import { processReplenishment } from './replenishment.ts';
 import { processMemberships } from './memberships.ts';
 import { drainMembershipRenewals } from '../../../packages/domains/src/service-extensions.ts';
@@ -110,6 +111,8 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
     } catch {
       console.error('Tenant outbox reconciliation failed', tenantId);
     }
+    try { await recurringTransaction(pool, tenantId, db => db.query('SELECT fsm.prune_portability_parts()')); }
+    catch { console.error('Expired workspace download cleanup failed',tenantId); }
     if (await batchReady(pool, tenantId, 'messages')) {
       try {
         await drainQuoteReceipt(pool, tenantId);
@@ -214,10 +217,8 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
         console.error(name + ' failed', tenantId, sqlState);
       }
     }
-    if (externalStorage) {
-      try { await offloadMedia(pool,tenantId); }
-      catch { console.error('Media offload failed',tenantId); }
-    }
+    try { await offloadMedia(pool, tenantId, !externalStorage); }
+    catch { console.error('Media offload failed', tenantId); }
     try {
       await drainMediaIndex(pool, tenantId);
     } catch {
@@ -294,6 +295,17 @@ try {
     if (!desired) {
       try { desired = await activeWorkerTenants(pool); }
       catch { console.error('Worker tenant discovery unavailable'); }
+    }
+    if (!pinned) {
+      try {
+        const {rows} = await pool.query('SELECT fsm.closed_workspaces_with_cleanup() AS id');
+        for (const row of rows) {
+          try {
+            await recurringTransaction(pool,row.id,db=>db.query('SELECT fsm.prune_portability_parts()'));
+            await offloadMedia(pool,row.id,true);
+          } catch { console.error('Closed workspace cleanup failed',row.id); }
+        }
+      } catch { console.error('Closed workspace media cleanup failed'); }
     }
     if (desired) {
       for (const [id, release] of assignments) {

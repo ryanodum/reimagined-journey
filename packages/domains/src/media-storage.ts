@@ -32,7 +32,7 @@ export async function readStoredObject(
 
 // The database commit publishes a complete upload. Until the worker commits the
 // driver switch, every reader can still use the original transactional bytes.
-export function offloadMedia(pool: Pool, tenant: string) {
+export function offloadMedia(pool: Pool, tenant: string, deletionsOnly = false) {
   return recurringTransaction(pool, tenant, async (db) => {
     const deletion = (
       await db.query<StoredObject & { id: string }>(
@@ -48,6 +48,7 @@ export function offloadMedia(pool: Pool, tenant: string) {
       ]);
       return true;
     }
+    if (deletionsOnly) return false;
     const asset = (
       await db.query<StoredObject & { id: string; byte_length: string }>(
         `SELECT id,storage_driver,storage_key,sha256,byte_length FROM media_assets

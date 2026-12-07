@@ -16,10 +16,16 @@ function key(): Buffer {
   if (!/^[\da-f]{64}$/i.test(v)) throw new Error('FSM_HUB_MAIL_KEY requires a 256-bit key encoded in hex');
   return Buffer.from(v, 'hex');
 }
-function openEnvelope(blob: Buffer): Mail {
-  const cipher = createDecipheriv('aes-256-gcm', key(), blob.subarray(0, 12));
-  cipher.setAuthTag(blob.subarray(12, 28));
-  return JSON.parse(Buffer.concat([cipher.update(blob.subarray(28)), cipher.final()]).toString());
+function openEnvelope(blob: Buffer, current: Buffer): Mail {
+  const previous = (process.env.FSM_HUB_MAIL_PREVIOUS_KEYS ?? '').split(',').map(v=>v.trim()).filter(v=>/^[a-f0-9]{64}$/i.test(v));
+  for (const candidate of [current, ...previous.map(v=>Buffer.from(v,'hex'))]) {
+    try {
+      const cipher = createDecipheriv('aes-256-gcm', candidate, blob.subarray(0,12));
+      cipher.setAuthTag(blob.subarray(12,28));
+      return JSON.parse(Buffer.concat([cipher.update(blob.subarray(28)),cipher.final()]).toString());
+    } catch { /* Try the next rotation key. */ }
+  }
+  throw new Error('Unreadable mail envelope');
 }
 export async function sendHubMail(
   db: PoolClient,
@@ -99,7 +105,15 @@ export async function deliverHubMail(pool: Pool, tenant: string): Promise<boolea
       return false;
     }
     if((await db.query('SELECT fsm.suppress_stale_invoice_mail($1,$2) suppressed',[tenant,row.id])).rows[0].suppressed){await db.query('COMMIT');return true;}
-    const mail = openEnvelope(row.encrypted_envelope);
+    const currentKey = key();
+    let mail: Mail;
+    try {
+      mail = openEnvelope(row.encrypted_envelope, currentKey);
+    } catch {
+      await db.query('UPDATE fsm_hub_mail.deliveries SET dead_at=now(),attempt_count=attempt_count+1 WHERE tenant_id=$1 AND id=$2',[tenant,row.id]);
+      await db.query('COMMIT');
+      return true;
+    }
     let ok = false;
     try {
       const response = await fetch('https://api.resend.com/emails', {
@@ -145,7 +159,11 @@ if (import.meta.main) {
   });
   try {
     while (!stopping) {
-      for (const tenant of tenants) if (!stopping) await deliverHubMail(pool, tenant);
+      for (const tenant of tenants) {
+        if (stopping) break;
+        try { await deliverHubMail(pool,tenant); }
+        catch { console.error('Hub mail delivery failed',tenant); }
+      }
       await wait(500);
     }
   } finally {

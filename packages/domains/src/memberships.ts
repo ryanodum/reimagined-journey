@@ -195,13 +195,13 @@ export async function enrollMembership(db: PoolClient, tenant: string, i: Enroll
   const r =
     (
       await db.query(
-        `INSERT INTO service_memberships(tenant_id,id,client_id,offer_id,starts_on,renews_on,auto_renew,auto_charge,payment_method_id,state)
-      SELECT o.tenant_id,coalesce($8::uuid,gen_random_uuid()),c.id,o.id,$4::date,($4::date+o.renewal_period)::date,$5,$6,$7,'active' FROM membership_offers o
+        `INSERT INTO service_memberships(tenant_id,id,client_id,offer_id,starts_on,renews_on,auto_renew,auto_charge,payment_method_id,state,billing_starts_on)
+      SELECT o.tenant_id,coalesce($8::uuid,gen_random_uuid()),c.id,o.id,$4::date,fsm.membership_due_on_or_after($4,($4::date+o.renewal_period)::date,o.renewal_period,(now() AT TIME ZONE n.timezone)::date),$5,$6,$7,'active',(now() AT TIME ZONE n.timezone)::date FROM membership_offers o
       JOIN clients c ON c.tenant_id=o.tenant_id AND c.id=$2 AND c.archived_at IS NULL AND c.merged_into IS NULL
       JOIN tenants n ON n.id=c.tenant_id AND n.currency=o.currency
       WHERE o.tenant_id=$1 AND o.id=$3 AND o.active AND ($7::uuid IS NULL OR EXISTS(SELECT FROM payment_methods p WHERE p.tenant_id=$1 AND p.id=$7
       AND p.client_id=$2 AND p.disabled_at IS NULL AND p.consented_at IS NOT NULL))
-      RETURNING id,(SELECT fee_minor>0 FROM membership_offers WHERE tenant_id=$1 AND id=$3) AS "hasFee"`,
+      RETURNING id, starts_on >= (SELECT (now() AT TIME ZONE timezone)::date FROM tenants WHERE id=$1) AS current_term,(SELECT fee_minor>0 FROM membership_offers WHERE tenant_id=$1 AND id=$3) AS "hasFee"`,
         [
           tenant,
           i.clientId,
@@ -214,7 +214,7 @@ export async function enrollMembership(db: PoolClient, tenant: string, i: Enroll
         ],
       )
     ).rows[0] ?? missing();
-  if (i.billInitialTerm ?? r.hasFee) await billMembershipCycle(db, tenant, r.id, i.startsOn, true);
+  if (r.current_term && (i.billInitialTerm ?? r.hasFee)) await billMembershipCycle(db, tenant, r.id, i.startsOn, true);
   await db.query(
     `INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,correlation_id,payload)
       VALUES($1,'membership.enrolled','service_membership',$2,1,$3,jsonb_build_object('clientId',$4::uuid,'offerId',$5::uuid))`,

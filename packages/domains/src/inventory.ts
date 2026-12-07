@@ -318,15 +318,16 @@ async function post(db: Db, c: Context, i: Posting, kind: string, delta: string)
   );
   if (kind === 'deduct' && i.jobId && (i.billToJob ?? true)) {
     await db.query('UPDATE jobs SET version=version+1 WHERE tenant_id=$1 AND id=$2', [t, i.jobId]);
-    await db.query(
+    const billed = await db.query(
       `INSERT INTO job_lines(tenant_id,job_id,position,description,catalog_item_id,quantity,
       unit_price_minor,unit_cost_minor,tax_code,inventory_movement_id,inventory_visit_id)
       SELECT $1,$2,coalesce((SELECT max(position)+1 FROM job_lines WHERE tenant_id=$1 AND job_id=$2),0),
         name,id,-($4::numeric),unit_price_minor,coalesce(unit_cost_minor,0),
         CASE WHEN taxable THEN 'taxable' ELSE 'exempt' END,$5,$6
-      FROM catalog_items WHERE tenant_id=$1 AND id=$3`,
+      FROM catalog_items WHERE tenant_id=$1 AND id=$3 AND currency=(SELECT currency FROM jobs WHERE tenant_id=$1 AND id=$2)`,
       [t, i.jobId, i.catalogItemId, delta, movement.rows[0].id, i.visitId ?? null],
     );
+    if (!billed.rowCount) return conflict("Catalog and job currencies must match.");
   }
   await evaluateAlert(db, t, key, i.commandId);
   return { id: key };
@@ -522,12 +523,12 @@ export async function createInternalPurchaseOrder(
         !(
           await db.query(
             `INSERT INTO purchase_order_lines(tenant_id,order_id,catalog_item_id,description,quantity,unit_cost_minor)
- SELECT tenant_id,$2,id,name,$4,$5 FROM catalog_items WHERE tenant_id=$1 AND id=$3`,
+ SELECT tenant_id,$2,id,name,$4,$5 FROM catalog_items WHERE tenant_id=$1 AND id=$3 AND currency=(SELECT currency FROM purchase_orders WHERE tenant_id=$1 AND id=$2)`,
             [t, r.id, id(line.catalogItemId), decimal(line.quantity), line.unitCostMinor],
           )
         ).rowCount
       )
-        return lost('Catalog item unavailable.');
+        return conflict('Choose an available catalog item in the purchase order currency.');
     }
     return r;
   });

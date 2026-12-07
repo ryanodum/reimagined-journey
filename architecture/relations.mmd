@@ -419,6 +419,7 @@ erDiagram
   quote_deliveries
   quote_delivery_sim_mailbox
   quote_delivery_sim_rules
+  quote_deposit_recognition
   quote_lines
   quote_measurement_links
   quote_media
@@ -792,6 +793,7 @@ erDiagram
   client_credits ||..o{ credit_applications : "tenant_id,credit_id,client_id,currency"
   client_credits |o..o{ processor_deposit_orders : "tenant_id,credit_id"
   client_credits |o..o{ progress_stages : "tenant_id,target_credit_id"
+  client_credits ||..o{ quote_deposit_recognition : "tenant_id,credit_id"
   client_credits |o..o{ refunds : "tenant_id,payment_id,credit_id"
   client_tags ||..o{ client_tag_assignments : "tenant_id,tag_id"
   clients ||..o{ automation_notices : "tenant_id,client_id"
@@ -1599,6 +1601,7 @@ erDiagram
   payments ||..o{ payment_disputes : "tenant_id,payment_id"
   payments ||..o{ payment_receipts : "tenant_id,payment_id"
   payments |o..o{ payout_components : "tenant_id,payment_id"
+  payments |o..o{ payroll_extras : "tenant_id,tip_payment_id"
   payments |o..o{ processor_deposit_orders : "tenant_id,payment_id"
   payments ||..o{ processor_fees : "tenant_id,payment_id"
   payments ||..o{ refunds : "tenant_id,payment_id"

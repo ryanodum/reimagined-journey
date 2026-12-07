@@ -539,7 +539,12 @@ export async function verifySalesLifecycle(
             [t],
           )
         ).rows[0];
-        assert.equal(money.n, 2);
+        assert.equal(money.n, 1);
+        const historical = await admin.query(
+          'SELECT invoice_id,attempt_id FROM membership_billing_cycles WHERE tenant_id=$1 AND membership_id=$2 AND cycle_date=$3',
+          [t, m.id, start],
+        );
+        assert.deepEqual(historical.rows, [{ invoice_id: null, attempt_id: null }]);
         const quote = await command(
           'createQuote',
           'CreateQuoteInput',

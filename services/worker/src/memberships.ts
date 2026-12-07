@@ -1,3 +1,4 @@
+import { partnerCredentialContext } from '../../../packages/domains/src/partner-credential-context.ts';
 import { hubLink, sendCustomerNotice } from '../../../packages/domains/src/customer-plan-notices.ts';
 import type { Pool, PoolClient } from 'pg';
 import { recurringTransaction as tx } from '../../../packages/domains/src/recurring-transaction.ts';
@@ -15,12 +16,12 @@ const messages: Record<string, string> = {
 async function deliverItem(
   db: PoolClient,
   deliver: () => ReturnType<typeof sendCustomerNotice>,
-  finish: (status: 'sent' | 'skipped' | 'failed') => Promise<unknown>,
+  finish: (status: 'sent' | 'skipped' | 'failed' | 'pending') => Promise<unknown>,
 ) {
   await db.query('SAVEPOINT membership_notice');
   try {
     const result = await deliver();
-    await finish(result.delivered ? 'sent' : result.reason === 'no_eligible_contact' ? 'skipped' : 'failed');
+    await finish(result.delivered ? 'sent' : result.reason === 'retryable' ? 'pending' : result.reason === 'no_eligible_contact' ? 'skipped' : 'failed');
   } catch {
     await db.query('ROLLBACK TO membership_notice');
     await finish('failed');
@@ -43,11 +44,26 @@ export async function processMemberships(pool: Pool, t: string) {
         `SELECT e.membership_id,e.renewal_date::text AS day FROM membership_renewal_events e
       JOIN service_memberships m ON(m.tenant_id,m.id)=(e.tenant_id,e.membership_id) AND m.state='active'
       WHERE e.tenant_id=$1 AND e.billable AND NOT EXISTS(SELECT FROM membership_billing_cycles b WHERE b.tenant_id=$1 AND b.membership_id=m.id AND b.cycle_date=e.renewal_date)
-      ORDER BY e.renewal_date,e.membership_id LIMIT 1`,
+      ORDER BY e.renewal_date,e.membership_id LIMIT 32`,
         [t],
       )
-    ).rows[0];
-    if (due) await billMembershipCycle(db, t, due.membership_id, due.day);
+    ).rows;
+    for (const event of due) {
+      await db.query('SAVEPOINT issue_cycle');
+      try {
+        await billMembershipCycle(db, t, event.membership_id, event.day);
+      } catch (error) {
+        await db.query('ROLLBACK TO issue_cycle');
+        const reason = error instanceof Error ? error.message : 'Billing error';
+        if (/period.*closed|closed.*period/i.test(reason)) {
+          await db.query(`INSERT INTO membership_billing_cycles(tenant_id,membership_id,cycle_date,amount_minor,status,failure_reason)
+            SELECT $1,m.id,$3,o.fee_minor,'needs_review',$4 FROM service_memberships m JOIN membership_offers o
+            ON (o.tenant_id,o.id)=(m.tenant_id,m.offer_id) WHERE m.tenant_id=$1 AND m.id=$2 ON CONFLICT DO NOTHING`,
+            [t,event.membership_id,event.day,reason.slice(0,240)]);
+        } else console.warn('Membership invoice issuance failed',event.membership_id);
+      }
+      await db.query('RELEASE issue_cycle');
+    }
   });
   await tx(pool, t, async (db) => {
     const cycle = (
@@ -58,11 +74,12 @@ export async function processMemberships(pool: Pool, t: string) {
       )
     ).rows[0];
     if (!cycle) return;
-    await db.query('SAVEPOINT collect_cycle');
     try {
-      await collectMembershipCycle(db, t, cycle.id);
+      await partnerCredentialContext.run(pool,()=>collectMembershipCycle(db, t, cycle.id));
     } catch (error) {
-      await db.query('ROLLBACK TO collect_cycle');
+      await db.query('ROLLBACK');
+      await db.query('BEGIN');
+      await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[t]);
       await db.query(
         `UPDATE membership_billing_cycles SET next_attempt_at=now()+interval '5 minutes',
         failure_reason='Awaiting processor reconciliation',updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status='pending'`,
@@ -74,20 +91,20 @@ export async function processMemberships(pool: Pool, t: string) {
         error instanceof Error ? error.name : 'unknown',
       );
     }
-    await db.query('RELEASE collect_cycle');
   });
-  await tx(pool, t, async (db) => {
-    const events = (
-      await db.query(
-        `SELECT q.event_id,q.topic,m.id,m.client_id,o.name
-      FROM membership_notice_queue q JOIN service_memberships m ON (m.tenant_id,m.id)=(q.tenant_id,q.membership_id)
-      JOIN membership_offers o ON (o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
-      WHERE q.tenant_id=$1 AND q.status='pending' ORDER BY q.event_id LIMIT 32 FOR UPDATE OF q SKIP LOCKED`,
-        [t],
-      )
-    ).rows;
-    for (const e of events) {
-      const subject = messages[e.topic];
+  for (let n=0;n<32;n++) {
+    const worked = await tx(pool, t, async (db) => {
+      const e = (
+        await db.query(
+          `SELECT q.event_id,q.topic,m.id,m.client_id,o.name
+        FROM membership_notice_queue q JOIN service_memberships m ON (m.tenant_id,m.id)=(q.tenant_id,q.membership_id)
+        JOIN membership_offers o ON (o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
+        WHERE q.tenant_id=$1 AND q.status='pending' AND q.next_at<=now() ORDER BY q.event_id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`,
+          [t],
+        )
+      ).rows[0];
+      if (!e) return false;
+        const subject = messages[e.topic];
       await deliverItem(
         db,
         () =>
@@ -101,30 +118,35 @@ export async function processMemberships(pool: Pool, t: string) {
             e.topic === 'membership.payment_failed' ? 'invoice_followup' : 'general',
           ),
         (status) =>
-          db.query('UPDATE membership_notice_queue SET status=$3 WHERE tenant_id=$1 AND event_id=$2', [
+          db.query('UPDATE membership_notice_queue SET status=$3,attempts=attempts+1,next_at=now()+make_interval(secs=>30*power(2,least(attempts,7))::int) WHERE tenant_id=$1 AND event_id=$2', [
             t,
             e.event_id,
             status,
           ]),
       );
-    }
-    const reminders = (
-      await db.query(
-        `SELECT r.id,m.client_id,o.name,k.name service,
-      m.state='active' AND r.period_start=coalesce(fsm.benefit_period_start(m.starts_on,o.benefit_period,
-        (now() AT TIME ZONE n.timezone)::date),(SELECT max(renewal_date) FROM membership_renewal_events e
-        WHERE e.tenant_id=m.tenant_id AND e.membership_id=m.id AND e.next_renewal_date=m.renews_on),m.starts_on) current
-      FROM membership_benefit_reminders r JOIN service_memberships m ON(m.tenant_id,m.id)=(r.tenant_id,r.membership_id)
-      JOIN tenants n ON n.id=m.tenant_id JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
-      JOIN membership_benefits b ON(b.tenant_id,b.id)=(r.tenant_id,r.benefit_id)
-      JOIN services s ON(s.tenant_id,s.id)=(b.tenant_id,b.service_id)
-      JOIN catalog_items k ON(k.tenant_id,k.id)=(s.tenant_id,s.catalog_item_id)
-      WHERE r.tenant_id=$1 AND r.status='pending' AND m.state NOT IN ('paused','past_due') AND r.due_on<=(now() AT TIME ZONE n.timezone)::date
-      ORDER BY r.due_on,r.id LIMIT 32 FOR UPDATE OF r SKIP LOCKED`,
-        [t],
-      )
-    ).rows;
-    for (const r of reminders) {
+      return true;
+    });
+    if (!worked) break;
+  }
+  for (let n=0;n<32;n++) {
+    const worked = await tx(pool, t, async (db) => {
+      const r = (
+        await db.query(
+          `SELECT r.id,m.client_id,o.name,k.name service,
+        m.state='active' AND r.period_start=coalesce(fsm.benefit_period_start(m.starts_on,o.benefit_period,
+          (now() AT TIME ZONE n.timezone)::date),(SELECT max(renewal_date) FROM membership_renewal_events e
+          WHERE e.tenant_id=m.tenant_id AND e.membership_id=m.id AND e.next_renewal_date=m.renews_on),m.starts_on) current
+        FROM membership_benefit_reminders r JOIN service_memberships m ON(m.tenant_id,m.id)=(r.tenant_id,r.membership_id)
+        JOIN tenants n ON n.id=m.tenant_id JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
+        JOIN membership_benefits b ON(b.tenant_id,b.id)=(r.tenant_id,r.benefit_id)
+        JOIN services s ON(s.tenant_id,s.id)=(b.tenant_id,b.service_id)
+        JOIN catalog_items k ON(k.tenant_id,k.id)=(s.tenant_id,s.catalog_item_id)
+        WHERE r.tenant_id=$1 AND r.status='pending' AND r.next_at<=now() AND m.state NOT IN ('paused','past_due') AND r.due_on<=(now() AT TIME ZONE n.timezone)::date
+        ORDER BY r.due_on,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,
+          [t],
+        )
+      ).rows[0];
+      if (!r) return false;
       await deliverItem(
         db,
         async () =>
@@ -145,11 +167,13 @@ export async function processMemberships(pool: Pool, t: string) {
             : { delivered: false, reason: 'no_eligible_contact' },
         (status) =>
           db.query(
-            `UPDATE membership_benefit_reminders SET status=$3,sent_at=CASE WHEN $3='sent' THEN now() END
+            `UPDATE membership_benefit_reminders SET status=$3,attempts=attempts+1,next_at=now()+make_interval(secs=>30*power(2,least(attempts,7))::int),sent_at=CASE WHEN $3='sent' THEN now() END
         WHERE tenant_id=$1 AND id=$2`,
             [t, r.id, status],
           ),
       );
-    }
-  });
+      return true;
+    });
+    if (!worked) break;
+  }
 }

@@ -28,11 +28,19 @@ export default function Desk() {
     [record, show] = useState<Detail | null>(null),
     [error, notice] = useState(''),
     [busy, lock] = useState(false),
-    [body, setBody] = useState(''),
+    [draft, setDraft] = useState({ caseId:'', body:'' }),
     [preview, setPreview] = useState<{ token: string; sections: string[]; expiresAt: string } | null>(null),
     [data, setData] = useState<Record<string, unknown>[] | null>(null),
     [header, setHeader] = useState(''),
     [field, setField] = useState('displayName');
+  const body = draft.caseId === record?.id ? draft.body : '';
+  function setBody(body: string) { setDraft({caseId:record?.id ?? '',body}); }
+  function clearCase() {
+    setPreview(null);
+    setData(null);
+    setDraft({caseId:'',body:''});
+    setHeader('');
+  }
   async function loadCases(after?: Case) {
     const params = new URLSearchParams({ limit: '51' });
     if (after) {
@@ -114,8 +122,7 @@ export default function Desk() {
                 show(null);
                 setRows([]);
                 setHasMore(false);
-                setData(null);
-                setPreview(null);
+                clearCase();
               }, false)
             }
           >
@@ -128,6 +135,7 @@ export default function Desk() {
                 disabled={busy}
                 onClick={() =>
                   void work(async () => {
+                    clearCase();
                     const r = await api('claim', {});
                     if (r.id) {
                       await load(r.id);
@@ -161,8 +169,7 @@ export default function Desk() {
                             disabled={busy}
                             onClick={() =>
                               void work(async () => {
-                                setPreview(null);
-                                setData(null);
+                                clearCase();
                                 await load(r.id);
                               }, false)
                             }

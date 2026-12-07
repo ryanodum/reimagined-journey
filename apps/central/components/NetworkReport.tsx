@@ -1,4 +1,5 @@
 'use client';
+import { formatMinor as money } from './money';
 import { useState, useRef, type FormEvent } from 'react';
 export const reports = {
   performance: {
@@ -127,8 +128,7 @@ type Unit = { unitId: string; name: string; eligible: boolean; records: Row[]; s
 function cell(k: string, r: Row) {
   const v = r[k];
   if (v == null) return '—';
-  const money = (n: string, iso: string) =>
-    new Intl.NumberFormat(undefined, { style: 'currency', currency: iso }).format(Number(n) / 100);
+
   if (k.endsWith('Minor')) return money(String(v), String(r.currency));
   if (k.endsWith('Bps')) return String(Number(v) / 100) + '%';
   if (k === 'averageResponseSeconds')
