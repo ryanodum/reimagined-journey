@@ -188,6 +188,13 @@ function checkGuard(name:string, ctx:TrustedPolicyContext, req:PolicyRequest, bi
  * and apply the returned filter and field paths before loading/serializing results. */
 interface NamedOperation {principal?:'member'|'portal_customer'|'worker';feature:string; operation:'read'|'write'; resource:string; action:string; scopeClass:string}
 const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
+  readCommercialProjects:{principal:'member',feature:'OPS001',operation:'read',resource:'projects',action:'read',scopeClass:'tenant'},
+  editCommercialProjects:{principal:'member',feature:'OPS001',operation:'write',resource:'projects',action:'edit',scopeClass:'tenant'},
+  readProjectWip:{principal:'member',feature:'OPS001',operation:'read',resource:'projects',action:'read',scopeClass:'tenant'},
+  readCallQa:{principal:'member',feature:'OPS001',operation:'read',resource:'call_qa',action:'read',scopeClass:'member'},
+  editCallQa:{principal:'member',feature:'OPS001',operation:'write',resource:'call_qa',action:'edit',scopeClass:'tenant'},
+  readReplenishment:{principal:'member',feature:'OPS001',operation:'read',resource:'replenishment',action:'read',scopeClass:'tenant'},
+  editReplenishment:{principal:'member',feature:'OPS001',operation:'write',resource:'replenishment',action:'edit',scopeClass:'tenant'},
   readInventory:{principal:'member',feature:'OPS001',operation:'read',resource:'inventory',action:'read',scopeClass:'stock'},
   editInventory:{principal:'member',feature:'OPS001',operation:'write',resource:'inventory',action:'edit',scopeClass:'stock'},
   configureInventory:{principal:'member',feature:'OPS001',operation:'write',resource:'inventory',action:'configure',scopeClass:'tenant'},

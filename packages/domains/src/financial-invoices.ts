@@ -14,6 +14,7 @@ import {
   money,
   note,
   postJournal,
+  type Posting,
 } from './financial-ledger.ts';
 
 export interface InvoiceLine {
@@ -29,6 +30,7 @@ export interface InvoiceLine {
   discountBps?: number;
 }
 export interface IssueInput {
+  projectBilling?: 'progress' | 'release';
   appliedTerm?: {id:string|null;label:string};
   draftOnly?: boolean;
   consolidatedJobIds?: string[];
@@ -219,7 +221,7 @@ export function priceInvoiceSnapshot(i: IssueInput, tax: NonNullable<IssueInput[
     taxes = lines.reduce((a, l) => a + l.tax, 0n),
     total = subtotal - discount + taxes;
   if (
-    (total <= 0n && !i.progressStageId) ||
+    (total <= 0n && !i.progressStageId && !(i.projectBilling === 'progress' && total === 0n)) ||
     [subtotal, discount, taxes, total].some((sum) => sum > 999999999999999999n)
   )
     return bad('Invoice total must be a positive supported amount.');
@@ -358,7 +360,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
   let priced = await priceInvoice(db, i);
   let appliedMembership: {membershipId:string;name:string|null;amountMinor:string} | null=null;
   // These other sources already carry the accepted, imported or previously issued terms.
-  if (standalonePricing && !i.progressStageId && !i.importId && !i.consolidatedJobIds && !i.replacesInvoiceId &&
+  if (standalonePricing && !i.projectBilling && !i.progressStageId && !i.importId && !i.consolidatedJobIds && !i.replacesInvoiceId &&
       !i.sourceKey.startsWith('membership/') && !i.discountBps && !money(i.discountMinor ?? '0')) {
     const lines=i.lines.map((l,n)=>({...l,id:String(n)}));
     const rules=await computeActiveMemberDiscount(db,t,i.clientId,lines);
@@ -490,7 +492,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       );
   }
   if (i.draftOnly) return readInvoiceMoney(db, t, invoice);
-  return postInvoiceDraft(db, t, invoice, i.memberId ?? null, i.publish !== false);
+  return postInvoiceDraft(db, t, invoice, i.memberId ?? null, i.publish !== false, i.projectBilling);
 }
 export function invoiceSalePostings(net: bigint, gross: bigint, discounts: bigint[], taxes: bigint[]) {
   return [
@@ -506,7 +508,8 @@ export async function postInvoiceDraft(
   t: string,
   invoice: string,
   member: string | null,
-  publish = true
+  publish = true,
+  projectBilling?: IssueInput['projectBilling']
 ) {
   await financeTenant(db, t);
   const row = (
@@ -536,10 +539,16 @@ export async function postInvoiceDraft(
     currency: row.currency,
     memo: row.number,
     actor: member,
-    lines: items.flatMap((l) => {
+    lines: items.flatMap<Posting>((l) => {
       const dims = { clientId: row.client_id, jobId: l.job_id },
         taxes: bigint[] = l.taxes.map(BigInt),
         discounts: bigint[] = l.discounts.map(BigInt);
+      // The draw's negative holdback line is posted separately against retainage AR.
+      if (projectBilling === 'progress' && BigInt(l.net) < 0n) return [];
+      if (projectBilling === 'release') return [
+        { ...dims, account: 'accounts_receivable' as const, amount: BigInt(l.net) },
+        { ...dims, account: 'retainage_receivable' as const, amount: -BigInt(l.net) },
+      ];
       return invoiceSalePostings(BigInt(l.net), BigInt(l.gross), discounts, taxes)
         .map(posting => ({ ...dims, ...posting }));
     }),
