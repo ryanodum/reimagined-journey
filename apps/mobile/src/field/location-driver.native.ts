@@ -1,4 +1,4 @@
-import { arrivalOptions, reportArrivalFix, watchArrival } from './arrival-location';
+import { arrivalOptions, watchArrival } from './arrival-location';
 import { t, bindLanguage, currentLanguage } from '../locale';
 import * as Location from 'expo-location';
 import * as Tasks from 'expo-task-manager';
@@ -6,7 +6,7 @@ import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 import { getNetworkStateAsync } from 'expo-network';
 import { Platform } from 'react-native';
-import { restore } from '../transport';
+import { backgroundViewer, request, url } from '../transport';
 import {
   readSettings,
   sendFix,
@@ -22,7 +22,10 @@ const task = 'fieldwork-assigned-visit-fences',
 const limit = Platform.OS === 'ios' ? 20 : 100;
 Notifications.setNotificationHandler({
   async handleNotification(notification) {
-    const timer = notification.request.content.data?.event === 'visit_timer_reminder';
+    const timer =
+      notification.request.content.data?.event === 'visit_timer_reminder' ||
+      notification.request.content.data?.type === 'field_mention' ||
+      notification.request.identifier.startsWith('field-break-');
     return {
       shouldShowBanner: timer,
       shouldShowList: timer,
@@ -82,6 +85,20 @@ async function apply(d: Installation, settings: LocationSettings) {
   }));
   await Location.startGeofencingAsync(task, regions);
   return regions.length;
+}
+export async function reconcileConsentedLocation(device: Omit<Installation, 'consent'>) {
+  const raw = await SecureStore.getItemAsync(arrivalTask);
+  const saved = raw ? JSON.parse(raw) : null;
+  if (saved && (saved.tenantId !== device.tenantId || saved.memberId !== device.memberId))
+    await stopArrival();
+  else if (saved?.foreground && !foregroundVisit && (await Location.getForegroundPermissionsAsync()).granted)
+    await startForegroundArrival(
+      saved.visitId,
+      () => {},
+      () => {},
+    );
+  const d = await installation();
+  if (d?.consent === 'background') await reconcileLocation(device);
 }
 export async function reconcileLocation(device: Omit<Installation, 'consent'>) {
   const [d, s] = await Promise.all([installation(), readSettings(device.deviceId)]);
@@ -148,7 +165,9 @@ if (!Tasks.isTaskDefined(task))
       return;
     }
     if (!(await online())) return;
-    const actor = await restore();
+    const session = await backgroundViewer().catch(() => null);
+    if (!session || session.state !== 'active') return;
+    const actor = session.viewer;
     if (!actor || actor.tenantId !== d.tenantId || actor.memberId !== d.memberId) {
       await forgetLocation();
       return;
@@ -184,7 +203,19 @@ if (!Tasks.isTaskDefined(task))
   });
 
 const arrivalTask = 'fieldwork-live-arrival';
+let foregroundStop: (() => void) | undefined;
+let foregroundVisit: string | null = null;
+export async function activeArrivalVisit() {
+  const raw = await SecureStore.getItemAsync(arrivalTask);
+  return foregroundVisit ?? (raw ? (JSON.parse(raw).visitId as string) : null);
+}
+export async function stopVisitArrival(visitId: string) {
+  if ((await activeArrivalVisit()) === visitId) await stopArrival();
+}
 async function stopArrival() {
+  foregroundStop?.();
+  foregroundStop = undefined;
+  foregroundVisit = null;
   await SecureStore.deleteItemAsync(arrivalTask);
   if (await Location.hasStartedLocationUpdatesAsync(arrivalTask))
     await Location.stopLocationUpdatesAsync(arrivalTask);
@@ -194,11 +225,37 @@ if (!Tasks.isTaskDefined(arrivalTask))
     const raw = await SecureStore.getItemAsync(arrivalTask);
     if (!raw || error || !data?.locations.length) return;
     const share = JSON.parse(raw);
-    if (Date.now() >= share.expires) return stopArrival();
+    if (Date.now() >= share.expires) return stopVisitArrival(share.visitId);
     if (!(await online())) return;
-    const actor = await restore();
-    if (!actor || actor.tenantId !== share.tenantId || actor.memberId !== share.memberId) return stopArrival();
-    if (!(await reportArrivalFix(share.visitId, data.locations[data.locations.length-1]))) await stopArrival();
+    if (!share.token) return; // An older installation can renew sharing in the foreground.
+    const fix = data.locations[data.locations.length - 1],
+      controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25000);
+    try {
+      const response = await fetch(
+        url('/v1/field/arrival/' + share.tenantId + '/' + share.shareId + '/fix'),
+        {
+          method: 'POST',
+          signal: controller.signal,
+          headers: { authorization: 'Arrival ' + share.token, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            latitude: fix.coords.latitude,
+            longitude: fix.coords.longitude,
+            speedMps: fix.coords.speed != null && fix.coords.speed >= 0 ? fix.coords.speed : undefined,
+            headingDeg:
+              fix.coords.heading != null && fix.coords.heading >= 0 && fix.coords.heading < 360
+                ? fix.coords.heading
+                : undefined,
+            accuracyMeters: fix.coords.accuracy ?? undefined,
+            observedAt: new Date(fix.timestamp).toISOString(),
+          }),
+        },
+      );
+      if (response.status === 403 || (response.ok && !(await response.json()).active))
+        await stopVisitArrival(share.visitId);
+    } finally {
+      clearTimeout(timeout);
+    }
   });
 
 export async function startArrivalLocation(visitId: string, ended: () => void, failed: (e: unknown) => void) {
@@ -206,20 +263,68 @@ export async function startArrivalLocation(visitId: string, ended: () => void, f
   if (await Tasks.isAvailableAsync()) {
     try {
       if ((await Location.requestBackgroundPermissionsAsync()).granted) {
-        const actor = await restore();
-        if (!actor) throw Error(t('Sign in to share your location.'));
-        await SecureStore.setItemAsync(arrivalTask, JSON.stringify({visitId,tenantId:actor.tenantId,
-          memberId:actor.memberId,expires:Date.now()+24*3600000}), {
-          keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+        const grant = await request<{
+          tenantId: string;
+          memberId: string;
+          shareId: string;
+          token: string;
+          expiresAt: string;
+        }>('/v1/field/arrival/' + visitId + '/credential', 'POST', {});
+        await stopArrival();
+        await SecureStore.setItemAsync(
+          arrivalTask,
+          JSON.stringify({ ...grant, visitId, expires: Date.parse(grant.expiresAt) }),
+          {
+            keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+          },
+        );
+        await Location.startLocationUpdatesAsync(arrivalTask, {
+          ...arrivalOptions,
+          pausesUpdatesAutomatically: false,
+          showsBackgroundLocationIndicator: true,
+          foregroundService: {
+            notificationTitle: t('Live arrival tracking'),
+            notificationBody: t('Sharing your location for this visit.'),
+          },
         });
-        await Location.startLocationUpdatesAsync(arrivalTask, { ...arrivalOptions,
-          pausesUpdatesAutomatically:false,showsBackgroundLocationIndicator:true,
-          foregroundService:{notificationTitle:t('Live arrival tracking'),notificationBody:t('Sharing your location for this visit.')} });
-        return () => { void stopArrival().catch(failed); };
+        return () => {
+          void stopArrival().catch(failed);
+        };
       }
     } catch {
       await SecureStore.deleteItemAsync(arrivalTask);
     }
   }
-  return watchArrival(visitId,ended,failed);
+  await stopArrival();
+  const session = await backgroundViewer();
+  if (session.state !== 'active') throw Error(t('Sign in to share your location.'));
+  await SecureStore.setItemAsync(
+    arrivalTask,
+    JSON.stringify({
+      foreground: true,
+      visitId,
+      tenantId: session.viewer.tenantId,
+      memberId: session.viewer.memberId,
+    }),
+    { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY },
+  );
+  return startForegroundArrival(visitId, ended, failed);
+}
+async function startForegroundArrival(visitId: string, ended: () => void, failed: (e: unknown) => void) {
+  foregroundVisit = visitId;
+  const stop = await watchArrival(
+    visitId,
+    () => {
+      foregroundVisit = null;
+      foregroundStop = undefined;
+      void SecureStore.deleteItemAsync(arrivalTask).catch(failed);
+      ended();
+    },
+    failed,
+  );
+  if (foregroundVisit !== visitId) stop();
+  else foregroundStop = stop;
+  return () => {
+    void stopVisitArrival(visitId).catch(failed);
+  };
 }

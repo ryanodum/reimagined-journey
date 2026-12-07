@@ -107,7 +107,17 @@ type Job = {
 const jobFields =
   'id clientId propertyId version currency canEdit canPrice lines{id description quantity unitPriceMinor}';
 const tabs = ['Job billing', 'Equipment', 'Memberships', 'Treatments'] as const;
-export function VisitServices({ visit, memberId }: { visit: DayVisit; memberId: string }) {
+export function VisitServices({
+  visit,
+  memberId,
+  pendingParts,
+  checkBilling,
+}: {
+  visit: DayVisit;
+  memberId: string;
+  pendingParts: boolean;
+  checkBilling: () => Promise<void>;
+}) {
   const [tab, setTab] = useState<(typeof tabs)[number] | null>(null);
   return (
     <View style={s.panel}>
@@ -123,7 +133,16 @@ export function VisitServices({ visit, memberId }: { visit: DayVisit; memberId: 
           </Button>
         ))}
       </View>
-      {tab && <VisitService key={tab} tab={tab} visit={visit} memberId={memberId} />}
+      {tab && (
+        <VisitService
+          key={tab}
+          tab={tab}
+          visit={visit}
+          memberId={memberId}
+          pendingParts={pendingParts}
+          checkBilling={checkBilling}
+        />
+      )}
     </View>
   );
 }
@@ -131,10 +150,14 @@ function VisitService({
   tab,
   visit,
   memberId,
+  pendingParts,
+  checkBilling,
 }: {
   tab: (typeof tabs)[number];
   visit: DayVisit;
   memberId: string;
+  pendingParts: boolean;
+  checkBilling: () => Promise<void>;
 }) {
   const { data, error } = useQuery<{ job: Job }>(
     'query($id:ID!){job(id:$id){' + jobFields + '}}',
@@ -143,7 +166,14 @@ function VisitService({
   if (!data) return <Notice error={!!error} text={error || t('Loading...')} />;
   switch (tab) {
     case 'Job billing':
-      return <JobBilling initial={data.job} day={visit.localDay} />;
+      return (
+        <JobBilling
+          initial={data.job}
+          day={visit.localDay}
+          pendingParts={pendingParts}
+          checkBilling={checkBilling}
+        />
+      );
     case 'Equipment':
       return <Equipment job={data.job} visit={visit} />;
     case 'Memberships':
@@ -152,7 +182,7 @@ function VisitService({
       return <Treatment job={visit.jobId} member={memberId} />;
   }
 }
-function JobBilling({ initial, day }: { initial: Job; day: string }) {
+function JobBilling({ initial, day,pendingParts,checkBilling }: { initial: Job; day: string; pendingParts:boolean;checkBilling:()=>Promise<void> }) {
   const [job, setJob] = useState(initial),
     [lines, setLines] = useState(initial.lines),
     [invoice, setInvoice] = useState('');
@@ -226,13 +256,41 @@ function JobBilling({ initial, day }: { initial: Job; day: string }) {
         </>
       )}
       <Notice text={permission.error} error />
-      {billing?.invoiceState && <Notice text={t(billing.invoiceState === 'recurring' ? 'This job has a recurring billing schedule.' : 'This job already has an invoice.')} />}
+      {billing?.invoiceState && (
+        <Notice
+          text={t(
+            billing.invoiceState === 'recurring'
+              ? 'This job has a recurring billing schedule.'
+              : 'This job already has an invoice.',
+          )}
+        />
+      )}
+      {pendingParts && <Notice text={t('Sync queued parts first')} />}
       {billing && !billing.invoiceState && (
         <Button
-          disabled={action.busy || dirty || !!invoice || !lines.length}
+          disabled={action.busy || dirty || pendingParts || !!invoice || !lines.length}
           onPress={() =>
             void action.run(async () => {
-              const input = { requireUnbilledJob: true, jobId: job.id, clientId: job.clientId, issuedOn: day, currency: job.currency };
+              await checkBilling();
+              const fresh = await graph<{ job: Job }>('query($id:ID!){job(id:$id){' + jobFields + '}}', {
+                id: job.id,
+              });
+              if (
+                fresh.job.version !== job.version ||
+                JSON.stringify(fresh.job.lines) !== JSON.stringify(lines)
+              ) {
+                setJob(fresh.job);
+                setLines(fresh.job.lines);
+                throw new Error(t('Job lines changed. Review the refreshed lines before issuing.'));
+              }
+              await checkBilling();
+              const input = {
+                requireUnbilledJob: true,
+                jobId: job.id,
+                clientId: job.clientId,
+                issuedOn: day,
+                currency: job.currency,
+              };
               const r = await graph<{ issueFinancialInvoice: { number: string } }>(
                 'mutation($input:FinancialIssue!){issueFinancialInvoice(input:$input)}',
                 { input: { ...input, commandId: action.key.current(input) } },

@@ -113,7 +113,7 @@ export async function drainFieldPush(pool: Pool, t: string) {
       await db.query<Row>(
         `SELECT p.*,m.parent_kind kind,m.parent_id,m.member_id,d.locale,s.mode,s.token,
       (m.read_at IS NULL AND s.enabled AND s.revision=p.subscription_revision AND s.member_id=m.member_id AND d.member_id=m.member_id AND
-        d.revoked_at IS NULL AND a.revoked_at IS NULL AND a.expires_at>now() AND a.member_id=m.member_id AND EXISTS (SELECT FROM note_links nl
+        d.revoked_at IS NULL AND a.revoked_at IS NULL AND a.member_id=m.member_id AND EXISTS (SELECT FROM note_links nl
           WHERE nl.tenant_id=m.tenant_id AND nl.note_id=m.note_id AND nl.record_kind=m.parent_kind AND nl.record_id=m.parent_id)) eligible,
       p.created_at<now()-interval '23 hours' expired FROM field_mention_pushes p
       JOIN note_mentions m ON(m.tenant_id,m.id)=(p.tenant_id,p.mention_id)

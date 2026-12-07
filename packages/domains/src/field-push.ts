@@ -20,8 +20,8 @@ export async function fieldPushSettings(
     available &&
     (
       await db.query(
-        'SELECT enabled FROM field_push_subscriptions WHERE tenant_id=$1 AND device_id=$2 AND session_id=$3 AND mode=$4',
-        [c.actor.tenantId, device, c.actor.sessionId, pushMode()]
+        'SELECT enabled FROM field_push_subscriptions WHERE tenant_id=$1 AND device_id=$2 AND member_id=$3 AND mode=$4 AND EXISTS (SELECT FROM access_sessions a WHERE a.tenant_id=$1 AND a.id=session_id AND a.revoked_at IS NULL)',
+        [c.actor.tenantId, device, c.actor.memberId, pushMode()],
       )
     ).rows[0];
   return { available, enabled: !!subscription?.enabled, mode: pushMode() };

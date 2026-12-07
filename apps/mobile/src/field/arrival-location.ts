@@ -1,5 +1,5 @@
 import * as Location from 'expo-location';
-import { graph } from '../transport';
+import { graph, enforceSessionExpiry } from '../transport';
 
 export async function reportArrivalFix(visitId: string, position: Location.LocationObject) {
   const { latitude, longitude, speed, heading, accuracy } = position.coords;
@@ -24,11 +24,13 @@ export const arrivalOptions = { accuracy: Location.Accuracy.High, distanceInterv
 export async function watchArrival(visitId: string, ended: () => void, failed: (error: unknown) => void) {
   const sub = await Location.watchPositionAsync(arrivalOptions, async (position) => {
     try {
+      if (enforceSessionExpiry()) return;
       if (!(await reportArrivalFix(visitId, position))) {
         sub.remove();
         ended();
       }
     } catch (e) {
+      if ((e as {code?:string}).code==='FORBIDDEN') {sub.remove();ended();}
       failed(e);
     }
   });

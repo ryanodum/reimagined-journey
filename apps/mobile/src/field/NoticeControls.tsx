@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FieldText as Text } from '../FieldText';
-import { startArrivalLocation } from './location-driver';
+import { startArrivalLocation, activeArrivalVisit, stopVisitArrival } from './location-driver';
 import { Linking, View } from 'react-native';
-import { randomUUID } from 'expo-crypto';
+import { reusableCommand } from '../quotes';
 import { t } from '../locale';
 import { Button, Heading, Input, Notice, s } from '../ui';
 import { describe, graph } from '../transport';
@@ -52,14 +52,25 @@ export function NoticeControls({
   const [sharing, setSharing] = useState(false);
   const [includeLiveLink, setIncludeLiveLink] = useState(true);
   useEffect(() => {
-    if (!sharing || !trackingUrl) return;
-    let active = true, stop: (() => void) | undefined;
-    const failed = (e: unknown) => { if (active) say(describe(e)); };
-    startArrivalLocation(visitId, () => { if (active) setSharing(false); }, failed)
-      .then(cleanup => { if (active) stop = cleanup; else cleanup(); })
-      .catch(e => { failed(e); if (active) setSharing(false); });
-    return () => { active = false; stop?.(); };
-  }, [visitId, trackingUrl, sharing]);
+    let mounted = true;
+    activeArrivalVisit()
+      .then((id) => {
+        if (mounted) setSharing(id === visitId);
+      })
+      .catch((e) => mounted && say(describe(e)));
+    return () => {
+      mounted = false;
+    };
+  }, [visitId]);
+  async function startSharing() {
+    await startArrivalLocation(
+      visitId,
+      () => setSharing(false),
+      (e) => say(describe(e)),
+    );
+    setSharing(true);
+  }
+  const command = useRef(reusableCommand());
   const channel = kind === 'on_my_way' ? 'sms' : medium;
   useEffect(() => {
     let live = true;
@@ -102,7 +113,7 @@ export function NoticeControls({
         say(t('Callback number saved.'));
       } else {
         const i = {
-          commandId: randomUUID(),
+
           contactId: recipient,
           scheduleId: slot.item,
           expectedRevision: slot.revision,
@@ -115,20 +126,21 @@ export function NoticeControls({
         if (action === 'preview') {
           const r = await graph<{ appointmentNoticePreview: { body: string; recipient: string } }>(
             'query($k:String!,$i:NoticeInput!){appointmentNoticePreview(kind:$k,input:$i){body recipient}}',
-            { k: kind, i },
+            { k: kind, i: { ...i, commandId: command.current({ kind, ...i }) } },
           );
           show(r.appointmentNoticePreview.recipient + '\n' + r.appointmentNoticePreview.body);
         } else {
           const result = await graph<Record<string, { trackingUrl?: string }>>(
             'mutation($i:NoticeInput!){' + kinds[kind].mutation + '(input:$i){id state trackingUrl}}',
             {
-              i: { ...i, decision: action },
+              i: { ...i, commandId: command.current({ kind, ...i, decision: action }), decision: action },
             },
           );
+          command.current = reusableCommand();
           show('');
           if (kind === 'on_my_way') {
             setTrackingUrl(result[kinds[kind].mutation].trackingUrl ?? '');
-            setSharing(includeLiveLink && !!result[kinds[kind].mutation].trackingUrl);
+            if (includeLiveLink && result[kinds[kind].mutation].trackingUrl) await startSharing();
           }
           say(t(action === 'skip' ? 'Notification skipped.' : 'Message queued for delivery.'));
         }
@@ -181,12 +193,26 @@ export function NoticeControls({
           )}
           {kind === 'on_my_way' && (
             <>
-              <Button onPress={() => { setIncludeLiveLink(!includeLiveLink); show(''); }}>
+              <Button
+                onPress={() => {
+                  setIncludeLiveLink(!includeLiveLink);
+                  show('');
+                }}
+              >
                 {t(includeLiveLink ? 'Include live arrival link: On' : 'Include live arrival link: Off')}
               </Button>
-              {!!trackingUrl && <Button onPress={() => setSharing(!sharing)}>
-                {t(sharing ? 'Stop sharing phone GPS' : 'Share live phone GPS')}
-              </Button>}
+              {(!!trackingUrl || sharing) && (
+                <Button
+                  disabled={busy}
+                  onPress={() => {
+                    void (
+                      sharing ? stopVisitArrival(visitId).then(() => setSharing(false)) : startSharing()
+                    ).catch((e) => say(describe(e)));
+                  }}
+                >
+                  {t(sharing ? 'Stop sharing phone GPS' : 'Share live phone GPS')}
+                </Button>
+              )}
             </>
           )}
           {kind === 'on_my_way' && (

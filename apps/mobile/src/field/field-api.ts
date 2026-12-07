@@ -8,13 +8,18 @@ import {
   type OfflineTransport,
 } from '../../../../packages/domains/src/field-sync-store';
 import type { DeviceSpool } from './spool.types';
-export async function snapshot(installKey: string, previous?: ValidatedFieldDay): Promise<ValidatedFieldDay> {
+export async function snapshot(
+  installKey: string,
+  previous?: ValidatedFieldDay,
+  recoveryVisitIds: string[] = [],
+): Promise<ValidatedFieldDay> {
   // Older APIs and same-origin proxies ignore this representation preference and
   // return the full day using the original request body.
   const preference = previous?.contentHash ?? 'include';
   const path = '/v1/field/snapshot?contentHash=' + encodeURIComponent(preference);
   const response = await request<ValidatedFieldDay | UnchangedFieldDay>(path, 'POST', {
     installKey,
+    ...(recoveryVisitIds.length ? { recoveryVisitIds } : {}),
     platform: Platform.OS === 'web' ? 'web' : Platform.OS === 'ios' ? 'ios' : 'android',
     locale: currentLanguage(),
   });
@@ -27,8 +32,8 @@ export async function snapshot(installKey: string, previous?: ValidatedFieldDay)
 }
 export function transport(spool: DeviceSpool): OfflineTransport {
   return {
-    send: (cmd) => request<FieldAck>('/v1/field/sync', 'POST', cmd),
-    upload: async (v, p, file, id) => {
+    send: (cmd, signal) => request<FieldAck>('/v1/field/sync', 'POST', cmd, signal),
+    upload: async (v, p, file, id, signal) => {
       const version = sessionGeneration();
       const headers: Record<string, string> = {
         ...fieldUploadHeaders(),
@@ -38,22 +43,29 @@ export function transport(spool: DeviceSpool): OfflineTransport {
         'x-command-id': id,
       };
       const res = await spool.upload(
-          url('/v1/field/sync/visit/' + v + '/assets?purpose=' + p),
-          headers,
-          file.hash
-        );
-      await checkResponseSession(version,res.status);
-      const data = (await res.json()) as { id: string; error?: { code: string; message: string } };
+        url('/v1/field/sync/visit/' + v + '/assets?purpose=' + p),
+        headers,
+        file.hash,
+        signal,
+      );
+      await checkResponseSession(version, res.status);
+      const data = (await res.json().catch(() => ({}))) as {
+        id: string;
+        error?: { code: string; message: string };
+      };
       if (!res.ok)
         throw new SyncIssue(
-          data.error?.code ?? String(res.status),
-          data.error?.message ?? t("Could not upload the saved photo.")
+          res.status === 413 ? '413' : (data.error?.code ?? String(res.status)),
+          data.error?.message ?? t('Could not upload the saved photo.'),
         );
+      if (!data.id) throw new Error(t('Could not upload the saved photo.'));
       return data.id;
     },
   };
 }
 export interface CollectibleInvoice {
+  commandId?: string;
+  collectionId?: string;
   id: string;
   number: string;
   currency: string;

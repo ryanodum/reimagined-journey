@@ -62,10 +62,26 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
     async keys() {
       return (await call(db.transaction('photos').objectStore('photos').getAllKeys())).map(String);
     },
-    async upload(url, headers, hash) {
+    async upload(url, headers, hash, signal) {
       const blob = await call<Blob>(db.transaction('photos').objectStore('photos').get(hash));
       if (!blob) throw new Error(t("The saved photo is missing."));
-      return fetch(url, { method: 'POST', headers, body: blob, credentials: 'same-origin' });
+      return new Promise<Response>((resolve,reject) => {
+        const xhr=new XMLHttpRequest();
+        let idle: ReturnType<typeof setTimeout>;
+        const abort=()=>xhr.abort();
+        const progress=()=>{clearTimeout(idle);idle=setTimeout(abort,25000);};
+        if (signal?.aborted) {reject(new Error(t('Connection interrupted.')));return;}
+        signal?.addEventListener('abort',abort);
+        xhr.open('POST',url);
+        for (const [name,value] of Object.entries(headers)) xhr.setRequestHeader(name,value);
+        xhr.upload.onprogress=progress;
+        xhr.onprogress=progress;
+        xhr.onload=()=>resolve(new Response(xhr.responseText,{status:xhr.status}));
+        xhr.onerror=xhr.onabort=()=>reject(new Error(t('Connection interrupted.')));
+        xhr.onloadend=()=>{clearTimeout(idle);signal?.removeEventListener('abort',abort);};
+        progress();
+        xhr.send(blob);
+      });
     },
   };
 }

@@ -1,6 +1,18 @@
 import { NextRequest } from 'next/server';
 import { apiOrigin, staffCookie } from '../../../../lib/origin';
 export const dynamic = 'force-dynamic';
+export async function HEAD(req: NextRequest) {
+  const token = req.cookies.get(staffCookie)?.value;
+  if (!token) return new Response(null, { status: 401 });
+  const response = await fetch(new URL('/v1/me', apiOrigin()), {
+    headers: { authorization: 'Bearer ' + token },
+    cache: 'no-store',
+    redirect: 'error',
+    signal: req.signal,
+  });
+  await response.body?.cancel();
+  return new Response(null, { status: response.status, headers: { 'cache-control': 'no-store' } });
+}
 export async function GET(req: NextRequest) {
   const token = req.cookies.get(staffCookie)?.value;
   if (!token) return new Response(null, { status: 401 });

@@ -11,21 +11,57 @@ export function LiveCommsBanner({ onUnread }: { onUnread: (n: number) => void })
     [busy, setBusy] = useState(false);
   const [clients, setClients] = useState<{ id: string; displayName: string }[]>([]),
     [search, setSearch] = useState('');
+  const [reconnecting, setReconnecting] = useState(false);
   useEffect(() => {
-    const events = new EventSource('/api/events/stream');
-    events.addEventListener('call', (e) => {
-      setScreen(JSON.parse(e.data));
-      window.dispatchEvent(new Event('workspace-call'));
-    });
-    events.addEventListener('sms', (e) => {
-      onUnread(JSON.parse(e.data).unread);
-      window.dispatchEvent(new Event('workspace-sms'));
-    });
-    events.onerror = () => {
-      setScreen(null);
-      onUnread(0);
-    };
+    let events: EventSource,
+      retry: ReturnType<typeof setTimeout>,
+      attempts = 0,
+      closed = false;
+    const probe = new AbortController();
+    function connect() {
+      events = new EventSource('/api/events/stream');
+      events.onopen = () => {
+        if (attempts) window.dispatchEvent(new Event('workspace-schedule'));
+        attempts = 0;
+        setReconnecting(false);
+      };
+      events.addEventListener('schedule', () => window.dispatchEvent(new Event('workspace-schedule')));
+      events.addEventListener('call', (e) => {
+        setScreen(JSON.parse(e.data));
+        window.dispatchEvent(new Event('workspace-call'));
+      });
+      events.addEventListener('sms', (e) => {
+        onUnread(JSON.parse(e.data).unread);
+        window.dispatchEvent(new Event('workspace-sms'));
+      });
+      events.onerror = () => {
+        events.close();
+        setScreen(null);
+        setReconnecting(true);
+        const delay = Math.min(30000, 1000 * 2 ** Math.min(attempts++, 5)) * (0.75 + Math.random() / 2);
+        retry = setTimeout(async () => {
+          const status = await fetch('/api/events/stream', {
+            method: 'HEAD',
+            cache: 'no-store',
+            signal: AbortSignal.any([probe.signal, AbortSignal.timeout(15000)]),
+          })
+            .then((r) => r.status)
+            .catch(() => 0);
+          if (closed) return;
+          if (status === 401 || status === 403) {
+            setReconnecting(false);
+            onUnread(0);
+            return;
+          }
+          connect();
+        }, delay);
+      };
+    }
+    connect();
     return () => {
+      closed = true;
+      clearTimeout(retry);
+      probe.abort();
       events.close();
       closePhone();
     };
@@ -48,7 +84,7 @@ export function LiveCommsBanner({ onUnread }: { onUnread: (n: number) => void })
       live = false;
     };
   }, [unknown, search]);
-  if (!screen) return null;
+  if (!screen) return reconnecting ? <aside role="status">{t('Reconnecting…')}</aside> : null;
   const { call, client, jobs, quotes, unpaid } = screen;
   async function act(name: string, extra: Record<string, string> = {}) {
     setBusy(true);

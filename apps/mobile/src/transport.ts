@@ -13,6 +13,35 @@ let bearer: string | undefined;
 let revoke: Promise<void> | undefined;
 let clearing: Promise<void> | undefined;
 let sessionVersion = 0;
+let deadline = 0;
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+function armExpiry(expiresAt: string) {
+  clearTimeout(expiryTimer);
+  deadline = Date.parse(expiresAt) || Date.now();
+  const tick = () => {
+    if (deadline <= Date.now()) void expireSession().catch(() => {});
+    else {
+      expiryTimer = setTimeout(tick, Math.min(2147483647, deadline - Date.now()));
+      (expiryTimer as unknown as { unref?: () => void }).unref?.();
+    }
+  };
+  tick();
+}
+export function enforceSessionExpiry() {
+  if (deadline && deadline <= Date.now()) {
+    void expireSession().catch(() => {});
+    return true;
+  }
+  return reauthRequired;
+}
+type HandoffPrompt = () => Promise<boolean>;
+let handoffPrompt: HandoffPrompt | undefined;
+export function onOwnerHandoff(prompt: HandoffPrompt) {
+  handoffPrompt = prompt;
+  return () => {
+    if (handoffPrompt === prompt) handoffPrompt = undefined;
+  };
+}
 const local = /^http:\/\/(?:127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d+)?$/.test(base);
 export function url(path: string) {
   if (web) return '/mobile-api' + path;
@@ -31,6 +60,8 @@ export function onSessionExpired(listener: () => void) {
 export function sessionGeneration() { return sessionVersion; }
 export async function expireSession(version=sessionVersion) {
   if (version!==sessionVersion) return;
+  clearTimeout(expiryTimer);
+  deadline = 0;
   sessionVersion++;
   bearer = undefined;
   reauthRequired = true;
@@ -42,30 +73,64 @@ export async function checkResponseSession(version:number,status:number) {
   if (status===401) await expireSession(version);
   if (version!==sessionVersion) throw new SignInRequired(t('Your session has expired. Sign in again.'));
 }
-export async function request<T>(path: string, method: string, body?: unknown): Promise<T> {
+export async function request<T>(
+  path: string,
+  method: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   const login = path === '/v1/session/login' || path === '/v1/security/confirm-login';
   if (login) {
     await finishPendingWipe();
     if (revoke) await revoke;
   }
   const version = sessionVersion;
-  if (web && !login && localStorage.getItem(key+'.signed-out')) throw new SignInRequired(t('Your session has expired. Sign in again.'));
+  if (web && !login && localStorage.getItem(key + '.signed-out'))
+    throw new SignInRequired(t('Your session has expired. Sign in again.'));
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (!web && bearer) headers.authorization = 'Bearer ' + bearer;
-  if(!web&&['/v1/session/login','/v1/session/switch-location'].includes(path)){const trust=await SecureStore.getItemAsync(key+'.device');if(trust)headers['x-fieldwork-device-trust']=trust;}
-  const response = await fetch(url(path), {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    credentials: web ? 'same-origin' : 'omit',
-  });
-  await checkResponseSession(version, login ? 0 : response.status);
-  const output = response.status === 204 ? {} : await response.json();
-  if (!response.ok) {
-    throw new SyncIssue(output.error?.code??String(response.status),translateError(output.error?.message??"The server could not complete this request.",output.error?.code??String(response.status)));
+  if (!web && ['/v1/session/login', '/v1/session/switch-location'].includes(path)) {
+    const trust = await SecureStore.getItemAsync(key + '.device');
+    if (trust) headers['x-fieldwork-device-trust'] = trust;
   }
-  return output as T;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  signal?.addEventListener('abort', abort);
+  const timeout = setTimeout(abort, 25000);
+  try {
+    const response = await fetch(url(path), {
+      signal: controller.signal,
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: web ? 'same-origin' : 'omit',
+    });
+    await checkResponseSession(version, login ? 0 : response.status);
+    let output;
+    if (response.status !== 204) {
+      try {
+        output = await response.json();
+      } catch {
+        if (response.ok) throw new Error(t('The server returned an unreadable response.'));
+      }
+    }
+    output ??= {};
+    if (!response.ok) {
+      throw new SyncIssue(
+        response.status === 413 ? '413' : (output.error?.code ?? String(response.status)),
+        translateError(
+          output.error?.message ?? 'The server could not complete this request.',
+          output.error?.code ?? String(response.status),
+        ),
+      );
+    }
+    return output as T;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
+  }
 }
 function clear() {
   if (!clearing) clearing = clearLocal().finally(()=>{clearing=undefined;});
@@ -99,12 +164,14 @@ async function finishPendingWipe() {
   else if (await pendingViewer()) await clear();
 }
 async function clearLocal() {
+  clearTimeout(expiryTimer);
+  deadline = 0;
   sessionVersion++;
   bearer = undefined;
   if (web) localStorage.setItem(key+'.signed-out','1');
   const raw = web ? sessionStorage.getItem(key+'.viewer') : await SecureStore.getItemAsync(key+'.viewer');
   const pending=await pendingViewer();
-  const viewer: StorageOwner | undefined = raw ? JSON.parse(raw).viewer : pending ? JSON.parse(pending) : await previousOwner() ?? undefined;
+  const viewer: StorageOwner | undefined = pending ? JSON.parse(pending) : raw ? JSON.parse(raw).viewer : await previousOwner() ?? undefined;
   if (viewer) {
     const scope=JSON.stringify({tenantId:viewer.tenantId,memberId:viewer.memberId});
     if (web) localStorage.setItem(wipeKey,scope);
@@ -112,7 +179,6 @@ async function clearLocal() {
   }
   if (web) {
     sessionStorage.removeItem(key+'.viewer');
-    for (const name of Object.keys(sessionStorage)) if (name.startsWith('field-nav:')) sessionStorage.removeItem(name);
   } else {
     await Promise.all([SecureStore.deleteItemAsync(key),SecureStore.deleteItemAsync(key+'.viewer')]);
   }
@@ -125,7 +191,11 @@ async function eraseCustomerData(viewer?: StorageOwner) {
   const {erasePaymentIntents}=await import('./payment-intents');
   const {clearVehicle}=await import('./vehicle/driver');
   const {forgetLocation}=await import('./field/location-driver');
-  await Promise.all([eraseFieldStorage(viewer),erasePaymentIntents(viewer),clearVehicle(),forgetLocation()]);
+  if (web) for (const name of Object.keys(sessionStorage)) {
+    if (name.startsWith('field-nav:')) sessionStorage.removeItem(name);
+  }
+  const results = await Promise.allSettled([eraseFieldStorage(viewer),erasePaymentIntents(viewer),clearVehicle(),forgetLocation()]);
+  for (const result of results) if (result.status==='rejected') throw result.reason;
 
 }
 export interface Viewer {
@@ -146,31 +216,106 @@ async function previousOwner(): Promise<StorageOwner | null> {
   const raw = web ? sessionStorage.getItem(key+'.viewer') : await SecureStore.getItemAsync(key+'.viewer');
   return raw ? JSON.parse(raw).viewer : null;
 }
-async function bindOwner(record: Viewer) {
+async function bindOwner(record: Viewer, confirmed = false) {
   const old = await previousOwner();
   if (old && (old.tenantId !== record.tenantId || old.memberId !== record.memberId)) {
-    const pending=JSON.stringify({tenantId:old.tenantId,memberId:old.memberId});
-    if (web) localStorage.setItem(wipeKey,pending);
-    else await SecureStore.setItemAsync(wipeKey,pending,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+    if (!confirmed) {
+      const { fieldStorage } = await import('./field/local');
+      const { pendingPaymentCount } = await import('./payment-intents');
+      const { store } = await fieldStorage(old);
+      const pending =
+        (handoffPrompt ? await store.unsyncedCount() : (await store.queue(true)).length) +
+        (await pendingPaymentCount(old));
+      if (pending && !(await handoffPrompt?.())) {
+        await expireSession();
+        throw new Error(t('Sign back in as the previous worker to sync pending work.'));
+      }
+    }
+    const pending = JSON.stringify({ tenantId: old.tenantId, memberId: old.memberId });
+    if (web) localStorage.setItem(wipeKey, pending);
+    else
+      await SecureStore.setItemAsync(wipeKey, pending, {
+        keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+      });
     await eraseCustomerData(old);
-    if (web) localStorage.removeItem(wipeKey); else await SecureStore.deleteItemAsync(wipeKey);
+    if (web) localStorage.removeItem(wipeKey);
+    else await SecureStore.deleteItemAsync(wipeKey);
   }
-  if (web) localStorage.setItem(key+'.owner', JSON.stringify({tenantId:record.tenantId,memberId:record.memberId}));
+  if (web)
+    localStorage.setItem(
+      key + '.owner',
+      JSON.stringify({ tenantId: record.tenantId, memberId: record.memberId }),
+    );
 }
 async function remembered(){const raw=web?sessionStorage.getItem(key+'.viewer'):await SecureStore.getItemAsync(key+'.viewer');if(!raw)return null;const value=JSON.parse(raw) as {expiresAt:string;viewer:Viewer};return Date.parse(value.expiresAt)>Date.now()?value.viewer:null;}
-export async function restore(){
- await finishPendingWipe();
- try{if(web&&localStorage.getItem(key+'.signed-out')){
-   if(localStorage.getItem(key+'.revoke')&&navigator.onLine)queueRevoke({});
-   return null;
- }
- if(web && localStorage.getItem(key+'.expired')) {await expireSession();return null;}
- if(web&&!(await request<{authenticated:boolean}>('/session','GET')).authenticated){if(await previousOwner()) await expireSession();return null;}
- if(!web){bearer=(await SecureStore.getItemAsync(key))??undefined;if(!bearer){if(await previousOwner()) await expireSession();return null;}}
- const record=await loadViewer();
- await bindOwner(record);
- return record;
- }catch(e){if(e instanceof SignInRequired)return null;if(e instanceof TypeError){const saved=await remembered();if(saved)return saved;}throw e;}
+export async function restore() {
+  await finishPendingWipe();
+  const cached = web
+    ? sessionStorage.getItem(key + '.viewer')
+    : await SecureStore.getItemAsync(key + '.viewer');
+  if (cached) {
+    const saved = JSON.parse(cached);
+    if (!(Date.parse(saved.expiresAt) > Date.now())) {
+      await expireSession();
+      return null;
+    }
+    armExpiry(saved.expiresAt);
+  }
+  try {
+    if (web && localStorage.getItem(key + '.signed-out')) {
+      if (localStorage.getItem(key + '.revoke') && navigator.onLine) queueRevoke({});
+      return null;
+    }
+    if (web && localStorage.getItem(key + '.expired')) {
+      await expireSession();
+      return null;
+    }
+    if (web && !(await request<{ authenticated: boolean }>('/session', 'GET')).authenticated) {
+      if (await previousOwner()) await expireSession();
+      return null;
+    }
+    if (!web) {
+      bearer = (await SecureStore.getItemAsync(key)) ?? undefined;
+      if (!bearer) {
+        if (await previousOwner()) await expireSession();
+        return null;
+      }
+    }
+    const record = await loadViewer();
+    const previous = cached ? (JSON.parse(cached).viewer as StorageOwner) : null;
+    const changed =
+      !previous || previous.memberId !== record.memberId || previous.tenantId !== record.tenantId;
+    if (changed) {
+      const { expiresAt } = await request<{ expiresAt: string }>('/v1/field/session-expiry', 'GET');
+      await bindOwner(record);
+      armExpiry(expiresAt);
+      if (enforceSessionExpiry()) return null;
+      const saved = JSON.stringify({ viewer: record, expiresAt });
+      if (web) sessionStorage.setItem(key + '.viewer', saved);
+      else
+        await SecureStore.setItemAsync(key + '.viewer', saved, {
+          keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+        });
+    } else await bindOwner(record);
+    return record;
+  } catch (e) {
+    if (e instanceof SignInRequired) return null;
+    if (e instanceof TypeError) {
+      const saved = await remembered();
+      if (saved) return saved;
+    }
+    throw e;
+  }
+}
+// Background fence work may use an unlocked session without refreshing identity over the network.
+export async function backgroundViewer() {
+  const raw = await SecureStore.getItemAsync(key + '.viewer');
+  if (!raw) return { state: 'missing' as const };
+  const saved = JSON.parse(raw) as { expiresAt: string; viewer: Viewer };
+  if (!(Date.parse(saved.expiresAt) > Date.now())) return { state: 'expired' as const };
+  bearer = (await SecureStore.getItemAsync(key)) ?? undefined;
+  if (!bearer) return { state: 'expired' as const };
+  return { state: 'active' as const, viewer: saved.viewer };
 }
 export function fieldUploadHeaders(){return !web&&bearer?{authorization:'Bearer '+bearer}:{} as Record<string,string>;}
 export class SmsSignIn extends Error {handle:string;masked:string;constructor(handle:string,masked:string){super('Verify your sign-in by SMS.');this.handle=handle;this.masked=masked;}}
@@ -226,7 +371,7 @@ export async function graph<T>(query: string, variables: Record<string, unknown>
   if (response.errors?.length) {
     const issue = response.errors[0];
     if (issue.extensions?.code === 'CONFLICT') throw new QuoteConflict(translateError(issue.message, 'CONFLICT'));
-    throw new Error(translateError(issue.message,issue.extensions?.code));
+    throw new SyncIssue(issue.extensions?.code ?? 'GRAPHQL',translateError(issue.message,issue.extensions?.code));
   }
   if (!response.data) throw new Error(t("No response received."));
   return response.data;
@@ -243,32 +388,48 @@ export function describe(e: unknown) {
   return t(e instanceof Error ? e.message : 'Unable to complete the request.');
 }
 
-async function installSession(data:{accessToken?:string;expiresAt:string;viewer?:Viewer}){
+async function installSession(
+  data: { accessToken?: string; expiresAt: string; viewer?: Viewer },
+  confirmed = false,
+) {
   sessionVersion++;
   if (!web) {
-    if (!data.accessToken) throw new Error(t("Missing session credential."));
+    if (!data.accessToken) throw new Error(t('Missing session credential.'));
     // Disconnect the old credential before switching the cached viewer on disk.
     await SecureStore.deleteItemAsync(key);
     bearer = data.accessToken;
   }
-  if(web){localStorage.removeItem(key+'.signed-out');localStorage.removeItem(key+'.revoke');}
-  const record=data.viewer??await loadViewer();
-  await bindOwner(record);
+  if (web) {
+    localStorage.removeItem(key + '.signed-out');
+    localStorage.removeItem(key + '.revoke');
+  }
+  clearTimeout(expiryTimer);
+  deadline = 0;
+  // A process restart during incoming-owner authentication must return to the lock screen.
+  if (web) localStorage.setItem(key + '.expired', '1');
+  const record = data.viewer ?? (await loadViewer());
+  await bindOwner(record, confirmed);
   reauthRequired = false;
   sessionVersion++;
-  const saved=JSON.stringify({viewer:record,expiresAt:data.expiresAt});
-  if(web) {
-    sessionStorage.setItem(key+'.viewer',saved);
-    localStorage.removeItem(key+'.expired');
+  const saved = JSON.stringify({ viewer: record, expiresAt: data.expiresAt });
+  if (web) {
+    sessionStorage.setItem(key + '.viewer', saved);
+    localStorage.removeItem(key + '.expired');
   } else {
-    await SecureStore.setItemAsync(key+'.viewer',saved,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
-    await SecureStore.setItemAsync(key,data.accessToken!,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+    await SecureStore.setItemAsync(key + '.viewer', saved, {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+    });
+    await SecureStore.setItemAsync(key, data.accessToken!, {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+    });
   }
+  armExpiry(data.expiresAt);
+  if (enforceSessionExpiry()) throw new SignInRequired(t('Your session has expired. Sign in again.'));
   return record;
 }
 export async function switchLocation(tenantId:string, {confirmDiscardUnsynced = false} = {}){
   await guardUnsynced(confirmDiscardUnsynced);
   const data=await request<{accessToken?:string;expiresAt:string;viewer:Viewer;verificationRequired?:boolean;handle?:string;maskedPhone?:string}>('/v1/session/switch-location','POST',{tenantId});
   if(data.verificationRequired&&data.handle)throw new SmsSignIn(data.handle,data.maskedPhone??'');
-  return installSession(data);
+  return installSession(data, confirmDiscardUnsynced);
 }

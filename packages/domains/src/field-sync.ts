@@ -107,7 +107,7 @@ function nested(policy: TrustedPolicyContext, proof: PolicyDecision, id: string,
 export async function fieldDaySnapshot(
   db: PoolClient,
   ctx: FieldRecordContext,
-  input: { installKey: string; platform: 'ios' | 'android' | 'web'; locale: string }
+  input: { installKey: string; platform: 'ios' | 'android' | 'web'; locale: string; recoveryVisitIds?: string[] }
 ): Promise<FieldSnapshot> {
   const t = ctx.actor.tenantId,
     m = ctx.actor.memberId;
@@ -119,10 +119,18 @@ export async function fieldDaySnapshot(
   );
   if (!d.rowCount) fail('FORBIDDEN', 'Device registration is unavailable.');
   await device(db, ctx, d.rows[0].id);
+  // Bind explicit logout to the most recent session on this installation without
+  // invalidating already queued mention notifications on routine renewal.
+  await db.query(`UPDATE field_push_subscriptions p SET session_id=$4 WHERE tenant_id=$1 AND device_id=$2
+    AND member_id=$3 AND enabled AND session_id<>$4 AND EXISTS (SELECT FROM access_sessions a
+    WHERE (a.tenant_id,a.id)=(p.tenant_id,p.session_id) AND a.revoked_at IS NULL)`,
+    [t,d.rows[0].id,m,ctx.actor.sessionId]);
   const clock = (
-    await db.query<{ timezone: string; localDay: string; asOf: string }>(
-      `SELECT timezone, (now() AT TIME ZONE timezone)::date::text AS "localDay",to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "asOf" FROM tenants WHERE id=$1`,
-      [t],
+    await db.query<{ activeShiftTimerId: string | null; timezone: string; localDay: string; asOf: string }>(
+      `SELECT (SELECT e.id FROM time_entries e WHERE e.tenant_id=$1 AND e.member_id=$2
+        AND e.ended_at IS NULL AND NOT EXISTS (SELECT FROM visits v WHERE (v.tenant_id,v.schedule_item_id)=(e.tenant_id,e.schedule_item_id))
+        LIMIT 1) AS "activeShiftTimerId",timezone, (now() AT TIME ZONE timezone)::date::text AS "localDay",to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "asOf" FROM tenants WHERE id=$1`,
+      [t, m],
     )
   ).rows[0];
   const eligible = await db.query<
@@ -136,10 +144,12 @@ export async function fieldDaySnapshot(
  JOIN clients c ON(c.tenant_id,c.id)=(j.tenant_id,j.client_id) JOIN properties p ON(p.tenant_id,p.id)=(j.tenant_id,j.property_id)
  LEFT JOIN dispatch_routes r ON r.tenant_id=v.tenant_id AND r.route_day=s.local_day AND r.member_id=$2
  LEFT JOIN dispatch_stops ds ON ds.tenant_id=r.tenant_id AND ds.route_id=r.id AND ds.visit_id=v.id
- WHERE v.tenant_id=$1 AND s.local_day=$3::date AND s.state<>'cancelled'
+ WHERE v.tenant_id=$1 AND (s.local_day=(now() AT TIME ZONE s.tzid)::date OR
+ (s.local_day<(now() AT TIME ZONE s.tzid)::date AND (v.id=ANY($3::uuid[]) OR EXISTS (
+ SELECT FROM time_entries e WHERE (e.tenant_id,e.schedule_item_id)=(s.tenant_id,s.id) AND e.member_id=$2 AND e.ended_at IS NULL)))) AND s.state<>'cancelled'
  AND EXISTS(SELECT 1 FROM schedule_assignments a WHERE a.tenant_id=v.tenant_id AND a.member_id=$2 AND a.schedule_item_id=s.id)
  ORDER BY ds.position NULLS LAST,s.starts_at NULLS LAST,s.title,v.id`,
-    [t, m, clock.localDay]
+    [t, m, input.recoveryVisitIds ?? []],
   );
   const visits: DayVisit[] = [];
   const permitted: Bound[] = [];
@@ -189,6 +199,7 @@ export async function fieldDaySnapshot(
     asOf: clock.asOf,
     localDay: clock.localDay,
     timezone: clock.timezone,
+    activeShiftTimerId: clock.activeShiftTimerId,
     visits,
     truckStock: authorizeNamed(ctx.policy, 'readInventory', {
       featureId: 'OPS001',
@@ -367,7 +378,9 @@ export async function replayFieldCommand(
       timerId: body.timerId,
       visitId: visit,
       instant: body.instant,
-      action: body.action
+      monotonicMs: body.monotonicMs,
+      bootId: body.bootId,
+      action: body.action,
     });
     id = r.id;
     revision = r.version;

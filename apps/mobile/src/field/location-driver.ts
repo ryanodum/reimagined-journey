@@ -1,3 +1,4 @@
+import { watchArrival } from './arrival-location';
 import { t } from '../locale';
 import {
   readSettings,
@@ -23,6 +24,9 @@ async function fix(): Promise<GeolocationPosition> {
   );
 }
 export async function forgetLocation() {
+  if (activeVisit) await stopVisitArrival(activeVisit);
+  sessionStorage.removeItem(arrivalKey);
+  owner=undefined;
   sessionStorage.removeItem(key);
 }
 export async function reconcileLocation(d: Omit<Installation, 'consent'>) {
@@ -34,7 +38,7 @@ export async function reconcileLocation(d: Omit<Installation, 'consent'>) {
     old.tenantId !== d.tenantId ||
     old.memberId !== d.memberId
   ) {
-    await forgetLocation();
+    if (old) await forgetLocation();
     if (settings.consent !== 'none') await setConsent(d.deviceId, 'none');
     return { ...settings, consent: 'none' as Consent, armed: 0 };
   }
@@ -74,4 +78,54 @@ export async function actionWaypoint(
   );
 }
 
-export { watchArrival as startArrivalLocation } from './arrival-location';
+const arrivalKey='fieldwork.arrival';
+let owner: string | undefined;
+let activeVisit: string | null = null,
+  stopWatch: (() => void) | undefined;
+export async function activeArrivalVisit() {
+  return activeVisit;
+}
+export async function stopVisitArrival(visit: string) {
+  if (visit !== activeVisit) return;
+  stopWatch?.();
+  stopWatch = undefined;
+  activeVisit = null;
+  sessionStorage.removeItem(arrivalKey);
+}
+export async function startArrivalLocation(visit: string, ended: () => void, failed: (e: unknown) => void) {
+  if (activeVisit) await stopVisitArrival(activeVisit);
+  activeVisit = visit;
+  const stop = await watchArrival(
+    visit,
+    () => {
+      activeVisit = null;
+      stopWatch = undefined;
+      sessionStorage.removeItem(arrivalKey);
+      ended();
+    },
+    failed,
+  );
+  if (activeVisit !== visit) stop();
+  else {
+    stopWatch = stop;
+    sessionStorage.setItem(arrivalKey, JSON.stringify({ visit, owner }));
+  }
+  return () => {
+    void stopVisitArrival(visit);
+  };
+}
+export async function reconcileConsentedLocation(device: Omit<Installation, 'consent'>) {
+  owner = device.tenantId + '/' + device.memberId;
+  const raw = sessionStorage.getItem(arrivalKey);
+  if (!raw || activeVisit) return;
+  const saved = JSON.parse(raw);
+  if (saved.owner !== owner) {
+    sessionStorage.removeItem(arrivalKey);
+    return;
+  }
+  await startArrivalLocation(
+    saved.visit,
+    () => {},
+    () => {},
+  );
+}

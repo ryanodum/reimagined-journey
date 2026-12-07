@@ -1,4 +1,9 @@
-import { fieldNoteLimit, fieldNoteLimitMessage, fieldNoteTooLong } from '../../contracts/src/field-offline.ts';
+import {
+  fieldAttachmentLimit,
+  fieldNoteLimit,
+  fieldNoteLimitMessage,
+  fieldNoteTooLong,
+} from '../../contracts/src/field-offline.ts';
 import type {
   DayVisit,
   FieldAck,
@@ -36,15 +41,31 @@ export function onlineOnly<T>(active: () => boolean, run: () => Promise<T>) {
   return run();
 }
 export interface OfflineTransport {
-  send(c: FieldCommand): Promise<FieldAck>;
+  send(c: FieldCommand, signal?: AbortSignal): Promise<FieldAck>;
   upload(
     visit: string,
     purpose: 'note' | 'checklist',
     photo: StoredPhoto,
     commandId: string,
+    signal?: AbortSignal,
   ): Promise<string>;
 }
+function cancellable<T>(signal: AbortSignal, request: () => Promise<T>) {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new SyncIssue('OFFLINE', 'Connection interrupted.'));
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve()
+      .then(request)
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
+}
 export type QueueEntry = {
+  jobId?: string;
   sequence: number;
   id: string;
   visitId: string;
@@ -120,6 +141,9 @@ const schema = `PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS remote_photos(visit_id TEXT NOT NULL,hash TEXT NOT NULL,purpose TEXT NOT NULL,upload_id TEXT NOT NULL,asset_id TEXT,PRIMARY KEY(visit_id,hash,purpose));
  CREATE TABLE IF NOT EXISTS visit_drafts(visit_id TEXT PRIMARY KEY,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS draft_files(visit_id TEXT NOT NULL REFERENCES visit_drafts(visit_id) ON DELETE CASCADE,hash TEXT NOT NULL REFERENCES spool_files(hash),PRIMARY KEY(visit_id,hash));
+ CREATE TABLE IF NOT EXISTS draft_captions(visit_id TEXT NOT NULL REFERENCES visit_drafts(visit_id) ON DELETE CASCADE,hash TEXT NOT NULL,caption TEXT NOT NULL,PRIMARY KEY(visit_id,hash));
+ CREATE TABLE IF NOT EXISTS checklist_drafts(visit_id TEXT NOT NULL,form_id TEXT NOT NULL,revision INTEGER NOT NULL,answers TEXT NOT NULL,PRIMARY KEY(visit_id,form_id));
+ CREATE TABLE IF NOT EXISTS checklist_files(visit_id TEXT NOT NULL,form_id TEXT NOT NULL,hash TEXT NOT NULL REFERENCES spool_files(hash),PRIMARY KEY(visit_id,form_id,hash),FOREIGN KEY(visit_id,form_id) REFERENCES checklist_drafts(visit_id,form_id) ON DELETE CASCADE);
  CREATE TABLE IF NOT EXISTS visit_previews(visit_id TEXT NOT NULL,asset_id TEXT NOT NULL,uri TEXT NOT NULL,PRIMARY KEY(visit_id,asset_id));
  CREATE INDEX IF NOT EXISTS field_photo_references ON op_photos(hash);
  CREATE INDEX IF NOT EXISTS field_draft_photo_references ON draft_files(hash);
@@ -176,8 +200,11 @@ interface OpsRow {
   next_attempt: number;
   result: string | null;
   photos: string;
+  stockJob: string | null;
 }
 export class FieldDayStore {
+  private controller?: AbortController;
+  cancelSync() { this.controller?.abort(); }
   private signedOut = false;
   private lock: Promise<unknown> = Promise.resolve();
   private flight: Promise<void> | null = null;
@@ -230,6 +257,15 @@ export class FieldDayStore {
           WHERE status IN ('pending','retry','conflict') AND result IS NULL AND json_extract(body,'$.kind')='add_note'
             AND length(json_extract(body,'$.body'))>?`, fieldNoteLimitMessage, fieldNoteLimit,
       );
+      await this.sql.run(
+        `UPDATE field_ops SET status='conflict',error='Split this note into groups of 25 attachments.'
+        WHERE status IN ('pending','retry','conflict') AND json_extract(body,'$.kind')='add_note' AND
+        json_array_length(body,'$.assetIds')+(SELECT count(*) FROM op_photos WHERE id=field_ops.id)>?`,
+        fieldAttachmentLimit,
+      );
+      await this.sql.run(`INSERT OR IGNORE INTO installation
+        SELECT 'stock-job:'||o.visit_id,v.value->>'$.jobId' FROM field_ops o,local_snapshot s,json_each(s.data,'$.visits') v
+        WHERE v.value->>'$.id'=o.visit_id AND o.status NOT IN ('done','superseded') AND o.body->>'$.kind'='deduct_stock'`);
       // Existing installations may already have a current, offline-only snapshot.
       if (!(await this.sql.all('SELECT 1 FROM field_visit_state LIMIT 1')).length)
         await this.sql.run(projectVisits);
@@ -242,19 +278,25 @@ export class FieldDayStore {
     await this.cleanup();
   }
   unsyncedCount() {
-    return this.serialize(async () => (await this.sql.all<{ count: number }>(
-      `SELECT (SELECT count(*) FROM field_ops WHERE status NOT IN ('done','superseded'))
-        + (SELECT count(*) FROM visit_drafts d WHERE body<>'' OR EXISTS
-          (SELECT 1 FROM draft_files f WHERE f.visit_id=d.visit_id)) AS count`
-    ))[0].count);
+    return this.serialize(
+      async () =>
+        (
+          await this.sql.all<{ count: number }>(
+            `SELECT (SELECT count(*) FROM field_ops WHERE status NOT IN ('done','superseded'))
+        + (SELECT count(*) FROM checklist_drafts) + (SELECT count(*) FROM visit_drafts d WHERE body<>'' OR EXISTS
+          (SELECT 1 FROM draft_files f WHERE f.visit_id=d.visit_id)) AS count`,
+          )
+        )[0].count,
+    );
   }
   async signOut() {
+    this.cancelSync();
     this.signedOut = true;
     // Serialize with already-running writes. Stale snapshot responses and sync
     // callbacks cannot repopulate the store after the account has signed out.
     await this.serialize(async () => {
       await this.sql.exec(`PRAGMA secure_delete=ON; BEGIN IMMEDIATE;
-        DELETE FROM op_photos; DELETE FROM visit_drafts; DELETE FROM remote_photos;
+        DELETE FROM op_photos; DELETE FROM checklist_drafts; DELETE FROM visit_drafts; DELETE FROM remote_photos;
         DELETE FROM field_ops; DELETE FROM spool_files; DELETE FROM visit_previews;
         DELETE FROM local_snapshot; DELETE FROM field_visit_state; DELETE FROM installation; COMMIT;`);
       for (const key of await this.spool.keys()) await this.spool.remove(key);
@@ -266,36 +308,219 @@ export class FieldDayStore {
       await this.sql.run('DELETE FROM field_visit_state');
       await this.sql.run('DELETE FROM visit_previews');
       await this.sql.run('DELETE FROM visit_drafts');
+      await this.sql.run('DELETE FROM checklist_drafts');
       await this.dropUnreferencedFiles();
     });
     await this.cleanup();
   }
   // Store navigation with the already tenant/member-specific database, including offline restarts.
-  async preference(key: 'tab' | 'search') {
+  async preference(key: 'tab' | 'search' | `terminal:${string}`) {
     return (await this.sql.all<{ v: string }>('SELECT v FROM installation WHERE k=?', key))[0]?.v ?? '';
   }
-  setPreference(key: 'tab' | 'search', value: string) {
+  setPreference(key: 'tab' | 'search' | `terminal:${string}`,  value: string) {
     return this.tx(() => this.sql.run('INSERT OR REPLACE INTO installation VALUES(?,?)', key, value));
+  }
+  async reserveTerminal(visitId: string, invoiceId: string, serverKey?: string) {
+    return this.tx(async () => {
+      const slot = `terminal:${invoiceId}` as const;
+      const raw = await this.preference(slot);
+      const saved = raw ? JSON.parse(raw) : null;
+      const commandId: string = serverKey ?? saved?.commandId ?? this.uuid();
+      if (!saved || saved.commandId !== commandId)
+        await this.sql.run(
+          'INSERT OR REPLACE INTO installation VALUES(?,?)',
+          slot,
+          JSON.stringify({ visitId, invoiceId, commandId }),
+        );
+      return commandId;
+    });
+  }
+  async pendingTerminal(visitId: string) {
+    await this.lock;
+    const [row] = await this.sql.all<{ v: string }>(
+      `SELECT v FROM installation WHERE k LIKE 'terminal:%' AND
+      CASE WHEN json_valid(v) THEN json_extract(v,'$.visitId')=? AND json_extract(v,'$.collectionId') IS NOT NULL END LIMIT 1`,
+      visitId,
+    );
+    return row ? (JSON.parse(row.v) as { invoiceId: string; commandId: string; collectionId: string }) : null;
   }
   async draft(visitId: string) {
     await this.lock;
     const body =
-      (
-        await this.sql.all<{ body: string }>('SELECT body FROM visit_drafts WHERE visit_id=?', visitId)
-      )[0]?.body ?? '';
+      (await this.sql.all<{ body: string }>('SELECT body FROM visit_drafts WHERE visit_id=?', visitId))[0]
+        ?.body ?? '';
     const files = await this.sql.all<StoredPhoto>(
       'SELECT s.hash,s.length size,s.mime mimeType,s.name FROM draft_files d JOIN spool_files s ON d.hash=s.hash WHERE d.visit_id=?',
       visitId,
     );
-    return { body, files: files.map((p) => ({ ...p })) };
+    const captions = await this.sql.all<{ hash: string; caption: string }>(
+      'SELECT hash,caption FROM draft_captions WHERE visit_id=?',
+      visitId,
+    );
+    return {
+      body,
+      files: files.map((p) => ({ ...p })),
+      ...(captions.length ? { captions: Object.fromEntries(captions.map((r) => [r.hash, r.caption])) } : {}),
+    };
+  }
+  saveCaption(visitId: string, hash: string, caption: string) {
+    return this.tx(() =>
+      this.sql.run('INSERT OR REPLACE INTO draft_captions VALUES(?,?,?)', visitId, hash, caption),
+    );
+  }
+  async checklistDraft(visitId: string, formId: string) {
+    await this.lock;
+    const [row] = await this.sql.all<{ revision: number; answers: string }>(
+      'SELECT revision,answers FROM checklist_drafts WHERE visit_id=? AND form_id=?',
+      visitId,
+      formId,
+    );
+    if (!row) return null;
+    const photos = await this.sql.all<StoredPhoto>(
+      'SELECT s.hash,s.length size,s.name,s.mime mimeType FROM checklist_files f JOIN spool_files s ON s.hash=f.hash WHERE visit_id=? AND form_id=?',
+      visitId,
+      formId,
+    );
+    return {
+      revision: row.revision,
+      answers: JSON.parse(row.answers) as Record<string, unknown>,
+      photos: photos.map((p) => ({ ...p })),
+    };
+  }
+  async saveChecklistDraft(
+    visitId: string,
+    formId: string,
+    revision: number,
+    answers: Record<string, unknown>,
+    photo?: StoredPhoto,
+  ) {
+    await this.tx(async () => {
+      const [available] = await this.sql.all(
+        `SELECT 1 FROM field_visit_state v,json_each(v.checklistIds) c
+        WHERE v.id=? AND c.value=? AND NOT v.completed AND NOT EXISTS(SELECT 1 FROM field_ops o WHERE o.visit_id=v.id
+        AND o.status!='superseded' AND json_extract(o.body,'$.kind')='complete_visit')`,
+        visitId,
+        formId,
+      );
+      if (!available) throw new Error('This form is unavailable on the cached visit.');
+      await this.sql.run(
+        `INSERT INTO checklist_drafts VALUES(?,?,?,?) ON CONFLICT(visit_id,form_id)
+        DO UPDATE SET answers=excluded.answers,revision=excluded.revision`,
+        visitId,
+        formId,
+        revision,
+        JSON.stringify(answers),
+      );
+      if (photo) {
+        await this.retainPhoto(photo);
+        await this.sql.run(
+          'INSERT OR IGNORE INTO checklist_files VALUES(?,?,?)',
+          visitId,
+          formId,
+          photo.hash,
+        );
+      }
+    });
+    if (photo) this.spool.release?.(photo.hash);
+  }
+  recordShiftTimer(timerId: string | null) {
+    return this.tx(async () => {
+      await this.sql.run("INSERT OR REPLACE INTO installation VALUES('shiftTimer',?)", timerId ?? '');
+      await this.sql.run(
+        "UPDATE local_snapshot SET data=json_remove(json_set(data,'$.activeShiftTimerId',?),'$.contentHash') WHERE id=1",
+        timerId,
+      );
+    });
+  }
+  async pendingParts(jobId: string) {
+    await this.lock;
+    const [row] = await this.sql.all<{ present: number }>(
+      `SELECT EXISTS(SELECT 1 FROM field_ops o LEFT JOIN installation j ON j.k='stock-job:'||o.visit_id
+      WHERE (j.v=? OR j.v IS NULL) AND o.status NOT IN ('done','superseded')
+      AND json_extract(o.body,'$.kind')='deduct_stock' AND coalesce(json_extract(o.body,'$.billToJob'),1)) present`,
+      jobId,
+    );
+    return !!row?.present;
+  }
+  private async hasDrafts(visitId: string) {
+    return (
+      (
+        await this.sql.all(
+          `SELECT 1 FROM visit_drafts WHERE visit_id=? AND
+      (length(trim(body))>0 OR EXISTS (SELECT 1 FROM draft_files WHERE visit_id=?))
+      UNION ALL SELECT 1 FROM checklist_drafts WHERE visit_id=? LIMIT 1`,
+          visitId,
+          visitId,
+          visitId,
+        )
+      ).length > 0
+    );
+  }
+  async recoveryVisitIds() {
+    await this.lock;
+    return (
+      await this.sql.all<{
+        visit_id: string;
+      }>(`SELECT visit_id FROM field_ops WHERE status NOT IN ('done','superseded')
+      UNION SELECT visit_id FROM visit_drafts UNION SELECT visit_id FROM checklist_drafts`)
+    ).map((r) => r.visit_id);
+  }
+  async earlierWork(visitId: string) {
+    await this.lock;
+    const visit = (await this.snapshot())?.visits.find((v) => v.id === visitId);
+    if (!visit || visit.localDay >= dayAt(this.clock(), visit.timezone)) return [];
+    const note = await this.draft(visitId);
+    const lines = [
+      note.body,
+      ...note.files.map((p) => [p.name, note.captions?.[p.hash]].filter(Boolean).join(' · ')),
+    ].filter(Boolean);
+    const forms = await this.sql.all<{ form_id: string }>(
+      'SELECT form_id FROM checklist_drafts WHERE visit_id=?',
+      visitId,
+    );
+    for (const { form_id } of forms) {
+      const form = visit.checklists.find((f) => f.id === form_id);
+      const draft = await this.checklistDraft(visitId, form_id);
+      if (draft) {
+        lines.push(
+          ...Object.entries(draft.answers).map(
+            ([id, value]) =>
+              (form?.questions.find((q) => q.id === id)?.prompt ?? id) + ' · ' + JSON.stringify(value),
+          ),
+        );
+        lines.push(...draft.photos.map((photo) => photo.name));
+      }
+    }
+    const pending=await this.sql.all<{body:string}>("SELECT body FROM field_ops WHERE visit_id=? AND status NOT IN ('done','superseded') ORDER BY sequence",visitId);
+    for (const row of pending) {
+      const body=JSON.parse(row.body) as FieldCommandBody;
+      if (body.kind==='add_note') lines.push(body.body,...(body.captions??[]).map(c=>c.text));
+      if (body.kind==='save_checklist') {
+        const form=visit.checklists.find(f=>f.id===body.instanceId);
+        for (const a of body.answers) lines.push((form?.questions.find(q=>q.id===a.questionId)?.prompt??a.questionId)+' · '+JSON.stringify(a.value));
+      }
+      if (body.kind==='timer_event') lines.push(body.instant);
+      if (body.kind==='deduct_stock') lines.push(body.quantity);
+    }
+    const files=await this.sql.all<{name:string}>(`SELECT DISTINCT s.name FROM spool_files s JOIN op_photos p ON p.hash=s.hash
+      JOIN field_ops o ON o.id=p.id WHERE o.visit_id=? AND o.status NOT IN ('done','superseded')`,visitId);
+    return [...lines,...files.map(f=>f.name)].filter(Boolean);
+  }
+  async discardDrafts(visitId: string) {
+    await this.tx(async () => {
+      await this.sql.run('DELETE FROM visit_drafts WHERE visit_id=?', visitId);
+      await this.sql.run('DELETE FROM checklist_drafts WHERE visit_id=?', visitId);
+      await this.dropUnreferencedFiles();
+    });
+    await this.cleanup();
   }
   async saveDraft(visitId: string, body: string, photo?: StoredPhoto) {
     await this.tx(async () => {
       const [v] = await this.sql.all<{ localDay: string; timezone: string }>(
         `SELECT localDay,timezone FROM field_visit_state v WHERE v.id=? AND v.allowNotes AND NOT v.completed
-         AND NOT EXISTS(SELECT 1 FROM field_ops o WHERE o.visit_id=v.id AND o.status='done'
+         AND NOT EXISTS(SELECT 1 FROM field_ops o WHERE o.visit_id=v.id AND o.status!='superseded'
            AND json_extract(o.body,'$.kind')='complete_visit'
-           AND substr(rtrim(json_extract(o.result,'$.appliedAt'),'Z')||'000000',1,26)>v.observedAt)`,
+           AND (o.status!='done' OR substr(rtrim(json_extract(o.result,'$.appliedAt'),'Z')||'000000',1,26)>v.observedAt))`,
         visitId,
       );
       if (!v || dayAt(this.clock(), v.timezone) !== v.localDay) throw new Error('This visit is unavailable.');
@@ -305,6 +530,12 @@ export class FieldDayStore {
         body,
       );
       if (photo) {
+        const [{ count }] = await this.sql.all<{ count: number }>(
+          'SELECT count(*) count FROM draft_files WHERE visit_id=? AND hash<>?',
+          visitId,
+          photo.hash,
+        );
+        if (count >= fieldAttachmentLimit) throw new Error('A note can include up to 25 attachments.');
         await this.retainPhoto(photo);
         await this.sql.run('INSERT OR IGNORE INTO draft_files VALUES(?,?)', visitId, photo.hash);
       }
@@ -333,7 +564,7 @@ export class FieldDayStore {
   }
   private async dropUnreferencedFiles() {
     return this.sql.all<{ hash: string }>(
-      'DELETE FROM spool_files WHERE NOT EXISTS(SELECT 1 FROM op_photos p WHERE p.hash=spool_files.hash) AND NOT EXISTS(SELECT 1 FROM draft_files d WHERE d.hash=spool_files.hash) RETURNING hash',
+      'DELETE FROM spool_files WHERE NOT EXISTS(SELECT 1 FROM op_photos p WHERE p.hash=spool_files.hash) AND NOT EXISTS(SELECT 1 FROM draft_files d WHERE d.hash=spool_files.hash) AND NOT EXISTS(SELECT 1 FROM checklist_files f WHERE f.hash=spool_files.hash) RETURNING hash',
     );
   }
   async cachePreview(visitId: string, assetId: string, uri: string) {
@@ -366,6 +597,8 @@ export class FieldDayStore {
     });
   }
   private async pruneHistory() {
+    await this.sql.run(`DELETE FROM installation WHERE k LIKE 'stock-job:%' AND NOT EXISTS(
+      SELECT 1 FROM field_ops o WHERE o.visit_id=substr(k,11) AND o.status NOT IN ('done','superseded') AND o.body->>'$.kind'='deduct_stock')`);
     // Preserve timer overlays until an authoritative snapshot includes their receipt and
     // checklist revisions while a later local submission still depends on that checklist.
     await this.sql.run(
@@ -416,6 +649,10 @@ export class FieldDayStore {
         throw new Error('Snapshot belongs to another device or staff account.');
       if (old && snapshotTime(snapshot.asOf) < snapshotTime(old.asOf)) return;
       await this.sql.run('INSERT OR REPLACE INTO local_snapshot VALUES(1,?)', JSON.stringify(snapshot));
+      await this.sql.run(
+        "INSERT OR REPLACE INTO installation VALUES('shiftTimer',?)",
+        snapshot.activeShiftTimerId ?? '',
+      );
       await this.sql.run('DELETE FROM field_visit_state');
       // The fresh snapshot is already parsed. Send only indexed fields across
       // the SQLite bridge so the worker never re-parses visit notes or photos.
@@ -473,7 +710,7 @@ export class FieldDayStore {
   }
   async queue(activeOnly = false): Promise<QueueEntry[]> {
     const r = await this.sql.all<OpsRow>(
-      `SELECT o.*,coalesce((SELECT json_group_array(hash) FROM op_photos p WHERE p.id=o.id),'[]') photos FROM field_ops o ${activeOnly ? "WHERE status NOT IN ('done','superseded')" : ''} ORDER BY sequence`,
+      `SELECT o.*,(SELECT v FROM installation WHERE k='stock-job:'||o.visit_id) stockJob,coalesce((SELECT json_group_array(hash) FROM op_photos p WHERE p.id=o.id),'[]') photos FROM field_ops o ${activeOnly ? "WHERE status NOT IN ('done','superseded')" : ''} ORDER BY sequence`,
     );
     return r.map((v) => {
       const body = JSON.parse(v.body) as FieldCommandBody;
@@ -481,6 +718,7 @@ export class FieldDayStore {
         sequence: v.sequence,
         id: v.id,
         visitId: v.visit_id,
+        ...(body.kind === 'deduct_stock' && v.stockJob ? {jobId:v.stockJob} : {}),
         version: v.version,
         kind: body.kind,
         body,
@@ -539,6 +777,11 @@ export class FieldDayStore {
     return { visits, pending };
   }
   async enqueue(visitId: string, body: FieldCommandBody, photos: StoredPhoto[] = []) {
+    if (
+      body.kind === 'add_note' &&
+      new Set([...body.assetIds, ...photos.map((p) => p.hash)]).size > fieldAttachmentLimit
+    )
+      throw new Error('A note can include up to 25 attachments.');
     if (body.kind === 'add_note' && fieldNoteTooLong(body.body)) throw new Error(fieldNoteLimitMessage);
     return this.tx(async () => {
       const { visits, pending } = await this.visitStatesForCommand(visitId, body);
@@ -568,16 +811,25 @@ export class FieldDayStore {
         if (body.action === 'stop' && current !== body.timerId)
           throw new Error('Timer state has changed.');
         if (body.action === 'start') {
+          if ((await this.sql.all("SELECT 1 FROM installation WHERE k='shiftTimer' AND v<>''")).length)
+            throw new Error('End your shift timer in Timesheet before starting a visit timer.');
           if ([...visits.values()].some((visit) => currentVisitTimer(visit, pending.get(visit.id) ?? [])))
             throw new Error('Stop the running timer first.');
         }
       }
+      if (body.kind === 'complete_visit' && (await this.hasDrafts(visitId)))
+        throw new SyncIssue(
+          'UNSAVED_DRAFTS',
+          'Review and save or discard your drafts before completing this visit.',
+        );
       if (body.kind === 'complete_visit' && currentVisitTimer(v, clocks))
         throw new Error('Stop the running timer first.');
       if (body.kind === 'complete_visit' && !v.allowComplete)
         throw new Error('Visit completion is unavailable.');
       if (body.kind === 'save_checklist' && !(JSON.parse(v.checklistIds) as string[]).includes(body.instanceId))
         throw new Error('This form is unavailable on the cached visit.');
+      if (body.kind==='deduct_stock') await this.sql.run(`INSERT OR REPLACE INTO installation
+        SELECT 'stock-job:'||?,v.value->>'$.jobId' FROM local_snapshot s,json_each(s.data,'$.visits') v WHERE v.value->>'$.id'=?`,visitId,visitId);
       const id = this.uuid();
       await this.sql.run(
         'INSERT INTO field_ops(id,visit_id,version,body) VALUES(?,?,?,?)',
@@ -589,6 +841,14 @@ export class FieldDayStore {
       for (const p of new Map(photos.map((file) => [file.hash, file])).values()) {
         await this.retainPhoto(p);
         await this.sql.run('INSERT INTO op_photos VALUES(?,?)', id, p.hash);
+      }
+      if (body.kind === 'save_checklist') {
+        await this.sql.run(
+          'DELETE FROM checklist_drafts WHERE visit_id=? AND form_id=?',
+          visitId,
+          body.instanceId,
+        );
+        await this.dropUnreferencedFiles();
       }
       if (body.kind === 'add_note') {
         await this.sql.run(
@@ -623,12 +883,20 @@ export class FieldDayStore {
   async sync(remote: OfflineTransport, online: () => boolean, force = false) {
     if (!online()) throw new SyncIssue('OFFLINE', 'Reconnect to sync field work.');
     if (this.flight) return this.flight;
-    this.flight = this.replay(remote, online, force).finally(() => {
+    const controller = new AbortController();
+    this.controller = controller;
+    this.flight = this.replay(
+      remote,
+      () => !controller.signal.aborted && online(),
+      force,
+      controller.signal,
+    ).finally(() => {
+      this.controller = undefined;
       this.flight = null;
     });
     return this.flight;
   }
-  private async replay(remote: OfflineTransport, online: () => boolean, force: boolean) {
+  private async replay(remote: OfflineTransport, online: () => boolean, force: boolean, signal: AbortSignal) {
     const snap = await this.snapshot();
     if (!snap) return;
     const blocked = new Set<string>();
@@ -675,7 +943,10 @@ export class FieldDayStore {
             )
           )[0];
           const asset =
-            ref.asset_id ?? (await remote.upload(op.visitId, purpose, record[0], ref.upload_id));
+            ref.asset_id ??
+            (await cancellable(signal, () =>
+              remote.upload(op.visitId, purpose, record[0], ref.upload_id, signal),
+            ));
           uploaded.set(hash, asset);
           await this.tx(() =>
             this.sql.run(
@@ -732,13 +1003,18 @@ export class FieldDayStore {
           };
         }
         if (!online()) throw new SyncIssue('OFFLINE', 'Connection interrupted.');
-        const ack = await remote.send({
-          deviceId: snap.deviceId,
-          baseVersion: op.version,
-          operationId: op.id,
-          visitId: op.visitId,
-          body,
-        });
+        const ack = await cancellable(signal, () =>
+          remote.send(
+            {
+              deviceId: snap.deviceId,
+              baseVersion: op.version,
+              operationId: op.id,
+              visitId: op.visitId,
+              body,
+            },
+            signal,
+          ),
+        );
         if (ack.operationId !== op.id) throw new Error('Invalid sync acknowledgement.');
         await this.tx(async () => {
           await this.sql.run(
@@ -755,7 +1031,17 @@ export class FieldDayStore {
         }
         const conflict =
           e instanceof SyncIssue &&
-          ['CONFLICT', 'FORBIDDEN', 'NOT_FOUND', 'INVALID_INPUT', 'INVALID_REQUEST', '400', '422'].includes(e.code.toUpperCase());
+          [
+            'CONFLICT',
+            'FORBIDDEN',
+            'NOT_FOUND',
+            'INVALID_INPUT',
+            'INVALID_REQUEST',
+            '400',
+            '413',
+            'STORAGE_QUOTA_EXCEEDED',
+            '422',
+          ].includes(e.code.toUpperCase());
         blocked.add(op.visitId);
         await this.tx(() =>
           this.sql.run(
@@ -849,7 +1135,47 @@ export class FieldDayStore {
       );
     });
   }
-  async rebase(id: string) {
+  async splitNote(id: string) {
+    await this.tx(async () => {
+      const op = (await this.queue(true)).find((o) => o.id === id && o.status === 'conflict');
+      if (!op || op.body.kind !== 'add_note') throw new Error('This operation is not awaiting review.');
+      const body = op.body;
+      const refs = [...new Set([...body.assetIds, ...op.photoHashes.map((h) => 'local:' + h)])];
+      const extra = Math.ceil(refs.length / fieldAttachmentLimit) - 1;
+      if (extra < 1) return;
+      // Reserve consecutive positions ahead of any dependent completion.
+      await this.sql.run('UPDATE field_ops SET sequence=-sequence WHERE sequence>?', op.sequence);
+      await this.sql.run('UPDATE field_ops SET sequence=-sequence+? WHERE sequence<0', extra);
+      for (let i = 0; i <= extra; i++) {
+        const subset = refs.slice(i * fieldAttachmentLimit, (i + 1) * fieldAttachmentLimit);
+        const next = i ? this.uuid() : id;
+        const chunk = JSON.stringify({
+          ...body,
+          body: i ? '' : body.body,
+          assetIds: subset.filter((v) => !v.startsWith('local:')),
+          captions: body.captions?.filter((c) => subset.includes(c.assetId)),
+        });
+        if (i) {
+          await this.sql.run(
+            'INSERT INTO field_ops(sequence,id,visit_id,version,body) VALUES(?,?,?,?,?)',
+            op.sequence + i,
+            next,
+            op.visitId,
+            op.version,
+            chunk,
+          );
+          for (const ref of subset.filter((v) => v.startsWith('local:')))
+            await this.sql.run('UPDATE op_photos SET id=? WHERE id=? AND hash=?', next, id, ref.slice(6));
+        } else
+          await this.sql.run(
+            "UPDATE field_ops SET body=?,status='pending',error=NULL,next_attempt=0 WHERE id=?",
+            chunk,
+            id,
+          );
+      }
+    });
+  }
+  async rebase(id: string, stockQuantity?: string) {
     await this.tx(async () => {
       const op = (await this.queue()).find((o) => o.id === id && o.status === 'conflict');
       if (!op) throw new Error('This operation is not awaiting review.');
@@ -862,6 +1188,11 @@ export class FieldDayStore {
         const form = v.checklists.find((f) => f.id === b.instanceId);
         if (!form) throw new Error('The form is no longer assigned.');
         b.expectedRevision = form.revision;
+      }
+      if (b.kind === 'deduct_stock' && stockQuantity !== undefined) {
+        if (!/^\d{1,12}(\.\d{1,4})?$/.test(stockQuantity) || Number(stockQuantity) <= 0)
+          throw new Error('Enter a positive quantity.');
+        b.quantity = stockQuantity;
       }
       // Retain local order so completion can never overtake unresolved work.
       const next = this.uuid();

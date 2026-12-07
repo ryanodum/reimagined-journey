@@ -10,7 +10,8 @@ import {
   randomUUID,
 } from 'expo-crypto';
 import { File, Directory, Paths, FileMode } from 'expo-file-system';
-import { fetch as nativeFetch } from 'expo/fetch';
+import { createUploadTask, FileSystemUploadType, FileSystemSessionType } from 'expo-file-system/legacy';
+import { excludeFromBackup } from './partition';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { DeviceSpool, PhotoSource } from './spool.types';
@@ -33,6 +34,7 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
   const key = await AESEncryptionKey.import(await vault('media.' + scope), 'hex');
   const dir = new Directory(Paths.document, 'field-media-' + scope);
   dir.create({ idempotent: true, intermediates: true });
+  await excludeFromBackup(dir.uri);
   const staging = new Directory(Paths.cache, 'field-upload-' + scope);
   staging.create({ idempotent: true, intermediates: true });
   for (const old of staging.list()) if (old instanceof File) old.delete();
@@ -94,7 +96,7 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
       const f = new File(dir, hash);
       if (f.exists) f.delete();
     },
-    async upload(url, headers, hash) {
+    async upload(url, headers, hash, signal) {
       const enc = new File(dir, hash),
         plain = new File(staging, randomUUID());
       plain.create();
@@ -104,6 +106,7 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
       try {
         try {
           while (true) {
+            if (signal?.aborted) throw new Error(t('Connection interrupted.'));
             const head = await source.readBytes(4);
             if (!head.length) break;
             if (head.length !== 4) throw new Error(t("Corrupted local photo."));
@@ -122,7 +125,41 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
           dest.close();
         }
         if (bytesToHex(verify.digest()) !== hash) throw new Error(t("Photo integrity check failed."));
-        return (await nativeFetch(url, { method: 'POST', headers, body: plain })) as Response;
+        let idle: ReturnType<typeof setTimeout>;
+        let interrupted!: () => void;
+        const cancelled = new Promise<never>((_, reject) => {
+          interrupted = () => reject(new Error(t('Connection interrupted.')));
+        });
+        const abort = () => {
+          interrupted();
+          void task.cancelAsync().catch(() => {});
+        };
+        const progress = () => {
+          clearTimeout(idle);
+          idle = setTimeout(abort, 25000);
+        };
+        const task = createUploadTask(
+          url,
+          plain.uri,
+          {
+            httpMethod: 'POST',
+            headers,
+            uploadType: FileSystemUploadType.BINARY_CONTENT,
+            sessionType: FileSystemSessionType.FOREGROUND,
+          },
+          progress,
+        );
+        if (signal?.aborted) throw new Error(t('Connection interrupted.'));
+        signal?.addEventListener('abort', abort);
+        progress();
+        try {
+          const result = await Promise.race([task.uploadAsync(), cancelled]);
+          if (!result) throw new Error(t('Connection interrupted.'));
+          return new Response(result.body, { status: result.status, headers: result.headers });
+        } finally {
+          clearTimeout(idle!);
+          signal?.removeEventListener('abort', abort);
+        }
       } finally {
         if (plain.exists) plain.delete();
       }

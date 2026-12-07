@@ -1,5 +1,6 @@
 import type { FieldChecklist, FieldNote } from './field-records.ts';
 // JSON Schema maxLength counts Unicode code points, including a single point for each emoji.
+export const fieldAttachmentLimit = 25;
 export const fieldNoteLimit = 20000;
 export const fieldNoteLimitMessage = 'Shorten the visit note to 20,000 characters or fewer.';
 export function fieldNoteTooLong(text: string) {
@@ -41,6 +42,7 @@ export interface TruckStockLevel {
   quantityOnHand: string;
 }
 export interface FieldSnapshot {
+  activeShiftTimerId?: string | null;
   truckStock?: TruckStockLevel[];
   tenantId: string;
   memberId: string;
@@ -65,7 +67,14 @@ export type FieldCommandBody =
       expectedRevision: number;
       answers: { questionId: string; value: unknown }[];
     }
-  | { kind: 'timer_event'; timerId: string; action: 'start' | 'stop'; instant: string }
+  | {
+      kind: 'timer_event';
+      timerId: string;
+      action: 'start' | 'stop';
+      instant: string;
+      monotonicMs?: number;
+      bootId?: string;
+    }
   | { kind: 'deduct_stock'; billToJob?: boolean; locationId: string; catalogItemId: string; quantity: string }
   | { kind: 'complete_visit'; acceptWarnings: boolean };
 export interface FieldCommand {

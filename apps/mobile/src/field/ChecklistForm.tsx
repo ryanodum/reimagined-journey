@@ -1,15 +1,17 @@
 import { t } from '../locale';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FieldText as Text } from '../FieldText';
 import { View } from 'react-native';
 import type { FieldChecklist } from '../../../../packages/contracts/src/field-records';
-import type { StoredPhoto, QueueEntry } from '../../../../packages/domains/src/field-sync-store';
+import type {
+  FieldDayStore,
+  StoredPhoto,
+  QueueEntry,
+} from '../../../../packages/domains/src/field-sync-store';
 import { SignaturePad, type Point } from '../Signature';
 import { Button, Check, Heading, Input, Notice, s } from '../ui';
 export function checklistValues(form: FieldChecklist, ops: QueueEntry[]) {
-  const start: Record<string, unknown> = Object.fromEntries(
-    form.questions.map((q) => [q.id, q.value])
-  );
+  const start: Record<string, unknown> = Object.fromEntries(form.questions.map((q) => [q.id, q.value]));
   for (const item of ops) {
     const b = item.body;
     if (
@@ -24,6 +26,9 @@ export function checklistValues(form: FieldChecklist, ops: QueueEntry[]) {
 }
 export function ChecklistForm({
   form,
+  store,
+  visitId,
+  markDirty,
   ops,
   pick,
   save,
@@ -31,6 +36,9 @@ export function ChecklistForm({
   drawing,
 }: {
   form: FieldChecklist;
+  store: FieldDayStore;
+  markDirty: (dirty: boolean) => void;
+  visitId: string;
   ops: QueueEntry[];
   pick: () => Promise<StoredPhoto | null>;
   save: (answers: { questionId: string; value: unknown }[], photos: StoredPhoto[]) => Promise<void>;
@@ -38,16 +46,46 @@ export function ChecklistForm({
   drawing: (v: boolean) => void;
 }) {
   const start = checklistValues(form, ops);
-  const [values, setValues] = useState(start),
+  const [edits, setEdits] = useState<Record<string, unknown>>({}),
+    [ready, setReady] = useState(false),
+    [revision, setRevision] = useState(form.revision),
     [photos, setPhotos] = useState<StoredPhoto[]>([]),
     [error, setError] = useState(''),
-    [dirty, setDirty] = useState<string[]>([]),
     [busy, setBusy] = useState(false);
-  function set(id: string, value: unknown) {
-    setValues((prev) => ({ ...prev, [id]: value }));
-    setDirty((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  const latest = useRef(edits);
+  useEffect(() => {
+    let live = true;
+    store
+      .checklistDraft(visitId, form.id)
+      .then((draft) => {
+        if (!live) return;
+        if (draft) {
+          markDirty(true);
+          latest.current = draft.answers;
+          setEdits(draft.answers);
+          setRevision(draft.revision);
+          setPhotos(draft.photos);
+        }
+        setReady(true);
+      })
+      .catch((e) => live && setError(String(e)));
+    return () => {
+      live = false;
+    };
+  }, [store, visitId, form.id]);
+  const dirty = Object.keys(edits);
+  const changed = dirty.length > 0 && revision !== form.revision;
+  const values = { ...start, ...edits };
+  function set(id: string, value: unknown, photo?: StoredPhoto) {
+    const base = Object.keys(latest.current).length ? revision : form.revision;
+    const next = { ...latest.current, [id]: value };
+    markDirty(true);
+    latest.current = next;
+    setEdits(next);
+    setRevision(base);
+    return store.saveChecklistDraft(visitId, form.id, base, next, photo).catch((e) => setError(String(e)));
   }
-  const locked = disabled || busy;
+  const locked = disabled || busy || !ready;
   const photoCount = form.questions
     .filter((q) => q.kind === 'photo')
     .reduce((count, q) => {
@@ -64,12 +102,7 @@ export function ChecklistForm({
         const list = Array.isArray(value) ? (value as string[]) : [];
         if (q.kind === 'checkbox')
           return (
-            <Check
-              key={q.id}
-              checked={value === true}
-              disabled={locked}
-              onPress={() => set(q.id, !value)}
-            >
+            <Check key={q.id} checked={value === true} disabled={locked} onPress={() => set(q.id, !value)}>
               {label}
             </Check>
           );
@@ -89,7 +122,7 @@ export function ChecklistForm({
                         ? o
                         : list.includes(o)
                           ? list.filter((x) => x !== o)
-                          : [...list, o]
+                          : [...list, o],
                     )
                   }
                 >
@@ -113,10 +146,9 @@ export function ChecklistForm({
                   try {
                     const file = await pick();
                     if (file) {
-                      if (file.size >= 50000000)
-                        throw new Error(t('Checklist photos must be under 50 MB.'));
+                      if (file.size >= 50000000) throw new Error(t('Checklist photos must be under 50 MB.'));
                       setPhotos((prev) => [...prev.filter((p) => p.hash !== file.hash), file]);
-                      set(q.id, [...new Set([...list, 'local:' + file.hash])]);
+                      await set(q.id, [...new Set([...list, 'local:' + file.hash])], file);
                     }
                   } catch (e) {
                     setError(String(e));
@@ -162,8 +194,31 @@ export function ChecklistForm({
           />
         );
       })}
+      {changed && (
+        <View>
+          <Notice text={t('Checklist changed. Review the saved answers before applying your draft.')} />
+          {form.questions
+            .filter((q) => dirty.includes(q.id))
+            .map((q) => (
+              <Text key={q.id}>{q.prompt + ' · ' + JSON.stringify(start[q.id])}</Text>
+            ))}
+          <Button
+            disabled={locked}
+            onPress={async () => {
+              try {
+                await store.saveChecklistDraft(visitId, form.id, form.revision, latest.current);
+                setRevision(form.revision);
+              } catch (e) {
+                setError(String(e));
+              }
+            }}
+          >
+            {t('Keep my answers for this revision')}
+          </Button>
+        </View>
+      )}
       <Button
-        disabled={locked || !dirty.length}
+        disabled={locked || changed || !dirty.length}
         onPress={async () => {
           setBusy(true);
           setError('');
@@ -171,6 +226,7 @@ export function ChecklistForm({
             const answers = dirty.map((id) => {
               const q = form.questions.find((f) => f.id === id)!,
                 raw = values[id];
+              if (!q) throw new Error(t('A question was removed. Review or discard this draft in Wrap up.'));
               if (q.kind === 'number') {
                 if (raw === '' || !Number.isFinite(Number(raw)))
                   throw new Error(t('Enter a valid number for ') + q.prompt);
@@ -181,7 +237,9 @@ export function ChecklistForm({
               return { questionId: id, value: raw };
             });
             await save(answers, photos);
-            setDirty([]);
+            markDirty(false);
+            latest.current = {};
+            setEdits({});
             setPhotos([]);
           } catch (e) {
             setError(e instanceof Error ? e.message : t('Unable to save the checklist.'));
