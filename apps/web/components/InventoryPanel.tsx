@@ -20,6 +20,7 @@ type Stock = {
   catalogItemId: string;
   locationName: string;
   itemName: string;
+  sku: string | null;
   quantityOnHand: string;
   quantityAllocated: string;
   reorderPoint: string;
@@ -28,6 +29,8 @@ type Alert = Stock & { status: string };
 type Order = {
   id: string;
   number: string;
+  vendorId: string;
+  deliveryRef: string | null;
   vendorName: string;
   locationName: string;
   status: string;
@@ -38,6 +41,7 @@ type Data = {
   listStockLevels: Stock[];
   listInventoryAlerts: Alert[];
   inventoryChoices?: { items: Choice[]; members: Choice[] };
+  jobs?: { id: string; title: string; number: string }[];
   listVendors?: Vendor[];
   listInternalPurchaseOrders?: Order[];
 };
@@ -65,6 +69,7 @@ export function InventoryPanel() {
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [selected, setSelected] = useState(''),
+    [search, setSearch] = useState(''),
     [low, setLow] = useState(false);
   const [editing, setEditing] = useState<Vendor>(),
     [lineIds, setLineIds] = useState(['first']),
@@ -73,9 +78,9 @@ export function InventoryPanel() {
     const request = ++latest.current;
     const response = await graph<Data>(
       `query($f:InventoryFilter){
- listInventoryLocations{id name kind active} listStockLevels(input:$f){id locationId catalogItemId locationName itemName quantityOnHand quantityAllocated reorderPoint}
+ listInventoryLocations{id name kind active} listStockLevels(input:$f){id locationId catalogItemId locationName itemName sku quantityOnHand quantityAllocated reorderPoint}
  listInventoryAlerts{id locationName itemName status quantityOnHand reorderPoint}
- ${office ? 'inventoryChoices{items{id name} members{id name}} listVendors{id name active code contactName email phone accountNumber paymentTerms notes} listInternalPurchaseOrders{id number status vendorName locationName lines{id name receivedQuantity quantity}}' : ''}}`,
+ ${office ? 'jobs(limit:100){id title number} inventoryChoices{items{id name} members{id name}} listVendors{id name active code contactName email phone accountNumber paymentTerms notes} listInternalPurchaseOrders{id number status vendorId deliveryRef vendorName locationName lines{id name receivedQuantity quantity}}' : ''}}`,
       { f: { locationId: selected || null, lowStockOnly: low } },
     );
     if (request === latest.current) setData(response);
@@ -123,6 +128,10 @@ export function InventoryPanel() {
               <input type="checkbox" checked={low} onChange={(e) => setLow(e.target.checked)} /> Low stock
               only
             </label>
+            <label>
+              Find stock by item or SKU
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+            </label>
             <table>
               <thead>
                 <tr>
@@ -134,19 +143,86 @@ export function InventoryPanel() {
                 </tr>
               </thead>
               <tbody>
-                {data.listStockLevels.map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.locationName}</td>
-                    <td>{s.itemName}</td>
-                    <td>{s.quantityOnHand}</td>
-                    <td>{s.quantityAllocated}</td>
-                    <td>{s.reorderPoint}</td>
-                  </tr>
-                ))}
+                {data.listStockLevels
+                  .filter((s) =>
+                    (s.itemName + ' ' + (s.sku ?? '')).toLowerCase().includes(search.toLowerCase()),
+                  )
+                  .map((s) => (
+                    <tr key={s.id}>
+                      <td>{s.locationName}</td>
+                      <td>{s.itemName}</td>
+                      <td>{s.quantityOnHand}</td>
+                      <td>{s.quantityAllocated}</td>
+                      <td>{s.reorderPoint}</td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </section>
           <section>
+            {office && (
+              <>
+                <form
+                  onSubmit={submit('adjustStock', 'StockAdjustmentInput', (f) => ({
+                    locationId: value(f, 'location'),
+                    catalogItemId: value(f, 'item'),
+                    quantity: value(f, 'qty'),
+                    notes: value(f, 'notes'),
+                  }))}
+                >
+                  <h2>Cycle count adjustment</h2>
+                  {pick('Location', 'location', locations)}
+                  {pick('Item', 'item', items)}
+                  <label>
+                    Quantity difference
+                    <input required name="qty" type="number" step=".0001" />
+                  </label>
+                  <label>
+                    Reason
+                    <input required name="notes" />
+                  </label>
+                  <button>Post adjustment</button>
+                </form>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const f = new FormData(e.currentTarget);
+                    void run(value(f, 'op'), 'JobMaterialInput', {
+                      jobId: value(f, 'job'),
+                      locationId: value(f, 'location'),
+                      catalogItemId: value(f, 'item'),
+                      quantity: value(f, 'qty'),
+                      billToJob: f.has('bill'),
+                    });
+                  }}
+                >
+                  <h2>Job materials</h2>
+                  {pick(
+                    'Job',
+                    'job',
+                    (data.jobs ?? []).map((j) => ({ id: j.id, name: j.number + ' · ' + j.title })),
+                  )}
+                  {pick('Location', 'location', locations)}
+                  {pick('Item', 'item', items)}
+                  <label>
+                    Action
+                    <select name="op">
+                      <option value="allocateJobMaterial">Allocate</option>
+                      <option value="releaseJobMaterial">Release</option>
+                      <option value="deductJobMaterial">Consume</option>
+                    </select>
+                  </label>
+                  <label>
+                    Quantity
+                    <input type="number" required name="qty" min=".0001" step=".0001" />
+                  </label>
+                  <label>
+                    <input type="checkbox" name="bill" defaultChecked /> Bill consumed material to job
+                  </label>
+                  <button>Apply</button>
+                </form>
+              </>
+            )}
             <h2>Low-stock alerts</h2>
             {data.listInventoryAlerts
               .filter((a) => a.status !== 'resolved')
@@ -339,8 +415,10 @@ export function InventoryPanel() {
                 {data.listInternalPurchaseOrders?.map((p) => (
                   <article key={p.id}>
                     <h3>{p.number}</h3>
+                    <a href={'/api/order-pdf/purchase-orders/' + p.id}>Download purchase order PDF</a>
                     <p>
                       {p.vendorName} → {p.locationName} · {p.status.replace('_', ' ')}
+                      {p.deliveryRef && ' · Vendor email submitted'}
                     </p>
                     {p.status === 'draft' && (
                       <button
@@ -348,7 +426,9 @@ export function InventoryPanel() {
                           run('sendInternalPurchaseOrder', 'InternalOrderAction', { orderId: p.id })
                         }
                       >
-                        Mark sent
+                        {data.listVendors?.find((v) => v.id === p.vendorId)?.email
+                          ? 'Email purchase order'
+                          : 'Issue for manual delivery'}
                       </button>
                     )}
                     {['draft', 'sent'].includes(p.status) && (

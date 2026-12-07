@@ -32,6 +32,7 @@ import {mediaLibrarySchema,mediaLibraryResolvers,registerMediaLibraryRoutes} fro
 import {invoiceImportSchema,invoiceImportResolvers,registerInvoiceImports} from './invoice-imports.ts';
 import {financialSchema,financialResolvers} from './financial.ts';
 import {registerInvoiceCheckout,InvoiceRailError} from './invoice-checkout.ts';
+import { CrmError } from '../../../packages/domains/src/crm.ts';
 import {WorkError} from '../../../packages/domains/src/workforce-access.ts';
 import {registerVehicle} from './vehicle.ts';
 import {registerFieldTerminal} from './field-terminal.ts';
@@ -168,7 +169,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   app.setErrorHandler((err, request, reply) => {
     if ((err as {code?:string}).code === 'QU001') return failure(reply,413,'STORAGE_QUOTA_EXCEEDED','Storage quota exceeded.');
     if (err instanceof WorkspaceChanged) return failure(reply,409,'WORKSPACE_CHANGED',err.message);
-    if(err instanceof WorkError)return failure(reply,{INVALID_INPUT:400,NOT_FOUND:404,FORBIDDEN:403,CONFLICT:409}[err.code],err.code,err.message);
+    if(err instanceof WorkError || err instanceof CrmError)return failure(reply,{INVALID_INPUT:400,NOT_FOUND:404,FORBIDDEN:403,CONFLICT:409}[err.code],err.code,err.message);
     if(err instanceof InvoiceRailError)return failure(reply,503,'PROCESSOR_UNAVAILABLE',err.message);
     if(err instanceof CollectionError)return failure(reply,err.status,'TERMINAL_COLLECTION',err.message);
     if(err instanceof MediaError)return failure(reply,err.status,'QUOTE_MEDIA',err.message);

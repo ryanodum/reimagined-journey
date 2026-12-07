@@ -88,6 +88,7 @@ export interface PublicQuote {
   status: QuoteStatus;
   revision: number;
   currency: string;
+  expiresOn?: string | null;
   terms: string | null;
   clientMessage: string | null;
   signatureRequired: boolean;

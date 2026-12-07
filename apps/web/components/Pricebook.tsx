@@ -13,6 +13,7 @@ type Kind = 'service' | 'material' | 'labor' | 'assembly';
 type Item = {
   id: string;
   revision: number;
+  imageAssetId: string | null;
   categoryId: string | null;
   taxable: boolean;
   name: string;
@@ -28,6 +29,7 @@ type Item = {
 type Draft = {
   id?: string;
   revision?: number;
+  imageAssetId: string | null;
   categoryId: string | null;
   taxable: boolean;
   name: string;
@@ -41,7 +43,7 @@ type Draft = {
   parts: { itemId: string; quantity: string; markup: string }[];
 };
 const fields =
-  'id revision kind sku categoryId taxable name description currency unitPriceMinor unitCostMinor markupBps components {itemId quantity markupBps}';
+  'id imageAssetId revision kind sku categoryId taxable name description currency unitPriceMinor unitCostMinor markupBps components {itemId quantity markupBps}';
 function digits(currency: string) {
   if (!/^[A-Z]{3}$/.test(currency)) throw Error('Enter a three-letter currency.');
   return (
@@ -69,6 +71,7 @@ function percent(value: string) {
 }
 const pct = (n: number | null) => (n === null ? '' : major(String(n), 'USD'));
 const blank = (currency: string): Draft => ({
+  imageAssetId: null,
   categoryId: null,
   taxable: true,
   name: '',
@@ -79,12 +82,13 @@ const blank = (currency: string): Draft => ({
   cost: '0',
   sell: '',
   markup: '',
-  parts: []
+  parts: [],
 });
 function edit(i: Item): Draft {
   return {
     id: i.id,
     revision: i.revision,
+    imageAssetId: i.imageAssetId,
     categoryId: i.categoryId,
     taxable: i.taxable,
     name: i.name,
@@ -95,7 +99,7 @@ function edit(i: Item): Draft {
     cost: major(i.unitCostMinor, i.currency),
     sell: i.markupBps === null ? major(i.unitPriceMinor, i.currency) : '',
     markup: pct(i.markupBps),
-    parts: i.components.map((c) => ({ itemId: c.itemId, quantity: c.quantity, markup: pct(c.markupBps) }))
+    parts: i.components.map((c) => ({ itemId: c.itemId, quantity: c.quantity, markup: pct(c.markupBps) })),
   };
 }
 function input(d: Draft) {
@@ -103,13 +107,14 @@ function input(d: Draft) {
     id: d.id,
     expectedRevision: d.revision,
     kind: d.kind,
+    imageAssetId: d.imageAssetId,
     categoryId: d.categoryId,
     taxable: d.taxable,
     name: d.name,
     sku: d.sku || null,
     description: d.description || null,
     currency: d.currency,
-    markupBps: d.markup ? percent(d.markup) : null
+    markupBps: d.markup ? percent(d.markup) : null,
   };
   return d.kind === 'assembly'
     ? {
@@ -274,8 +279,9 @@ export function Pricebook() {
   const [access, setAccess] = useState<Access | null>(null);
   const [tab, setTab] = useState<'catalog' | 'imports'>('catalog'),
     [items, setItems] = useState<Item[]>([]),
-    [categories,setCategories] = useState<Category[]>([]),
+    [categories, setCategories] = useState<Category[]>([]),
     [draft, setDraft] = useState<Draft | null>(null),
+    [category, setCategory] = useState(''),
     [term, setTerm] = useState('');
   const [busy, setBusy] = useState(true),
     [error, setError] = useState(''),
@@ -440,13 +446,31 @@ export function Pricebook() {
                   </label>
                 </div>
                 <div className="builder-columns">
-                  <label>Category
-                    <select value={draft.categoryId ?? ''} onChange={e=>update({categoryId:e.target.value || null})}>
+                  <label>
+                    Category
+                    <select
+                      value={draft.categoryId ?? ''}
+                      onChange={(e) => update({ categoryId: e.target.value || null })}
+                    >
                       <option value="">Uncategorized</option>
-                      {categories.filter(c=>!c.archivedAt || c.id===draft.categoryId).map(c=><option key={c.id} value={c.id}>{c.name}{c.archivedAt?' (archived)':''}</option>)}
+                      {categories
+                        .filter((c) => !c.archivedAt || c.id === draft.categoryId)
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                            {c.archivedAt ? ' (archived)' : ''}
+                          </option>
+                        ))}
                     </select>
                   </label>
-                  <label className="builder-check"><input type="checkbox" checked={draft.taxable} onChange={e=>update({taxable:e.target.checked})}/>Taxable</label>
+                  <label className="builder-check">
+                    <input
+                      type="checkbox"
+                      checked={draft.taxable}
+                      onChange={(e) => update({ taxable: e.target.checked })}
+                    />
+                    Taxable
+                  </label>
                 </div>
                 <label>
                   Description
@@ -494,7 +518,9 @@ export function Pricebook() {
                       const change = (v: Partial<typeof p>) =>
                         update({ parts: draft.parts.map((x, j) => (j === index ? { ...x, ...v } : x)) });
                       const componentName = items.find((item) => item.id === p.itemId)?.name;
-                      const rowName = componentName ? `Component ${index + 1}: ${componentName}` : `Component ${index + 1}`;
+                      const rowName = componentName
+                        ? `Component ${index + 1}: ${componentName}`
+                        : `Component ${index + 1}`;
                       return (
                         <div className="pricebook-part" key={index} role="group" aria-label={rowName}>
                           <label>
@@ -510,7 +536,7 @@ export function Pricebook() {
                                 .filter(
                                   (x) =>
                                     x.currency === draft.currency &&
-                                    (x.kind === 'labor' || x.kind === 'material')
+                                    (x.kind === 'labor' || x.kind === 'material'),
                                 )
                                 .map((x) => (
                                   <option key={x.id} value={x.id}>
@@ -540,7 +566,11 @@ export function Pricebook() {
                           <button
                             className="text-button"
                             type="button"
-                            aria-label={componentName ? `Remove ${componentName} (component ${index + 1})` : `Remove component ${index + 1}`}
+                            aria-label={
+                              componentName
+                                ? `Remove ${componentName} (component ${index + 1})`
+                                : `Remove component ${index + 1}`
+                            }
                             onClick={() => update({ parts: draft.parts.filter((_, j) => j !== index) })}
                           >
                             Remove
@@ -557,6 +587,40 @@ export function Pricebook() {
                       }
                     >
                       Add component
+                    </button>
+                  </>
+                )}
+                <label>
+                  Item photo
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setBusy(true);
+                      try {
+                        const r = await fetch('/api/pricebook/photos/upload', {
+                          method: 'POST',
+                          body: file,
+                          headers: { 'content-type': file.type },
+                        });
+                        if (!r.ok)
+                          throw new Error('Photo upload failed. Choose a JPEG, PNG or WebP under 8 MB.');
+                        update({ imageAssetId: (await r.json()).assetId });
+                      } catch (err) {
+                        setError(message(err));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  />
+                </label>
+                {draft.imageAssetId && (
+                  <>
+                    <img width="96" alt="Item photo" src={'/api/pricebook/photos/' + draft.imageAssetId} />
+                    <button type="button" onClick={() => update({ imageAssetId: null })}>
+                      Remove photo
                     </button>
                   </>
                 )}
@@ -578,8 +642,19 @@ export function Pricebook() {
             </form>
           ) : (
             <>
-              {access?.assemblies && <CategoryEditor categories={categories} saved={load}/>}
+              {access?.assemblies && <CategoryEditor categories={categories} saved={load} />}
               <div className="pricebook-filter">
+                <label>
+                  Category
+                  <select value={category} onChange={(e) => setCategory(e.target.value)}>
+                    <option value="">All categories</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <label>
                   Search catalog
                   <input
@@ -607,7 +682,11 @@ export function Pricebook() {
               ) : (
                 <div className="list">
                   {items
-                    .filter((i) => (i.name + ' ' + (i.sku ?? '')).toLowerCase().includes(term.toLowerCase()))
+                    .filter(
+                      (i) =>
+                        (!category || category === i.categoryId) &&
+                        (i.name + ' ' + (i.sku ?? '')).toLowerCase().includes(term.toLowerCase()),
+                    )
                     .map((i) => (
                       <button
                         key={i.id}
@@ -619,10 +698,21 @@ export function Pricebook() {
                         }}
                       >
                         <strong>
+                          {i.imageAssetId && (
+                            <img
+                              width="48"
+                              height="48"
+                              alt=""
+                              src={'/api/pricebook/photos/' + i.imageAssetId}
+                            />
+                          )}{' '}
                           {i.name}
                           <small>{i.sku || titleCase(i.kind)}</small>
                         </strong>
-                        <span>{categories.find(c=>c.id===i.categoryId)?.name || titleCase(i.kind)}<small>{i.taxable ? 'Taxable' : 'Tax exempt'}</small></span>
+                        <span>
+                          {categories.find((c) => c.id === i.categoryId)?.name || titleCase(i.kind)}
+                          <small>{i.taxable ? 'Taxable' : 'Tax exempt'}</small>
+                        </span>
                         <span>
                           {i.unitPriceMinor !== null
                             ? major(i.unitPriceMinor, i.currency) + ' ' + i.currency
@@ -638,7 +728,7 @@ export function Pricebook() {
                   )}
                   {items.length > 0 &&
                     !items.some((i) =>
-                      (i.name + ' ' + (i.sku ?? '')).toLowerCase().includes(term.toLowerCase())
+                      (i.name + ' ' + (i.sku ?? '')).toLowerCase().includes(term.toLowerCase()),
                     ) && <p className="builder-empty">No matching items.</p>}
                 </div>
               )}

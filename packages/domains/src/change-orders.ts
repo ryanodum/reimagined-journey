@@ -1,5 +1,7 @@
+import { renderChangeOrderPdf } from './order-pdf.ts';
 import type { PoolClient } from 'pg';
 import { createHash } from 'node:crypto';
+import { sendCustomerNotice, hubLink } from './customer-plan-notices.ts';
 import { crmMutation } from './crm.ts';
 import { projectLines, reviseProgress } from './financial-progress.ts';
 import { priceInvoice } from './financial-invoices.ts';
@@ -70,6 +72,17 @@ export async function readChangeOrders(db: PoolClient, t: string, job: string, c
 export async function listJobChangeOrders(db: PoolClient, c: JobContext, job: string) {
   await access(db, c, job, false);
   return readChangeOrders(db, c.actor.tenantId, job);
+}
+export async function staffChangeOrderPdf(db: PoolClient, c: JobContext, id: string) {
+  const row =
+    (
+      await db.query('SELECT job_id FROM job_change_orders WHERE tenant_id=$1 AND id=$2', [
+        c.actor.tenantId,
+        id,
+      ])
+    ).rows[0] ?? missing();
+  const order = (await listJobChangeOrders(db, c, row.job_id)).find((o) => o.id === id) ?? missing();
+  return renderChangeOrderPdf(order as Parameters<typeof renderChangeOrderPdf>[0]);
 }
 async function lockJob(db: PoolClient, t: string, id: string) {
   const job =
@@ -192,7 +205,16 @@ async function valueChange(
     )
   ).rows[0];
   const digest = createHash('sha256')
-    .update(JSON.stringify([order, terms, base, lines, total.toString(), taxDeltas]))
+    .update(
+      JSON.stringify([
+        order,
+        terms,
+        base.map(({ inventory_movement_id: _movement, inventory_visit_id: _visit, ...line }) => line),
+        lines,
+        total.toString(),
+        taxDeltas,
+      ]),
+    )
     .digest();
   return {
     subtotal: (total - tax).toString(),
@@ -325,6 +347,29 @@ export async function transitionChangeOrder(
     declined_at=CASE WHEN $3='declined' THEN now() END,decline_reason=$7 WHERE tenant_id=$1 AND id=$2`,
     [t, id, status, input.name ?? null, input.signature ?? null, channel, input.reason ?? null],
   );
+  if (status === 'sent') {
+    const notificationSent = await sendCustomerNotice(
+      db,
+      t,
+      job.client_id,
+      id,
+      'Review change order ' + o.change_order_number,
+      o.title +
+        ' — ' +
+        o.scope_summary +
+        '\nReview and approve in your Client Hub: ' +
+        hubLink(t, 'change-order-' + id),
+      'general',
+      job.property_id,
+    );
+    await db.query(
+      `INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,correlation_id,payload)
+       VALUES($1,'job.change_order.sent','job_change_order',$2,$3,$2,
+         jsonb_build_object('jobId',$4::uuid,'notificationSent',$5::boolean))`,
+      [t, id, o.version, jobId, notificationSent],
+    );
+    return { id, status, notificationSent };
+  }
   return { id, status };
 }
 function staffTransition(status: 'sent' | 'approved' | 'declined' | 'void') {

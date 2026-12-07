@@ -290,6 +290,7 @@ erDiagram
   membership_benefits
   membership_billing_cycles
   membership_equipment
+  membership_notice_queue
   membership_offers
   membership_properties
   membership_redemptions
@@ -584,6 +585,7 @@ erDiagram
   terminal_sim_rules
   time_categories
   time_entries
+  transactional_sms_mailbox
   treasury_accounts
   treasury_cardholders
   treasury_destinations
@@ -1019,6 +1021,7 @@ erDiagram
   inventory_locations |o..o{ purchase_orders : "tenant_id,destination_location_id"
   inventory_locations ||..o{ replenishment_lines : "tenant_id,target_location_id"
   inventory_locations ||..o{ replenishment_runs : "tenant_id,warehouse_location_id"
+  inventory_movements |o..o{ job_lines : "tenant_id,inventory_movement_id"
   invoice_deliveries |o..o{ invoice_deliveries : "tenant_id,original_delivery_id"
   invoice_deliveries ||..o{ invoice_notice_dispatch : "tenant_id,id"
   invoice_deliveries ||..o{ invoice_sms_mailbox : "tenant_id,id"
@@ -1498,6 +1501,7 @@ erDiagram
   ocr_submissions ||..o{ expense_file_slots : "tenant_id,batch_id"
   ocr_submissions ||..o{ ocr_documents : "tenant_id,submission_id"
   outbox_events ||..o{ consumer_receipts : "tenant_id,event_id"
+  outbox_events ||..o{ membership_notice_queue : "tenant_id,event_id"
   outbox_events ||..o{ retention_events : "tenant_id,id"
   overtime_rules ||..o{ overtime_buckets : "tenant_id,rule_id"
   partner_camera_projects ||..o{ partner_camera_files : "tenant_id,connection_id,property_id"
@@ -1784,6 +1788,7 @@ erDiagram
   service_memberships ||..o{ membership_benefit_reminders : "tenant_id,membership_id"
   service_memberships ||..o{ membership_billing_cycles : "tenant_id,membership_id"
   service_memberships ||..o{ membership_equipment : "tenant_id,membership_id"
+  service_memberships ||..o{ membership_notice_queue : "tenant_id,membership_id"
   service_memberships ||..o{ membership_properties : "tenant_id,membership_id"
   service_memberships ||..o{ membership_redemptions : "tenant_id,membership_id"
   service_memberships ||..o{ membership_renewal_events : "tenant_id,membership_id"
@@ -2100,6 +2105,7 @@ erDiagram
   tenants ||..o{ membership_benefits : "tenant_id"
   tenants ||..o{ membership_billing_cycles : "tenant_id"
   tenants ||..o{ membership_equipment : "tenant_id"
+  tenants ||..o{ membership_notice_queue : "tenant_id"
   tenants ||..o{ membership_offers : "tenant_id"
   tenants ||..o{ membership_properties : "tenant_id"
   tenants ||..o{ membership_redemptions : "tenant_id"
@@ -2363,6 +2369,7 @@ erDiagram
   tenants ||..o{ terminal_sessions : "tenant_id"
   tenants ||..o{ time_categories : "tenant_id"
   tenants ||..o{ time_entries : "tenant_id"
+  tenants ||..o{ transactional_sms_mailbox : "tenant_id"
   tenants ||..o{ treasury_accounts : "tenant_id"
   tenants ||..o{ treasury_cardholders : "tenant_id"
   tenants ||..o{ treasury_destinations : "tenant_id"
@@ -2417,6 +2424,7 @@ erDiagram
   visits ||..o{ field_terminal_collections : "tenant_id,visit_id"
   visits |o..o{ inventory_movements : "tenant_id,visit_id"
   visits |o..o{ invoice_sources : "tenant_id,visit_id"
+  visits |o..o{ job_lines : "tenant_id,job_id,inventory_visit_id"
   visits ||..o{ job_visit_earnings : "tenant_id,job_id,visit_id"
   visits ||..o{ job_visit_earnings : "tenant_id,visit_id"
   visits |o..o{ membership_benefit_reminders : "tenant_id,visit_id"

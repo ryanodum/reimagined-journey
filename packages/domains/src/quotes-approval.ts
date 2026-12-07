@@ -149,6 +149,9 @@ async function accept(
 ): Promise<QuoteActionResult> {
   if (snapshot.revision !== input.expectedRevision)
     conflict('Quote version changed. Review the latest version.');
+  const expired=(await db.query(`SELECT expires_on::text AS day FROM quotes q JOIN tenants n ON n.id=q.tenant_id
+    WHERE q.tenant_id=$1 AND q.id=$2 AND expires_on<(now() AT TIME ZONE n.timezone)::date`,[t,snapshot.id])).rows[0];
+  if (expired) conflict('This quote expired on '+expired.day+'. Please request an updated quote.');
   const sig = input.signature ? signatureEvidence(input.signature) : null;
   if (snapshot.signatureRequired && !sig) invalid('A signature is required.');
   if (input.consent === false || (!sig && input.consent !== true)) {

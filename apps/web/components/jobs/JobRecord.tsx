@@ -649,7 +649,7 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
             {job.quoteId && <Link href={'/quotes/' + job.quoteId}>{t('Source quote')}</Link>}
           </nav>
           <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
-            {section === 'details' ? (
+            {section === 'change-orders' ? <ChangeOrdersPanel job={job} reloadJob={async()=>setJob(await readJob(id))}/> : section === 'details' ? (
               <>
                 <JobOverview job={job} />
                 <ChangeOrdersPanel job={job} reloadJob={async () => setJob(await readJob(id))} />

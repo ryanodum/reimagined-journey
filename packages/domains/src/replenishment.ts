@@ -49,6 +49,7 @@ export async function generateReplenishmentRun(
   return command(db, c, 'replenishment.generate', i, async () => {
     const t = c.actor.tenantId,
       warehouse = id(i.warehouseLocationId);
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [t + '/replenishment']);
     if (
       (
         await db.query(
@@ -72,13 +73,30 @@ export async function generateReplenishmentRun(
       !(await db.query('SELECT FROM vendors WHERE tenant_id=$1 AND id=$2 AND active', [t, vendor])).rowCount
     )
       return lost('Active vendor unavailable.');
-    await db.query(
-      `WITH needs AS (
+    await populateRun(db, t, warehouse, r.id, vendor);
+    return r;
+  });
+}
+
+async function populateRun(
+  db: PoolClient,
+  t: string,
+  warehouse: string,
+  runId: string,
+  vendor: string | null,
+  scheduled = false,
+) {
+  return db.query(
+    `WITH needs AS (
       SELECT s.location_id,s.catalog_item_id,s.quantity_on_hand,s.reorder_point,
         coalesce(nullif(s.reorder_quantity,0),s.reorder_point-s.quantity_on_hand) qty
       FROM inventory_stock_levels s JOIN inventory_locations l ON (l.tenant_id,l.id)=(s.tenant_id,s.location_id)
       JOIN catalog_items a ON (a.tenant_id,a.id)=(s.tenant_id,s.catalog_item_id)
-      WHERE s.tenant_id=$1 AND l.kind='truck' AND l.active AND a.archived_at IS NULL AND s.reorder_point>0 AND s.quantity_on_hand<=s.reorder_point
+      WHERE s.tenant_id=$1 AND l.kind='truck' AND l.active AND a.archived_at IS NULL AND NOT EXISTS (
+        SELECT FROM replenishment_lines b JOIN replenishment_runs r ON(r.tenant_id,r.id)=(b.tenant_id,b.run_id)
+        WHERE b.tenant_id=s.tenant_id AND b.target_location_id=s.location_id AND b.catalog_item_id=s.catalog_item_id
+          AND b.action_kind='warehouse_transfer' AND r.status IN ('draft','approved'))
+        AND s.reorder_point>0 AND s.quantity_on_hand<=s.reorder_point
     ), warehouse AS (
       SELECT a.id item,coalesce(s.quantity_on_hand,0) on_hand,coalesce(s.quantity_allocated,0) allocated,
         coalesce(s.reorder_point,0) point,coalesce(s.reorder_quantity,0) batch,
@@ -95,13 +113,42 @@ export async function generateReplenishmentRun(
     ) INSERT INTO replenishment_lines(tenant_id,run_id,target_location_id,catalog_item_id,action_kind,on_hand_snapshot,reorder_point_snapshot,
         suggested_quantity,approved_quantity,vendor_id)
       SELECT $1,$3::uuid,location_id,catalog_item_id,'warehouse_transfer',quantity_on_hand,reorder_point,qty,least(qty,available),NULL::uuid
-        FROM picks WHERE qty>0
+        FROM picks WHERE qty>0 AND (NOT $5 OR available>0 OR EXISTS (
+          SELECT FROM supply w WHERE w.item=picks.catalog_item_id AND w.projected<=w.point
+          AND (w.point>0 OR w.projected<0) AND greatest(w.batch,w.point-w.projected)>0))
       UNION ALL SELECT $1,$3,$2,item,'vendor_po',on_hand,point,greatest(batch,point-projected),greatest(batch,point-projected),$4
         FROM supply WHERE projected<=point AND (point>0 OR projected<0) AND greatest(batch,point-projected)>0`,
-      [t, warehouse, r.id, vendor],
-    );
-    return r;
-  });
+    [t, warehouse, runId, vendor, scheduled],
+  );
+}
+
+export async function draftScheduledReplenishment(db: PoolClient, t: string) {
+  // Manual and scheduled planners share a lock since multiple warehouses can serve the same truck.
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [t + '/replenishment']);
+  const warehouses = (
+    await db.query(
+      `SELECT l.id FROM inventory_locations l WHERE l.tenant_id=$1 AND l.active
+    AND l.kind='warehouse' AND NOT EXISTS(SELECT FROM replenishment_runs r WHERE r.tenant_id=$1
+      AND r.warehouse_location_id=l.id AND r.status IN ('draft','approved'))
+    AND EXISTS(SELECT FROM inventory_stock_levels s JOIN inventory_locations d ON(d.tenant_id,d.id)=(s.tenant_id,s.location_id)
+      WHERE s.tenant_id=$1 AND d.active AND (s.location_id=l.id OR d.kind='truck') AND s.reorder_point>0
+        AND s.quantity_on_hand<=s.reorder_point) ORDER BY l.id`,
+      [t],
+    )
+  ).rows;
+  for (const warehouse of warehouses) {
+    await db.query('SAVEPOINT candidate_run');
+    const run = (
+      await db.query(
+        `INSERT INTO replenishment_runs(tenant_id,run_number,warehouse_location_id)
+      VALUES($1,'REP-'||gen_random_uuid(),$2) RETURNING id`,
+        [t, warehouse.id],
+      )
+    ).rows[0];
+    if (!(await populateRun(db, t, warehouse.id, run.id, null, true)).rowCount)
+      await db.query('ROLLBACK TO candidate_run');
+    await db.query('RELEASE candidate_run');
+  }
 }
 
 async function lockedRun(db: PoolClient, t: string, key: string) {

@@ -1,3 +1,4 @@
+import { storeCatalogPhoto } from '../../../packages/domains/src/quote-media.ts';
 import { staffQuoteContext, requireFeature } from '../../../packages/domains/src/quotes-access.ts';
 import { crewContext, jobTarget, priceAccess, permit } from '../../../packages/domains/src/jobs-access.ts';
 import { streamedUploadLimit } from './upload-limit.ts';
@@ -34,7 +35,7 @@ export const pricebookSchema = `
  type PricebookItem{id:ID!,revision:Int!,kind:String!,sku:String,name:String!,description:String,categoryId:ID,categoryName:String,taxable:Boolean!,currency:String!,unitPriceMinor:String,unitCostMinor:String,markupBps:Int,imageAssetId:ID,components:[PricebookComponent!]!}
  type QuoteImportResult{transferId:ID!,status:String!,rowCount:Int!,quoteCount:Int!}
  input PricebookComponentInput{itemId:ID!,quantity:String!,markupBps:Int}
- input SavePricebookItemInput{commandId:ID!,id:ID,expectedRevision:Int,kind:String!,sku:String,name:String!,description:String,categoryId:ID,taxable:Boolean,currency:String!,unitCostMinor:String,unitPriceMinor:String,markupBps:Int,components:[PricebookComponentInput!]}
+ input SavePricebookItemInput{imageAssetId:ID,commandId:ID!,id:ID,expectedRevision:Int,kind:String!,sku:String,name:String!,description:String,categoryId:ID,taxable:Boolean,currency:String!,unitCostMinor:String,unitPriceMinor:String,markupBps:Int,components:[PricebookComponentInput!]}
  input SaveQuoteCatalogInput{commandId:ID!,quoteId:ID!,lineId:ID!,sku:String}
  input StageQuoteCsvInput{commandId:ID!,csv:String!}
  input QuoteImportActionInput{transferId:ID!}
@@ -61,6 +62,7 @@ const allowedInputs = {
     'id',
     'expectedRevision',
     'kind',
+    'imageAssetId',
     'categoryId',
     'taxable',
     'name',
@@ -78,6 +80,7 @@ const allowedInputs = {
     'id',
     'expectedRevision',
     'kind',
+    'imageAssetId',
     'categoryId',
     'taxable',
     'name',
@@ -239,6 +242,35 @@ export function registerQuoteCsvUpload(
 ) {
   const contexts = new WeakMap<object, ApiContext>();
   app.register(async (child) => {
+    child.addContentTypeParser(['image/png','image/jpeg','image/webp'],{parseAs:'buffer',bodyLimit:8000000},(_req,b,done)=>done(null,b));
+    child.post<{Body:Buffer}>('/v1/pricebook/photos/upload',{bodyLimit:8000000,preParsing:streamedUploadLimit(8000000,2)},async(request,reply)=>{
+      const ctx=await session(request);
+      const result=await withStaffContext(ctx,true,async(db,p)=>{
+        ensure({allowed:authorizeNamed(p,'pricebookServiceEditAccess',req(ctx,'FIN-020')).allowed ||
+          authorizeNamed(p,'pricebookAssemblyEditAccess',req(ctx,'GAP-001')).allowed});
+        await pricingAdmin(db,ctx.actor,true);
+        return storeCatalogPhoto(db,ctx.actor.tenantId,ctx.actor.memberId,request.body);
+      });
+      return reply.code(201).send(result);
+    });
+    child.get<{Params:{id:string};Querystring:{client?:string}}>('/v1/pricebook/photos/:id',async(request,reply)=>{
+      const ctx=await session(request);
+      const photo=await withStaffContext(ctx,false,async(db,p)=>{
+        const client=request.query.client;
+        if (client) {
+          const r=req(ctx,'FIN-001');
+          r.target={tenantId:ctx.actor.tenantId,id:quoteUuid(client),...await clientPolicyTarget(db,ctx.actor,client)};
+          ensure(authorizeNamed(p,'quoteCatalogChoices',r));
+        } else await pricingAdmin(db,ctx.actor,false);
+        return (await db.query(`SELECT c.preview,c.preview_mime FROM quote_asset_content c JOIN media_assets m USING(tenant_id,id)
+          WHERE c.tenant_id=$1 AND c.id=$2 AND m.scan_state='ready' AND (EXISTS(SELECT FROM catalog_items i
+            WHERE i.tenant_id=c.tenant_id AND i.image_asset_id=c.id AND i.archived_at IS NULL)
+            OR ($3 AND m.storage_key LIKE 'catalog/%' AND m.created_by=$4))`,
+          [ctx.actor.tenantId,quoteUuid(request.params.id),!client,ctx.actor.memberId])).rows[0];
+      });
+      if (!photo?.preview) return reply.code(404).send();
+      return reply.type(photo.preview_mime).header('cache-control','private, no-store').send(photo.preview);
+    });
     child.addContentTypeParser(
       'text/csv',
       { parseAs: 'buffer', bodyLimit: 160 * 1024 * 1024 },

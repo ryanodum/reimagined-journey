@@ -1,5 +1,6 @@
 'use client';
 import { InvoiceFiles } from './InvoiceFiles';
+import { HubMemberships } from './HubMemberships';
 import { HubHome } from './HubHome';
 import InvoiceSummary from './InvoiceSummary';
 import { InvoicePayment } from './InvoicePayment';
@@ -195,6 +196,22 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
   const [pastOffset, setPastOffset] = useState(0);
   const [doc, setDoc] = useState<{ kind: string; item: DocumentSummary } | null>(null);
   const [confirmation,setConfirmation] = useState<{account:string;accept:()=>void} | null>(null);
+  // Keep a notice destination through the separate email-verification tab.
+  useEffect(()=>{
+    const url=new URL(window.location.href),tenantKey=url.searchParams.get('tenant');
+    if (!tenantKey || !validId.test(tenantKey)) return;
+    const key='fsm_notice_destination_'+tenantKey;
+    try {
+      const fragment=url.hash.slice(1);
+      if (fragment==='memberships' || (fragment.startsWith('change-order-') && validId.test(fragment.slice(13))))
+        localStorage.setItem(key,JSON.stringify({fragment,until:Date.now()+30*60000}));
+      if (hub && !hub.preview && tab==='Overview') {
+        const saved=JSON.parse(localStorage.getItem(key) ?? 'null');
+        const target=saved?.until>Date.now() && document.getElementById(saved.fragment);
+        if (target) {target.scrollIntoView();localStorage.removeItem(key);}
+      }
+    } catch { /* Browser storage may be disabled. */ }
+  },[hub,tab]);
   const launched = useRef(false);
   const routeVersion = useRef(0);
   const fetchHub = useCallback(async (offset = 0, version = routeVersion.current) => {
@@ -610,11 +627,8 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
             }
           />
         )}
-        {tab === 'Overview' && !!hub.memberships?.length && <section className="panel"><h2>Service memberships</h2>{hub.memberships.map(m=><article key={m.id}>
-          <h3>{m.name}</h3><p>{m.state} &middot; Renews {m.renewsOn}</p>{m.discountMode==='percent' && <p>Member discount {m.discountBps/100}%{m.discountCategoryName && " on "+m.discountCategoryName}</p>}
-          {m.discountMode==='fixed' && <p>Fixed savings of {cash(m.discountFixedMinor,m.currency)}{m.discountCategoryName && " on "+m.discountCategoryName}</p>}{m.priorityBooking && m.state==='active' && <p>Priority booking included</p>}
-          {m.benefits.map(b=><p key={b.id}>{b.serviceName} &middot; {b.remainingQuantity} included visits remaining</p>)}{m.equipmentIds.map(id=><p key={id}>{hub.equipment?.find(e=>e.id===id)?.model}</p>)}</article>)}</section>}
-        {tab === 'Overview' && !!hub.changeOrders?.length && <section className="panel"><h2>Change orders</h2>{hub.changeOrders.map(o=><article key={o.id}>
+        {tab === 'Overview' && <HubMemberships hub={hub} run={run} refresh={fetchHub}/>}
+        {tab === 'Overview' && !!hub.changeOrders?.length && <section className="panel"><h2>Change orders</h2>{hub.changeOrders.map(o=><article key={o.id} id={'change-order-'+o.id}><a href={'/api/hub/changeOrderPdf?id='+o.id} download>Download PDF</a>
           <h3>{o.number} &middot; {o.title}</h3><p>{o.scopeSummary}</p><ul>{o.lines.map((l,n)=><li key={n}>{l.action} &middot; {l.quantity} &times; {l.description}</li>)}</ul>
           <p>{o.status} &middot; Scope change {cash(o.totalDeltaMinor,o.currency)}</p>
           {!hub.preview && o.status==='sent' && <form onSubmit={e=>{e.preventDefault();const name=String(new FormData(e.currentTarget).get('signature'));

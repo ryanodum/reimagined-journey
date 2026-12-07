@@ -3,7 +3,7 @@ import * as m from '../../../packages/domains/src/memberships.ts';
 import { staffOperation } from './change-orders.ts';
 import type { ApiContext } from './staff-context.ts';
 const terms =
-  'code:String!,name:String!,description:String,renewalPeriod:String!,currency:String!,feeMinor:String!,discountMode:String,discountBps:Int,discountFixedMinor:String,discountCategoryId:ID,priorityBooking:Boolean';
+  'code:String!,name:String!,description:String,renewalPeriod:String!,benefitPeriod:String,currency:String!,feeMinor:String!,discountMode:String,discountBps:Int,discountFixedMinor:String,discountCategoryId:ID,priorityBooking:Boolean';
 export const membershipsSchema = `
   type MembershipChoice {id:ID!,name:String!}
   type MembershipChoices {currency:String!,services:[MembershipChoice!]!,categories:[MembershipChoice!]!,equipment:[MembershipChoice!]!,methods:[MembershipChoice!]!}
@@ -24,7 +24,9 @@ export const membershipsSchema = `
   input RecoverMembershipInput {membershipId:ID!,paymentMethodId:ID!}
   input RedeemMembershipBenefitInput {visitId:ID!,benefitId:ID!}
   input BillMembershipInput {membershipId:ID!,cycleDate:String!}
-  extend type Query {canEnrollMembership:Boolean!,membershipChoices(clientId:ID!):MembershipChoices!,listMembershipOffers:[MembershipOffer!]!,listClientMemberships(clientId:ID!):[ClientMembership!]!}
+  type MembershipEnrollment {id:ID!,clientId:ID!,clientName:String!,name:String!,state:String!,autoRenew:Boolean!,renewsOn:String!,pastDueSince:String}
+  type MembershipWorkspace {offers:[MembershipOffer!]!,enrollments:[MembershipEnrollment!]!,pastDue:[MembershipEnrollment!]!,currency:String!,mrrMinor:String!,arrMinor:String!}
+  extend type Query {canEnrollMembership:Boolean!,membershipWorkspaceOverview(state:String):MembershipWorkspace!,membershipChoices(clientId:ID):MembershipChoices!,listMembershipOffers:[MembershipOffer!]!,listClientMemberships(clientId:ID!):[ClientMembership!]!}
   extend type Mutation {createMembershipOffer(input:MembershipOfferInput!):WaveRecord!,updateMembershipOffer(input:UpdateMembershipOfferInput!):WaveRecord!,
     archiveMembershipOffer(input:ArchiveMembershipInput!):WaveRecord!,upsertMembershipBenefit(input:MembershipBenefitInput!):WaveRecord!,
     enrollClientMembership(input:EnrollMembershipInput!):WaveRecord!,linkMembershipEquipment(input:MembershipEquipmentInput!):WaveRecord!,
@@ -37,6 +39,8 @@ export const membershipsResolvers = {
     canEnrollMembership:staffOperation(false,async(_db,c)=>authorizeNamed({
       ...c.policy,evidence:{...c.policy.evidence,transition:{current:'available',expected:'available',permitted:true}}
     },'editMemberships',{featureId:'OPS001',operation:'write',surface:'api',target:{id:c.actor.tenantId,tenantId:c.actor.tenantId}}).allowed),
+    membershipWorkspaceOverview: (_:unknown,args:{state?:string},ctx:ApiContext) =>
+      staffOperation(false,m.membershipWorkspaceOverview)(_,{input:args},ctx),
     listMembershipOffers: staffOperation(false, m.listMembershipOffers),
     membershipChoices: (_: unknown, { clientId }: { clientId: string }, ctx: ApiContext) =>
       staffOperation(false, m.membershipChoices)(_, { input: clientId }, ctx),

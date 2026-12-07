@@ -1,8 +1,10 @@
+import { renderChangeOrderPdf } from './order-pdf.ts';
 import { uploadDriver } from './media-storage.ts';
 import { CrmError } from './crm.ts';
 import { estimateFinancingOptions, financingEnabled } from './money-services.ts';
 import { readChangeOrders, transitionChangeOrder } from './change-orders.ts';
-import { membershipDetails } from './memberships.ts';
+import { retryMembershipPayment } from './membership-billing.ts';
+import { enrollMembership, membershipDetails, membershipOffers } from './memberships.ts';
 import { readBrandLogo } from './brand-logo.ts';
 import { renderHubDocument } from './client-hub-pdf.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -590,6 +592,54 @@ async function withHub<T>(
 export async function listHubMemberships(pool:Pool,token:string) {
   return withHub(pool,token,'CC-001',false,(db,c)=>c.quoteScope ? Promise.resolve([]):membershipDetails(db,c.tenantId,c.clientId,c.contactId));
 }
+async function hubPlanChoices(db: PoolClient,c: Principal) {
+  if (c.quoteScope || c.preview) return {offers:[],methods:[],canManage:false};
+  const billing=(await db.query('SELECT billing_contact FROM contacts WHERE tenant_id=$1 AND id=$2',
+    [c.tenantId,c.contactId])).rows[0]?.billing_contact;
+  const merchant=billing && await eligibleWalletMerchant(db,c.tenantId);
+  const methods=merchant ? (await db.query(`SELECT p.id,concat_ws(' ',p.brand,p.last_four) name FROM payment_methods p
+    JOIN payment_gateways g ON(g.tenant_id,g.id)=(p.tenant_id,p.gateway_id)
+    WHERE p.tenant_id=$1 AND p.client_id=$2 AND g.enabled AND g.id=$3 AND p.type='card'
+      AND p.consented_at IS NOT NULL AND p.disabled_at IS NULL ORDER BY p.id`,[c.tenantId,c.clientId,merchant.id])).rows : [];
+  return {offers:await membershipOffers(db,c.tenantId,true),methods,canManage:!!billing};
+}
+export function manageHubMembership(pool:Pool,token:string,i:{action:'enroll'|'retry'|'renew'|'cancel';
+  membershipId?:string;offerId?:string;paymentMethodId?:string;autoRenew?:boolean;requestId:string}) {
+  return withHub(pool,token,'CC-001',false,async(db,c)=>{
+    const choices=await hubPlanChoices(db,c);
+    if (!choices.canManage) throw new HubError('FORBIDDEN','A billing contact must manage the membership.');
+    if (['enroll','retry'].includes(i.action) && !choices.methods.some(p=>p.id===i.paymentMethodId))
+      throw new HubError('INVALID_INPUT','Select an authorized saved card.');
+    if (i.action==='enroll' || i.action==='retry') {
+      await checkPolicy(db,c,'FIN-053',true,{expected:c.sessionId,current:c.sessionId,permitted:true});
+    }
+    if (i.action==='enroll') {
+      const today=(await db.query('SELECT (now() AT TIME ZONE timezone)::date::text AS day FROM tenants WHERE id=$1',[c.tenantId])).rows[0].day;
+      await db.query('SELECT id FROM clients WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[c.tenantId,c.clientId]);
+      const prior=(await db.query(`SELECT id,offer_id,payment_method_id FROM service_memberships WHERE tenant_id=$1 AND client_id=$2
+        AND (id=$3 OR offer_id=$4 AND state IN ('active','paused','past_due')) LIMIT 1`,
+        [c.tenantId,c.clientId,i.requestId,uuid(i.offerId)])).rows[0];
+      if (prior?.id===i.requestId && prior.offer_id===i.offerId && prior.payment_method_id===i.paymentMethodId) return {id:prior.id};
+      if (prior) throw new HubError('CONFLICT','This client is already enrolled in this plan.');
+      return enrollMembership(db,c.tenantId,{requestId:i.requestId,clientId:c.clientId,offerId:uuid(i.offerId),
+        startsOn:today,autoRenew:i.autoRenew ?? true,autoCharge:true,paymentMethodId:i.paymentMethodId},i.requestId);
+    }
+    const membershipId=uuid(i.membershipId);
+    if (!(await membershipDetails(db,c.tenantId,c.clientId,c.contactId)).some(m=>m.id===membershipId))
+      throw new HubError('NOT_FOUND','Membership unavailable.');
+    if (i.action==='retry') return retryMembershipPayment(db,c.tenantId,{membershipId,paymentMethodId:uuid(i.paymentMethodId)});
+    if (i.action==='renew' && typeof i.autoRenew!=='boolean') throw new HubError('INVALID_INPUT','Select auto-renew on or off.');
+    const result=await db.query(i.action==='cancel' ?
+      "UPDATE service_memberships SET state='canceled',canceled_at=now(),updated_at=now() WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND state IN ('active','past_due','paused') RETURNING id" :
+      "UPDATE service_memberships SET auto_renew=$4,updated_at=now() WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND state IN ('active','past_due','paused') RETURNING id",
+      [c.tenantId,c.clientId,membershipId,...(i.action==='cancel'?[]:[i.autoRenew])]);
+    if (!result.rowCount) throw new HubError('CONFLICT','This membership has ended.');
+    return result.rows[0];
+  },true).catch(error=>{
+    if (error instanceof CrmError) throw new HubError(error.code,error.message);
+    throw error;
+  });
+}
 async function customerOrders(db:PoolClient,c:Principal) {
   if(c.quoteScope) return [];
   const jobs=(await db.query(`SELECT DISTINCT j.id FROM jobs j JOIN job_change_orders o ON(o.tenant_id,o.job_id)=(j.tenant_id,j.id)
@@ -597,6 +647,13 @@ async function customerOrders(db:PoolClient,c:Principal) {
   const orders=[];
   for(const j of jobs) orders.push(...await readChangeOrders(db,c.tenantId,j.id,true));
   return orders;
+}
+export function hubChangeOrderPdf(pool:Pool,token:string,id:string) {
+  return withHub(pool,token,'CC-003',false,async(db,c)=>{
+    const order=(await customerOrders(db,c)).find(o=>o.id===id);
+    if (!order) throw new HubError('NOT_FOUND','Change order unavailable.');
+    return renderChangeOrderPdf(order as Parameters<typeof renderChangeOrderPdf>[0]);
+  });
 }
 export function hubChangeOrders(pool:Pool,token:string) {
   return withHub(pool,token,'CC-003',false,customerOrders);
@@ -1130,6 +1187,7 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
       client: { id: c.clientId, name: c.clientName },
       contact: { id: c.contactId, name: c.contactName },
       preview: c.preview,
+      membershipChoices:await hubPlanChoices(db,c),
       memberships:c.quoteScope?[]:await membershipDetails(db,c.tenantId,c.clientId,c.contactId),
       changeOrders:await customerOrders(db,c),
       consumerFinancing: c.preview ? [] : (await db.query(`SELECT f.id,j.title,f.state,f.offer_minor::text AS "amountMinor"

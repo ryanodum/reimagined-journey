@@ -45,6 +45,11 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
   });
   app.post('/hub/access/logout',async(req,reply)=>{await hub.revokeHubSession(pool,bearer(req));return reply.code(204).send();});
   app.get('/hub/memberships',req=>hub.listHubMemberships(pool,bearer(req)));
+  app.post<{Body:Parameters<typeof hub.manageHubMembership>[2]}>('/hub/memberships/manage',{
+    schema:{body:object({action:{enum:['enroll','retry','renew','cancel']},requestId:id,membershipId:id,offerId:id,paymentMethodId:id,autoRenew:{type:'boolean'}},['action','requestId'])}
+  },req=>hub.manageHubMembership(pool,bearer(req),req.body));
+  app.get<{Params:{id:string}}>('/hub/change-orders/:id/pdf',{schema:{params:object({id},['id'])}},async(req,reply)=>
+    reply.type('application/pdf').send(await hub.hubChangeOrderPdf(pool,bearer(req),req.params.id)));
   app.get('/hub/change-orders',req=>hub.hubChangeOrders(pool,bearer(req)));
   app.post<{Body:Parameters<typeof hub.answerHubChangeOrder>[2]}>('/hub/change-orders/respond',{schema:{body:object({
     id,action:{enum:['approved','declined']},name:{...text,maxLength:160},signature:{...text,maxLength:2000},consent:{type:'boolean'},reason:{...text,maxLength:500}

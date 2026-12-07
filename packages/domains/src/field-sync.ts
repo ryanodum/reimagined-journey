@@ -378,6 +378,7 @@ export async function replayFieldCommand(
       jobId: bound.jobId!,
       locationId: body.locationId,
       catalogItemId: body.catalogItemId,
+      billToJob: body.billToJob,
       quantity: body.quantity
     });
     id = movement.id;

@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { crmMutation } from './crm.ts';
-import { conflict, date, invalid, missing, permit, str, type JobContext } from './jobs-access.ts';
+import { conflict, date, forbidden, invalid, missing, permit, str, type JobContext } from './jobs-access.ts';
 import { billMembershipCycle } from './membership-billing.ts';
 export { computeActiveMemberDiscount } from './membership-discounts.ts';
 export {
@@ -10,7 +10,7 @@ export {
 } from './membership-billing.ts';
 
 export function membershipAccess(c: JobContext, action: 'read' | 'edit' | 'configure') {
-  permit(
+  return permit(
     c,
     { tenantId: c.actor.tenantId, id: c.actor.tenantId, collection: action === 'read' },
     'OPS001',
@@ -19,7 +19,7 @@ export function membershipAccess(c: JobContext, action: 'read' | 'edit' | 'confi
   );
 }
 const offerFields = `id,code,revision,name,description,extract(epoch FROM renewal_period)::text AS "renewalSeconds",
-  renewal_period::text AS "renewalPeriod",currency,fee_minor::text AS "feeMinor",discount_mode AS "discountMode",
+  benefit_period::text AS "benefitPeriod",renewal_period::text AS "renewalPeriod",currency,fee_minor::text AS "feeMinor",discount_mode AS "discountMode",
   discount_bps AS "discountBps",discount_fixed_minor::text AS "discountFixedMinor",discount_category_id AS "discountCategoryId",
   priority_booking AS "priorityBooking",active`;
 interface OfferInput {
@@ -28,6 +28,7 @@ interface OfferInput {
   name: string;
   description?: string;
   renewalPeriod: string;
+  benefitPeriod?: string | null;
   currency: string;
   feeMinor: string;
   discountMode?: string;
@@ -38,18 +39,24 @@ interface OfferInput {
 }
 export async function listMembershipOffers(db: PoolClient, c: JobContext) {
   membershipAccess(c, 'read');
+  return membershipOffers(db, c.actor.tenantId, false);
+}
+export async function membershipOffers(db: PoolClient, tenant: string, published: boolean) {
   return (
     await db.query(
       `SELECT ${offerFields},(SELECT coalesce(jsonb_agg(jsonb_build_object('id',b.id,'serviceId',b.service_id,
-    'includedQuantity',b.included_quantity::text,'discountBps',b.discount_basis_points) ORDER BY b.id),'[]') FROM membership_benefits b
-    WHERE b.tenant_id=o.tenant_id AND b.offer_id=o.id) benefits FROM membership_offers o WHERE tenant_id=$1 ORDER BY name,revision DESC`,
-      [c.actor.tenantId],
+    'serviceName',(SELECT k.name FROM services s JOIN catalog_items k ON(k.tenant_id,k.id)=(s.tenant_id,s.catalog_item_id)
+      WHERE s.tenant_id=b.tenant_id AND s.id=b.service_id),'includedQuantity',b.included_quantity::text,'discountBps',b.discount_basis_points) ORDER BY b.id),'[]') FROM membership_benefits b
+    WHERE b.tenant_id=o.tenant_id AND b.offer_id=o.id) benefits FROM membership_offers o WHERE tenant_id=$1 AND (NOT $2 OR o.active) ORDER BY name,revision DESC`,
+      [tenant, published],
     )
   ).rows;
 }
 function offerValues(i: OfferInput) {
   if (!/^([1-9]\d*) (months?|years?|mons?)$/.test(i.renewalPeriod))
     invalid('Use a renewal period in whole months or years.');
+  if (i.benefitPeriod != null && !/^([1-9]\d*) (months?|years?|mons?)$/.test(i.benefitPeriod))
+    invalid('Use a benefit period in whole months or years.');
   return [
     str(i.code, 60),
     str(i.name, 160),
@@ -62,6 +69,7 @@ function offerValues(i: OfferInput) {
     i.discountFixedMinor ?? '0',
     i.discountCategoryId ?? null,
     i.priorityBooking ?? false,
+    i.benefitPeriod ?? null,
   ];
 }
 export async function createMembershipOffer(db: PoolClient, c: JobContext, i: OfferInput) {
@@ -77,8 +85,8 @@ export async function createMembershipOffer(db: PoolClient, c: JobContext, i: Of
       (
         await db.query(
           `INSERT INTO membership_offers(
-    tenant_id,code,name,description,renewal_period,currency,fee_minor,discount_mode,discount_bps,discount_fixed_minor,discount_category_id,priority_booking,revision)
-    SELECT $1,$2,$3,$4,$5::interval,$6,$7,$8,$9,$10,$11,$12,coalesce(max(revision),0)+1 FROM membership_offers WHERE tenant_id=$1 AND code=$2 RETURNING id`,
+    tenant_id,code,name,description,renewal_period,currency,fee_minor,discount_mode,discount_bps,discount_fixed_minor,discount_category_id,priority_booking,benefit_period,revision)
+    SELECT $1,$2,$3,$4,$5::interval,$6,$7,$8,$9,$10,$11,$12,$13::interval,coalesce(max(revision),0)+1 FROM membership_offers WHERE tenant_id=$1 AND code=$2 RETURNING id`,
           [c.actor.tenantId, ...offerValues(i)],
         )
       ).rows[0],
@@ -102,8 +110,8 @@ export async function updateMembershipOffer(
         await db.query(
           `UPDATE membership_offers
     SET code=$2,name=$3,description=$4,renewal_period=$5::interval,currency=$6,fee_minor=$7,discount_mode=$8,discount_bps=$9,discount_fixed_minor=$10,
-    discount_category_id=$11,priority_booking=$12,updated_at=now() WHERE tenant_id=$1 AND id=$13 AND NOT EXISTS
-    (SELECT FROM service_memberships WHERE tenant_id=$1 AND offer_id=$13) RETURNING id`,
+    discount_category_id=$11,priority_booking=$12,benefit_period=$13::interval,updated_at=now() WHERE tenant_id=$1 AND id=$14 AND NOT EXISTS
+    (SELECT FROM service_memberships WHERE tenant_id=$1 AND offer_id=$14) RETURNING id`,
           [c.actor.tenantId, ...offerValues(i), i.offerId],
         )
       ).rows[0] ?? conflict('Create a new offer revision to change enrolled terms.'),
@@ -171,60 +179,64 @@ export async function unlinkMembershipEquipment(
     ).rows[0] ?? missing()
   );
 }
-export async function enrollClientMembership(
-  db: PoolClient,
-  c: JobContext,
-  i: {
-    requestId: string;
-    clientId: string;
-    offerId: string;
-    startsOn: string;
-    billInitialTerm?: boolean;
-    autoRenew?: boolean;
-    autoCharge?: boolean;
-    paymentMethodId?: string;
-    equipmentIds?: string[];
-  },
-) {
-  membershipAccess(c, 'edit');
-  return crmMutation(db, c.actor, 'membership.enrolled', i, 'service_membership', null, async () => {
-    if (i.autoCharge && !i.paymentMethodId) invalid('Select a saved payment method for automatic billing.');
-    const r =
-      (
-        await db.query(
-          `INSERT INTO service_memberships(tenant_id,client_id,offer_id,starts_on,renews_on,auto_renew,auto_charge,payment_method_id,state)
-      SELECT o.tenant_id,c.id,o.id,$4::date,($4::date+o.renewal_period)::date,$5,$6,$7,'active' FROM membership_offers o
+type Enrollment = {
+  requestId: string;
+  clientId: string;
+  offerId: string;
+  startsOn: string;
+  billInitialTerm?: boolean;
+  autoRenew?: boolean;
+  autoCharge?: boolean;
+  paymentMethodId?: string;
+  equipmentIds?: string[];
+};
+export async function enrollMembership(db: PoolClient, tenant: string, i: Enrollment, enrollmentId?: string) {
+  if (i.autoCharge && !i.paymentMethodId) invalid('Select a saved payment method for automatic billing.');
+  const r =
+    (
+      await db.query(
+        `INSERT INTO service_memberships(tenant_id,id,client_id,offer_id,starts_on,renews_on,auto_renew,auto_charge,payment_method_id,state)
+      SELECT o.tenant_id,coalesce($8::uuid,gen_random_uuid()),c.id,o.id,$4::date,($4::date+o.renewal_period)::date,$5,$6,$7,'active' FROM membership_offers o
       JOIN clients c ON c.tenant_id=o.tenant_id AND c.id=$2 AND c.archived_at IS NULL AND c.merged_into IS NULL
       JOIN tenants n ON n.id=c.tenant_id AND n.currency=o.currency
       WHERE o.tenant_id=$1 AND o.id=$3 AND o.active AND ($7::uuid IS NULL OR EXISTS(SELECT FROM payment_methods p WHERE p.tenant_id=$1 AND p.id=$7
       AND p.client_id=$2 AND p.disabled_at IS NULL AND p.consented_at IS NOT NULL))
       RETURNING id,(SELECT fee_minor>0 FROM membership_offers WHERE tenant_id=$1 AND id=$3) AS "hasFee"`,
-          [
-            c.actor.tenantId,
-            i.clientId,
-            i.offerId,
-            date(i.startsOn),
-            i.autoRenew ?? true,
-            i.autoCharge ?? false,
-            i.paymentMethodId ?? null,
-          ],
-        )
-      ).rows[0] ?? missing();
-    if (i.billInitialTerm ?? r.hasFee)
-      await billMembershipCycle(db,c.actor.tenantId,r.id,i.startsOn,true);
-    for (const equipmentId of i.equipmentIds ?? [])
-      await linkMembershipEquipment(db, c, { membershipId: r.id, equipmentId });
-    await db.query(
-      `INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,correlation_id,payload)
+        [
+          tenant,
+          i.clientId,
+          i.offerId,
+          date(i.startsOn),
+          i.autoRenew ?? true,
+          i.autoCharge ?? false,
+          i.paymentMethodId ?? null,
+          enrollmentId ?? null,
+        ],
+      )
+    ).rows[0] ?? missing();
+  if (i.billInitialTerm ?? r.hasFee) await billMembershipCycle(db, tenant, r.id, i.startsOn, true);
+  await db.query(
+    `INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,correlation_id,payload)
       VALUES($1,'membership.enrolled','service_membership',$2,1,$3,jsonb_build_object('clientId',$4::uuid,'offerId',$5::uuid))`,
-      [c.actor.tenantId, r.id, i.requestId, i.clientId, i.offerId],
-    );
-    return { id: r.id as string };
+    [tenant, r.id, i.requestId, i.clientId, i.offerId],
+  );
+  return { id: r.id as string };
+}
+export async function enrollClientMembership(db: PoolClient, c: JobContext, i: Enrollment) {
+  membershipAccess(c, 'edit');
+  return crmMutation(db, c.actor, 'membership.enrolled', i, 'service_membership', null, async () => {
+    const result = await enrollMembership(db, c.actor.tenantId, i);
+    for (const equipmentId of i.equipmentIds ?? [])
+      await linkMembershipEquipment(db, c, { membershipId: result.id, equipmentId });
+    return result;
   });
 }
-const period = `coalesce((SELECT e.renewal_date FROM membership_renewal_events e WHERE e.tenant_id=m.tenant_id
-  AND e.membership_id=m.id AND e.next_renewal_date=m.renews_on ORDER BY e.renewal_date DESC LIMIT 1),m.starts_on)`;
 const today = `(now() AT TIME ZONE n.timezone)::date`;
+const benefitPeriod = (
+  asOf: string,
+) => `coalesce(fsm.benefit_period_start(m.starts_on,o.benefit_period,${asOf}),(SELECT e.renewal_date FROM membership_renewal_events e WHERE e.tenant_id=m.tenant_id
+  AND e.membership_id=m.id AND e.next_renewal_date=m.renews_on ORDER BY e.renewal_date DESC LIMIT 1),m.starts_on)`;
+const period = benefitPeriod(today);
 export async function membershipDetails(db: PoolClient, t: string, client: string, contact?: string) {
   return (
     await db.query(
@@ -241,7 +253,7 @@ export async function membershipDetails(db: PoolClient, t: string, client: strin
         OR EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=$1 AND pc.contact_id=$3 AND pc.property_id=e.property_id))) AS "equipmentIds",
     (SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'cycleDate',x.cycle_date,'status',x.status,'amountMinor',x.amount_minor::text) ORDER BY cycle_date DESC),'[]') FROM membership_billing_cycles x WHERE x.tenant_id=m.tenant_id AND x.membership_id=m.id) AS "billingCycles",
     (SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'benefitId',x.benefit_id,'dueOn',x.due_on,'status',x.status) ORDER BY due_on),'[]') FROM membership_benefit_reminders x WHERE x.tenant_id=m.tenant_id AND x.membership_id=m.id) reminders
-    FROM service_memberships m JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
+    FROM service_memberships m JOIN tenants n ON n.id=m.tenant_id JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
     WHERE m.tenant_id=$1 AND m.client_id=$2 AND ($3::uuid IS NULL OR NOT EXISTS(
       SELECT FROM property_contacts pc WHERE pc.tenant_id=$1 AND pc.contact_id=$3)
       OR EXISTS(SELECT FROM membership_equipment me JOIN property_equipment e ON(e.tenant_id,e.id)=(me.tenant_id,me.equipment_id)
@@ -257,7 +269,7 @@ export async function membershipDetails(db: PoolClient, t: string, client: strin
     )
   ).rows;
 }
-export async function membershipChoices(db: PoolClient, c: JobContext, client: string) {
+export async function membershipChoices(db: PoolClient, c: JobContext, client?: string) {
   membershipAccess(c, 'read');
   const t = c.actor.tenantId;
   const services = (
@@ -324,14 +336,15 @@ export const pauseMembership = transition('paused', ['active']),
   resumeMembership = transition('active', ['paused']),
   cancelMembership = transition('canceled', ['active', 'paused', 'past_due']);
 export async function redeemMembershipBenefit(db: PoolClient, t: string, visit: string, benefitId?: string) {
+  const visitPeriod = benefitPeriod('(v.completed_at AT TIME ZONE n.timezone)::date');
   const b = (
     await db.query(
-      `SELECT m.id membership,b.id benefit,b.included_quantity,${period}::text period FROM visits v
+      `SELECT m.id membership,b.id benefit,b.included_quantity,${visitPeriod}::text period FROM visits v
     JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) JOIN tenants n ON n.id=j.tenant_id
     JOIN service_memberships m ON(m.tenant_id,m.client_id)=(j.tenant_id,j.client_id)
     JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
     JOIN membership_benefits b ON(b.tenant_id,b.offer_id)=(m.tenant_id,m.offer_id) JOIN services s ON(s.tenant_id,s.id)=(b.tenant_id,b.service_id)
-    WHERE v.tenant_id=$1 AND v.id=$2 AND (v.completed_at AT TIME ZONE n.timezone)::date BETWEEN ${period} AND m.renews_on-1 AND m.state='active' AND ${today}>=m.starts_on AND ${today}<m.renews_on AND b.included_quantity>0
+    WHERE v.tenant_id=$1 AND v.id=$2 AND (v.completed_at AT TIME ZONE n.timezone)::date BETWEEN ${visitPeriod} AND m.renews_on-1 AND m.state='active' AND ${today}>=m.starts_on AND ${today}<m.renews_on AND b.included_quantity>0
     AND (b.id=$3 OR ($3::uuid IS NULL AND (EXISTS(SELECT FROM requested_services rs WHERE rs.tenant_id=j.tenant_id AND rs.request_id=j.request_id AND rs.service_id=s.id)
       OR EXISTS(SELECT FROM job_lines direct WHERE direct.tenant_id=j.tenant_id AND direct.job_id=j.id AND direct.catalog_item_id=s.catalog_item_id)
       OR EXISTS(SELECT FROM job_lines jl JOIN quote_lines q ON(q.tenant_id,q.id)=(jl.tenant_id,jl.source_quote_line_id)
@@ -383,4 +396,37 @@ export async function generateDueMembershipBenefitReminders(db: PoolClient, t: s
       [t],
     )
   ).rowCount;
+}
+
+export async function membershipWorkspaceOverview(db: PoolClient, c: JobContext, input?: { state?: string }) {
+  if (membershipAccess(c, 'read').scope !== 'all') forbidden();
+  const t = c.actor.tenantId;
+  const enrollments = (
+    await db.query(
+      `SELECT m.id,m.client_id "clientId",cl.display_name "clientName",o.name,
+    m.state,m.auto_renew "autoRenew",m.renews_on::text "renewsOn",m.past_due_since::text "pastDueSince"
+    FROM service_memberships m JOIN clients cl ON (cl.tenant_id,cl.id)=(m.tenant_id,m.client_id)
+    JOIN membership_offers o ON (o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
+    WHERE m.tenant_id=$1 ORDER BY m.past_due_since NULLS LAST,cl.display_name,m.id`,
+      [t],
+    )
+  ).rows;
+  const summary = (
+    await db.query(
+      `SELECT n.currency,round(coalesce(sum(o.fee_minor /
+    nullif(extract(year FROM o.renewal_period)*12+extract(month FROM o.renewal_period)
+      +extract(day FROM o.renewal_period)/30,0)),0))::text "mrrMinor",
+    round(coalesce(sum(12*o.fee_minor::numeric / nullif(extract(year FROM o.renewal_period)*12+
+      extract(month FROM o.renewal_period)+extract(day FROM o.renewal_period)/30,0)),0))::text "arrMinor"
+    FROM tenants n LEFT JOIN service_memberships m ON m.tenant_id=n.id AND m.state='active' AND m.auto_renew
+    LEFT JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id) WHERE n.id=$1 GROUP BY n.currency`,
+      [t],
+    )
+  ).rows[0];
+  return {
+    ...summary,
+    offers: await membershipOffers(db, t, false),
+    enrollments: enrollments.filter((m) => !input?.state || m.state === input.state),
+    pastDue: enrollments.filter((m) => m.state === 'past_due'),
+  };
 }

@@ -8,8 +8,10 @@ const upstream: Record<string, string> = {
   quoteLogo: '/hub/quotes',
   portrait: '/hub/appointments',
   logo: '/hub/logo',
+  changeOrderPdf:'/hub/change-orders',
   pdf: '/hub/documents',
   document: '/hub/documents',
+  manageMembership: "/hub/memberships/manage",
   answerChangeOrder: "/hub/change-orders/respond",
   overview: '/hub/overview',
   invite: '/hub/access/request',
@@ -57,7 +59,7 @@ async function serve(req: NextRequest, route: Route) {
       'wallet','bankMethods','savedMethods',
       'recurring',
       'logo',
-      'pdf',
+      'pdf','changeOrderPdf',
       'portrait',
       'quoteLogo',
       'quote',
@@ -121,6 +123,11 @@ async function serve(req: NextRequest, route: Route) {
           >
         )[action];
     }
+  }
+  if (action==='changeOrderPdf') {
+    const key=req.nextUrl.searchParams.get('id') ?? '';
+    if (!/^[a-f0-9-]{36}$/i.test(key)) return fail(404,'Change order unavailable.');
+    target.pathname+='/'+key+'/pdf';
   }
   if (action === 'document' || action === 'pdf') {
     const kind = req.nextUrl.searchParams.get('kind') ?? '',
@@ -219,12 +226,12 @@ async function serve(req: NextRequest, route: Route) {
   }
   if (
     result.ok &&
-    (action === 'logo' || action === 'pdf' || action === 'portrait' || action === 'quoteLogo')
+    (action === 'logo' || action === 'changeOrderPdf' || action === 'pdf' || action === 'portrait' || action === 'quoteLogo')
   ) {
     const headers = new Headers({
       'cache-control': 'private, no-store',
       'x-content-type-options': 'nosniff',
-      'content-type': action === 'pdf' ? 'application/pdf' : 'image/png'
+      'content-type': ['pdf','changeOrderPdf'].includes(action) ? 'application/pdf' : 'image/png'
     });
     if (action === 'pdf')
       headers.set('content-disposition', result.headers.get('content-disposition') ?? 'inline');

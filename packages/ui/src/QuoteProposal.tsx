@@ -267,6 +267,7 @@ export default function QuoteProposal({
             <img className="qp-logo" alt={quote.brand.businessName + ' logo'} src={logoUrl} />
           )}
           <p>{quote.brand.businessName}</p>
+          {quote.expiresOn && <p>Valid until {quote.expiresOn}</p>}
           <h2>
             {quote.label} {quote.number}
           </h2>

@@ -36,6 +36,7 @@ export interface CatalogItem {
 export interface SaveItem {
   commandId: string;
   id?: string;
+  imageAssetId?: string|null;
   expectedRevision?: number;
   categoryId?: string | null;
   taxable?: boolean;
@@ -121,6 +122,10 @@ async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, im
   if (old && (old.revision !== i.expectedRevision || old.kind !== i.kind))
     throw new QuotePricingError('CONFLICT', 'This item has changed. Reload it before saving.');
   if (!old && i.expectedRevision !== undefined) bad('A new item has no expected revision.');
+  if (i.imageAssetId && old?.imageAssetId!==i.imageAssetId && !(await db.query(`SELECT FROM media_assets m
+    JOIN quote_asset_content c USING(tenant_id,id) WHERE m.tenant_id=$1 AND m.id=$2 AND m.scan_state='ready'
+    AND m.storage_key LIKE 'catalog/%' AND c.preview IS NOT NULL`,[a.tenantId,quoteUuid(i.imageAssetId)])).rowCount)
+    bad('Choose an uploaded pricebook photo.');
   const id = old?.id ?? randomUUID(),
     markup = i.markupBps == null ? null : Number(bps(i.markupBps, 10000000));
   let unitCostMinor: string,
@@ -185,7 +190,7 @@ async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, im
     unitCostMinor,
     unitPriceMinor,
     markup,
-    image ?? old?.imageAssetId ?? null,
+    i.imageAssetId === undefined ? image ?? old?.imageAssetId ?? null : i.imageAssetId,
     categoryId,
     i.taxable ?? old?.taxable ?? true
   ];

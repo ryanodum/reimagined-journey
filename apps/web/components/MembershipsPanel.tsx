@@ -15,6 +15,7 @@ type Offer = {
   code: string;
   name: string;
   description: string | null;
+  benefitPeriod: string | null;
   renewalPeriod: string;
   currency: string;
   feeMinor: string;
@@ -34,7 +35,10 @@ type Member = {
   benefits: { id: string; remainingQuantity: string }[];
   equipmentIds: string[];
 };
-export function MembershipsPanel({ clientId }: { clientId: string }) {
+function intervalMonths(period: string) {
+  return Number(period.match(/(\d+) years?/)?.[1] ?? 0) * 12 + Number(period.match(/(\d+) mons?/)?.[1] ?? 0);
+}
+export function MembershipsPanel({ clientId }: { clientId?: string }) {
   const { role } = useWorkspace(),
     [planId, setPlanId] = useState(''),
     [choices, setChoices] = useState<Choices>(),
@@ -47,20 +51,23 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
       listMembershipOffers: Offer[];
       listClientMemberships: Member[];
     }>(
-      `query($c:ID!){
+      `query($c:ID${clientId ? '!' : ''}){
         membershipChoices(clientId:$c){currency services{id name} categories{id name} methods{id name} equipment{id name}}
-        listMembershipOffers{id code name description active renewalPeriod currency feeMinor discountMode discountBps
+        listMembershipOffers{id code name description active renewalPeriod benefitPeriod currency feeMinor discountMode discountBps
           discountFixedMinor discountCategoryId priorityBooking benefits{id serviceId includedQuantity}}
-        listClientMemberships(clientId:$c){id name state renewsOn equipmentIds benefits{id remainingQuantity}}
+        ${clientId ? 'listClientMemberships(clientId:$c){id name state renewsOn equipmentIds benefits{id remainingQuantity}}' : ''}
       }`,
       { c: clientId },
     );
     setChoices(r.membershipChoices);
     setOffers(r.listMembershipOffers);
-    setMembers(r.listClientMemberships);
+    setMembers(r.listClientMemberships ?? []);
   }, [clientId]);
   useEffect(() => {
-    void refresh().catch(() => setOffers(undefined));
+    void refresh().catch((e) => {
+      setOffers(undefined);
+      setError(message(e));
+    });
   }, [refresh]);
   async function save(op: string, type: string, input: object, withRequestId = true) {
     try {
@@ -73,7 +80,7 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
       setError(message(e));
     }
   }
-  if (!offers || !choices) return null;
+  if (!offers || !choices) return !clientId && error ? <p role="alert">{error}</p> : null;
   const plan = offers.find((o) => o.id === planId && o.active);
   const options = (items: Choice[]) =>
     items.map((c) => (
@@ -83,7 +90,8 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
     ));
   return (
     <section className="panel">
-      <h2>Memberships</h2>
+      <h2>{clientId ? 'Memberships' : 'Service plan offers'}</h2>
+      {clientId && <a href="/memberships">Membership workspace</a>}
       {error && <p role="alert">{error}</p>}
       {members.map((m) => (
         <article key={m.id}>
@@ -160,7 +168,7 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
           )}
         </article>
       ))}
-      {offers.some((o) => o.active) && (
+      {clientId && offers.some((o) => o.active) && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -169,6 +177,7 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
               clientId,
               offerId: f.get('offer'),
               startsOn: f.get('start'),
+              autoRenew: f.has('autoRenew'),
               billInitialTerm: f.has('billInitialTerm'),
               autoCharge: !!f.get('method'),
               paymentMethodId: f.get('method') || null,
@@ -205,7 +214,12 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
             Starts on
             <input type="date" name="start" required />
           </label>
-          <label><input type="checkbox" name="billInitialTerm" defaultChecked /> Bill initial term now</label>
+          <label>
+            <input type="checkbox" name="autoRenew" defaultChecked /> Automatically renew
+          </label>
+          <label>
+            <input type="checkbox" name="billInitialTerm" defaultChecked /> Bill initial term now
+          </label>
           <p>Clear this option to begin billing at renewal.</p>
           <button>Enroll client</button>
         </form>
@@ -279,20 +293,25 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
               e.preventDefault();
               const f = new FormData(e.currentTarget),
                 bps = Math.round(Number(f.get('discount')) * 100);
-              void save(plan ? 'updateMembershipOffer' : 'createMembershipOffer', plan ? 'UpdateMembershipOfferInput' : 'MembershipOfferInput', {
-                ...(plan && { offerId: plan.id }),
-                code: f.get('code'),
-                name: f.get('name'),
-                description: f.get('description') || null,
-                renewalPeriod: f.get('period'),
-                currency: f.get('currency'),
-                feeMinor: f.get('fee'),
-                discountMode: f.get('mode'),
-                discountBps: f.get('mode') === 'percent' ? bps : 0,
-                discountFixedMinor: f.get('mode') === 'fixed' ? String(f.get('fixed')) : '0',
-                discountCategoryId: f.get('category') || null,
-                priorityBooking: f.has('priority'),
-              });
+              void save(
+                plan ? 'updateMembershipOffer' : 'createMembershipOffer',
+                plan ? 'UpdateMembershipOfferInput' : 'MembershipOfferInput',
+                {
+                  ...(plan && { offerId: plan.id }),
+                  code: f.get('code'),
+                  name: f.get('name'),
+                  description: f.get('description') || null,
+                  renewalPeriod: f.get('period') === 'custom' ? f.get('months') + ' months' : f.get('period'),
+                  benefitPeriod: f.get('benefitMonths') ? f.get('benefitMonths') + ' months' : null,
+                  currency: f.get('currency'),
+                  feeMinor: f.get('fee'),
+                  discountMode: f.get('mode'),
+                  discountBps: f.get('mode') === 'percent' ? bps : 0,
+                  discountFixedMinor: f.get('mode') === 'fixed' ? String(f.get('fixed')) : '0',
+                  discountCategoryId: f.get('category') || null,
+                  priorityBooking: f.has('priority'),
+                },
+              );
             }}
           >
             <label>
@@ -309,15 +328,46 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
             </label>
             <label>
               Billing interval
-              <select name="period" defaultValue={plan?.renewalPeriod ?? '1 mon'}>
+              <select
+                name="period"
+                defaultValue={
+                  plan && !['1 mon', '3 mons', '1 year'].includes(plan.renewalPeriod)
+                    ? 'custom'
+                    : (plan?.renewalPeriod ?? '1 mon')
+                }
+              >
                 <option value="1 mon">Monthly</option>
+                <option value="3 mons">Quarterly</option>
                 <option value="1 year">Annual</option>
-                {plan && !['1 mon','1 year'].includes(plan.renewalPeriod) && <option>{plan.renewalPeriod}</option>}
+                <option value="custom">Custom months</option>
               </select>
             </label>
             <label>
+              Custom billing interval in months
+              <input
+                name="months"
+                type="number"
+                min="1"
+                defaultValue={plan ? intervalMonths(plan.renewalPeriod) : 1}
+              />
+            </label>
+            <label>
+              Benefit reset interval in months (blank uses billing interval)
+              <input
+                name="benefitMonths"
+                type="number"
+                min="1"
+                defaultValue={plan?.benefitPeriod ? intervalMonths(plan.benefitPeriod) : ''}
+              />
+            </label>
+            <label>
               Currency
-              <input name="currency" pattern="[A-Z]{3}" defaultValue={plan?.currency ?? choices.currency} required />
+              <input
+                name="currency"
+                pattern="[A-Z]{3}"
+                defaultValue={plan?.currency ?? choices.currency}
+                required
+              />
             </label>
             <label>
               Fee in minor units
@@ -344,7 +394,14 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
             </label>
             <label>
               Member discount (%)
-              <input type="number" min="0" max="100" step=".01" name="discount" defaultValue={(plan?.discountBps ?? 0) / 100} />
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step=".01"
+                name="discount"
+                defaultValue={(plan?.discountBps ?? 0) / 100}
+              />
             </label>
             <label>
               <input type="checkbox" name="priority" defaultChecked={plan?.priorityBooking} />

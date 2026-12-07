@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import type { Job } from './model';
-import { money, minor } from '../quotes/model';
+import { major, money, minor, type CatalogItem } from '../quotes/model';
 type Order = {
   id: string;
   number: string;
@@ -13,7 +13,9 @@ type Order = {
 };
 export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () => Promise<void> }) {
   const [orders, setOrders] = useState<Order[]>(),
+    [catalog, setCatalog] = useState<CatalogItem[]>([]),
     [error, setError] = useState(''),
+    [notice, setNotice] = useState(''),
     [items, setItems] = useState([{ key: 'first', action: 'add' }]);
   const refresh = useCallback(
     async () =>
@@ -30,12 +32,28 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
   useEffect(() => {
     void refresh().catch(() => setOrders(undefined));
   }, [refresh]);
+  useEffect(() => {
+    void graph<{ quoteCatalogChoices: CatalogItem[] }>(
+      'query($id:ID!){quoteCatalogChoices(clientId:$id){id name description currency unitPriceMinor unitCostMinor taxable}}',
+      { id: job.clientId },
+    )
+      .then((r) => setCatalog(r.quoteCatalogChoices.filter((i) => i.currency === job.currency)))
+      .catch(() => setCatalog([]));
+  }, [job.clientId, job.currency]);
   async function save(op: string, type: string, input: object) {
     try {
       setError('');
-      await graph('mutation($i:' + type + '!){' + op + '(input:$i){id}}', {
-        i: { ...input, requestId: crypto.randomUUID(), jobId: job.id },
-      });
+      setNotice('');
+      const result = await graph<Record<string, { notificationSent?: boolean }>>(
+        'mutation($i:' + type + '!){' + op + '(input:$i){id notificationSent}}',
+        {
+          i: { ...input, requestId: crypto.randomUUID(), jobId: job.id },
+        },
+      );
+      if (result[op].notificationSent === false)
+        setNotice(
+          'Published to the Client Hub. No eligible email or SMS contact was available. Share the PDF for on-site approval.',
+        );
       await Promise.all([refresh(), op === 'approveJobChangeOrder' && reloadJob()]);
     } catch (e) {
       setError(message(e));
@@ -46,12 +64,14 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
     <section className="job-card">
       <h2>Change orders</h2>
       {error && <p role="alert">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
       {orders.map((o) => (
         <article key={o.id}>
           <strong>
             {o.number} · {o.title}
           </strong>
           <p>{o.scopeSummary}</p>
+          <a href={'/api/order-pdf/change-orders/' + o.id}>Download PDF</a>
           <p>
             {o.status} · {money(o.totalDeltaMinor, job.currency)}
           </p>
@@ -104,6 +124,10 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
             scopeSummary: f.get('scope'),
             lines: items.map(({ key, action }) => ({
               action,
+              catalogItemId: f.get(key + 'catalog') || null,
+              ...(job.canCost && f.get(key + 'cost')
+                ? { unitCostMinor: minor(String(f.get(key + 'cost')), job.currency) }
+                : {}),
               targetJobLineId: f.get(key + 'target') || null,
               description: f.get(key + 'description'),
               quantity: String(f.get(key + 'quantity')),
@@ -124,6 +148,42 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
         {items.map(({ key, action }) => (
           <fieldset key={key}>
             <legend>Scope item</legend>
+            {action !== 'remove' && (
+              <label>
+                Pricebook item{' '}
+                <select
+                  name={key + 'catalog'}
+                  onChange={(e) => {
+                    const item = catalog.find((i) => i.id === e.target.value),
+                      form = e.target.form;
+                    if (!item || !form) return;
+                    for (const [suffix, val] of Object.entries({
+                      description: item.name,
+                      price: major(item.unitPriceMinor, job.currency),
+                      cost: major(item.unitCostMinor, job.currency),
+                      tax: item.taxable ? 'taxable' : 'exempt',
+                    })) {
+                      const field = form.elements.namedItem(key + suffix);
+                      if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement)
+                        field.value = val;
+                    }
+                  }}
+                >
+                  <option value="">Custom item</option>
+                  {catalog.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {job.canCost && action !== 'remove' && (
+              <label>
+                Internal unit cost
+                <input name={key + 'cost'} type="number" min="0" step="any" />
+              </label>
+            )}
             <label>
               Line action
               <select

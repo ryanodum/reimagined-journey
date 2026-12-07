@@ -5,10 +5,10 @@ export const inventorySchema = `
  type InventoryChoices {items:[InventoryChoice!]!,categories:[InventoryChoice!]!,members:[InventoryChoice!]!}
  type InventoryVendor {id:ID!,name:String!,code:String,contactName:String,email:String,phone:String,accountNumber:String,paymentTerms:String,notes:String,active:Boolean!}
  type InventoryLocation {id:ID!,name:String!,kind:String!,memberId:ID,address:String,active:Boolean!}
- type InventoryLevel {id:ID!,locationId:ID!,locationName:String!,catalogItemId:ID!,itemName:String!,quantityOnHand:String!,quantityAllocated:String!,reorderPoint:String!,reorderQuantity:String!}
+ type InventoryLevel {sku:String,id:ID!,locationId:ID!,locationName:String!,catalogItemId:ID!,itemName:String!,quantityOnHand:String!,quantityAllocated:String!,reorderPoint:String!,reorderQuantity:String!}
  type InventoryMovement {id:ID!,locationId:ID!,catalogItemId:ID!,kind:String!,quantityDelta:String!,notes:String,unitCostMinor:String,counterpartyLocationId:ID,jobId:ID,visitId:ID,purchaseOrderId:ID,createdAt:String!}
  type InventoryAlert {id:ID!,locationId:ID!,locationName:String!,catalogItemId:ID!,itemName:String!,quantityOnHand:String!,reorderPoint:String!,status:String!}
- type InternalPurchaseOrder {id:ID!,number:String!,status:String!,vendorId:ID!,vendorName:String!,destinationLocationId:ID!,locationName:String!,jobId:ID,notes:String,expectedOn:String,lines:[InternalOrderLine!]!}
+ type InternalPurchaseOrder {sentAt:String,deliveryRef:ID,id:ID!,number:String!,status:String!,vendorId:ID!,vendorName:String!,destinationLocationId:ID!,locationName:String!,jobId:ID,notes:String,expectedOn:String,lines:[InternalOrderLine!]!}
  type InternalOrderLine {id:ID!,catalogItemId:ID!,name:String!,quantity:String!,receivedQuantity:String!,unitCostMinor:String!}
  input InventoryFilter {locationId:ID,lowStockOnly:Boolean}
  input InventoryVendorInput {commandId:ID!,id:ID,name:String!,code:String,contactName:String,email:String,phone:String,accountNumber:String,paymentTerms:String,notes:String}
@@ -17,7 +17,7 @@ export const inventorySchema = `
  input InventoryLevelInput {commandId:ID!,locationId:ID!,catalogItemId:ID!,initialQuantity:String,reorderPoint:String!,reorderQuantity:String!}
  input StockAdjustmentInput {commandId:ID!,locationId:ID!,catalogItemId:ID!,quantity:String!,notes:String}
  input StockTransferInput {commandId:ID!,locationId:ID!,destinationLocationId:ID!,catalogItemId:ID!,quantity:String!,notes:String}
- input JobMaterialInput {commandId:ID!,locationId:ID!,catalogItemId:ID!,quantity:String!,jobId:ID!,visitId:ID,notes:String}
+ input JobMaterialInput {commandId:ID!,locationId:ID!,catalogItemId:ID!,quantity:String!,jobId:ID!,visitId:ID,billToJob:Boolean,notes:String}
  input InternalOrderInput {commandId:ID!,vendorId:ID!,destinationLocationId:ID!,jobId:ID,expectedOn:String,notes:String,lines:[InternalOrderLineInput!]!}
  input InternalOrderLineInput {catalogItemId:ID!,quantity:String!,unitCostMinor:String!}
  input InternalOrderAction {commandId:ID!,orderId:ID!}

@@ -292,9 +292,9 @@ export function QuoteActions({
             </button>
           </details>
         )}
-        {quote.status === 'archived' && (
+        {['archived','awaiting_response'].includes(quote.status) && (
           <button type="button" onClick={() => run('reopenQuote', 'ReopenQuoteInput', {}, 'Quote reopened.')}>
-            Reopen quote
+            {quote.status==='awaiting_response' ? 'Revise quote and validity date' : 'Reopen quote'}
           </button>
         )}
         {['draft', 'awaiting_response', 'changes_requested'].includes(quote.status) && (

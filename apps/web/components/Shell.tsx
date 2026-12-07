@@ -12,6 +12,7 @@ type Page = { href: string; label: string; icon: OfficeGlyph; area?: string };
 type Gate = { title: string; reason: string; allow: (card: StaffCard) => boolean | undefined };
 const gatedPages: Record<string, Gate> = {
   '/quotes/new': { title: 'New quote', reason: 'Creating quotes requires quote creation permission.', allow: c => c.actions.includes('quotes') },
+  '/memberships': { title: 'Memberships & plans', reason: 'This workspace requires access to all memberships.', allow: c => c.tools.includes('memberships') },
   '/clients/new': { title: 'New client', reason: 'Creating clients requires client creation permission.', allow: c => c.actions.includes('clients') },
   '/reports': { title: 'Reports', reason: 'Your role needs permission to view reports.', allow: c => c.areas.includes('reports') },
   '/clients': { title: 'Clients', reason: 'Your role needs permission to view the client directory.', allow: c => c.areas.includes('clients') },
@@ -176,6 +177,7 @@ export function Shell({
     if (enabled) more.push({ href, label, icon });
   }
   tool(true, '/ai', 'Assistant');
+  tool(card?.tools.includes('memberships'), '/memberships', 'Memberships & plans', 'clients');
   tool(access?.pipelineAccess, '/pipeline', 'Sales pipeline', 'requests');
   tool(expenses, '/expenses', 'Expenses', 'invoices');
   tool(true, '/field-records', 'Field records', 'jobs');

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash,randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import type { PoolClient } from 'pg';
@@ -96,4 +96,21 @@ export async function reuseCatalogQuoteAsset(db:PoolClient,tenant:string,quote:s
     WHERE c.tenant_id=$1 AND c.id=$3 AND c.preview IS NOT NULL AND m.scan_state='ready' AND m.byte_length<=100000000
     ON CONFLICT(tenant_id,quote_id,asset_id,kind) DO NOTHING`,[tenant,quote,item.image_asset_id,member]);
   return assertQuoteAsset(db,tenant,quote,item.image_asset_id,'line');
+}
+
+export async function storeCatalogPhoto(db:PoolClient,tenant:string,member:string,bytes:Buffer) {
+  let photo:Buffer;
+  try {
+    const input=sharp(bytes,{limitInputPixels:24000000,failOn:'warning'});
+    const meta=await input.metadata();
+    if (!['jpeg','png','webp'].includes(meta.format) || (meta.pages ?? 1)!==1) throw new Error();
+    photo=await input.autoOrient().resize({width:900,height:900,fit:'inside',withoutEnlargement:true}).flatten({background:'#fff'}).jpeg({quality:85}).toBuffer();
+  } catch { throw new MediaError(422,'Choose a valid JPEG, PNG or WebP photo.'); }
+  const id=randomUUID();
+  await db.query(`INSERT INTO media_assets(tenant_id,id,created_by,storage_key,byte_length,mime_type,display_name,sha256,scan_state)
+    VALUES($1,$2,$3,$4,$5,'image/jpeg','Pricebook photo.jpg',$6,'ready')`,
+    [tenant,id,member,'catalog/'+id,photo.length,createHash('sha256').update(photo).digest()]);
+  await db.query("INSERT INTO quote_asset_content(tenant_id,id,preview,preview_mime) VALUES($1,$2,$3,'image/jpeg')",[tenant,id,photo]);
+  await db.query('INSERT INTO quote_asset_parts(tenant_id,asset_id,part,content) VALUES($1,$2,0,$3)',[tenant,id,photo]);
+  return {assetId:id};
 }

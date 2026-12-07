@@ -12,7 +12,7 @@ import { dispatchAccess, dispatchResources, schedule } from '../../../packages/d
 import { buildScopedReportSource, type ReportInput } from '../../../packages/domains/src/reporting.ts';
 import { TeamError } from '../../../packages/domains/src/team.ts';
 import { grantedScope } from '../../../packages/policy/src/facts.ts';
-import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
+import { authorizeNamed, type TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 
 export const workspaceHomeSchema = `
@@ -41,6 +41,11 @@ async function identity(db: PoolClient, p: TrustedPolicyContext) {
   if (dispatchAccess(p).schedule) areas.push('schedule');
   const actions = ['clients', 'jobs', 'quotes'].filter((r) => grants(r, 'create'));
   const tools: string[] = [];
+  const memberships = authorizeNamed(p, 'readMemberships', {
+    target: { tenantId: p.account.id, id: p.account.id, collection: true },
+    featureId: 'OPS001', operation: 'read', surface: 'api'
+  });
+  if (memberships.allowed && memberships.scope === 'all') tools.push('memberships');
   if (canExportWorkspace(db, p, p.account.id)) tools.push('workspaceExport');
   if (canReadSecurityStatus(p)) tools.push('accountSecurity');
   const policyGrants = p.grants.map(g => JSON.stringify([g.resource,g.action,g.scope,g.source,g.effect])).sort();
