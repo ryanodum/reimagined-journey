@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import Foundation
+import Darwin
 import Security
 
 struct CarVisit: Codable {
@@ -184,6 +185,23 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Se
 public final class FieldVehicleModule: Module {
   public func definition() -> ModuleDefinition {
     Name("FieldVehicle")
+    Function("clockEvidence") { () -> [String: Any]? in
+      var size = 0
+      guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 else { return nil }
+      var bytes = [CChar](repeating: 0, count: size)
+      guard sysctlbyname("kern.bootsessionuuid", &bytes, &size, nil, 0) == 0,
+        let boot = UUID(uuidString: String(cString: bytes)) else { return nil }
+      var scale = mach_timebase_info_data_t()
+      mach_timebase_info(&scale)
+      let ms = Double(mach_continuous_time()) * Double(scale.numer) / Double(scale.denom) / 1_000_000
+      return ["bootId": boot.uuidString, "monotonicMs": Int64(ms)]
+    }
+    AsyncFunction("excludeFromBackup") { (path: String) throws in
+      guard var url = path.hasPrefix("file:") ? URL(string: path) : URL(fileURLWithPath: path) else { throw CarError.storage }
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try url.setResourceValues(values)
+    }
     AsyncFunction("set") { (raw: String) async throws in try await VehicleStore.shared.install(raw)
     }
     AsyncFunction("clear") { () async in await VehicleStore.shared.clear() }

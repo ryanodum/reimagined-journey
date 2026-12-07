@@ -46,11 +46,38 @@ export function registerFieldTerminal(
     async (req) => {
       const ctx = await session(req),
         visit = req.params.visitId;
-      const attempt = await withStaffContext(ctx, true, (db, p) => prepareCollection(db, p, visit, req.body));
+      const prepare = () => withStaffContext(ctx, true, (db, p) => prepareCollection(db, p, visit, req.body));
+      let reserved = await prepare();
+      if (typeof reserved !== 'string') {
+        const { expired } = reserved;
+        // Commit any recovered settlement before checking the invoice balance again.
+        await withStaffContext(ctx, true, (db, p) => reconcileCollection(db, p.account.id, expired));
+        reserved = await prepare();
+        if (typeof reserved !== 'string')
+          throw new CollectionError(
+            409,
+            'The original terminal collection requires processor reconciliation.',
+          );
+      }
+      const attempt = reserved;
       return withStaffContext(ctx, true, (db, p) =>
         reconcileCollection(db, p.account.id, attempt, { policy: p, visit })
       );
     }
+  );
+  app.post<{ Params: { visitId: string; collectionId: string }; Body: { deviceId: string } }>(
+    '/v1/field/visits/:visitId/card-present/:collectionId/cancel',
+    { schema: { params: c, body: object({ deviceId: id }) } },
+    async (req) => {
+      const ctx = await session(req);
+      return withStaffContext(ctx, true, (db, p) =>
+        reconcileCollection(db, p.account.id, req.params.collectionId, {
+          policy: p,
+          visit: req.params.visitId,
+          cancelDevice: req.body.deviceId,
+        }),
+      );
+    },
   );
   app.post<{ Params: { visitId: string; collectionId: string } }>(
     '/v1/field/visits/:visitId/card-present/:collectionId/refresh',

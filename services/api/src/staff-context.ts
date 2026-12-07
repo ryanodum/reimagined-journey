@@ -29,15 +29,19 @@ async function liveConfiguration(db: PoolClient, actor: IdentityPrincipal, write
   }
   if (write === 'crm-command') await db.query('SELECT id FROM tenants WHERE id=$1 FOR NO KEY UPDATE', [actor.tenantId]);
   // Intake only records an intent. Its executor must take the domain lock and authorize again.
-  const result = await db.query<LiveRow>(
+  const result = await db.query<LiveRow & { expired: boolean }>(
     `
-    SELECT statement_timestamp() AS "asOf", sess.expires_at AS "expiresAt", ${memberPolicyColumns}
+    SELECT sess.expires_at <= clock_timestamp() AS expired, statement_timestamp() AS "asOf", sess.expires_at AS "expiresAt", ${memberPolicyColumns}
     FROM tenants t JOIN members m ON m.tenant_id=t.id JOIN access_sessions sess ON (sess.tenant_id,sess.member_id)=(t.id,m.id)
     WHERE t.id=$1 AND m.id=$2 AND sess.id=$3 AND m.state='active' AND sess.revoked_at IS NULL
-      AND sess.expires_at > clock_timestamp() ${write === 'invoice-batch' ? 'FOR SHARE OF sess' : ''}`,
+      ${write === 'invoice-batch' ? 'FOR SHARE OF sess' : ''}`,
     [actor.tenantId, actor.memberId, actor.sessionId],
   );
   if (!result.rowCount) throw new TeamError('FORBIDDEN', 'The session is no longer active.');
+  if (result.rows[0].expired)
+    throw new GraphQLError('Your session has expired. Sign in again.', {
+      extensions: { code: 'SESSION_EXPIRED' },
+    });
   return result.rows[0];
 }
 

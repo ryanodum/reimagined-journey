@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { FieldText as Text } from './FieldText';
 import {
   AppState,
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -36,7 +37,11 @@ import {
   describe,
   login,
   logout,
-  onBrowserSignout, onSessionExpired, UnsyncedWork,
+  onBrowserSignout,
+  onSessionExpired,
+  onOwnerHandoff,
+  enforceSessionExpiry,
+  UnsyncedWork,
   restore,
   SmsSignIn,
   confirmSmsLogin,
@@ -82,6 +87,27 @@ function Frame() {
   useEffect(() => {
     void bindLanguage(viewer);
   }, [viewer?.tenantId, viewer?.memberId]);
+  useEffect(
+    () =>
+      onOwnerHandoff(async () => {
+        const message = t(
+          'Another worker has pending work. Cancel and sign back in to sync, or discard it and switch workers.',
+        );
+        if (Platform.OS === 'web') return window.confirm(message);
+        return new Promise<boolean>((resolve) =>
+          Alert.alert(
+            t('Switch worker?'),
+            message,
+            [
+              { text: t('Cancel'), style: 'cancel', onPress: () => resolve(false) },
+              { text: t('Discard and switch'), style: 'destructive', onPress: () => resolve(true) },
+            ],
+            { cancelable: false },
+          ),
+        );
+      }),
+    [],
+  );
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null),
     key = useRef(reusableCommand());
   useEffect(() => {
@@ -104,9 +130,9 @@ function Frame() {
     };
   }, []);
   useEffect(() => {
-    if (!viewer || Platform.OS === 'web') return;
+    if (!viewer) return;
     const listener = AppState.addEventListener('change', (state) => {
-      if (state === 'active')
+      if (state === 'active' && !enforceSessionExpiry() && Platform.OS !== 'web')
         void restore()
           .then((v) => {
             if (!v) {
@@ -233,8 +259,13 @@ function Frame() {
     <Button onPress={() => void signout(true)}>{t('Discard work and sign out')}</Button>
   </View>;
   const tabs: Page[] = ['Details', 'Items', 'Proposal', 'Approve'];
+  const [manualSync, setManualSync] = useState(0);
   const locationControl = viewer && (
     <LocationSwitcher
+      syncNow={() => {
+        setWorkspace('field');
+        setManualSync((n) => n + 1);
+      }}
       key={viewer.tenantId}
       viewer={viewer}
       changed={(v) => {
@@ -263,6 +294,7 @@ function Frame() {
             viewer={viewer}
             drawing={setInk}
             initialTab={fieldStart}
+            manualSync={manualSync}
             tools={
               <>
                 <View style={s.panel}>

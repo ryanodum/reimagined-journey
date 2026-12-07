@@ -136,13 +136,14 @@ export function FieldTimesheet({
   timezone,
   member,
   online,
-  visits,
+  visits,onTimerChange,
 }: {
   day: string;
   timezone: string;
   member: string;
   online: boolean;
   visits: DayVisit[];
+  onTimerChange:(shift:string|null|undefined)=>Promise<void>;
 }) {
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
@@ -208,6 +209,7 @@ export function FieldTimesheet({
           i: { ...input, commandId: command(input) },
         }
       );
+      await onTimerChange(action === 'start' ? timerId : running?.visitId ? undefined : null);
       setChoosing(false);
       setStartId(randomUUID());
       if (category === 'break') {

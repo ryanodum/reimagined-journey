@@ -1,17 +1,12 @@
 import { randomUUID } from 'expo-crypto';
-import { openDatabaseAsync, deleteDatabaseAsync } from 'expo-sqlite';
-import { dbCipher } from './field/spool';
+import { deleteDatabaseAsync } from 'expo-sqlite';
+import { openPartition } from './field/partition';
 import { receiptSchema, sqliteReceipts } from './receipt-store';
 import type { StorageOwner } from './transport';
 
 async function openReceipts(scope: string) {
-  const db = await openDatabaseAsync('fieldwork-receipts-' + scope + '.db');
+  const db = await openPartition('fieldwork-receipts-' + scope + '.db', 'receipts.' + scope);
   try {
-    // Use a distinct Keychain/Keystore entry and database from the offline field day.
-    const key = await dbCipher('receipts.' + scope);
-    if (!key || !/^[\da-f]{64}$/.test(key)) throw Error('Receipt storage unavailable.');
-    await db.execAsync('PRAGMA key="x\'' + key + '\'"');
-    if (!await db.getFirstAsync('PRAGMA cipher_version')) throw Error('Receipt storage unavailable.');
     await db.execAsync(receiptSchema);
     return {store:sqliteReceipts(db, randomUUID),async erase(){
       await db.closeAsync();

@@ -625,6 +625,7 @@ erDiagram
   access_sessions ||..o{ field_push_subscriptions : "tenant_id,session_id"
   access_sessions |o..o{ portal_sessions : "tenant_id,delegate_session_id"
   access_sessions ||..o{ vehicle_enrollments : "tenant_id,session_id"
+  access_sessions |o..o{ visit_arrival_shares : "tenant_id,report_session_id"
   accounting_connections ||..o{ accounting_callbacks : "tenant_id,connection_id"
   accounting_connections ||..o{ accounting_import_candidates : "tenant_id,connection_id"
   accounting_connections ||..o{ accounting_mappings : "tenant_id,connection_id"

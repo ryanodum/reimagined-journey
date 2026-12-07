@@ -28,6 +28,8 @@ interface TimerInput {
   assessmentId?: string;
   memberId: string;
   instant?: string;
+  monotonicMs?: number;
+  bootId?: string;
   action: 'start' | 'stop';
   category?: string;
   note?: string;
@@ -59,6 +61,8 @@ interface Entry {
   is_payable: boolean;
   source: TimerSource;
   started_at: Date;
+  start_monotonic_ms: string | null;
+  start_boot_id: string | null;
   ended_at: Date | null;
   frozen_hourly_minor: string | null;
   currency: string;
@@ -260,8 +264,8 @@ async function stop(db: PoolClient, c: WorkContext, e: Entry, end: string) {
 async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: TimerSource) {
   const t = c.actor.tenantId,
     m = id(i.memberId),
-    key = id(i.timerId),
-    at = i.instant ? instant(i.instant) : new Date().toISOString();
+    key = id(i.timerId);
+  let at = i.instant ? instant(i.instant) : new Date().toISOString();
   if (i.assessmentId && i.visitId) return bad('Select either an assessment or a visit.');
   if (i.assessmentId && i.category && i.category !== 'visit') return bad('Assessment time uses the visit category.');
   if (i.action !== 'start' && i.action !== 'stop') return bad('Choose start or stop.');
@@ -316,9 +320,18 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
       }
       if (old.ended_at) return conflict('This timer was already stopped.');
       if (source === 'offline_timer' || old.source === 'offline_timer') {
-        const duration = Date.parse(at) - old.started_at.getTime();
+        const sameBoot =
+          source === 'offline_timer' &&
+          old.start_boot_id &&
+          i.bootId?.toLowerCase() === old.start_boot_id &&
+          old.start_monotonic_ms != null &&
+          Number.isSafeInteger(i.monotonicMs);
+        const duration = sameBoot
+          ? i.monotonicMs! - Number(old.start_monotonic_ms)
+          : Date.parse(at) - old.started_at.getTime();
         if (duration <= 0 || duration > 86_400_000)
           return conflict('Check the device clock. End time must follow start and the shift cannot exceed 24 hours. Contact payroll to correct the entry.');
+        if (sameBoot) at = new Date(old.started_at.getTime() + duration).toISOString();
         if (source === 'offline_timer') old.source = source;
       }
       return stop(db, c, old, at);
@@ -350,6 +363,11 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
         ]
       )
     ).rows[0];
+    if (source === 'offline_timer' && i.bootId && Number.isSafeInteger(i.monotonicMs))
+      await db.query(
+        'UPDATE time_entries SET start_monotonic_ms=$3,start_boot_id=$4 WHERE tenant_id=$1 AND id=$2',
+        [t, key, i.monotonicMs, i.bootId],
+      );
     if (cat.code === 'break' && i.breakMinutes != null) {
       if (!Number.isInteger(i.breakMinutes) || i.breakMinutes < 1 || i.breakMinutes > 1440)
         return bad('Break reminder must be within 1–1440 minutes.');

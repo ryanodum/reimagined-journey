@@ -18,6 +18,7 @@
       }
     },
     "android": {
+      "allowBackup": false,
       "package": "com.fieldwork.fsm"
     },
     "web": {

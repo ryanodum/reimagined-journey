@@ -4,7 +4,15 @@ import { View } from 'react-native';
 import { request, switchLocation, UnsyncedWork, describe, SmsSignIn, confirmSmsLogin, type Viewer } from './transport';
 import { t } from './locale';
 import { Button, Input, Notice, s } from './ui';
-export function LocationSwitcher({ viewer, changed }: { viewer: Viewer; changed: (v: Viewer) => void }) {
+export function LocationSwitcher({
+  viewer,
+  changed,
+  syncNow,
+}: {
+  viewer: Viewer;
+  syncNow: () => void;
+  changed: (v: Viewer) => void;
+}) {
   const [challenge, step] = useState<SmsSignIn | null>(null),
     [digits, setDigits] = useState('');
   const [discard, setDiscard] = useState('');
@@ -49,7 +57,23 @@ export function LocationSwitcher({ viewer, changed }: { viewer: Viewer; changed:
       {open && (
         <>
           <Text accessibilityRole="header">{t('Linked locations')}</Text>
-          {!!discard && <Button disabled={pending} onPress={() => go(discard, true)}>{t('Discard unsynced work')}</Button>}
+          {!!discard && (
+            <Button
+              disabled={pending}
+              onPress={() => {
+                setDiscard('');
+                setError('');
+                syncNow();
+              }}
+            >
+              {t('Sync now')}
+            </Button>
+          )}
+          {!!discard && (
+            <Button disabled={pending} onPress={() => go(discard, true)}>
+              {t('Discard unsynced work')}
+            </Button>
+          )}
           {accounts.map((a) =>
             a.id === viewer.tenantId ? (
               <Text key={a.id}>

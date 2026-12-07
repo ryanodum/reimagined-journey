@@ -176,6 +176,21 @@ export function DispatchBoard() {
       current = false;
     };
   }, [access, from, to, crew, member, layout, refreshCount]);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const invalidate = () => {
+      if (document.visibilityState !== 'visible') return;
+      clearTimeout(timer);
+      timer = setTimeout(() => setRefreshCount((n) => n + 1), 250);
+    };
+    window.addEventListener('workspace-schedule', invalidate);
+    document.addEventListener('visibilitychange', invalidate);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('workspace-schedule', invalidate);
+      document.removeEventListener('visibilitychange', invalidate);
+    };
+  }, []);
   async function refresh() {
     setLoading(true);
     try {

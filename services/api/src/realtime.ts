@@ -1,10 +1,11 @@
+import { registerArrivalReports } from './field-sync.ts';
 import { Client, type Pool } from 'pg';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 import { staffThreads } from '../../../packages/domains/src/communications.ts';
 import { ringingScreen } from '../../../packages/domains/src/voip.ts';
 
-type Change = 'call' | 'sms' | 'snapshot' | 'heartbeat';
+type Change = 'call' | 'sms' | 'schedule' | 'snapshot' | 'heartbeat';
 type Subscriber = { tenant: string; refresh: (kind: Change) => void; close: () => void };
 const forbidden = (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'FORBIDDEN';
 export function registerRealtime(
@@ -12,6 +13,7 @@ export function registerRealtime(
   pool: Pool,
   session: (req: FastifyRequest) => Promise<ApiContext>,
 ) {
+  registerArrivalReports(app, pool, session);
   const subscribers = new Set<Subscriber>();
   let connection: Promise<Client> | undefined;
   function listen() {
@@ -23,10 +25,11 @@ export function registerRealtime(
           for (const s of subscribers) s.close();
         };
         client.on('error', reset);
+        client.on('end', reset);
         client.on('notification', (n) => {
           try {
             const event = JSON.parse(n.payload ?? '');
-            if (event.kind === 'call' || event.kind === 'sms')
+            if (event.kind === 'call' || event.kind === 'sms' || event.kind === 'schedule')
               for (const s of subscribers) if (s.tenant === event.tenant) s.refresh(event.kind);
           } catch {
             /* Ignore malformed invalidations. */
@@ -86,7 +89,34 @@ export function registerRealtime(
         while (!closed && pending.size) {
           const batch = new Set(pending);
           pending.clear();
-          const initial = batch.has('snapshot') || batch.has('heartbeat');
+          if (![...batch].some((kind) => kind === 'snapshot' || kind === 'call' || kind === 'sms')) {
+            const db = await pool.connect();
+            try {
+              await db.query('BEGIN READ ONLY');
+              await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [ctx.actor.tenantId]);
+              const session = await db.query(
+                `SELECT 1 FROM access_sessions s JOIN members m
+                    ON (m.tenant_id,m.id)=(s.tenant_id,s.member_id) JOIN tenants t ON t.id=s.tenant_id
+                    WHERE (s.tenant_id,s.member_id,s.id)=($1,$2,$3) AND m.state='active' AND t.access_state='open'
+                    AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()`,
+                [ctx.actor.tenantId, ctx.actor.memberId, ctx.actor.sessionId],
+              );
+              await db.query('COMMIT');
+              if (!session.rowCount) {
+                close();
+                return;
+              }
+            } catch (e) {
+              await db.query('ROLLBACK');
+              throw e;
+            } finally {
+              db.release();
+            }
+            if (batch.has('schedule')) send('schedule', {});
+            if (batch.has('heartbeat') && !closed) out.write(': heartbeat\n\n');
+            continue;
+          }
+          const initial = batch.has('snapshot');
           const update = await withStaffContext(ctx, 'read-snapshot', async (db, policy) => {
             const result: { call?: Awaited<ReturnType<typeof ringingScreen>>; unread?: number } = {};
             if (initial || batch.has('call')) {
@@ -120,6 +150,7 @@ export function registerRealtime(
             }
             return result;
           });
+          if (batch.has('schedule')) send('schedule', {});
           if ('call' in update) {
             const value = JSON.stringify(update.call);
             if (batch.has('call') || previousCall !== value) send('call', update.call);

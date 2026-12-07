@@ -1,6 +1,7 @@
 import { updateInvoicePaid } from './financial-payments.ts';
 import { emitMoneyEvent } from './financial-ledger.ts';
 import { storePaymentReceipt } from './financial-receipts.ts';
+import { connectedStripe } from '../../connectors/src/stripe-connect.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { authorize, type TrustedPolicyContext } from '../../policy/src/index.ts';
@@ -206,7 +207,23 @@ export async function collectibleInvoices(
 ) {
   try {
     const c = await context(db, p, visit, device, false);
-    return { eligible: true, invoices: (await invoices(db, p, visit, c)).map(({ clientId, ...i }) => i) };
+    const available = await invoices(db, p, visit, c);
+    const pending = (
+      await db.query<{ invoiceId: string; commandId: string; collectionId: string }>(
+        `
+      SELECT c.invoice_id AS "invoiceId",c.command_id AS "commandId",c.id AS "collectionId"
+      FROM field_terminal_collections c WHERE tenant_id=$1 AND member_id=$2 AND device_id=$3 AND visit_id=$4
+      AND finished_at IS NULL AND invoice_id=ANY($5::uuid[])`,
+        [p.account.id, p.principal.id, device, visit, available.map((i) => i.id)],
+      )
+    ).rows;
+    return {
+      eligible: true,
+      invoices: available.map(({ clientId, ...i }) => ({
+        ...i,
+        ...pending.find((row) => row.invoiceId === i.id),
+      })),
+    };
   } catch (e) {
     if (e instanceof CollectionError && e.status === 403) return { eligible: false, invoices: [] };
     throw e;
@@ -214,13 +231,13 @@ export async function collectibleInvoices(
 }
 const readCharge = `SELECT a.id,a.state,a.client_id AS "clientId",a.principal_minor::text AS "amountMinor",a.currency,a.gateway_intent_ref AS reference,
  c.device_id AS "deviceId",c.member_id AS "createdBy",c.visit_id AS "visitId",c.invoice_id AS "invoiceId",c.gateway_id AS "gatewayId",a.job_id AS "jobId",
- a.channel AS mode,ts.reader_ref AS "readerRef",a.created_at<now()-interval '22 hours' AS old FROM field_terminal_collections c
+ a.channel AS mode,ts.reader_ref AS "readerRef",ts.expires_at<=now() AS old FROM field_terminal_collections c
  JOIN payment_attempts a ON(a.tenant_id,a.id)=(c.tenant_id,c.id) JOIN terminal_sessions ts ON(ts.tenant_id,ts.attempt_id)=(a.tenant_id,a.id)`;
 export async function prepareCollection(
   db: PoolClient,
   p: TrustedPolicyContext,
   visit: string,
-  input: { deviceId: string; invoiceId: string; commandId: string }
+  input: { deviceId: string; invoiceId: string; commandId: string },
 ) {
   const c = await context(db, p, visit, input.deviceId, true),
     t = p.account.id;
@@ -239,15 +256,18 @@ export async function prepareCollection(
   }
   const invoice = (await invoices(db, p, visit, c, input.invoiceId))[0];
   if (!invoice) missing();
-  if (
-    (
-      await db.query(
-        "SELECT FROM payment_attempts WHERE tenant_id=$1 AND invoice_id=$2 AND (reservation_kind IS NOT NULL OR channel IN('tap','reader')) AND state IN('created','requires_action','processing')",
-        [t, invoice.id]
-      )
-    ).rowCount
-  )
-    throw new CollectionError(409, 'The invoice already has a pending terminal collection.');
+  const held = (
+    await db.query<{ id: string; expired: boolean }>(
+      `SELECT a.id,ts.expires_at<=now() AND EXISTS(SELECT FROM field_terminal_collections c
+      WHERE (c.tenant_id,c.id)=(a.tenant_id,a.id)) AS expired FROM payment_attempts a
+    LEFT JOIN terminal_sessions ts ON (ts.tenant_id,ts.attempt_id)=(a.tenant_id,a.id)
+    WHERE a.tenant_id=$1 AND a.invoice_id=$2 AND (a.reservation_kind IS NOT NULL OR a.channel IN('tap','reader'))
+    AND a.state IN('created','requires_action','processing') LIMIT 1`,
+      [t, invoice.id],
+    )
+  ).rows[0];
+  if (held?.expired) return { expired: held.id };
+  if (held) throw new CollectionError(409, 'The invoice already has a pending terminal collection.');
   const id = randomUUID();
   await db.query(
     `INSERT INTO payment_attempts(tenant_id,id,client_id,gateway_id,invoice_id,job_id,currency,principal_minor,channel,state,idempotency_key)
@@ -262,8 +282,8 @@ export async function prepareCollection(
       invoice.currency,
       invoice.balanceMinor,
       c.device.mode,
-      'terminal/' + input.commandId
-    ]
+      'terminal/' + input.commandId,
+    ],
   );
   await db.query(
     `INSERT INTO terminal_sessions(tenant_id,attempt_id,platform,device_model,os_version,reader_ref,sdk_session_ref,expires_at)
@@ -279,13 +299,13 @@ export async function prepareCollection(
       c.device.model,
       c.device.os_version,
       c.device.reader_ref,
-      'capture/' + id
-    ]
+      'capture/' + id,
+    ],
   );
   await db.query(
     `INSERT INTO field_terminal_collections(tenant_id,id,device_id,member_id,visit_id,invoice_id,command_id,gateway_id)
   VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-    [t, id, input.deviceId, p.principal.id, visit, invoice.id, input.commandId, c.g.id]
+    [t, id, input.deviceId, p.principal.id, visit, invoice.id, input.commandId, c.g.id],
   );
   return id;
 }
@@ -380,13 +400,14 @@ export async function reconcileCollection(
   db: PoolClient,
   t: string,
   id: string,
-  source?: { visit: string; policy: TrustedPolicyContext },
-  authenticatedRef?: string
+  source?: { visit: string; policy: TrustedPolicyContext; cancelDevice?: string },
+  authenticatedRef?: string,
 ) {
   const c =
     (await db.query<ChargeRow>(readCharge + ' WHERE c.tenant_id=$1 AND c.id=$2 FOR UPDATE OF c', [t, id]))
       .rows[0] ?? missing();
   if (source && (c.visitId !== source.visit || c.createdBy !== source.policy.principal.id)) missing();
+  if (source?.cancelDevice && source.cancelDevice !== c.deviceId) missing();
   const local = source ? await context(db, source.policy, source.visit, c.deviceId, true) : null;
   const g = await merchant(db, t, c.gatewayId);
   if (!g) missing();
@@ -402,15 +423,60 @@ export async function reconcileCollection(
     amountMinor: c.amountMinor,
     currency: c.currency,
     mode: c.mode,
-    readerRef: c.readerRef
+    readerRef: c.readerRef,
   };
-  const rail = terminalRail(g),
-    ref = c.reference ?? authenticatedRef;
-  if (!ref && c.old)
-    throw new CollectionError(409, 'The original terminal collection requires processor reconciliation.');
+  const rail = terminalRail(g);
+  let ref = c.reference ?? authenticatedRef;
+  if (!ref && c.old) {
+    // Never re-create an old processor intent after its idempotency window.
+    if (g.credentialRef.startsWith('simulator:') && process.env.NODE_ENV !== 'production') {
+      const existing = await db.query(
+        'SELECT provider_ref FROM terminal_sim_intents WHERE tenant_id=$1 AND attempt_id=$2',
+        [t, id],
+      );
+      ref = existing.rows[0]?.provider_ref;
+      if (!ref) {
+        await db.query(
+          "UPDATE payment_attempts SET state='failed',error_code='expired' WHERE tenant_id=$1 AND id=$2",
+          [t, id],
+        );
+        await db.query(
+          'UPDATE field_terminal_collections SET finished_at=now() WHERE tenant_id=$1 AND id=$2',
+          [t, id],
+        );
+        return response(c, 'declined');
+      }
+    } else {
+      const query = new URLSearchParams({
+        query: `metadata['fsm_tenant']:'${t}' AND metadata['fsm_attempt']:'${id}'`,
+      });
+      const lookup = await connectedStripe()(g, 'GET', 'payment_intents/search?' + query);
+      if (lookup.ok) {
+        const page = (await lookup.json()) as { data?: { id: string }[]; has_more?: boolean };
+        if (page.data?.length === 1 && !page.has_more) ref = page.data[0].id;
+      }
+      if (!ref)
+        throw new CollectionError(409, 'The original terminal collection requires processor reconciliation.');
+    }
+  }
   let result: TerminalCharge;
   try {
     result = ref ? await rail.retrieve(db, o, ref) : await rail.create(db, o);
+    if ((source?.cancelDevice || c.old) && !['succeeded', 'declined'].includes(result.status)) {
+      if (g.credentialRef.startsWith('simulator:') && process.env.NODE_ENV !== 'production') {
+        await db.query(
+          `UPDATE terminal_sim_intents SET outcome='decline' WHERE tenant_id=$1 AND attempt_id=$2 AND settles_at>clock_timestamp()`,
+          [t, id],
+        );
+      } else {
+        // A presentation can settle concurrently with cancellation. Only a new
+        // processor read may release the invoice reservation or post the money.
+        const url = 'payment_intents/' + encodeURIComponent(result.reference) + '/cancel';
+        const reply = await connectedStripe()(g, 'POST', url, new URLSearchParams(), id + '/cancel');
+        if (!reply.ok && reply.status >= 500) throw new TerminalRailError('Payment processing.');
+      }
+      result = await rail.retrieve(db, o, result.reference);
+    }
   } catch (error) {
     if (error instanceof TerminalRailError) throw new CollectionError(503, error.message);
     throw error;
@@ -420,16 +486,16 @@ export async function reconcileCollection(
     succeeded: 'succeeded',
     declined: 'failed',
     processing: 'processing',
-    requires_presentation: 'requires_action'
+    requires_presentation: 'requires_action',
   }[result.status];
   await db.query(
     'UPDATE payment_attempts SET state=$3,gateway_intent_ref=$4,error_code=$5 WHERE tenant_id=$1 AND id=$2',
-    [t, id, state, result.reference, result.status === 'declined' ? 'declined' : null]
+    [t, id, state, result.reference, result.status === 'declined' ? 'declined' : null],
   );
   if (['succeeded', 'declined'].includes(result.status))
     await db.query('UPDATE field_terminal_collections SET finished_at=now() WHERE tenant_id=$1 AND id=$2', [
       t,
-      id
+      id,
     ]);
   return response(c, result.status, result.clientSecret, local?.device.location_ref);
 }

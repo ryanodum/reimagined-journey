@@ -54,11 +54,15 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     path
   );
   const allowed = new Map([
-    ['/v1/session/login', 'POST'], ['/v1/security/confirm-login','POST'], ['/v1/credential/recover','POST'], ['/v1/credential/reset','POST'],
-    ['/v1/session/switch-location','POST'],
+    ['/v1/session/login', 'POST'],
+    ['/v1/security/confirm-login', 'POST'],
+    ['/v1/credential/recover', 'POST'],
+    ['/v1/credential/reset', 'POST'],
+    ['/v1/session/switch-location', 'POST'],
     ['/v1/session/logout', 'POST'],
     ['/v1/me', 'GET'],
-    ['/v1/session/invited-language','GET'],
+    ['/v1/field/session-expiry', 'GET'],
+    ['/v1/session/invited-language', 'GET'],
     ['/api/graphql/2026-11-01', 'POST'],
   ]);
   if (/^\/v1\/quotes\/[0-9a-f-]{36}\/document-logo$/i.test(path)) allowed.set(path, 'GET');
@@ -66,7 +70,8 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   const fieldRead=/^\/v1\/field-records\/visit\/[a-f0-9-]{36}\/assets\/[a-f0-9-]{36}(?:\/preview)?$/i.test(path);
   const libraryRead=/^\/v1\/media-library\/[0-9a-f-]{36}$/i.test(path);
   const fieldInvoice=/^\/v1\/field\/visits\/[a-f0-9-]{36}\/collectible-invoices$/i.test(path);
-  const card=/^\/v1\/field\/visits\/[a-f0-9-]{36}\/card-present$/i.test(path);
+  const card =
+    /^\/v1\/field\/visits\/[a-f0-9-]{36}\/card-present(?:\/[a-f0-9-]{36}\/(?:refresh|cancel))?$/i.test(path);
   const query=new URL(req.url??'/',origin).searchParams;
   if(path==='/v1/field/snapshot'||path==='/v1/field/sync'||card||fieldAsset)allowed.set(path,'POST');if(fieldInvoice||fieldRead||libraryRead)allowed.set(path,'GET');
   const messageMedia=/^\/v1\/messages\/[a-f0-9-]{36}\/media\/[a-f0-9-]{36}$/i.test(path);
