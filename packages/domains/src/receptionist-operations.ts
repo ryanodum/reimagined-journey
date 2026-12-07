@@ -141,7 +141,7 @@ export async function publishDraft(
   );
   return id;
 }
-export async function importFaq(db: PoolClient, p: TrustedPolicyContext, source: string) {
+export function authorizeFaqSource(p: TrustedPolicyContext, source: string) {
   guard(p, 'AP-068');
   let u: URL;
   try {
@@ -149,9 +149,25 @@ export async function importFaq(db: PoolClient, p: TrustedPolicyContext, source:
   } catch {
     fail('INVALID_INPUT', 'Choose a public HTTPS page.');
   }
+  return u;
+}
+export async function fetchFaqItems(u: URL) {
+  try {
+    return await publicFaqSource.read(u);
+  } catch {
+    fail('INVALID_INPUT', 'Could not read structured FAQs from that public page.');
+  }
+}
+export async function importFaq(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  source: string,
+  remoteItems?: string[]
+) {
+  const u = authorizeFaqSource(p, source);
   const t = p.account.id;
-  let items: string[];
-  if (telephonyMode() === 'simulator') {
+  let items = remoteItems;
+  if (!items) {
     const location = (
       await db.query('SELECT release_id FROM fsm.website_locator($1,$2) WHERE tenant_id=$3', [
         u.hostname,
@@ -171,22 +187,14 @@ export async function importFaq(db: PoolClient, p: TrustedPolicyContext, source:
     items = readFaqHTML(
       sections
         .map(
-          (r) =>
-            '<details><summary>' + escapeXml(r.q) + '</summary><p>' + escapeXml(r.a) + '</p></details>'
+          (r) => '<details><summary>' + escapeXml(r.q) + '</summary><p>' + escapeXml(r.a) + '</p></details>'
         )
         .join('')
     );
-  } else {
-    try {
-      items = await publicFaqSource.read(u);
-    } catch {
-      fail('INVALID_INPUT', 'Could not read structured FAQs from that public page.');
-    }
   }
   if (!items.length) fail('INVALID_INPUT', 'No published FAQ answers were found on this page.');
   const ids: string[] = [];
-  for (const body of items)
-    ids.push(await saveKnowledge(db, p, { kind: 'faq', body, sourceUrl: u.href }));
+  for (const body of items) ids.push(await saveKnowledge(db, p, { kind: 'faq', body, sourceUrl: u.href }));
   return ids;
 }
 const digest = async (db: PoolClient, t: string, id: string, code: string) =>

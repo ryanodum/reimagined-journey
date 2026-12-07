@@ -76,14 +76,21 @@ export const websiteResolvers = {
         W.siteDecision(p, p.account.id, 'AP-004', false);
         return (
           await db.query(
-            `SELECT id,hostname,state,setup_method method,registrar_order_key AS "orderKey",renewal_at::text AS "renewalDate" FROM site_domains WHERE tenant_id=$1 AND site_id=$2 ORDER BY hostname`,
+            `SELECT id,coalesce(expired_hostname,hostname) hostname,state,setup_method method,registrar_order_key AS "orderKey",renewal_at::text AS "renewalDate" FROM site_domains WHERE tenant_id=$1 AND site_id=$2 ORDER BY hostname`,
             [p.account.id, a.siteId]
           )
         ).rows;
       })
   },
   Mutation: {
-    generateBusinessSite: input(W.generateSite),
+    generateBusinessSite: async (_: unknown, { input }: { input: W.SiteGeneration }, ctx: ApiContext) => {
+      try {
+        return await W.generateSite((fn) => staff(ctx, true, fn), input);
+      } catch (e) {
+        if (e instanceof W.SiteError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
+        throw e;
+      }
+    },
     forkSiteRevision: (_: unknown, a: { commandId: string; releaseId: string }, ctx: ApiContext) =>
       staff(ctx, true, (db, p) => W.forkSite(db, p, a)),
     reorderSiteNavigation: input(W.siteNavigation),
@@ -91,7 +98,23 @@ export const websiteResolvers = {
     configureSiteEmbeds: input(W.editSections),
     editPageMetadata: input(W.editMetadata),
     editSiteTheme: input(W.editTheme),
-    uploadSiteImage: input(W.uploadSiteImage),
+    uploadSiteImage: async (
+      _: unknown,
+      a: { input: Parameters<typeof W.uploadSiteImage>[2] },
+      ctx: ApiContext
+    ) => {
+      await staff(ctx, true, async (_db, p) => {
+        W.siteDecision(p, p.account.id, 'AP-003', true);
+      });
+      let image;
+      try {
+        image = await W.prepareSiteImage(a.input.base64);
+      } catch (e) {
+        if (e instanceof W.SiteError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
+        throw e;
+      }
+      return staff(ctx, true, (db, p) => W.uploadSiteImage(db, p, a.input, image));
+    },
     submitSiteForPublication: input(W.submitPublication),
     connectSiteHostname: input(D.connectDomain),
     orderSiteDomain: input((db, p, i: Parameters<typeof D.connectDomain>[2]) =>
@@ -219,7 +242,19 @@ export async function registerWebsites(
   );
   app.post<{ Params: { host: string } }>(
     '/public/sites/:host/chat',
-    { onRequest: budget },
+    {
+      onRequest: [
+        budget,
+        async (req, rep) => {
+          try {
+            await W.withPublishedSite(pool, req.params.host, C.allowChat);
+          } catch (e) {
+            return safe(rep, e);
+          }
+        }
+      ],
+      bodyLimit: 6000
+    },
     async (req, rep) => {
       try {
         return await W.withPublishedSite(pool, req.params.host, C.openSiteChat);
@@ -236,7 +271,16 @@ export async function registerWebsites(
   app.post<{ Params: { host: string }; Body: { commandId: string; text: string } }>(
     '/public/sites/:host/chat/messages',
     {
-      onRequest: budget,
+      onRequest: [
+        budget,
+        async (req, rep) => {
+          try {
+            await W.withPublishedSite(pool, req.params.host, (db, t, r) => C.verified(db, t, r, secret(req)));
+          } catch (e) {
+            return safe(rep, e);
+          }
+        }
+      ],
       bodyLimit: 6000,
       schema: {
         body: {
@@ -252,9 +296,7 @@ export async function registerWebsites(
     },
     async (req, rep) => {
       try {
-        return await W.withPublishedSite(pool, req.params.host, (db, t, r) =>
-          C.askWebsite(db, t, r, secret(req), req.body)
-        );
+        return await C.askWebsite(pool, req.params.host, secret(req), req.body);
       } catch (e) {
         return safe(rep, e);
       }
@@ -263,15 +305,31 @@ export async function registerWebsites(
   app.post<{ Params: { host: string; formToken: string }; Body: SubmissionInput }>(
     '/public/sites/:host/chat/forms/:formToken/requests',
     {
-      onRequest: budget,
+      onRequest: [
+        budget,
+        async (req, rep) => {
+          try {
+            await W.withPublishedSite(pool, req.params.host, (db, t, r) =>
+              C.chatForm(db, t, r, secret(req), req.params.formToken)
+            );
+          } catch (e) {
+            return safe(rep, e);
+          }
+        }
+      ],
       preParsing: streamedUploadLimit(),
-      bodyLimit: 150_000_000,
+      bodyLimit: 16 * 1024 * 1024,
       schema: { body: submission }
     },
     async (req, rep) => {
       try {
-        return await W.withPublishedSite(pool, req.params.host, (db, t, r) =>
-          C.chatIntake(db, t, r, secret(req), req.params.formToken, req.body, allowPublic)
+        return await C.chatIntake(
+          pool,
+          req.params.host,
+          secret(req),
+          req.params.formToken,
+          req.body,
+          allowPublic
         );
       } catch (e) {
         return safe(rep, e);

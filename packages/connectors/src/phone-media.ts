@@ -29,18 +29,36 @@ export async function receivePhoneMedia(
 ) {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(expected))
     throw new Error('Unsupported provider image');
-  if (telephonyMode() === 'simulator') {
-    const match = /^sim:([0-9a-f-]{36})$/i.exec(ref);
-    if (!match) throw new Error('Missing local media reference');
-    const r = (
-      await db.query<{ bytes: Buffer }>(
-        'DELETE FROM comms_sim_inbound_media WHERE tenant_id=$1 AND id=$2 AND message_sid=$3 AND media_type=$4 AND expires_at>now() RETURNING bytes',
-        [tenant, match[1], sid, expected]
-      )
-    ).rows[0];
-    if (!r) throw new Error('Unknown provider media');
-    return r.bytes;
-  }
+  if (telephonyMode() !== 'simulator') return downloadPhoneMedia(tenant, sid, ref, expected);
+  const bytes = await readSimulatedPhoneMedia(db, tenant, sid, ref, expected);
+  await db.query('DELETE FROM comms_sim_inbound_media WHERE tenant_id=$1 AND message_sid=$2 AND id=$3', [
+    tenant,
+    sid,
+    ref.slice(4)
+  ]);
+  return bytes;
+}
+export async function readSimulatedPhoneMedia(
+  db: PoolClient,
+  tenant: string,
+  sid: string,
+  ref: string,
+  expected: string
+) {
+  const match = /^sim:([0-9a-f-]{36})$/i.exec(ref);
+  if (!match) throw new Error('Missing local media reference');
+  const r = (
+    await db.query<{ bytes: Buffer }>(
+      'SELECT bytes FROM comms_sim_inbound_media WHERE tenant_id=$1 AND id=$2 AND message_sid=$3 AND media_type=$4 AND expires_at>now()',
+      [tenant, match[1], sid, expected]
+    )
+  ).rows[0];
+  if (!r) throw new Error('Unknown provider media');
+  return r.bytes;
+}
+export async function downloadPhoneMedia(tenant: string, sid: string, ref: string, expected: string) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(expected))
+    throw new Error('Unsupported provider image');
   const account = twilioAccount(tenant);
   if (!account?.accountSid || !account.authToken) throw new Error('Missing provider credentials');
   const canonical = `https://api.twilio.com/2010-04-01/Accounts/${account.accountSid}/Messages/${sid}/Media/`;

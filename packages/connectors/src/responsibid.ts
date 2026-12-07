@@ -50,15 +50,19 @@ export function readBid(value: unknown): Handoff {
   const status = clean(b.status, 80);
   if (!status || ['declined', 'cancelled', 'deleted'].includes(status.toLowerCase()))
     return fail('The proposal is unavailable for transfer.');
-  const raw = str(root.SelectedServices)
-    .split(/\r?\n/)
-    .map((l) => l.trim())
+  const services = root.SelectedServices;
+  if (typeof services !== 'string' || services.length > 150 * 602) return fail('Invalid selected service lines.');
+  const rows = services.split('\n');
+  if (rows.some(line => line.length > 600)) return fail('A selected service line exceeds 600 characters.');
+  const raw = rows.map((l) => l.trim())
     .filter(Boolean);
   if (!raw.length || raw.length > 150) return fail('The partner did not send selected service lines.');
   const lines = raw.map((l) => {
-    const m = /^(.+?)\s+[$£]\s*([\d,]+(?:\.\d{1,2})?)\s*$/.exec(l);
-    if (!m || m[1].length > 500) return fail('Read a selected service name and package price from each line.');
-    return { description: m[1], quantity: '1', unitPriceMinor: cents(m[2]) };
+    const marker = Math.max(l.lastIndexOf('$'), l.lastIndexOf('£'));
+    const description = l.slice(0, marker).trimEnd();
+    if (marker <= 0 || !/\s/.test(l[marker - 1]) || !description || description.length > 500)
+      return fail('Read a selected service name and package price from each line.');
+    return {description,quantity:'1',unitPriceMinor:cents(l.slice(marker + 1).trim())};
   });
   const total = lines.reduce((s, l) => s + BigInt(l.unitPriceMinor), 0n);
   if (total !== BigInt(cents(String(root.SelectedServicesTotalAmount))))

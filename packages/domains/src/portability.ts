@@ -12,8 +12,14 @@ import { renderSignedQuotePdf } from './quote-pdf.ts';
 import { priceQuote } from './quote-pricing.ts';
 import { PortableZip } from './portable-zip.ts';
 
+import { safeCsv } from './crm-file-formats.ts';
+
 export function csv(headers: string[], rows: Record<string, unknown>[]) {
-  const cell = (v: unknown) => '"' + String(v ?? '').replaceAll('"', '""') + '"';
+  const cell = (v: unknown) => {
+    const value = String(v ?? '');
+    // PostgreSQL returns bigint and numeric as decimal strings.
+    return /^-\d+(?:\.\d+)?$/.test(value) ? '"' + value + '"' : safeCsv(value);
+  };
   return Buffer.from(
     [headers.map(cell).join(','), ...rows.map((r) => headers.map((h) => cell(r[h])).join(','))].join('\r\n') +
       '\r\n',

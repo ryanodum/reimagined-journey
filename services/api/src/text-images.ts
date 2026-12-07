@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 import { staffMessages } from '../../../packages/domains/src/communications.ts';
-import { providerImage, uploadTextImage } from '../../../packages/domains/src/message-images.ts';
+import { authorizeTextImage, inspectTextImage, providerImage, uploadTextImage } from '../../../packages/domains/src/message-images.ts';
 import { fail, VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
 import { vehicleTransaction } from './vehicle.ts';
 const id = { type: 'string', format: 'uuid' };
@@ -39,14 +39,15 @@ export function registerTextImages(
       async (req, rep) => {
         const ctx = await session(req);
         if (!Buffer.isBuffer(req.body)) fail('INVALID_INPUT', 'An image is required.');
+        await withStaffContext(ctx,true,(db,p)=>authorizeTextImage(db,p,req.params.threadId));
+        const image=await inspectTextImage(req.body,String(req.headers['content-type']));
         const assetId = await withStaffContext(ctx, true, (db, p) =>
           uploadTextImage(
             db,
             p,
             req.params.threadId,
             req.params.command,
-            req.body,
-            String(req.headers['content-type'])
+            image
           )
         );
         return rep.code(201).send({ assetId });

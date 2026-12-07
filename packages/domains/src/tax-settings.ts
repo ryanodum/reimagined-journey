@@ -52,8 +52,9 @@ export async function taxCatalog(db: PoolClient, c: JobContext) {
   ).rows;
   const rates = (
     await db.query(
-      `SELECT id,name,jurisdiction,(rate*100)::text AS percent,effective_on::text AS "effectiveOn"
-    FROM tax_rates WHERE tenant_id=$1 AND retired_on IS NULL ORDER BY name,id`,
+      `SELECT r.id,r.name,r.jurisdiction,(r.rate*100)::text AS percent,r.effective_on::text AS "effectiveOn",r.retired_on::text AS "retiredOn",r.superseded_by_rate_id AS "successorId"
+    FROM tax_rates r JOIN tenants t ON t.id=r.tenant_id WHERE r.tenant_id=$1
+    AND (r.retired_on IS NULL OR r.retired_on>(now() AT TIME ZONE t.timezone)::date) ORDER BY r.name,r.effective_on,r.id`,
       [t],
     )
   ).rows;
@@ -78,7 +79,8 @@ async function insertGroup(db: PoolClient, t: string, i: Omit<Group, 'commandId'
   )
     return bad('Choose distinct tax components and a supported discount order.');
   const known = await db.query(
-    'SELECT id FROM tax_rates WHERE tenant_id=$1 AND retired_on IS NULL AND id=ANY($2::uuid[])',
+     `SELECT r.id FROM tax_rates r JOIN tenants t ON t.id=r.tenant_id WHERE r.tenant_id=$1 AND r.id=ANY($2::uuid[])
+    AND (r.retired_on IS NULL OR r.retired_on>(now() AT TIME ZONE t.timezone)::date)`,
     [t, ids],
   );
   if (known.rowCount !== ids.length) return lost('A tax component is unavailable.');
@@ -90,10 +92,18 @@ async function insertGroup(db: PoolClient, t: string, i: Omit<Group, 'commandId'
     [t, name, region, i.discountOrder],
   );
   await db.query(
-    'INSERT INTO tax_components(tenant_id,tax_profile_id,tax_rate_id) SELECT $1,$2,r FROM unnest($3::uuid[]) r',
+     `WITH RECURSIVE versions(id,successor) AS (
+       SELECT id,superseded_by_rate_id FROM tax_rates WHERE tenant_id=$1 AND id=ANY($3::uuid[])
+       UNION SELECT r.id,r.superseded_by_rate_id FROM versions v JOIN tax_rates r
+         ON r.tenant_id=$1 AND (r.id=v.successor OR r.superseded_by_rate_id=v.id))
+     INSERT INTO tax_components(tenant_id,tax_profile_id,tax_rate_id) SELECT $1,$2,id FROM versions`,
     [t, profile.id, ids],
   );
   return profile;
+}
+function validatePercent(percent: string) {
+  if (!/^(?:0|[1-9][0-9]{0,2})(?:\.\d{1,5})?$/.test(percent) || Number(percent) > 100)
+    return bad('Enter a tax percentage from 0 to 100 with up to five decimal places.');
 }
 export async function createTaxRate(
   db: PoolClient,
@@ -101,8 +111,7 @@ export async function createTaxRate(
   i: { commandId: string; name: string; jurisdiction: string; percent: string; effectiveOn: string },
 ) {
   canConfigure(c);
-  if (!/^(?:0|[1-9][0-9]{0,2})(?:\.\d{1,5})?$/.test(i.percent) || Number(i.percent) > 100)
-    return bad('Enter a tax percentage from 0 to 100 with up to five decimal places.');
+  validatePercent(i.percent);
   const name = text(i.name, 120),
     region = text(i.jurisdiction, 80);
   return command(db, c, 'tax.rate', i, async () => {
@@ -119,6 +128,36 @@ export async function createTaxRate(
       discountOrder: 'exempt_first',
     });
     return { rateId: rate.id, profileId: profile.id };
+  });
+}
+type RateChange = {commandId:string; rateId:string; effectiveOn:string};
+async function endRate(db:PoolClient,t:string,i:RateChange) {
+  const row = (await db.query(
+    'UPDATE tax_rates SET retired_on=$3 WHERE tenant_id=$1 AND id=$2 AND retired_on IS NULL AND effective_on<=$3 RETURNING name,jurisdiction',
+    [t,id(i.rateId),day(i.effectiveOn)])).rows[0];
+  if (!row) return conflict('Choose a current tax rate and an effective date on or after its start date.');
+  return row;
+}
+export async function retireTaxRate(db:PoolClient,c:JobContext,i:RateChange) {
+  canConfigure(c);
+  return command(db,c,'tax.retire',i,async()=>{
+    await endRate(db,c.actor.tenantId,i);
+    return {rateId:i.rateId,retiredOn:i.effectiveOn};
+  });
+}
+export async function replaceTaxRate(db:PoolClient,c:JobContext,i:RateChange & {percent:string;name?:string;jurisdiction?:string}) {
+  canConfigure(c);
+  validatePercent(i.percent);
+  return command(db,c,'tax.replace',i,async()=>{
+    const t = c.actor.tenantId, old = await endRate(db,t,i);
+    const next = (await db.query(
+      'INSERT INTO tax_rates(tenant_id,name,jurisdiction,rate,effective_on) VALUES($1,$2,$3,$4::numeric/100,$5) RETURNING id',
+      [t,text(i.name ?? old.name,120),text(i.jurisdiction ?? old.jurisdiction,80),i.percent,i.effectiveOn])).rows[0];
+    await db.query('UPDATE tax_rates SET superseded_by_rate_id=$3 WHERE tenant_id=$1 AND id=$2',[t,i.rateId,next.id]);
+    await db.query(
+      'INSERT INTO tax_components(tenant_id,tax_profile_id,tax_rate_id) SELECT tenant_id,tax_profile_id,$3 FROM tax_components WHERE tenant_id=$1 AND tax_rate_id=$2',
+      [t,i.rateId,next.id]);
+    return {rateId:next.id,previousRateId:i.rateId,effectiveOn:i.effectiveOn};
   });
 }
 export async function createTaxGroup(db: PoolClient, c: JobContext, i: Group) {

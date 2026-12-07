@@ -1,3 +1,4 @@
+import { proxyFetch } from '../../../../../../../packages/contracts/src/proxy-fetch';
 import { NextRequest, NextResponse } from 'next/server';
 import { apiOrigin, staffCookie } from '../../../../../lib/origin';
 
@@ -9,7 +10,7 @@ export async function GET(req: NextRequest) {
     const value = req.nextUrl.searchParams.get(key);
     if (value) query.set(key, value);
   }
-  const response = await fetch(apiOrigin() + '/v1/schedule/day-sheet.pdf?' + query, {
+  const response = await proxyFetch(apiOrigin() + '/v1/schedule/day-sheet.pdf?' + query, {
     headers: { authorization: 'Bearer ' + token },
     cache: 'no-store',
     redirect: 'error',

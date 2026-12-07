@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import { fail, uuid, type FieldRecordContext } from './field-records-access.ts';
 import { fieldWorkspaceAccess } from './field-records.ts';
 
-export const pushMode = () => (process.env.FSM_FIELD_PUSH_MODE === 'expo' ? 'expo' : 'simulator');
+export const pushMode = () => (process.env.NODE_ENV === 'production' || process.env.FSM_FIELD_PUSH_MODE === 'expo' ? 'expo' : 'simulator');
 export async function fieldPushSettings(
   db: PoolClient,
   c: FieldRecordContext,

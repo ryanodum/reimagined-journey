@@ -60,7 +60,8 @@ export async function vehicleTransaction<T>(pool: Pool, tenant: string, fn: (db:
 export function registerVehicle(
   app: FastifyInstance,
   pool: Pool,
-  session: (req: FastifyRequest) => Promise<ApiContext>
+  session: (req: FastifyRequest) => Promise<ApiContext>,
+  publicPool = pool
 ) {
   app.post<{ Body: { deviceId: string; consent: boolean } }>(
     '/v1/field/vehicle/enable',
@@ -136,7 +137,7 @@ export function registerVehicle(
         const ref = params.get('MessageSid'),
           status = params.get('MessageStatus');
         if (!/^SM[0-9a-f]{32}$/i.test(ref ?? '') || !status) return rep.code(400).send();
-        const accepted = await vehicleTransaction(pool, t, async (db) => {
+        const accepted = await vehicleTransaction(publicPool, t, async (db) => {
           const m = (
             await db.query(
               'SELECT callback_nonce,provider_ref,state FROM vehicle_arrival_messages WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE',

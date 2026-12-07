@@ -9,7 +9,7 @@ import {
   knowledgeList,
   saveKnowledge,
   publishDraft,
-  importFaq
+  authorizeFaqSource, fetchFaqItems, importFaq
 } from '../../../packages/domains/src/receptionist-operations.ts';
 import { authorizeNamed } from '@fsm/policy';
 import { clientPolicyTarget } from '../../../packages/domains/src/crm.ts';
@@ -54,7 +54,7 @@ export const receptionistSchema = `
  input AgentRuleInput {keyword:String!,action:String!,destination:String,memberId:ID}
  type TextThread {id:ID!,name:String,remote:String!,unread:Boolean!,archived:Boolean!}
  type MessageWork {kind:String!,path:String!,href:String}
- type TextMessage {at:String!,delivery:String,openCount:Int!,lastOpenedAt:String,bouncedAt:String,work:[MessageWork!]!,id:ID!,staffId:ID,author:String,body:String!,images:[ID!]!,direction:String!,channel:String!,source:String!}
+ type TextMessage {inboundIssue:String,at:String!,delivery:String,openCount:Int!,lastOpenedAt:String,bouncedAt:String,work:[MessageWork!]!,id:ID!,staffId:ID,author:String,body:String!,images:[ID!]!,direction:String!,channel:String!,source:String!}
  type SentStaffText {id:ID!,threadId:ID!}
  input StaffTextInput {threadId:ID!,commandId:ID!,body:String!,mediaIds:[ID!]}
  type KnowledgeEntry {id:ID!,familyId:ID!,kind:String!,body:String!,revision:Int!,active:Boolean!,approved:Boolean!,sourceUrl:String}
@@ -416,8 +416,13 @@ export const receptionistResolvers = {
     ) => staff(c, true, (db, p) => saveKnowledge(db, p, a)),
     setReceptionistKnowledgePublished: (_: unknown, a: { id: string; active: boolean }, c: ApiContext) =>
       staff(c, true, (db, p) => publishDraft(db, p, a.id, a.active)),
-    importReceptionistWebsiteFAQ: (_: unknown, a: { url: string }, c: ApiContext) =>
-      staff(c, true, (db, p) => importFaq(db, p, a.url)),
+    importReceptionistWebsiteFAQ: async (_: unknown, a: { url: string }, c: ApiContext) => {
+      const url=await staff(c,true,async(_db,p)=>authorizeFaqSource(p,a.url));
+      let items:string[] | undefined;
+      try {if (telephonyMode() !== 'simulator') items=await fetchFaqItems(url);}
+      catch(e){if(e instanceof VoiceError) throw new GraphQLError(e.message,{extensions:{code:e.code}}); throw e;}
+      return staff(c,true,(db,p)=>importFaq(db,p,a.url,items));
+    },
     receiveReceptionistText: async (_: unknown, a: { commandId: string; body: string }, c: ApiContext) => {
       const from = '+12025550119',
         sid = 'SM' + a.commandId.replaceAll('-', '');

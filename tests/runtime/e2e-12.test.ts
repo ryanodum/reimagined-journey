@@ -946,9 +946,12 @@ assert not any(outsider.encode() in z.read(n) for n in z.namelist())`,
       cursor=val.nextCursor;pages++;
     }while(cursor);
     assert(pages>7);assert.equal(seen.size,expectedTotal);
+    await admin.query("UPDATE central_units SET name='@'||name WHERE tenant_id=$1 AND id=$2",[hq,unitId]);
     const file=await mutation(group,'exportNetworkReport','ExportNetworkReportInput',{commandId:id(),kind:'invoices',scope:largeScope},'filename exportId');
     const csvDownload=await api.inject({method:'GET',url:'/v1/central/exports/'+file.exportId,headers:{authorization:'Bearer '+group}});
     assert.equal(csvDownload.statusCode,200,csvDownload.body);for(const invoiceId of seen)assert(csvDownload.body.includes(invoiceId));
+    assert.ok(csvDownload.body.includes('"\'@'+names.get(a)+'"'));
+    await admin.query('UPDATE central_units SET name=substr(name,2) WHERE tenant_id=$1 AND id=$2',[hq,unitId]);
     assert.equal(await pruneCentralExports(worker,hq),0);
     await admin.query("UPDATE central_csv_exports SET expires_at=now()-interval '1 day' WHERE tenant_id=$1 AND id=$2",[hq,file.exportId]);
     assert.equal(await pruneCentralExports(worker,b),0);

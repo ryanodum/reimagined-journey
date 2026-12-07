@@ -159,8 +159,12 @@ interface Pattern {
   materialized_until: string | null;
   rrule: string;
 }
+function boundedHorizon(start: string, through: string) {
+  if (Date.parse(date(through)) - Date.parse(start) > 1825 * 86_400_000)
+    invalid('Schedule through and contract end must be within five years of the pattern start.');
+}
 async function materialize(db: PoolClient, pattern: Pattern, through: string) {
-  date(through);
+  boundedHorizon(pattern.starts_on, through);
   if (through < pattern.starts_on) invalid('The materialization date must follow the start date.');
   await db.query('SELECT fsm.apply_job_pattern($1,$2::date)', [pattern.id, through]);
 }
@@ -179,6 +183,8 @@ export async function configurePattern(
     tz = await zone(db, t, p.tzid),
     minutes = duration(p.durationMinutes),
     time = localTime(p.localTime);
+  if (end) boundedHorizon(start, end);
+  boundedHorizon(start, p.through);
   if (end && end < start) invalid('Contract end date precedes its start.');
   // Keep completed occurrences and dispatch overrides. Supersede only unmodified future occurrences.
   await db.query(
@@ -222,6 +228,7 @@ export async function extendRecurringJob(
     if (!p) invalid('Configure the visit schedule first.');
     if (input.endsOn) {
       const end = date(input.endsOn);
+      boundedHorizon(p.starts_on, end);
       if (end < p.starts_on || (p.ends_on && end < p.ends_on))
         invalid('An extension cannot shorten the contract.');
       await db.query(
@@ -254,6 +261,29 @@ export async function configureVisitPattern(
     return { id: input.jobId };
   });
 }
+export async function resumeRecurringSchedule(db: PoolClient, tenant: string, job: string) {
+  const { today } = (await db.query<{today:string}>(
+    'SELECT (now() AT TIME ZONE timezone)::date::text today FROM tenants WHERE id=$1', [tenant]
+  )).rows[0];
+  await db.query(
+    `UPDATE schedule_items s SET state='open',cancelled_by_job=false,version=version+1 FROM visits v
+     WHERE (s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id) AND v.tenant_id=$1 AND v.job_id=$2
+       AND s.cancelled_by_job AND s.state='cancelled' AND s.local_day >= $3::date`, [tenant,job,today]
+  );
+  const patterns = await db.query(
+    `UPDATE visit_patterns SET materialized_until=greatest(materialized_until,$3::date-1)
+     WHERE tenant_id=$1 AND job_id=$2 AND retired_at IS NULL AND (ends_on IS NULL OR ends_on >= $3::date)
+     RETURNING id,least($3::date+60,ends_on)::text horizon`, [tenant,job,today]
+  );
+  for (const pattern of patterns.rows)
+    await db.query('SELECT fsm.apply_job_pattern($1,$2::date)', [pattern.id,pattern.horizon]);
+  await db.query(
+    `UPDATE billing_schedules SET stopped_at=NULL,stopped_by_job=false,billing_error=NULL,retry_at=now(),
+       next_bill_at=fsm.resume_billing_at(anchor_date,next_bill_at,rrule,tzid,now())
+     WHERE tenant_id=$1 AND job_id=$2 AND stopped_by_job AND stopped_at IS NOT NULL`, [tenant,job]
+  );
+}
+
 export async function configureBilling(db: PoolClient, ctx: JobContext, jobId: string, input: BillInput) {
   const t = ctx.actor.tenantId,
     target = await jobTarget(db, t, jobId);

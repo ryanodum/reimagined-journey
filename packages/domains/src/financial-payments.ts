@@ -1,3 +1,4 @@
+import { WorkError } from './workforce-access.ts';
 import {isRecordedPaymentMethod, type RecordedPaymentMethod} from '../../contracts/src/recorded-payments.ts';
 import { randomUUID } from 'node:crypto';
 import { storePaymentReceipt } from './financial-receipts.ts';
@@ -60,6 +61,7 @@ const summary = (a: ChargeRow): ChargeReservation => ({
   currency: a.currency,
   state: a.state,
 });
+export class BankDebitLimitError extends WorkError {}
 export async function checkAchCapacity(
   db: PoolClient,
   t: string,
@@ -89,7 +91,7 @@ export async function checkAchCapacity(
     debit + BigInt(usage.daily) > BigInt(gateway.ach_day_limit_minor) ||
     debit + BigInt(usage.rolling) > BigInt(gateway.ach_30_day_limit_minor)
   )
-    return conflict('This bank debit exceeds the payment account’s current limit.');
+    throw new BankDebitLimitError('CONFLICT', 'This bank debit exceeds the payment account’s current limit.');
 }
 export async function reserveInvoiceCharge(db: PoolClient, i: ReservationInput): Promise<ChargeReservation> {
   const t = i.tenantId,

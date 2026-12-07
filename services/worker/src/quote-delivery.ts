@@ -30,6 +30,7 @@ interface Work {
   deliveryStatus: string;
   firstAttempt: Date;
   reverify: string | null;
+  requesterDigest: Buffer | null;
   channel: QuoteChannel;
   recipient: string;
   timezone: string;
@@ -256,9 +257,9 @@ async function grant(db: PoolClient, t: string, m: Work) {
       .digest('base64url');
   const sha = (v: string) => createHash('sha256').update(v).digest();
   await db.query(
-    `INSERT INTO portal_grants(tenant_id,id,client_id,contact_id,token_digest,address_digest,document_kind,document_id,challenge_channel)
-  VALUES($1,$2,$3,$4,$5,$6,'quote',$7,$8) ON CONFLICT(tenant_id,id) DO NOTHING`,
-    [t, m.id, m.clientId, m.contactId, sha(token), sha(m.recipient), m.quoteId, m.channel]
+    `INSERT INTO portal_grants(tenant_id,id,client_id,contact_id,token_digest,address_digest,document_kind,document_id,challenge_channel,requester_digest)
+  VALUES($1,$2,$3,$4,$5,$6,'quote',$7,$8,$9) ON CONFLICT(tenant_id,id) DO NOTHING`,
+    [t, m.id, m.clientId, m.contactId, sha(token), sha(m.recipient), m.quoteId, m.channel,m.requesterDigest]
   );
   const portal = new URL(
     process.env.FSM_HUB_ORIGIN ?? process.env.FSM_PORTAL_ORIGIN ?? 'http://localhost:3102'
@@ -276,7 +277,7 @@ async function readWork(db: PoolClient, t: string, id: string, lease: string | n
   return (
     await db.query<Work>(
       `SELECT z.id,z.delivery_id AS "deliveryId",z.reminder_id reminder,r.kind,d.quote_id AS "quoteId",d.client_id AS "clientId",
-    d.contact_id AS "contactId",d.requested_by AS "memberId",d.revision,q.revision AS "currentRevision",q.status,d.delivery_state AS "deliveryStatus",z.reverification_session_id AS reverify,z.first_attempt AS "firstAttempt",d.channel,z.recipient,t.timezone,
+    d.contact_id AS "contactId",d.requested_by AS "memberId",d.revision,q.revision AS "currentRevision",q.status,d.delivery_state AS "deliveryStatus",z.reverification_session_id AS reverify,z.requester_digest AS "requesterDigest",z.first_attempt AS "firstAttempt",d.channel,z.recipient,t.timezone,
     coalesce(v.render_input->>'number',q.quote_number) number,coalesce(v.render_input->>'label','Quote') term,coalesce(v.render_input#>>'{brand,businessName}','Your service team') company,
     z.attempts,z.due_at AS "dueAt",d.email_reminder_days external,d.staff_reminder_days internal FROM quote_message_queue z
     JOIN quote_deliveries d ON(d.tenant_id,d.id)=(z.tenant_id,z.delivery_id) JOIN quotes q ON(q.tenant_id,q.id)=(d.tenant_id,d.quote_id)

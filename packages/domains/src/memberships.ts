@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { crmMutation } from './crm.ts';
 import { conflict, date, invalid, missing, permit, str, type JobContext } from './jobs-access.ts';
+import { billMembershipCycle } from './membership-billing.ts';
 export { computeActiveMemberDiscount } from './membership-discounts.ts';
 export {
   billMembershipCycle,
@@ -178,6 +179,7 @@ export async function enrollClientMembership(
     clientId: string;
     offerId: string;
     startsOn: string;
+    billInitialTerm?: boolean;
     autoRenew?: boolean;
     autoCharge?: boolean;
     paymentMethodId?: string;
@@ -195,7 +197,8 @@ export async function enrollClientMembership(
       JOIN clients c ON c.tenant_id=o.tenant_id AND c.id=$2 AND c.archived_at IS NULL AND c.merged_into IS NULL
       JOIN tenants n ON n.id=c.tenant_id AND n.currency=o.currency
       WHERE o.tenant_id=$1 AND o.id=$3 AND o.active AND ($7::uuid IS NULL OR EXISTS(SELECT FROM payment_methods p WHERE p.tenant_id=$1 AND p.id=$7
-      AND p.client_id=$2 AND p.disabled_at IS NULL AND p.consented_at IS NOT NULL)) RETURNING id`,
+      AND p.client_id=$2 AND p.disabled_at IS NULL AND p.consented_at IS NOT NULL))
+      RETURNING id,(SELECT fee_minor>0 FROM membership_offers WHERE tenant_id=$1 AND id=$3) AS "hasFee"`,
           [
             c.actor.tenantId,
             i.clientId,
@@ -207,6 +210,8 @@ export async function enrollClientMembership(
           ],
         )
       ).rows[0] ?? missing();
+    if (i.billInitialTerm ?? r.hasFee)
+      await billMembershipCycle(db,c.actor.tenantId,r.id,i.startsOn,true);
     for (const equipmentId of i.equipmentIds ?? [])
       await linkMembershipEquipment(db, c, { membershipId: r.id, equipmentId });
     await db.query(

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { FieldRecordContext } from './field-records-access.ts';
 import { fieldParent, fieldCommand, uuid, fail } from './field-records-access.ts';
 import { financialCommand, postJournal } from './financial-ledger.ts';
+import { localDay } from './workforce-access.ts';
 import { readInvoiceMoney } from './financial-invoices.ts';
 import { updateInvoicePaid } from './financial-payments.ts';
 import {
@@ -211,7 +212,7 @@ export async function applyReferral(
       uuid(i.invoiceId),
       uuid(i.creditId),
       c.actor.memberId,
-      (await retentionNow(db)).toISOString().slice(0, 10),
+      await localDay(db, c.actor.tenantId, (await retentionNow(db)).toISOString()),
       false
     )
   );
@@ -273,7 +274,7 @@ export async function removeReferral(
         key: 'referral/remove/' + r.id,
         document: 'invoice/' + inv.id,
         event: 'referral.removed',
-        date: when.toISOString().slice(0, 10),
+        date: await localDay(db, t, when.toISOString()),
         currency: inv.currency,
         actor: c.actor.memberId,
         reversalOf: r.journal_id,

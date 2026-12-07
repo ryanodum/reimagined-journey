@@ -106,11 +106,17 @@ test('Workforce state at payroll and dispatch boundaries', async (t) => {
         visit = snap.visits.find((v) => v.id === field.today.id)!;
       const dir = await mkdtemp(join(tmpdir(), 'field-overnight-'));
       const slot = field.today.item;
+      let serverClock = Date.now();
       const remote: OfflineTransport = {
         upload: async () => {
           throw Error('Clock replay does not upload media');
         },
-        send: (cmd) => post('/v1/field/sync', cmd, owner.token),
+        async send(cmd) {
+          assert.equal(cmd.body.kind, 'timer_event');
+          const clock = t.mock.method(Date, 'now', () => serverClock);
+          try { return await post('/v1/field/sync', cmd, owner.token); }
+          finally { clock.mock.restore(); }
+        },
       };
       await fixtures.query('UPDATE tenants SET timezone=$2 WHERE id=$1', [tenant, zone]);
       try {
@@ -162,8 +168,12 @@ test('Workforce state at payroll and dispatch boundaries', async (t) => {
               timerId,
               instant: from,
             });
+            // A queued start must reach the server while new work is still allowed for this visit.
+            serverClock = now.getTime();
+            await phone.store.sync(remote, () => true);
             phone.db.close();
             now = new Date(to);
+            serverClock = now.getTime();
             phone = await open();
             const cached = (await phone.store.snapshot())!.visits[0];
             assert.equal(currentVisitTimer(cached, await phone.store.queue()), timerId);

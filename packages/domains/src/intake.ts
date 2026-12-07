@@ -146,25 +146,68 @@ export async function decodeIntakePhoto(photo:Pick<StoredPhoto,'mimeType'|'bytes
     else await sharp(photo.bytes,{failOn:'error',limitInputPixels:64000000}).stats();
   } catch { invalid('The photo could not be decoded. Use a supported image without corruption.'); }
 }
-export async function submitIntake(pool:Pool,token:string,input:SubmissionInput):Promise<Receipt> {
-  return withPublishedIntake(pool,token,(db,form)=>submitPublishedIntake(db,form,input));
+export function submissionDigest(input: SubmissionInput) {
+  return digest({
+    ...input,
+    photos: input.photos?.map((p) => ({
+      questionId: p.questionId,
+      name: p.name,
+      mimeType: p.mimeType,
+      encodedDigest: createHash('sha256').update(p.base64).digest('hex')
+    }))
+  });
 }
-export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,input:SubmissionInput):Promise<Receipt>{
+export async function prepareSubmission(input: SubmissionInput, pages: IntakePage[]) {
+  const photos = validateSubmission(input, pages);
+  for (const photo of photos) await decodeIntakePhoto(photo);
+  return photos;
+}
+export async function intakeEligibility(
+  db: PoolClient,
+  form: PublishedIntake,
+  input: SubmissionInput,
+  hash: Buffer
+) {
+  const t = form.tenantId,
+    key = uuid(input.submissionKey);
+  const prior = (
+    await db.query<{ input_digest: Buffer; result: Receipt }>(
+      'SELECT input_digest,result FROM intake_submissions WHERE tenant_id=$1 AND form_id=$2 AND submission_key=$3',
+      [t, form.id, key]
+    )
+  ).rows[0];
+  if (prior) {
+    if (!prior.input_digest.equals(hash)) throw new IntakeError('CONFLICT', 'Submission key already used.');
+    if (!prior.result.services && input.services?.length)
+      return { ...prior.result, services: await receiptServices(db, t, prior.result.requestId) };
+    return prior.result;
+  }
+  if (form.version !== input.version)
+    throw new IntakeError('CONFLICT', 'This form has changed. Reload its current version.');
+  if (!input.address) invalid('Enter a service address.');
+  if (!(await bookingAreaEligibility(db, t, { formId: form.id, ...input.address })))
+    throw new IntakeError('OUTSIDE_AREA', 'Address is outside the service area.');
+}
+export async function submitIntake(pool: Pool, token: string, input: SubmissionInput): Promise<Receipt> {
+  const hash = submissionDigest(input);
+  const snapshot = await withPublishedIntake(
+    pool,
+    token,
+    async (db, form) => ({
+      form,
+      prior: await intakeEligibility(db, form, input, hash)
+    }),
+    true
+  );
+  if (snapshot.prior) return snapshot.prior;
+  const photos = await prepareSubmission(input, snapshot.form.pages);
+  return withPublishedIntake(pool, token, (db, form) => submitPublishedIntake(db, form, input, hash, photos));
+}
+export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,input:SubmissionInput,hash:Buffer,photos:StoredPhoto[]):Promise<Receipt>{
     await tenantLock(db,form.tenantId);
     const t=form.tenantId,key=uuid(input.submissionKey);
-    const hash=digest({...input,photos:input.photos?.map(p=>({
-      questionId:p.questionId,name:p.name,mimeType:p.mimeType,
-      encodedDigest:createHash('sha256').update(p.base64).digest('hex')
-    }))});
-    const prior=(await db.query<{input_digest:Buffer;result:Receipt}>('SELECT input_digest,result FROM intake_submissions WHERE tenant_id=$1 AND form_id=$2 AND submission_key=$3',[t,form.id,key])).rows[0];
-    if(prior){
-      if(!prior.input_digest.equals(hash))throw new IntakeError('CONFLICT','Submission key already used.');
-      if(!prior.result.services && input.services?.length)return {...prior.result,services:await receiptServices(db,t,prior.result.requestId)};
-      return prior.result;
-    }
-    if(form.version!==input.version)throw new IntakeError('CONFLICT','This form has changed. Reload its current version.');
-    const photos=validateSubmission(input,form.pages);
-    for (const photo of photos) await decodeIntakePhoto(photo);
+    const prior=await intakeEligibility(db,form,input,hash);
+    if(prior)return prior;
     let referrer:string|null=null;
     if(input.referralCode) {
       const found=(await db.query<{id:string}>(`SELECT r.id FROM hub_referral_links r JOIN portal_settings p ON p.tenant_id=r.tenant_id AND p.show_referrals
@@ -176,7 +219,6 @@ export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,i
     if(form.bookingType==='request'&&input.booking)invalid('A request-only form cannot reserve time.');
     if(form.bookingType!=='request'&&!input.booking)invalid('Choose an appointment time.');
     const addr=input.address;
-    if(!(await bookingAreaEligibility(db,t,{formId:form.id,...addr})))throw new IntakeError('OUTSIDE_AREA','Address is outside the service area.');
     const choices=input.services??[];
     if(!Array.isArray(choices)||choices.length>100||new Set(choices.map(c=>c.serviceId)).size!==choices.length)invalid('Invalid services.');
     if(form.bookingType==='service'&&!choices.length)invalid('Choose a service.');

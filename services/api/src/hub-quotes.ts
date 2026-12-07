@@ -203,6 +203,7 @@ export function registerHubQuotes(app: FastifyInstance, pool: Pool) {
     route + '/approve',
     {
       bodyLimit: 650000,
+      onRequest: async req=>{await withHubQuote(pool,token(req),req.params.quoteId,false,async()=>undefined);},
       schema: {
         params,
         body: object(

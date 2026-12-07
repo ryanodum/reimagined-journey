@@ -49,6 +49,7 @@ export async function connectDomain(
   return siteCommand(db, p, i.commandId, 'connect-domain', i, async () => {
     if (domainMode() === 'simulator')
       await db.query('INSERT INTO comms_simulator_keys(tenant_id) VALUES($1) ON CONFLICT DO NOTHING', [t]);
+    await db.query('SELECT fsm.expire_site_claim($1)', [host]);
     const record = (
       await db.query(
         `INSERT INTO site_domains(tenant_id,site_id,hostname,setup_method,dns_challenge,state,authorized_by,order_consent_at)VALUES($1,$2,$3,$4,$5,'verifying',$6,CASE WHEN $4='ionos' THEN now() END) ON CONFLICT(hostname) DO NOTHING RETURNING id`,
@@ -66,7 +67,7 @@ async function info(db: PoolClient, t: string, id: string) {
       [t, id]
     )
   ).rows[0];
-  if (!row) rejectSite('NOT_FOUND', 'Domain unavailable.');
+  if (!row || row.state === 'expired') rejectSite('NOT_FOUND', 'Domain unavailable.');
   return { ...row, tenant: t } as DomainOrder & {
     site: string;
     orderKey: string | null;
@@ -90,10 +91,13 @@ export async function checkDomain(db: PoolClient, p: TrustedPolicyContext, id: s
       : dns
         ? 'verified'
         : 'verifying';
-  await db.query(
-    'UPDATE site_domains SET state=$3,certificate_ref=$4,last_check=now() WHERE tenant_id=$1 AND id=$2',
+  const changed = await db.query(
+    `UPDATE site_domains SET state=$3,certificate_ref=$4,last_check=now(),
+       verified_at=CASE WHEN $3 IN ('verified','active') THEN coalesce(verified_at,now()) ELSE verified_at END
+     WHERE tenant_id=$1 AND id=$2 AND state<>'expired' RETURNING id`,
     [t, id, state, certificate]
   );
+  if (!changed.rowCount) rejectSite('CONFLICT', 'This domain claim expired.');
   return { id, hostname: i.hostname, state };
 }
 export async function receiveDomainEvent(
@@ -131,7 +135,7 @@ export async function receiveDomainEvent(
   if (!applied.rowCount) return false;
   if (event.type === 'domain.registration_timeout')
     await db.query(
-      "UPDATE site_domains SET state='failed',certificate_ref=NULL WHERE tenant_id=$1 AND id=$2 AND registered_at IS NULL",
+      "UPDATE site_domains SET state='failed',certificate_ref=NULL WHERE tenant_id=$1 AND id=$2 AND state<>'expired' AND registered_at IS NULL",
       [t, id]
     );
   if (

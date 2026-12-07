@@ -9,6 +9,7 @@ import {
   fieldParent,
   fieldDecision,
   fieldCommand,
+  requireVisitWorkDay,
   label,
   uuid,
   fail,
@@ -31,7 +32,8 @@ async function saveSource(
   input: Input,
   size: number,
   hash: Buffer,
-  chunks: AsyncIterable<Buffer> | Iterable<Buffer>
+  chunks: AsyncIterable<Buffer> | Iterable<Buffer>,
+  offlineVisit = false
 ) {
   const b = await fieldParent(db, ctx, input.parent);
   if(input.purpose==='library'){if(input.parent.kind!=='client')fail('INVALID_INPUT','Select a client library.');fieldDecision(b,'AP-108','write','uploadLibraryAsset');}
@@ -53,6 +55,7 @@ async function saveSource(
     'media.upload',
     { ...input, byteCount: size, hash: hash.toString('hex') },
     async () => {
+      if (offlineVisit && input.parent.kind === 'visit') await requireVisitWorkDay(db, ctx.actor.tenantId, input.parent.id);
       const id = randomUUID(),
         t = ctx.actor.tenantId;
       await db.query(
@@ -101,13 +104,7 @@ export async function stageFieldAsset(
     await decodeIntakePhoto({ mimeType: meta.mimeType, bytes });
   return saveSource(db, ctx, meta, bytes.length, createHash('sha256').update(bytes).digest(), [bytes]);
 }
-export async function stageFieldFile(
-  db: PoolClient,
-  ctx: FieldRecordContext,
-  meta: Input,
-  path: string,
-  hash: Buffer
-) {
+export async function inspectFieldFile(meta: Pick<Input, 'mimeType' | 'purpose'>, path: string) {
   const size = (await stat(path)).size;
   if (size > mediaLimit(meta.purpose ?? 'note')) fail('INVALID_INPUT', 'Attachment exceeds its size limit.');
   if (imageKinds.includes(meta.mimeType)) {
@@ -125,7 +122,18 @@ export async function stageFieldFile(
       }
     }
   }
-  return saveSource(db, ctx, meta, size, hash, createReadStream(path, { highWaterMark: 1048576 }));
+  return { path, size };
+}
+export async function stageFieldFile(
+  db: PoolClient,
+  ctx: FieldRecordContext,
+  meta: Input,
+  file: Awaited<ReturnType<typeof inspectFieldFile>>,
+  hash: Buffer,
+  offlineVisit = false
+) {
+  const { path, size } = file;
+  return saveSource(db, ctx, meta, size, hash, createReadStream(path, { highWaterMark: 1048576 }), offlineVisit);
 }
 export async function ownedAsset(db: PoolClient, ctx: FieldRecordContext, parent: FieldParent, id: string) {
   const row = (

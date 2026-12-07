@@ -12,7 +12,7 @@ import {
   type TrustedPolicyContext,
 } from '../../policy/src/index.ts';
 import { fieldCommand, uuid, fail, type FieldRecordContext } from './field-records-access.ts';
-import { checkedMarks, compositePhoto, type Mark } from './field-records-markup.ts';
+import { checkedMarks, compositePhoto, type Mark, type FieldTransaction } from './field-records-markup.ts';
 import { renderHeif } from './field-records-heif.ts';
 import { authorizeQuoteMedia } from './quote-media-access.ts';
 import { inspectQuoteUpload, storeQuoteAsset, MediaError, type QuoteMediaKind } from './quote-media.ts';
@@ -180,8 +180,7 @@ async function source(db: PoolClient, ctx: FieldRecordContext, i: RecordImage, c
   return { photo, editable };
 }
 async function withOriginal<T>(
-  db: PoolClient,
-  ctx: FieldRecordContext,
+  read: FieldTransaction,
   i: RecordImage,
   photo: Photo,
   fn: (path: string, dir: string) => Promise<T>
@@ -189,31 +188,35 @@ async function withOriginal<T>(
   const dir = await mkdtemp(join(tmpdir(), 'fsm-record-image-')),
     path = join(dir, 'source');
   try {
-    if (i.kind === 'request') {
-      const image = await readIntakePhoto(db, ctx.actor, i.recordId, photo.id);
-      await writeFile(path, image.bytes, { mode: 0o600 });
-    } else {
-      const f = await open(path, 'wx', 0o600);
-      const table = i.kind === 'quote' ? 'quote_asset_parts' : 'expense_file_chunks',
-        seq = i.kind === 'quote' ? 'part' : 'seq';
-      try {
-        let count = 0;
-        for (let n = 0; count < photo.size; n++) {
-          const chunk = (
-            await db.query<{ content: Buffer }>(
-              'SELECT content FROM ' + table + ' WHERE tenant_id=$1 AND asset_id=$2 AND ' + seq + '=$3',
-              [ctx.actor.tenantId, photo.id, n]
-            )
-          ).rows[0]?.content;
-          if (!chunk?.length || count + chunk.length > photo.size)
-            fail('CONFLICT', 'Source image is incomplete.');
-          await f.writeFile(chunk);
-          count += chunk.length;
+    await read(async (db, ctx) => {
+      const live = await source(db, ctx, i);
+      if (live.photo.id !== photo.id) fail('CONFLICT', 'Source image has changed.');
+      if (i.kind === 'request') {
+        const image = await readIntakePhoto(db, ctx.actor, i.recordId, photo.id);
+        await writeFile(path, image.bytes, { mode: 0o600 });
+      } else {
+        const f = await open(path, 'wx', 0o600);
+        const table = i.kind === 'quote' ? 'quote_asset_parts' : 'expense_file_chunks',
+          seq = i.kind === 'quote' ? 'part' : 'seq';
+        try {
+          let count = 0;
+          for (let n = 0; count < photo.size; n++) {
+            const chunk = (
+              await db.query<{ content: Buffer }>(
+                'SELECT content FROM ' + table + ' WHERE tenant_id=$1 AND asset_id=$2 AND ' + seq + '=$3',
+                [ctx.actor.tenantId, photo.id, n]
+              )
+            ).rows[0]?.content;
+            if (!chunk?.length || count + chunk.length > photo.size)
+              fail('CONFLICT', 'Source image is incomplete.');
+            await f.writeFile(chunk);
+            count += chunk.length;
+          }
+        } finally {
+          await f.close();
         }
-      } finally {
-        await f.close();
       }
-    }
+    });
     if (photo.mime === 'image/heic' || photo.mime === 'image/heif') {
       const png = join(dir, 'decoded');
       await writeFile(png, await renderHeif(path), { mode: 0o600 });
@@ -241,28 +244,35 @@ export async function readRecordPhoto(db: PoolClient, ctx: FieldRecordContext, i
     editable,
   };
 }
-export async function previewRecordPhoto(db: PoolClient, ctx: FieldRecordContext, i: RecordImage) {
-  const { photo } = await source(db, ctx, i);
-  if (i.assetId.toLowerCase() !== photo.id) {
-    if (i.kind !== 'quote')
-      return (
-        await db.query<{ png: Buffer }>(`SELECT png ${editOrigin} AND rendered_id=$4`, [
-          ctx.actor.tenantId,
-          i.kind,
-          i.recordId,
-          i.assetId,
-        ])
-      ).rows[0].png;
-    const preview = (
-      await db.query<{ preview: Buffer }>(
-        'SELECT preview FROM quote_asset_content WHERE tenant_id=$1 AND id=$2',
-        [ctx.actor.tenantId, i.assetId]
-      )
-    ).rows[0];
-    if (!preview?.preview) fail('NOT_FOUND', 'Photo unavailable.');
-    return sharp(preview.preview).png().toBuffer();
-  }
-  return withOriginal(db, ctx, i, photo, (path) =>
+export async function previewRecordPhoto(read: FieldTransaction, i: RecordImage) {
+  const stored = await read(async (db, ctx) => {
+    const { photo } = await source(db, ctx, i);
+    if (i.assetId.toLowerCase() !== photo.id) {
+      if (i.kind !== 'quote')
+        return {
+          png: (
+            await db.query<{ png: Buffer }>(`SELECT png ${editOrigin} AND rendered_id=$4`, [
+              ctx.actor.tenantId,
+              i.kind,
+              i.recordId,
+              i.assetId
+            ])
+          ).rows[0].png
+        };
+      const preview = (
+        await db.query<{ preview: Buffer }>(
+          'SELECT preview FROM quote_asset_content WHERE tenant_id=$1 AND id=$2',
+          [ctx.actor.tenantId, i.assetId]
+        )
+      ).rows[0];
+      if (!preview?.preview) fail('NOT_FOUND', 'Photo unavailable.');
+      return { preview: preview.preview };
+    }
+    return { photo };
+  });
+  if (stored.png) return stored.png;
+  if (stored.preview) return sharp(stored.preview).png().toBuffer();
+  return withOriginal(read, i, stored.photo!, (path) =>
     sharp(path, { limitInputPixels: 64000000 })
       .rotate()
       .resize({ width: 1200, height: 1200, fit: 'inside', withoutEnlargement: true })
@@ -270,58 +280,77 @@ export async function previewRecordPhoto(db: PoolClient, ctx: FieldRecordContext
       .toBuffer()
   );
 }
+type RecordAnnotation = RecordImage & { commandId: string; expectedRevision: number; drawing: Mark[] };
 export async function annotateRecordPhoto(
-  db: PoolClient,
-  ctx: FieldRecordContext,
-  i: RecordImage & { commandId: string; expectedRevision: number; drawing: Mark[] }
+  read: FieldTransaction,
+  write: FieldTransaction,
+  i: RecordAnnotation
 ) {
-  const { photo } = await source(db, ctx, i, true),
-    marks = checkedMarks(i.drawing),
-    t = ctx.actor.tenantId;
-  return fieldCommand(db, ctx, i.commandId, 'record-photo.annotate', i, async () => {
-    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
-      t + '/photo/' + i.kind + '/' + i.recordId + '/' + photo.id,
-    ]);
-    const previous = (await latest(db, t, i, photo.id)).rows[0]?.revision ?? 0;
-    if (previous !== i.expectedRevision) fail('CONFLICT', 'This photo annotation has changed.');
-    return withOriginal(db, ctx, i, photo, async (path, dir) => {
-      const rendered = await compositePhoto(path, marks);
-      let renderedId: string = randomUUID();
-      if (i.kind === 'quote') {
-        const tmp = join(dir, 'rendered.png');
-        await writeFile(tmp, rendered.bytes, { mode: 0o600 });
-        const kind = photo.quoteKind!;
-        renderedId = (
-          await storeQuoteAsset(db, {
-            tenant: t,
-            quote: i.recordId,
-            member: ctx.actor.memberId,
-            command: randomUUID(),
-            name: photo.name.replace(/\.[^.]+$/, '') + '-marked.png',
-            type: 'image/png',
-            kind,
-            path: tmp,
-            hash: createHash('sha256').update(rendered.bytes).digest(),
-            inspection: await inspectQuoteUpload(tmp, 'image/png', kind),
-          })
-        ).assetId;
-      }
-      await db.query(
-        `INSERT INTO record_photo_edits(tenant_id,record_kind,record_id,original_id,revision,author_id,rendered_id,drawing,png)
+  const snapshot = await write(async (db, ctx) => {
+    const { photo } = await source(db, ctx, i, true);
+    const previous = (await latest(db, ctx.actor.tenantId, i, photo.id)).rows[0]?.revision ?? 0;
+    return { photo, previous, marks: checkedMarks(i.drawing) };
+  });
+  const { marks } = snapshot;
+  const apply = (image?: {
+    bytes: Buffer;
+    path: string;
+    inspection?: Awaited<ReturnType<typeof inspectQuoteUpload>>;
+  }) =>
+    write(async (db, ctx) => {
+      const t = ctx.actor.tenantId,
+        { photo } = await source(db, ctx, i, true);
+      return fieldCommand(db, ctx, i.commandId, 'record-photo.annotate', i, async () => {
+        await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+          t + '/photo/' + i.kind + '/' + i.recordId + '/' + photo.id
+        ]);
+        const previous = (await latest(db, t, i, photo.id)).rows[0]?.revision ?? 0;
+        if (previous !== i.expectedRevision) fail('CONFLICT', 'This photo annotation has changed.');
+        if (!image || photo.id !== snapshot.photo.id || photo.quoteKind !== snapshot.photo.quoteKind)
+          fail('CONFLICT', 'Source image has changed.');
+        let renderedId: string = randomUUID();
+        if (i.kind === 'quote') {
+          const kind = photo.quoteKind!;
+          renderedId = (
+            await storeQuoteAsset(db, {
+              tenant: t,
+              quote: i.recordId,
+              member: ctx.actor.memberId,
+              command: randomUUID(),
+              name: photo.name.replace(/\.[^.]+$/, '') + '-marked.png',
+              type: 'image/png',
+              kind,
+              path: image.path,
+              hash: createHash('sha256').update(image.bytes).digest(),
+              inspection: image.inspection!
+            })
+          ).assetId;
+        }
+        await db.query(
+          `INSERT INTO record_photo_edits(tenant_id,record_kind,record_id,original_id,revision,author_id,rendered_id,drawing,png)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [
-          t,
-          i.kind,
-          i.recordId,
-          photo.id,
-          previous + 1,
-          ctx.actor.memberId,
-          renderedId,
-          JSON.stringify(marks),
-          i.kind === 'quote' ? null : rendered.bytes,
-        ]
-      );
-      return { originalId: photo.id, editable: true, revision: previous + 1, drawing: marks, renderedId };
+          [
+            t,
+            i.kind,
+            i.recordId,
+            photo.id,
+            previous + 1,
+            ctx.actor.memberId,
+            renderedId,
+            JSON.stringify(marks),
+            i.kind === 'quote' ? null : image.bytes
+          ]
+        );
+        return { originalId: photo.id, editable: true, revision: previous + 1, drawing: marks, renderedId };
+      });
     });
+  if (snapshot.previous !== i.expectedRevision) return apply(); // Still honor an already completed command.
+  return withOriginal(read, i, snapshot.photo, async (path, dir) => {
+    const { bytes } = await compositePhoto(path, marks);
+    const target = join(dir, 'rendered.png');
+    if (i.kind !== 'quote') return apply({ bytes, path: target });
+    await writeFile(target, bytes, { mode: 0o600 });
+    const inspection = await inspectQuoteUpload(target, 'image/png', snapshot.photo.quoteKind!);
+    return apply({ bytes, path: target, inspection });
   });
 }

@@ -169,6 +169,7 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
               clientId,
               offerId: f.get('offer'),
               startsOn: f.get('start'),
+              billInitialTerm: f.has('billInitialTerm'),
               autoCharge: !!f.get('method'),
               paymentMethodId: f.get('method') || null,
               equipmentIds: f.getAll('equipment'),
@@ -204,6 +205,8 @@ export function MembershipsPanel({ clientId }: { clientId: string }) {
             Starts on
             <input type="date" name="start" required />
           </label>
+          <label><input type="checkbox" name="billInitialTerm" defaultChecked /> Bill initial term now</label>
+          <p>Clear this option to begin billing at renewal.</p>
           <button>Enroll client</button>
         </form>
       )}

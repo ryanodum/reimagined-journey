@@ -226,8 +226,8 @@ async function stop(db: PoolClient, c: WorkContext, e: Entry, end: string) {
     cost = await rate(db, t, e.member_id, end, e.currency);
   const first = (
     await db.query<Entry>(
-      `UPDATE time_entries SET ended_at=$3,frozen_hourly_minor=$4,version=version+1 WHERE tenant_id=$1 AND id=$2 RETURNING *`,
-      [t, e.id, parts[0].end, cost]
+      `UPDATE time_entries SET ended_at=$3,frozen_hourly_minor=$4,source=$5,version=version+1 WHERE tenant_id=$1 AND id=$2 RETURNING *`,
+      [t, e.id, parts[0].end, cost, e.source]
     )
   ).rows[0];
   for (const piece of parts.slice(1))
@@ -293,6 +293,11 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
     if (!verified.allowed) return deny();
   }
   return command(db, c, source + '.' + i.action, i, async () => {
+    if (source === 'offline_timer') {
+      const age = Date.now() - Date.parse(instant(i.instant));
+      if (age < -5 * 60_000 || age > 7 * 86_400_000)
+        return bad('Offline timer time must be within the past seven days and at most five minutes ahead.');
+    }
     const old = (await db.query<Entry>(range + ' FOR UPDATE', [t, key])).rows[0];
     if (i.action === 'stop') {
       if (!old || old.member_id !== m) return lost('Timer unavailable.');
@@ -310,6 +315,12 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
         return lost('Timer unavailable.');
       }
       if (old.ended_at) return conflict('This timer was already stopped.');
+      if (source === 'offline_timer' || old.source === 'offline_timer') {
+        const duration = Date.parse(at) - old.started_at.getTime();
+        if (duration <= 0 || duration > 86_400_000)
+          return conflict('Check the device clock. End time must follow start and the shift cannot exceed 24 hours. Contact payroll to correct the entry.');
+        if (source === 'offline_timer') old.source = source;
+      }
       return stop(db, c, old, at);
     }
     const target = await visitScope(db, c, i);
@@ -505,7 +516,7 @@ export async function listWorkTime(db: PoolClient, c: WorkContext, member: strin
   const tz = (await config(db, c.actor.tenantId)).timezone;
   return (
     await db.query(
-      `SELECT e.id,e.member_id AS "memberId",e.job_id AS "jobId",(SELECT v.id FROM visits v WHERE(v.tenant_id,v.schedule_item_id)=(e.tenant_id,e.schedule_item_id)) AS "visitId",(SELECT a.id FROM assessments a WHERE(a.tenant_id,a.schedule_item_id)=(e.tenant_id,e.schedule_item_id)) AS "assessmentId",e.label_snapshot AS category,e.source,e.is_payable AS payable,
+      `SELECT e.id,e.member_id AS "memberId",e.job_id AS "jobId",(SELECT v.id FROM visits v WHERE(v.tenant_id,v.schedule_item_id)=(e.tenant_id,e.schedule_item_id)) AS "visitId",(SELECT a.id FROM assessments a WHERE(a.tenant_id,a.schedule_item_id)=(e.tenant_id,e.schedule_item_id)) AS "assessmentId",e.label_snapshot AS category,e.source,(e.source='offline_timer' AND e.approved_at IS NULL) AS "needsReview",e.is_payable AS payable,
  e.started_at AS "startedAt",e.ended_at AS "endedAt",e.approved_at AS "approvedAt",e.paid_at AS "paidAt",e.version::int AS version,e.note
  FROM time_entries e WHERE e.tenant_id=$1 AND e.member_id=$2 AND (e.started_at AT TIME ZONE $5)::date BETWEEN $3 AND $4 ORDER BY e.started_at,e.id`,
       [c.actor.tenantId, member, day(start), day(end), tz]

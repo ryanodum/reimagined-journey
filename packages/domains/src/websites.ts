@@ -65,14 +65,13 @@ function canonical(v: unknown): unknown {
     );
   return v;
 }
-export async function siteCommand<T>(
+async function siteCommandState(
   db: PoolClient,
   p: TrustedPolicyContext,
   commandId: string,
   operation: string,
-  input: unknown,
-  fn: () => Promise<T>
-): Promise<T> {
+  input: unknown
+) {
   if (!assetId(commandId)) rejectSite('INVALID_INPUT', 'A valid command ID is required.');
   const hash = createHash('sha256')
       .update(JSON.stringify(canonical({ operation, input })))
@@ -84,11 +83,21 @@ export async function siteCommand<T>(
       [t, commandId]
     )
   ).rows[0];
-  if (old) {
-    if (old.member_id !== p.principal.id || !old.input_hash.equals(hash))
-      rejectSite('CONFLICT', 'The command ID belongs to a different edit.');
-    return old.result;
-  }
+  if (old && (old.member_id !== p.principal.id || !old.input_hash.equals(hash)))
+    rejectSite('CONFLICT', 'The command ID belongs to a different edit.');
+  return { hash, old };
+}
+export async function siteCommand<T>(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  commandId: string,
+  operation: string,
+  input: unknown,
+  fn: () => Promise<T>
+): Promise<T> {
+  const t = p.account.id;
+  const { hash, old } = await siteCommandState(db, p, commandId, operation, input);
+  if (old) return old.result;
   const result = await fn();
   await db.query(
     'INSERT INTO site_editor_commands(tenant_id,id,member_id,input_hash,result) VALUES($1,$2,$3,$4,$5)',
@@ -174,104 +183,162 @@ async function bump(db: PoolClient, t: string, id: string) {
   ]);
   return readSiteRelease(db, t, id);
 }
-export async function generateSite(
-  db: PoolClient,
-  p: TrustedPolicyContext,
-  i: { commandId: string; subdomain: string; story: string; serviceNames?: string[] | null }
-) {
-  const t = p.account.id;
-  siteDecision(p, t, 'AP-001', true);
+export type SiteGeneration = {
+  commandId: string;
+  subdomain: string;
+  story: string;
+  serviceNames?: string[] | null;
+};
+type SiteTransaction = <T>(work: (db: PoolClient, p: TrustedPolicyContext) => Promise<T>) => Promise<T>;
+
+export async function generateSite(transact: SiteTransaction, i: SiteGeneration) {
+  const snapshot = await transact(async (db, p) => {
+    const t = p.account.id;
+    siteDecision(p, t, 'AP-001', true);
+    const { old } = await siteCommandState(db, p, i.commandId, 'generate', i);
+    if (old) return { existing: old.result as SiteRevision };
+    if ((await db.query('SELECT fsm.reserved_site_subdomain($1) reserved', [pageSlug(i.subdomain)])).rows[0].reserved)
+      rejectSite('INVALID_INPUT', 'That website address is reserved.');
+    const brand = (
+      await db.query<{ display_name: string }>('SELECT display_name FROM tenants WHERE id=$1', [t])
+    ).rows[0].display_name;
+    return { t, brand };
+  });
+  if (snapshot.existing !== undefined) return snapshot.existing;
+  const { t, brand } = snapshot;
   const name = pageSlug(i.subdomain),
     story = plain(i.story, 1000);
-  if (name.length > 55 || (i.serviceNames != null && (!Array.isArray(i.serviceNames) || i.serviceNames.length > 25)))
+  if (
+    name.length > 55 ||
+    (i.serviceNames != null && (!Array.isArray(i.serviceNames) || i.serviceNames.length > 25))
+  )
     rejectSite('INVALID_INPUT', 'Use up to 25 service pages.');
   const overrides = Array.from(new Set((i.serviceNames ?? []).map((s) => plain(s, 72))));
-  return siteCommand(db, p, i.commandId, 'generate', i, async () => {
-    const brand = (await db.query('SELECT display_name FROM tenants WHERE id=$1', [t])).rows[0].display_name,
-      theme = { businessName: brand, accent: '#225349', font: 'sans' };
-    const inserted = await db.query(
-      'INSERT INTO business_sites(tenant_id,subdomain,story,theme)VALUES($1,$2,$3,$4) ON CONFLICT(subdomain) DO NOTHING RETURNING id',
-      [t, name, story, theme]
-    );
-    if (!inserted.rowCount) rejectSite('CONFLICT', 'That website address is already in use.');
-    const site = inserted.rows[0].id,
-      id = (
-        await db.query(
-          "INSERT INTO site_releases(tenant_id,site_id,state,revision,published_theme)VALUES($1,$2,'draft',1,$3) RETURNING id",
-          [t, site, theme]
+  const provider = (process.env.FSM_SITE_TEXT_PROVIDER ??
+      (process.env.NODE_ENV === 'production' ? 'openai' : 'simulator')) as AssistantProvider,
+    rail = assistantTextRail(provider);
+  let services = overrides;
+  if (!services.length) {
+    let candidates: unknown;
+    if (provider === 'simulator') {
+      // Extract explicit lists from the business's own prose. Keep ambiguous descriptions on the home page.
+      candidates = [
+        ...story.matchAll(
+          /\b(?:we (?:also )?(?:offer|provide|perform|speciali[sz]e in|handle)|(?:our )?services? (?:include|includes|are)|services\s*:|including)\s+([^.!?;]+)/gi
         )
-      ).rows[0].id,
-      provider = (process.env.FSM_SITE_TEXT_PROVIDER ??
-        (process.env.NODE_ENV === 'production' ? 'openai' : 'simulator')) as AssistantProvider,
-      rail = assistantTextRail(provider);
-    let services = overrides;
-    if (!services.length) {
-      let candidates: unknown;
-      if (provider === 'simulator') {
-        // Extract explicit lists from the business's own prose. Keep ambiguous descriptions on the home page.
-        candidates = [...story.matchAll(/\b(?:we (?:also )?(?:offer|provide|perform|speciali[sz]e in|handle)|(?:our )?services? (?:include|includes|are)|services\s*:|including)\s+([^.!?;]+)/gi)]
-          .flatMap(match => match[1].split(/,\s*(?:and\s+)?|\s+and\s+/i))
-          .map(name => name.replace(/\s+(?:for (?:our |local )?(?:homeowners|businesses|customers)|throughout|across)\b.*$/i, '').trim())
-          .filter(name => name.length > 0 && name.length <= 72);
-      } else {
-        const list = await rail.complete({ tenantId: t, requestId: i.commandId, purpose: 'marketing',
-          prompt: 'Identify the services explicitly offered in this business description.',
-          instructions: 'Return only a JSON array of up to 25 service names. Copy each name verbatim from the description. Use an empty array if no services are specified.',
-          evidence: [{ label: 'Business description', value: story }] });
-        try { candidates = JSON.parse(list.text.replace(/^```(?:json)?\s*|\s*```$/g, '')); }
-        catch { rejectSite('PROVIDER_ERROR', 'The service list could not be generated. Try again or specify the service names.'); }
-      }
-      if (!Array.isArray(candidates)) rejectSite('PROVIDER_ERROR', 'The generator returned an invalid service list.');
-      const distinct = new Map<string,string>();
-      for (const item of candidates) {
-        if (typeof item !== 'string' || !item.trim() || item.length > 72 || !story.toLowerCase().includes(item.trim().toLowerCase())) continue;
-        const name = plain(item, 72);
-        distinct.set(name.toLowerCase(), name.charAt(0).toUpperCase() + name.slice(1));
-        if (distinct.size === 25) break;
-      }
-      services = [...distinct.values()];
-    }
-    const used = new Set(['home']);
-    for (let pos = 0; pos < services.length + 1; pos++) {
-      const service = services[pos - 1],
-        headline = service ?? brand;
-      let slug = 'home',
-        body = story;
-      if (service) {
-        slug =
-          service
-            .toLowerCase()
-            .normalize('NFKD')
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-|-$/g, '')
-            .slice(0, 60) || 'service';
-        const base = slug;
-        let suffix = pos;
-        while (used.has(slug) || ['api', 'site', 'book', 'refer'].includes(slug)) slug = base + '-' + suffix++;
-        used.add(slug);
-      }
-      const copy = await rail.complete({
+      ]
+        .flatMap((match) => match[1].split(/,\s*(?:and\s+)?|\s+and\s+/i))
+        .map((name) =>
+          name
+            .replace(
+              /\s+(?:for (?:our |local )?(?:homeowners|businesses|customers)|throughout|across)\b.*$/i,
+              ''
+            )
+            .trim()
+        )
+        .filter((name) => name.length > 0 && name.length <= 72);
+    } else {
+      const list = await rail.complete({
         tenantId: t,
         requestId: i.commandId,
         purpose: 'marketing',
+        prompt: 'Identify the services explicitly offered in this business description.',
         instructions:
-          'Write one short paragraph of plain website copy about the named service or the business. Use only supplied facts. Do not invent credentials or guarantees.',
-        prompt: service ? 'Describe ' + service : 'Write the homepage introduction.',
-        evidence: [{ label: brand, value: story }, ...(service ? [{ label: 'Service', value: service }] : [])]
+          'Return only a JSON array of up to 25 service names. Copy each name verbatim from the description. Use an empty array if no services are specified.',
+        evidence: [{ label: 'Business description', value: story }]
       });
-      body = plain(copy.text.slice(0, 1400), 1400);
-      const pg = (
-        await db.query(
-          'INSERT INTO site_pages(tenant_id,release_id,slug,position,navigation_label,title,description)VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id',
-          [t, id, pageSlug(slug), pos, service ?? 'Home', headline, body.slice(0, 220)]
-        )
-      ).rows[0].id;
-      await db.query(
-        "INSERT INTO site_sections(tenant_id,page_id,section_type,position,content)VALUES($1,$2,'hero',0,$3)",
-        [t, pg, { heading: headline, body }]
-      );
+      try {
+        candidates = JSON.parse(list.text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+      } catch {
+        rejectSite(
+          'PROVIDER_ERROR',
+          'The service list could not be generated. Try again or specify the service names.'
+        );
+      }
     }
-    return readSiteRelease(db, t, id);
+    if (!Array.isArray(candidates))
+      rejectSite('PROVIDER_ERROR', 'The generator returned an invalid service list.');
+    const distinct = new Map<string, string>();
+    for (const item of candidates) {
+      if (
+        typeof item !== 'string' ||
+        !item.trim() ||
+        item.length > 72 ||
+        !story.toLowerCase().includes(item.trim().toLowerCase())
+      )
+        continue;
+      const name = plain(item, 72);
+      distinct.set(name.toLowerCase(), name.charAt(0).toUpperCase() + name.slice(1));
+      if (distinct.size === 25) break;
+    }
+    services = [...distinct.values()];
+  }
+  const pages: { slug: string; pos: number; service: string | undefined; headline: string; body: string }[] =
+    [];
+  const used = new Set(['home']);
+  for (let pos = 0; pos < services.length + 1; pos++) {
+    const service = services[pos - 1],
+      headline = service ?? brand;
+    let slug = 'home',
+      body = story;
+    if (service) {
+      slug =
+        service
+          .toLowerCase()
+          .normalize('NFKD')
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 60) || 'service';
+      const base = slug;
+      let suffix = pos;
+      while (used.has(slug) || ['api', 'site', 'book', 'refer'].includes(slug)) slug = base + '-' + suffix++;
+      used.add(slug);
+    }
+    const copy = await rail.complete({
+      tenantId: t,
+      requestId: i.commandId,
+      purpose: 'marketing',
+      instructions:
+        'Write one short paragraph of plain website copy about the named service or the business. Use only supplied facts. Do not invent credentials or guarantees.',
+      prompt: service ? 'Describe ' + service : 'Write the homepage introduction.',
+      evidence: [{ label: brand, value: story }, ...(service ? [{ label: 'Service', value: service }] : [])]
+    });
+    body = plain(copy.text.slice(0, 1400), 1400);
+    pages.push({ slug, pos, service, headline, body });
+  }
+  return transact(async (db, p) => {
+    siteDecision(p, t, 'AP-001', true);
+    return siteCommand(db, p, i.commandId, 'generate', i, async () => {
+      const current = (await db.query('SELECT display_name FROM tenants WHERE id=$1', [t])).rows[0]
+        .display_name;
+      if (brand !== current) rejectSite('CONFLICT', 'The business name changed. Generate the draft again.');
+      const theme = { businessName: brand, accent: '#225349', font: 'sans' };
+      const inserted = await db.query(
+        'INSERT INTO business_sites(tenant_id,subdomain,story,theme)VALUES($1,$2,$3,$4) ON CONFLICT(subdomain) DO NOTHING RETURNING id',
+        [t, name, story, theme]
+      );
+      if (!inserted.rowCount) rejectSite('CONFLICT', 'That website address is already in use.');
+      const site = inserted.rows[0].id,
+        id = (
+          await db.query(
+            "INSERT INTO site_releases(tenant_id,site_id,state,revision,published_theme)VALUES($1,$2,'draft',1,$3) RETURNING id",
+            [t, site, theme]
+          )
+        ).rows[0].id;
+      for (const { slug, pos, service, headline, body } of pages) {
+        const pg = (
+          await db.query(
+            'INSERT INTO site_pages(tenant_id,release_id,slug,position,navigation_label,title,description)VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id',
+            [t, id, pageSlug(slug), pos, service ?? 'Home', headline, body.slice(0, 220)]
+          )
+        ).rows[0].id;
+        await db.query(
+          "INSERT INTO site_sections(tenant_id,page_id,section_type,position,content)VALUES($1,$2,'hero',0,$3)",
+          [t, pg, { heading: headline, body }]
+        );
+      }
+      return readSiteRelease(db, t, id);
+    });
   });
 }
 export async function forkSite(
@@ -546,49 +613,49 @@ export async function editTheme(
     return bump(db, t, i.releaseId);
   });
 }
+export async function prepareSiteImage(base64: string) {
+  if (
+    typeof base64 !== 'string' ||
+    base64.length > 2800000 ||
+    !base64.length ||
+    base64.length % 4 !== 0 ||
+    /[^A-Za-z0-9+/=]/.test(base64)
+  )
+    rejectSite('INVALID_INPUT', 'Use an image smaller than 2 MB.');
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.toString('base64') !== base64) rejectSite('INVALID_INPUT', 'Invalid image encoding.');
+  let image: Buffer;
+  try {
+    const input = sharp(bytes, { limitInputPixels: 28e6, failOn: 'error' });
+    const m = await input.metadata();
+    if (!['png', 'jpeg', 'webp'].includes(m.format) || (m.pages && m.pages > 1)) throw Error();
+    image = await input
+      .autoOrient()
+      .resize({ width: 2200, height: 2200, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 83 })
+      .toBuffer();
+  } catch {
+    rejectSite('INVALID_INPUT', 'Choose a decodable JPEG, PNG or WebP image.');
+  }
+  return { image, hash: createHash('sha256').update(bytes).digest('hex') };
+}
 export async function uploadSiteImage(
   db: PoolClient,
   p: TrustedPolicyContext,
-  i: { commandId: string; releaseId: string; alt: string; base64: string }
+  i: { commandId: string; releaseId: string; alt: string; base64: string },
+  prepared: Awaited<ReturnType<typeof prepareSiteImage>>
 ) {
   const t = p.account.id;
   siteDecision(p, t, 'AP-003', true);
-  if (
-    typeof i.base64 !== 'string' ||
-    i.base64.length > 2800000 ||
-    !/^([A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(i.base64)
-  )
-    rejectSite('INVALID_INPUT', 'Use an image smaller than 2 MB.');
-  const bytes = Buffer.from(i.base64, 'base64');
-  return siteCommand(
-    db,
-    p,
-    i.commandId,
-    'image',
-    { ...i, base64: createHash('sha256').update(bytes).digest('hex') },
-    async () => {
-      const r = await readSiteRelease(db, t, i.releaseId);
-      if (r.state !== 'draft') rejectSite('CONFLICT', 'Select an editable draft.');
-      let image: Buffer;
-      try {
-        const input = sharp(bytes, { limitInputPixels: 28e6, failOn: 'error' });
-        const m = await input.metadata();
-        if (!['png', 'jpeg', 'webp'].includes(m.format) || (m.pages && m.pages > 1)) throw Error();
-        image = await input
-          .autoOrient()
-          .resize({ width: 2200, height: 2200, fit: 'inside', withoutEnlargement: true })
-          .webp({ quality: 83 })
-          .toBuffer();
-      } catch {
-        rejectSite('INVALID_INPUT', 'Choose a decodable JPEG, PNG or WebP image.');
-      }
-      const result = await db.query(
-        'INSERT INTO site_image_assets(tenant_id,site_id,created_by,alt_text,webp)VALUES($1,$2,$3,$4,$5) RETURNING id',
-        [t, r.siteId, p.principal.id, plain(i.alt, 200), image]
-      );
-      return result.rows[0].id as string;
-    }
-  );
+  return siteCommand(db, p, i.commandId, 'image', { ...i, base64: prepared.hash }, async () => {
+    const r = await readSiteRelease(db, t, i.releaseId);
+    if (r.state !== 'draft') rejectSite('CONFLICT', 'Select an editable draft.');
+    const result = await db.query(
+      'INSERT INTO site_image_assets(tenant_id,site_id,created_by,alt_text,webp)VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [t, r.siteId, p.principal.id, plain(i.alt, 200), prepared.image]
+    );
+    return result.rows[0].id as string;
+  });
 }
 export async function submitPublication(db: PoolClient, p: TrustedPolicyContext, i: RevisionCommand) {
   const t = p.account.id;

@@ -1,12 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { authorize } from '../../policy/src/index.ts';
 import { assistantTextRail, type AssistantProvider } from '../../connectors/src/assistant-llm.ts';
 import { accountFor, appendTurn, sha, reveal } from './receptionist-core.ts';
-import { rejectSite, plain, readSiteRelease } from './websites.ts';
-import { submitPublishedIntake } from './intake.ts';
+import { rejectSite, plain, readSiteRelease, withPublishedSite } from './websites.ts';
+import { intakeEligibility, prepareSubmission, submissionDigest, submitPublishedIntake } from './intake.ts';
 type Release = Awaited<ReturnType<typeof readSiteRelease>>;
-async function allowed(db: PoolClient, t: string, r: Release) {
+export async function allowChat(db: PoolClient, t: string, r: Release) {
   const { account, at } = await accountFor(db, t);
   const grants = (
     await db.query<import('../../policy/src/index.ts').Grant>(
@@ -39,7 +39,7 @@ async function allowed(db: PoolClient, t: string, r: Release) {
   if (!decision.allowed) rejectSite('FORBIDDEN', 'Website chat is unavailable.');
 }
 export async function openSiteChat(db: PoolClient, t: string, r: Release) {
-  await allowed(db, t, r);
+  await allowChat(db, t, r);
   if (process.env.NODE_ENV !== 'production')
     await db.query('INSERT INTO comms_simulator_keys(tenant_id) VALUES($1) ON CONFLICT DO NOTHING', [t]);
   const token = randomBytes(32).toString('hex'),
@@ -54,8 +54,8 @@ export async function openSiteChat(db: PoolClient, t: string, r: Release) {
   );
   return { token, expiresIn: 3600 };
 }
-async function verified(db: PoolClient, t: string, r: Release, token: string) {
-  await allowed(db, t, r);
+export async function verified(db: PoolClient, t: string, r: Release, token: string) {
+  await allowChat(db, t, r);
   if (!/^[a-f0-9]{64}$/.test(token)) rejectSite('FORBIDDEN', 'Chat session expired.');
   const row = (
     await db.query(
@@ -66,7 +66,7 @@ async function verified(db: PoolClient, t: string, r: Release, token: string) {
   if (!row) rejectSite('FORBIDDEN', 'Start a new website conversation.');
   return row;
 }
-export async function askWebsite(
+async function chatQuestion(
   db: PoolClient,
   t: string,
   r: Release,
@@ -87,7 +87,7 @@ export async function askWebsite(
       reply = previous.find((v) => v.speaker === 'assistant');
     if (!caller || !reply || (await reveal(db, t, row.id, caller.transcript_ciphertext)) !== text)
       rejectSite('CONFLICT', 'This message ID belongs to different text.');
-    return { text: await reveal(db, t, row.id, reply.transcript_ciphertext) };
+    return { existing: await reveal(db, t, row.id, reply.transcript_ciphertext) };
   }
   if (row.state !== 'engaged') rejectSite('CONFLICT', 'Start a new conversation to ask another question.');
   const n = (
@@ -97,6 +97,22 @@ export async function askWebsite(
     )
   ).rows[0].n;
   if (n >= 80) rejectSite('CONFLICT', 'Start a new conversation.');
+  return { row, text };
+}
+export async function askWebsite(
+  pool: Pool,
+  host: string,
+  token: string,
+  i: { commandId: string; text: string }
+) {
+  const snapshot = await withPublishedSite(pool, host, async (db, t, r) => ({
+    t,
+    r,
+    question: await chatQuestion(db, t, r, token, i)
+  }));
+  const { t, r, question } = snapshot;
+  if (question.existing !== undefined) return { text: question.existing };
+  const { text } = question;
   const evidence = r.pages
     .flatMap((pg) =>
       pg.sections.flatMap((s) => [
@@ -126,25 +142,15 @@ export async function askWebsite(
     evidence: evidence.slice(0, 3)
   });
   const answer = result.text.slice(0, 5000);
-  await appendTurn(db, t, row.id, 'web-q:' + i.commandId, 'caller', text);
-  await appendTurn(db, t, row.id, 'web-a:' + i.commandId, 'assistant', answer);
-  return { text: answer };
+  return withPublishedSite(pool, host, async (db, tenant, release) => {
+    const current = await chatQuestion(db, tenant, release, token, i);
+    if (current.existing !== undefined) return { text: current.existing };
+    await appendTurn(db, tenant, current.row.id, 'web-q:' + i.commandId, 'caller', text);
+    await appendTurn(db, tenant, current.row.id, 'web-a:' + i.commandId, 'assistant', answer);
+    return { text: answer };
+  });
 }
-export async function chatIntake(
-  db: PoolClient,
-  t: string,
-  r: Release,
-  token: string,
-  formToken: string,
-  input: Parameters<typeof submitPublishedIntake>[2],
-  permit: (
-    db: PoolClient,
-    form: { tenantId: string; id: string },
-    feature: 'OPS024' | 'OPS028',
-    inputs: string[]
-  ) => Promise<void>
-) {
-  await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
+export async function chatForm(db: PoolClient, t: string, r: Release, token: string, formToken: string) {
   const row = await verified(db, t, r, token);
   if (row.state !== 'engaged' && !(row.state === 'completed' && row.request))
     rejectSite('CONFLICT', 'Start a new conversation to submit work.');
@@ -158,19 +164,60 @@ export async function chatIntake(
     )
   ).rows[0];
   if (!f) rejectSite('NOT_FOUND', 'That form is unavailable in this conversation.');
-  await permit(db, { tenantId: t, id: f.id }, 'OPS024', Object.keys(input));
-  if (f.definition.bookingType !== 'request')
-    await permit(db, { tenantId: t, id: f.id }, 'OPS028', Object.keys(input));
-  const receipt = await submitPublishedIntake(
-    db,
-    { ...f.definition, version: f.version, id: f.id, tenantId: t, businessName: f.business },
-    { ...input, utm: { ...input.utm, source: 'website', medium: 'chat', campaign: r.subdomain } }
-  );
-  if (row.request && row.request !== receipt.requestId)
-    rejectSite('CONFLICT', 'This conversation has already submitted work.');
-  await db.query(
-    "UPDATE receptionist_conversations SET intake_request_id=$3,booking_visit_id=$4,state='completed',outcome=$5,ended_at=coalesce(ended_at,now()) WHERE tenant_id=$1 AND id=$2",
-    [t, row.id, receipt.requestId, receipt.booking?.visitId ?? null, receipt.booking ? 'booked' : 'request']
-  );
-  return receipt;
+  return {
+    row,
+    form: {
+      ...f.definition,
+      version: f.version,
+      id: f.id,
+      tenantId: t,
+      businessName: f.business
+    } as import('./intake.ts').PublishedIntake
+  };
+}
+export async function chatIntake(
+  pool: Pool,
+  host: string,
+  token: string,
+  formToken: string,
+  input: Parameters<typeof submitPublishedIntake>[2],
+  permit: (
+    db: PoolClient,
+    form: { tenantId: string; id: string },
+    feature: 'OPS024' | 'OPS028',
+    inputs: string[]
+  ) => Promise<void>
+) {
+  async function context(db: PoolClient, t: string, r: Release) {
+    const target = await chatForm(db, t, r, token, formToken);
+    await permit(db, target.form, 'OPS024', Object.keys(input));
+    if (target.form.bookingType !== 'request') await permit(db, target.form, 'OPS028', Object.keys(input));
+    return target;
+  }
+  const snapshot = await withPublishedSite(pool, host, async (db, t, r) => ({
+    ...(await context(db, t, r)),
+    campaign: r.subdomain
+  }));
+  const submission = {
+    ...input,
+    utm: { ...input.utm, source: 'website', medium: 'chat', campaign: snapshot.campaign }
+  };
+  const hash = submissionDigest(submission);
+  const prior = await withPublishedSite(pool, host, async (db, t, r) => {
+    const { form } = await context(db, t, r);
+    return intakeEligibility(db, form, submission, hash);
+  });
+  const photos = prior ? [] : await prepareSubmission(submission, snapshot.form.pages);
+  return withPublishedSite(pool, host, async (db, t, r) => {
+    await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
+    const { row, form } = await context(db, t, r);
+    const receipt = await submitPublishedIntake(db, form, submission, hash, photos);
+    if (row.request && row.request !== receipt.requestId)
+      rejectSite('CONFLICT', 'This conversation has already submitted work.');
+    await db.query(
+      "UPDATE receptionist_conversations SET intake_request_id=$3,booking_visit_id=$4,state='completed',outcome=$5,ended_at=coalesce(ended_at,now()) WHERE tenant_id=$1 AND id=$2",
+      [t, row.id, receipt.requestId, receipt.booking?.visitId ?? null, receipt.booking ? 'booked' : 'request']
+    );
+    return receipt;
+  });
 }

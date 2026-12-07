@@ -56,8 +56,8 @@ test(
       [tenant, message, thread]
     );
     await fixture.query(
-      `INSERT INTO comms_sms_queue(tenant_id,message_id,local_number,remote_address,state,submitted_at)
-    VALUES($1,$2,$3,'+12025550123','submitting',now()-interval '3 minutes')`,
+      `INSERT INTO comms_sms_queue(tenant_id,message_id,local_number,remote_address,state,submitted_at,send_started_at)
+    VALUES($1,$2,$3,'+12025550123','submitting',now()-interval '3 minutes',now()-interval '3 minutes')`,
       [tenant, message, number]
     );
 

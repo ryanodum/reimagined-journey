@@ -1,3 +1,4 @@
+import { proxyFetch } from '../../../../../../packages/contracts/src/proxy-fetch';
 import { NextRequest, NextResponse } from 'next/server';
 import { apiOrigin, staffCookie } from '../../../../lib/origin';
 type Params = { params: Promise<{ parts: string[] }> };
@@ -34,7 +35,7 @@ async function forward(req: NextRequest, ctx: Params) {
       if (val) heads.set(key, val);
     }
   try {
-    const resp = await fetch(apiOrigin() + '/v1/media-library/' + path + req.nextUrl.search, {
+    const resp = await proxyFetch(apiOrigin() + '/v1/media-library/' + path + req.nextUrl.search, {
       headers: heads,
       method: req.method,
       body: upload ? req.body : undefined,

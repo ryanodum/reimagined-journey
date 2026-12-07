@@ -1777,6 +1777,7 @@ erDiagram
   tax_profiles ||..o{ tax_components : "tenant_id,tax_profile_id"
   tax_rates |o..o{ invoice_tax_lines : "tenant_id,rate_id"
   tax_rates ||..o{ tax_components : "tenant_id,tax_rate_id"
+  tax_rates |o..o{ tax_rates : "tenant_id,superseded_by_rate_id"
   tenants ||..o{ access_sessions : "tenant_id"
   tenants ||..o{ accounting_authorizations : "tenant_id"
   tenants ||..o{ accounting_connections : "tenant_id"

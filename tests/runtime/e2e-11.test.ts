@@ -296,7 +296,6 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   assert.equal((await http('/oauth/token', { ...exchange, code_verifier: 'a'.repeat(48) })).code, 400);
   const pair = await http('/oauth/token', exchange);
   assert.equal(pair.code, 200, JSON.stringify(pair.value));
-  assert.equal((await http('/oauth/token', exchange)).code, 400);
   const access = pair.value.access_token,
     mcp = (method: string, params = {}, bearer = access) =>
       http('/mcp', { jsonrpc: '2.0', id: uuid(), method, params }, bearer),
@@ -675,6 +674,7 @@ test('E2E-11 | Member, AI, OAuth and MCP grants remain tenant-bound and deactiva
   assert.equal(rotated.code, 200);
   assert.equal((await http('/oauth/token', refresh)).code, 400);
   assert.equal((await mcp('tools/list', {}, rotated.value.access_token)).code, 401);
+  assert.equal((await http('/oauth/token', { ...exchange, code: narrowCode })).code, 400);
   const permission = 'mutation($i:MemberPermissionInput!){setMemberPermission(input:$i){effect}}',
     key = { capability: 'quotes', action: 'create', memberId: members.admin.id };
   await graph('owner', permission, { i: { ...key, requestId: uuid(), effect: 'deny' } });

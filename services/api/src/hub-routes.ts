@@ -8,6 +8,9 @@ import { PublicLimit } from './public-forms.ts';
 const text={type:'string',minLength:1,maxLength:1024};
 const id={type:'string',format:'uuid'};
 const object=(properties:Record<string,unknown>,required:string[])=>({type:'object',additionalProperties:false,properties,required});
+function browserBinding(header: unknown) {
+  return typeof header === 'string' && /^[a-f0-9]{64}$/.test(header) ? header : undefined;
+}
 function bearer(request:FastifyRequest) {
   const token=/^Bearer ([A-Za-z0-9_.-]{1,512})$/i.exec(request.headers.authorization??'')?.[1];
   if(!token) throw new hub.HubError('UNAUTHORIZED','Open a current Client Hub sign-in link.');
@@ -20,14 +23,14 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
   };
   app.post<{Body:{tenantId:string;email:string;returnInvoiceId?:string}}>('/hub/access/request',{
     schema:{body:object({tenantId:id,email:{...text,maxLength:320},returnInvoiceId:id},['tenantId','email'])}
-  },async(req,reply)=>{await throttle(requestSource(req));await hub.requestHubLogin(pool,req.body);return reply.code(202).send({accepted:true});});
-  app.post<{Body:{token:string}}>('/hub/access/exchange',{schema:{body:object({token:text},['token'])}},
-    async req=>{await throttle(requestSource(req));return hub.exchangeHubLink(pool,req.body.token);});
+  },async(req,reply)=>{await throttle(requestSource(req));await hub.requestHubLogin(pool,{...req.body,browserNonce:browserBinding(req.headers['x-hub-browser'])});return reply.code(202).send({accepted:true});});
+  app.post<{Body:{token:string;confirmDifferentBrowser?:boolean}}>('/hub/access/exchange',{schema:{body:object({token:text,confirmDifferentBrowser:{type:'boolean'}},['token'])}},
+    async req=>{await throttle(requestSource(req));return hub.exchangeBrowserHubLink(pool,req.body.token,{portalExchange:req.headers['x-hub-portal-exchange']==='1',browserNonce:browserBinding(req.headers['x-hub-browser']),confirmDifferentBrowser:req.body.confirmDifferentBrowser});});
   app.post<{Body:{returnInvoiceId?:string}}>('/hub/access/reverify',{
     preValidation:async req=>{req.body ??= {};},
     schema:{body:object({returnInvoiceId:id},[])}
   },async(req,reply)=>{
-    await throttle(requestSource(req));await hub.requestHubReverification(pool,bearer(req),req.body?.returnInvoiceId);return reply.code(202).send({accepted:true});
+    await throttle(requestSource(req));await hub.requestHubReverification(pool,bearer(req),req.body?.returnInvoiceId,browserBinding(req.headers['x-hub-browser']));return reply.code(202).send({accepted:true});
   });
   app.post('/hub/access/logout',async(req,reply)=>{await hub.revokeHubSession(pool,bearer(req));return reply.code(204).send();});
   app.get('/hub/memberships',req=>hub.listHubMemberships(pool,bearer(req)));

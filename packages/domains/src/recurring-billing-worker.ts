@@ -3,7 +3,7 @@ import {resolveInvoiceTerms} from './invoice-terms.ts';
 import type { Pool, PoolClient } from 'pg';
 import { issueInvoiceDocument } from './financial-invoices.ts';
 import { financeTenant } from './financial-ledger.ts';
-import { declineInvoiceCharge } from './financial-payments.ts';
+import { BankDebitLimitError, declineInvoiceCharge } from './financial-payments.ts';
 import { loadInvoiceOrder, receiveInvoiceCharge } from './invoice-checkout.ts';
 import { invoicePaymentRail } from '../../connectors/src/invoice-payments.ts';
 import { authorizeJobWorker } from './jobs-worker.ts';
@@ -26,7 +26,7 @@ export async function nextBillingDay(db: PoolClient, anchor: string, due: string
     [anchor,due,rrule,timezone])).rows[0];
   return row.next;
 }
-async function issueDue(db: PoolClient, t: string, asOf: string): Promise<Status> {
+async function issueDue(db: PoolClient, t: string, asOf: string): Promise<Status | 'deferred'> {
   if (!(await db.query('SELECT 1 ' + cycleSource + ' LIMIT 1', [t, asOf])).rowCount) return 'idle';
   await financeTenant(db, t);
   const s = (
@@ -73,32 +73,55 @@ async function issueDue(db: PoolClient, t: string, asOf: string): Promise<Status
     )
   ).rows[0];
   if (!prior) {
-    const terms=await resolveInvoiceTerms(db,t,s.client_id,s.due);
-    const invoice = await issueInvoiceDocument(db, {
-      tenantId: t,
-      clientId: s.client_id,
-      propertyId: s.property_id,
-      jobId: s.job_id,
-      memberId: s.authorized_by,
-      visitId: s.visit_id,
-      sourceKey: 'recurring/' + s.job_id + '/' + source,
-      issuedOn: s.due,
-      dueOn: terms.dueOn,appliedTerm:{id:terms.termId,label:terms.label},
-      currency: s.currency,
-      lines: [{ description: s.title, quantity: '1', unitPriceMinor: amount, taxable: true }],
-      allowPartial: false,
-      allowCard: true,
-      allowAch: m?.type === 'us_bank_account',
-      ...(s.visit_id ? {} : { billingScheduleId: s.id, cycleOn: s.due }),
-    });
-    const c = (
+    await db.query('SAVEPOINT issue_cycle');
+    try {
+      const terms = await resolveInvoiceTerms(db, t, s.client_id, s.due);
+      const invoice = await issueInvoiceDocument(db, {
+        tenantId: t,
+        clientId: s.client_id,
+        propertyId: s.property_id,
+        jobId: s.job_id,
+        memberId: s.authorized_by,
+        visitId: s.visit_id,
+        sourceKey: 'recurring/' + s.job_id + '/' + source,
+        issuedOn: s.due,
+        dueOn: terms.dueOn,
+        appliedTerm: { id: terms.termId, label: terms.label },
+        currency: s.currency,
+        lines: [{ description: s.title, quantity: '1', unitPriceMinor: amount, taxable: true }],
+        allowPartial: false,
+        allowCard: true,
+        allowAch: m?.type === 'us_bank_account',
+        ...(s.visit_id ? {} : { billingScheduleId: s.id, cycleOn: s.due })
+      });
+      const c = (
+        await db.query(
+          `INSERT INTO recurring_invoice_cycles(tenant_id,job_id,schedule_id,source_key,cycle_on,visit_id,invoice_id)
+     VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+          [t, s.job_id, s.id, source, s.due, s.visit_id, invoice.id]
+        )
+      ).rows[0];
+      await reserveCycle(db, t, c.id, s.authorized_by, randomUUID());
+      await db.query('RELEASE SAVEPOINT issue_cycle');
+    } catch (error) {
+      await db.query('ROLLBACK TO SAVEPOINT issue_cycle');
+      await db.query('RELEASE SAVEPOINT issue_cycle');
+      const reason = error instanceof BankDebitLimitError ? 'bank_debit_limit' : 'cycle_reservation_failed';
       await db.query(
-        `INSERT INTO recurring_invoice_cycles(tenant_id,job_id,schedule_id,source_key,cycle_on,visit_id,invoice_id)
-   VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-        [t, s.job_id, s.id, source, s.due, s.visit_id, invoice.id],
-      )
-    ).rows[0];
-    await reserveCycle(db, t, c.id, s.authorized_by, randomUUID());
+        "UPDATE billing_schedules SET billing_error=$3,retry_at=now()+interval '1 hour' WHERE tenant_id=$1 AND id=$2",
+        [t, s.id, reason]
+      );
+      console.warn('billing.recurring_cycle_held', {
+        tenantId: t,
+        scheduleId: s.id,
+        jobId: s.job_id,
+        cycle: source,
+        reason,
+        code: (error as { code?: string })?.code,
+        retrySeconds: 3600
+      });
+      return 'deferred';
+    }
   }
   const next = s.mode === 'periodic' ? await nextBillingDay(db, s.anchor, s.due, s.rrule, s.tzid) : null;
   await db.query(
@@ -198,7 +221,13 @@ export async function drainRecurringBilling(
   tenantId: string,
   at: Date = new Date(),
 ): Promise<{ issuance: Status; collection: Status }> {
-  const issuance = await tx(pool, tenantId, (db) => issueDue(db, tenantId, at.toISOString()));
+  const issue = () => tx(pool, tenantId, (db) => issueDue(db, tenantId, at.toISOString()));
+  let issuance = await issue();
+  if (issuance === 'deferred') {
+    // Try the next customer immediately. Always leave time in this poll for existing dispatches.
+    const next = await issue();
+    issuance = next === 'deferred' || next === 'idle' ? 'held' : next;
+  }
   let collection = await tx(pool, tenantId, (db) => submitCharge(db, tenantId));
   if (collection === 'processing') collection = await tx(pool, tenantId, (db) => submitCharge(db, tenantId));
   return { issuance, collection };

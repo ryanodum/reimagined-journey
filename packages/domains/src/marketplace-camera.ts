@@ -1,5 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import type { PoolClient } from 'pg';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import {createHash, randomUUID} from 'node:crypto';
+import type {Pool, PoolClient} from 'pg';
 import {
   CompanyCamera,
   LocalCamera,
@@ -13,8 +16,8 @@ import { bad, id, lost, type WorkContext } from './workforce-access.ts';
 import { capability, installation, credentials, forbidden, type Installed } from './partner-installs.ts';
 import { sponsor } from './marketplace-zaps.ts';
 import { appendFieldNote } from './field-records.ts';
-import { stageFieldAsset } from './field-records-media.ts';
-import { enqueue } from './partner-work.ts';
+import { inspectFieldFile, stageFieldFile } from './field-records-media.ts';
+import { enqueue, tenantTransaction } from './partner-work.ts';
 import { digest } from './intake-validation.ts';
 import { grantedScope } from '../../policy/src/facts.ts';
 type Parent = { kind: 'request' | 'quote' | 'job'; id: string; label: string };
@@ -75,7 +78,7 @@ async function recordPhoto(
   property: string,
   photo: CameraImage,
   parent: Parent,
-  port: CameraPort,
+  files: Map<string,CameraFile>,
 ) {
   const t = c.actor.tenantId;
   if (
@@ -96,8 +99,9 @@ async function recordPhoto(
     ctx = await sponsor(db, c);
   const target = { kind: parent.kind, id: parent.id };
   const add = async (uri: string, suffix: string) => {
-    const file = await port.bytes(uri);
-    return stageFieldAsset(db, ctx, {
+    const file = files.get(uri);
+    if (!file) throw Error("Camera photo changed during synchronization.");
+    return stageFieldFile(db, ctx, {
       commandId: randomUUID(),
       parent: target,
       name:
@@ -107,8 +111,7 @@ async function recordPhoto(
         '.' +
         (file.mimeType === 'image/jpeg' ? 'jpg' : file.mimeType.slice(6)),
       mimeType: file.mimeType,
-      bytes: file.bytes,
-    });
+    }, file, file.hash);
   };
   const original = await add(photo.original, ''),
     annotated = photo.annotated ? await add(photo.annotated, '-annotated') : null,
@@ -171,7 +174,27 @@ async function recordPhoto(
   );
   return true;
 }
-export async function syncCamera(db: PoolClient, c: WorkContext, x: Installed, i: Wire, task: string) {
+type CameraFile = { path: string; size: number; hash: Buffer; mimeType: string };
+export type CameraBatch = {
+  fingerprint: Buffer;
+  remote: string;
+  connection: string;
+  account: string;
+  mode: string;
+  photos: CameraImage[];
+  files: Map<string, CameraFile>;
+  parentId?: string;
+};
+type DownloadCamera = (apply: (batch: CameraBatch) => Promise<void>) => Promise<void>;
+export async function syncCamera(
+  db: PoolClient,
+  c: WorkContext,
+  x: Installed,
+  i: Wire,
+  task: string,
+  pool: Pool,
+  batch?: CameraBatch
+) {
   const t = c.actor.tenantId,
     property = id(i.propertyId),
     page = Number(i.page ?? 1);
@@ -181,7 +204,7 @@ export async function syncCamera(db: PoolClient, c: WorkContext, x: Installed, i
   const p = (
     await db.query(
       `SELECT p.address_line AS street_address_1,p.city,p.region AS state,p.postal_code,p.country_code AS country,c.display_name AS name FROM properties p JOIN clients c ON(c.tenant_id,c.id)=(p.tenant_id,p.client_id) WHERE p.tenant_id=$1 AND p.id=$2 AND p.merged_into IS NULL AND c.merged_into IS NULL AND c.archived_at IS NULL`,
-      [t, property],
+      [t, property]
     )
   ).rows[0];
   if (!p) return { skipped: 'inactive property' };
@@ -190,37 +213,94 @@ export async function syncCamera(db: PoolClient, c: WorkContext, x: Installed, i
     city: p.city,
     state: p.state ?? '',
     postal_code: p.postal_code ?? '',
-    country: p.country,
+    country: p.country
   };
-  const port =
-    x.mode === 'simulator' ? localCamera(db, t, x.id) : new CompanyCamera(await credentials(db, t, x));
   const fingerprint = digest(address),
     prior = (
       await db.query(
         'SELECT remote_id,address_fingerprint FROM partner_camera_projects WHERE tenant_id=$1 AND connection_id=$2 AND property_id=$3',
-        [t, x.id, property],
+        [t, x.id, property]
       )
     ).rows[0];
-  const remote: string = prior?.address_fingerprint.equals(fingerprint)
-    ? prior.remote_id
-    : await port.project(address, p.name + ' · ' + p.street_address_1);
+  const knownRemote = prior?.address_fingerprint.equals(fingerprint) ? (prior.remote_id as string) : null;
+  const dest = await destination(db, t, property);
+  if (dest) {
+    const permission = dest.kind === 'request' ? 'requests' : dest.kind === 'quote' ? 'quotes' : 'jobs';
+    if (grantedScope(c.policy.grants, permission, 'read') !== 'all')
+      return forbidden('The source work record is outside the sponsor’s scope.');
+  }
+  if (!batch) {
+    const port: CameraPort =
+      x.mode === 'simulator'
+        ? new LocalCamera(
+            (k) => tenantTransaction(pool, t, (db) => new PartnerSimulator(db, t, x.id).read(k)),
+            (k, v) => tenantTransaction(pool, t, (db) => new PartnerSimulator(db, t, x.id).write(k, v))
+          )
+        : new CompanyCamera(await credentials(db, t, x));
+    // Return the work to the worker so HTTP and image inspection begin after commit.
+    const download: DownloadCamera = async (apply) => {
+      const remote = knownRemote ?? (await port.project(address, p.name + ' · ' + p.street_address_1));
+      const photos = dest ? await port.photos(remote, page) : [];
+      const seen = photos.length
+        ? await tenantTransaction(pool, t, (db) =>
+            db.query<{ photo_id: string; photo_version: string }>(
+              'SELECT photo_id,photo_version FROM partner_camera_files WHERE tenant_id=$1 AND connection_id=$2 AND property_id=$3 AND photo_id=ANY($4::text[])',
+              [t, x.id, property, photos.map((photo) => photo.id)]
+            )
+          )
+        : null;
+      const files = new Map<string, CameraFile>();
+      const dir = await mkdtemp(join(tmpdir(), 'fsm-camera-'));
+      try {
+        for (const photo of photos) {
+          if (seen?.rows.some((r) => r.photo_id === photo.id && r.photo_version === photo.revision)) continue;
+          for (const uri of [photo.original, photo.annotated]) {
+            if (!uri || files.has(uri)) continue;
+            const { bytes, mimeType } = await port.bytes(uri);
+            const path = join(dir, randomUUID());
+            await writeFile(path, bytes, { mode: 0o600 });
+            const file = await inspectFieldFile({ mimeType }, path);
+            files.set(uri, { ...file, mimeType, hash: createHash('sha256').update(bytes).digest() });
+          }
+        }
+        await apply({
+          fingerprint,
+          remote,
+          photos,
+          files,
+          connection: x.id,
+          account: x.external_account,
+          mode: x.mode,
+          parentId: dest?.id
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    };
+    return download;
+  }
+  if (
+    !batch.fingerprint.equals(fingerprint) ||
+    batch.connection !== x.id ||
+    batch.account !== x.external_account ||
+    batch.mode !== x.mode ||
+    (knownRemote && knownRemote !== batch.remote) ||
+    batch.parentId !== dest?.id
+  )
+    throw Error('Camera sync destination changed during download.');
+  const { remote, photos, files } = batch;
   await db.query(
     `INSERT INTO partner_camera_projects(tenant_id,connection_id,property_id,remote_id,address_fingerprint) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,connection_id,property_id) DO UPDATE SET remote_id=EXCLUDED.remote_id,address_fingerprint=EXCLUDED.address_fingerprint`,
-    [t, x.id, property, remote, fingerprint],
+    [t, x.id, property, remote, fingerprint]
   );
-  const dest = await destination(db, t, property);
   if (!dest) return { project: remote, added: 0, paused: true };
-  const permission = dest.kind === 'request' ? 'requests' : dest.kind === 'quote' ? 'quotes' : 'jobs';
-  if (grantedScope(c.policy.grants, permission, 'read') !== 'all')
-    return forbidden('The source work record is outside the sponsor’s scope.');
-  const photos = await port.photos(remote, page);
   let added = 0;
-  for (const file of photos) if (await recordPhoto(db, c, x, property, file, dest, port)) added++;
+  for (const file of photos) if (await recordPhoto(db, c, x, property, file, dest, files)) added++;
   if (photos.length === 10)
     await enqueueCameraDb(db, t, x, property, 'page/' + task + '/' + (page + 1), page + 1);
   await db.query(
     'UPDATE partner_camera_projects SET last_synced_at=now() WHERE tenant_id=$1 AND connection_id=$2 AND property_id=$3',
-    [t, x.id, property],
+    [t, x.id, property]
   );
   return { project: remote, added, recordKind: dest.kind, recordId: dest.id };
 }

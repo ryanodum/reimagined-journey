@@ -5,15 +5,7 @@ import type { TrustedPolicyContext } from '../../policy/src/index.ts';
 import { contentKey, fail } from './receptionist-core.ts';
 import { threadTarget, humanNumber, permission, smsConsent } from './communications.ts';
 import { phoneOrigin } from '../../connectors/src/telephony.ts';
-export async function storeTextImage(
-  db: PoolClient,
-  t: string,
-  thread: string,
-  member: string | null,
-  command: string,
-  bytes: Buffer,
-  mime: string
-) {
+export async function inspectTextImage(bytes: Buffer, mime: string) {
   if (
     bytes.length < 1 ||
     bytes.length > 5_000_000 ||
@@ -21,6 +13,26 @@ export async function storeTextImage(
   )
     fail('INVALID_INPUT', 'Upload a JPEG, PNG or WebP image up to 5 MB.');
   const digest = createHash('sha256').update(bytes).digest();
+  try {
+    const image = sharp(bytes, { limitInputPixels: 32_000_000, failOn: 'error' });
+    const meta = await image.metadata();
+    if ('image/' + meta.format !== mime || (meta.pages && meta.pages > 1))
+      fail('INVALID_INPUT', 'Image content does not match its file type.');
+    await image.stats();
+  } catch {
+    fail('INVALID_INPUT', 'The complete image could not be decoded.');
+  }
+  return { bytes, mime, digest };
+}
+export async function storeTextImage(
+  db: PoolClient,
+  t: string,
+  thread: string,
+  member: string | null,
+  command: string,
+  image: Awaited<ReturnType<typeof inspectTextImage>>
+) {
+  const { bytes, mime, digest } = image;
   const saved = (
     await db.query<{ id: string; thread_id: string; uploader_id: string | null; sha256: Buffer }>(
       'SELECT b.id,b.thread_id,b.uploader_id,m.sha256 FROM comms_image_bytes b JOIN media_assets m ON(m.tenant_id,m.id)=(b.tenant_id,b.id) WHERE b.tenant_id=$1 AND b.command_id=$2',
@@ -31,15 +43,6 @@ export async function storeTextImage(
     if (saved.thread_id !== thread || saved.uploader_id !== member || !saved.sha256.equals(digest))
       fail('CONFLICT', 'Upload ID already used.');
     return saved.id;
-  }
-  try {
-    const image = sharp(bytes, { limitInputPixels: 32_000_000, failOn: 'error' });
-    const meta = await image.metadata();
-    if ('image/' + meta.format !== mime || (meta.pages && meta.pages > 1))
-      fail('INVALID_INPUT', 'Image content does not match its file type.');
-    await image.stats();
-  } catch {
-    fail('INVALID_INPUT', 'The complete image could not be decoded.');
   }
   const id = randomUUID(),
     name = 'Message image.' + (mime === 'image/jpeg' ? 'jpg' : mime.substring(6));
@@ -53,21 +56,23 @@ export async function storeTextImage(
   );
   return id;
 }
-export async function uploadTextImage(
-  db: PoolClient,
-  p: TrustedPolicyContext,
-  thread: string,
-  cmd: string,
-  bytes: Buffer,
-  mime: string
-) {
+export async function authorizeTextImage(db: PoolClient, p: TrustedPolicyContext, thread: string) {
   const { target, r } = await threadTarget(db, p, thread),
     n = await humanNumber(db, p.account.id, r.local_number_id);
   permission(p, 'AP-102', 'write', target, {
     humanBoundNumber: n?.id === r.local_number_id,
     communication: await smsConsent(db, p.account.id, r.remote_address, r.local_number_id)
   });
-  return storeTextImage(db, p.account.id, thread, p.principal.id, cmd, bytes, mime);
+}
+export async function uploadTextImage(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  thread: string,
+  cmd: string,
+  image: Awaited<ReturnType<typeof inspectTextImage>>
+) {
+  await authorizeTextImage(db, p, thread);
+  return storeTextImage(db, p.account.id, thread, p.principal.id, cmd, image);
 }
 export async function bindTextImages(
   db: PoolClient,

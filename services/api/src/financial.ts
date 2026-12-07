@@ -50,11 +50,13 @@ export const financialSchema = `
  extend type Query{invoiceReceipts(invoiceId:ID!):[StaffReceipt!]!}
  extend type Mutation{deliverPaymentReceipt(input:ReceiptDeliveryInput!):ReceiptDeliveryCommand!,recordExternalPayment(input:FinancialRecordPayment!):Answers!}
  input TaxRateInput{commandId:ID!,name:String!,jurisdiction:String!,percent:String!,effectiveOn:String!}
+ input ReplaceTaxRateInput{commandId:ID!,rateId:ID!,effectiveOn:String!,percent:String!,name:String,jurisdiction:String}
+ input RetireTaxRateInput{commandId:ID!,rateId:ID!,effectiveOn:String!}
  input TaxGroupInput{commandId:ID!,name:String!,region:String!,rateIds:[ID!]!,discountOrder:String!}
  input DefaultTaxInput{commandId:ID!,profileId:ID!}
  input DocumentTaxInput{commandId:ID!,kind:String!,recordId:ID!,profileId:ID!,expectedVersion:Int}
  extend type Query{taxSettings:Answers! invoiceTaxDetail(invoiceId:ID!):Answers!}
- extend type Mutation{createTaxRate(input:TaxRateInput!):Answers!,createTaxGroup(input:TaxGroupInput!):Answers!,setDefaultTax(input:DefaultTaxInput!):Answers!,setDocumentTaxes(input:DocumentTaxInput!):Answers!}
+ extend type Mutation{replaceTaxRate(input:ReplaceTaxRateInput!):Answers!,retireTaxRate(input:RetireTaxRateInput!):Answers!,createTaxRate(input:TaxRateInput!):Answers!,createTaxGroup(input:TaxGroupInput!):Answers!,setDefaultTax(input:DefaultTaxInput!):Answers!,setDocumentTaxes(input:DocumentTaxInput!):Answers!}
  input InvoiceStatusInput{commandId:ID!,invoiceId:ID!,expectedRevision:Int!,action:String!,effectiveOn:String!,reason:String!}
  input BatchVisitInput{id:ID!,version:Int!}
  input InvoiceBatchInput{commandId:ID!,reminderIds:[ID!]!,consolidate:Boolean!,issuedOn:String!,dueOn:String,completeVisits:[BatchVisitInput!],acceptWarnings:Boolean}
@@ -125,6 +127,7 @@ export const financialResolvers = {
     receivablesTrialBalance: (_: unknown, __: unknown, ctx: ApiContext) => run(ctx, false, trialBalance),
   },
   Mutation: {
+    replaceTaxRate:mutation(tax.replaceTaxRate),retireTaxRate:mutation(tax.retireTaxRate),
     createTaxRate: mutation(tax.createTaxRate),createTaxGroup: mutation(tax.createTaxGroup),
     setDefaultTax: mutation(tax.setDefaultTax),setDocumentTaxes: mutation(tax.setDocumentTaxes),
     deliverPaymentReceipt:mutation(deliverPaymentReceipt),

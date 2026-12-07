@@ -435,7 +435,7 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string)
           'The processor adjustment requires a corresponding posted settlement before payout.',
         );
     }
-    if (parts.reduce((a, x) => a + x.amount, 0n) !== bank || bank <= 0n)
+    if (parts.reduce((a, x) => a + x.amount, 0n) !== bank || !parts.some(part => part.amount !== 0n))
       fail('CONFLICT', 'Payout components do not reconcile to the bank amount.');
     if (
       (
@@ -450,7 +450,10 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string)
       entry = await post('payout.paid', 'payout/' + id, [
         { account: 'settlement_bank', amount: bank },
         { account: 'processor_fees', amount: instant },
-        { account: 'processor_clearing', amount: -(bank + instant) },
+        // For a zero movement, show the offsetting gross clearing entries from the settlement.
+        ...(bank === 0n && instant === 0n
+          ? parts.filter(part => part.amount !== 0n).map(part => ({account:'processor_clearing' as const,amount:-part.amount}))
+          : [{account:'processor_clearing' as const,amount:-(bank + instant)}]),
       ]);
     await db.query(
       "INSERT INTO payouts(tenant_id,id,gateway_id,provider_ref,speed,currency,net_minor,instant_fee_minor,arrival_on,state,entry_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'paid',$10)",
@@ -735,11 +738,13 @@ export async function simulatorEvent(
     for (const id of i.refundIds ?? []) {
       const r = (
         await db.query(
-          "SELECT provider_ref,principal_minor,tip_minor FROM refunds WHERE tenant_id=$1 AND id=$2 AND state='settled'",
+          "SELECT r.provider_ref,r.principal_minor,r.tip_minor,p.currency FROM refunds r JOIN payments p ON (p.tenant_id,p.id)=(r.tenant_id,r.payment_id) WHERE r.tenant_id=$1 AND r.id=$2 AND r.state='settled'",
           [t, uuid(id)],
         )
       ).rows[0];
       if (!r) fail('CONFLICT', 'Refund has not settled.');
+      if (currency && currency !== r.currency) fail('CONFLICT','Mixed payout currency.');
+      currency = r.currency;
       const n = -(BigInt(r.principal_minor) + BigInt(r.tip_minor));
       net += n;
       parts.push({
@@ -750,8 +755,8 @@ export async function simulatorEvent(
         fee: '0',
       });
     }
-    if (!currency || net <= 0n || new Set(parts.map((x) => x.balanceRef)).size !== parts.length)
-      fail('INVALID_INPUT', 'Select distinct settled items for a positive payout.');
+    if (!currency || new Set(parts.map((x) => x.balanceRef)).size !== parts.length)
+      fail('INVALID_INPUT', 'Select distinct settled items for the payout.');
     fact = {
       kind: 'payout',
       id: 'po_sim' + key,

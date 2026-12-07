@@ -1,35 +1,66 @@
-import { Readable,Transform } from 'node:stream';
-import type { FastifyReply,FastifyRequest } from 'fastify';
+import { Readable, Transform } from 'node:stream';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { requestSource } from './source.ts';
 
 export class UploadCapacityError extends Error {}
-/** Reserve memory only for requests whose declared or observed payload exceeds the threshold. */
-export function streamedUploadLimit(threshold=8_000_000,maxLarge=1) {
-  const large=new Set<FastifyRequest>();
-  return (req:FastifyRequest,reply:FastifyReply,payload:Readable,done:(error:Error|null,output?:Readable)=>void)=>{
-    const reserve=()=>{
-      if(large.has(req))return;
-      if(large.size>=maxLarge)throw new UploadCapacityError('A large upload is already in progress.');
-      large.add(req);
-      const release=()=>large.delete(req);
-      reply.raw.once('close',release);
-      reply.raw.once('finish',release);
-    };
-    const rawLength=req.headers['content-length'];
-    if(rawLength!==undefined) {
-      try{if(Number(rawLength)>threshold)reserve();}catch(error){done(error as Error);return;}
-      done(null,payload);return;
-    }
-    let size=0;
-    const stream=new Transform({
-      transform(chunk,encoding,callback){
-        size+=Buffer.isBuffer(chunk)?chunk.length:Buffer.byteLength(chunk,encoding);
-        try { if(size>threshold)reserve();callback(null,chunk); }
-        catch(error){callback(error as Error);}
+
+const activeSources = new Set<string>();
+
+/** Count large bodies through response completion, including time spent decoding buffered JSON. */
+export function streamedUploadLimit(threshold = 8_000_000, maxLarge = 1, idleMillis = 15_000) {
+  let active = 0;
+  return (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    payload: Readable,
+    done: (error: Error | null, output?: Readable) => void
+  ) => {
+    const source = requestSource(req);
+    let size = 0,
+      reserved = false;
+    const stream = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        timer.refresh();
+        size += chunk.length;
+        if (!reserved && size > threshold) {
+          if (active >= maxLarge || activeSources.has(source))
+            return callback(new UploadCapacityError('A large upload is already in progress.'));
+          activeSources.add(source);
+          active++;
+          reserved = true;
+        }
+        callback(null, chunk);
       }
     });
-    Object.defineProperty(stream,'receivedEncodedLength',{get:()=>size});
-    payload.on('error',err=>stream.destroy(err));
-    done(null,stream);
+    Object.defineProperty(stream, 'receivedEncodedLength', { get: () => size });
+    const timer = setTimeout(() => {
+      stream.destroy(Object.assign(new Error('Upload timed out.'), { statusCode: 408 }));
+      req.raw.destroy();
+    }, idleMillis).unref();
+    function cleanup() {
+      clearTimeout(timer);
+      if (reserved) {
+        activeSources.delete(source);
+        active--;
+        reserved = false;
+      }
+      payload.unpipe(stream);
+      payload.off('error', onError);
+      payload.off('end', onEnd);
+      req.raw.off('aborted', onAbort);
+      reply.raw.off('close', cleanup);
+      reply.raw.off('finish', cleanup);
+    }
+    const onEnd = () => clearTimeout(timer);
+    const onError = (error: Error) => stream.destroy(error);
+    const onAbort = () => stream.destroy(new Error('Upload interrupted.'));
+    payload.once('end', onEnd);
+    payload.once('error', onError);
+    req.raw.once('aborted', onAbort);
+    reply.raw.once('close', cleanup);
+    reply.raw.once('finish', cleanup);
+    stream.once('error', cleanup);
+    done(null, stream);
     payload.pipe(stream);
   };
 }

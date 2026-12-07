@@ -62,8 +62,15 @@ async function processEvent(db: PoolClient, t: string) {
     t,
     event.id
   ]);
-  let clientId: string | null = null,
-    topic = event.topic;
+  async function review(clientId: string, topic: string) {
+    try {
+      await queueReview(db, t, event.id, topic, clientId, event.retention_clock_at ?? event.recorded_at);
+    } catch (e) {
+      if (!['FORBIDDEN', 'NOT_FOUND'].includes((e as { code: string }).code)) throw e;
+    }
+  }
+  const topic = event.topic;
+  let clientId: string | null = null;
   if (topic === 'job.closed') {
     const j = (
       await db.query("SELECT client_id FROM jobs WHERE tenant_id=$1 AND id=$2 AND status='closed'", [
@@ -87,30 +94,27 @@ async function processEvent(db: PoolClient, t: string) {
       )
     ).rows[0]?.client_id;
   else {
-    const inv = topic === 'payment.settled' ? event.payload.invoiceId : event.aggregate_id;
-    if (inv) {
+    const invoices = topic === 'payment.settled'
+      ? [...new Set<string>([event.payload.invoiceId, ...(event.payload.invoiceIds ?? [])].filter(Boolean))]
+      : [event.aggregate_id];
+    for (const inv of invoices) {
       try {
         await refreshRevenue(db, t, inv);
       } catch (e) {
         if (!['FORBIDDEN', 'NOT_FOUND'].includes((e as { code: string }).code)) throw e;
       }
       if (topic !== 'invoice.issued') {
-        clientId = (
+        const paid = (
           await db.query("SELECT client_id FROM invoices WHERE tenant_id=$1 AND id=$2 AND state='paid'", [
             t,
             inv
           ])
-        ).rows[0]?.client_id;
-        topic = 'invoice.paid';
+        ).rows[0];
+        if (paid) await review(paid.client_id,'invoice.paid');
       }
     }
   }
-  if (clientId)
-    try {
-      await queueReview(db, t, event.id, topic, clientId, event.retention_clock_at ?? event.recorded_at);
-    } catch (e) {
-      if (!['FORBIDDEN', 'NOT_FOUND'].includes((e as { code: string }).code)) throw e;
-    }
+  if (clientId) await review(clientId,topic);
   return true;
 }
 export class SimulatedRetentionMessenger implements QuoteMessenger {

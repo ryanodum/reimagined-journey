@@ -53,6 +53,8 @@ const redisUrl = required('FSM_REDIS_URL');
 const pool = new pg.Pool({
   connectionString: required('FSM_WORKER_DATABASE_URL'),
   max: 12,
+  lock_timeout: 4000,
+  idle_in_transaction_session_timeout: 15000,
   connectionTimeoutMillis: 5000
 });
 const runtime = new OutboxWorker(pool, tenants);
@@ -79,6 +81,7 @@ const assignments = [...tenants].map((tenantId) => {
   return { tenantId, queue, worker };
 });
 
+pool.on('connect', client => client.on('error', () => {}));
 pool.on('error', () => console.error('Idle worker database connection lost'));
 const processing = assignments.map(({ worker }) =>
   worker.run().catch(() => {

@@ -423,7 +423,7 @@ export async function uploadLibraryFile(
   db: PoolClient,
   c: FieldRecordContext,
   i: Upload,
-  file: string,
+  file: Parameters<typeof stageFieldFile>[3],
   digest: Buffer
 ) {
   return uploadInto(db, c, i, (p) =>

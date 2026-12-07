@@ -166,7 +166,9 @@ export async function expenseWorkspace(
     : null;
   return {
     jobs: visibleJobs,
-    currency: (await config(db, t)).currency,
+    ...(await db.query<{currency:string;today:string}>(
+      'SELECT currency,(now() AT TIME ZONE timezone)::date::text today FROM tenants WHERE id=$1', [t]
+    )).rows[0],
     canScan: allowedExpense(c, 'EXT-005', undefined, undefined, true),
     canForward,
     forwardAddress: tag ? tag + '@' + forwardDomain() : null,
@@ -184,7 +186,7 @@ export async function reviewReceipt(db: PoolClient, c: WorkContext, docId: strin
   const t = c.actor.tenantId,
     r = (
       await db.query(
-        `SELECT d.*,s.requested_mode,s.member_id,s.job_hint_id FROM ocr_documents d JOIN ocr_submissions s ON(s.tenant_id,s.id)=(d.tenant_id,d.submission_id) WHERE d.tenant_id=$1 AND d.id=$2 FOR UPDATE OF d`,
+        `SELECT d.*,d.document_date::text document_day,s.requested_mode,s.member_id,s.job_hint_id FROM ocr_documents d JOIN ocr_submissions s ON(s.tenant_id,s.id)=(d.tenant_id,d.submission_id) WHERE d.tenant_id=$1 AND d.id=$2 FOR UPDATE OF d`,
         [t, id(docId)],
       )
     ).rows[0];
@@ -199,9 +201,7 @@ export async function reviewReceipt(db: PoolClient, c: WorkContext, docId: strin
       reference = i.reference === undefined ? r.invoice_reference : note(i.reference, 200);
     const date =
       i.date === undefined
-        ? r.document_date
-          ? new Date(r.document_date).toISOString().slice(0, 10)
-          : null
+        ? r.document_day
         : day(i.date);
     const amount = i.amountMinor ?? r.total_minor,
       job = i.jobId === undefined ? r.proposed_job_id : i.jobId;

@@ -5,7 +5,7 @@ import { withStaffContext, type ApiContext } from './staff-context.ts';
 import { authenticate, login, IdentityError, revokeSession, resetPassword } from '../../../packages/domains/src/identity.ts';
 import { DeveloperError, inTenant, uuid } from '../../../packages/domains/src/developer-oauth.ts';
 import { admit } from './budget.ts';
-import { requestSource } from './source.ts';
+import { requestSource, staffLoginAccount } from './source.ts';
 import { beginOwnership, confirmOwnership } from '../../../packages/domains/src/location-ownership.ts';
 import * as sec from '../../../packages/domains/src/account-security.ts';
 export const securitySchema = `
@@ -46,7 +46,7 @@ export function ownerFailure(reply:FastifyReply,e:unknown) {
   if(status===429)reply.header('retry-after','300');
   return reply.header('cache-control','no-store').code(status).send({error:{message}});
 }
-export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:Pool) {
+export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:Pool,publicPool=pool) {
   const actorCtx=(actor:Awaited<ReturnType<typeof authenticate>>):ApiContext=>({actor,appPool:pool,transport:'authenticated_service'});
   const transferIds={requestId:{type:'string',format:'uuid'},successorId:{type:'string',format:'uuid'}};
   function transferFailure(reply:FastifyReply,e:unknown) {
@@ -87,9 +87,12 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
   app.post<{Body:{tenantId:string;email:string;phone:string;password:string;recoveryCode:string}}>('/v1/security/recover-phone',async(req,r)=>{
     let issued:string|undefined;
     try{
-      const rate=await admit(pool,'login_source','phone-recovery/'+requestSource(req),1);if(!rate.allowed)return r.header('retry-after',rate.wait_seconds).code(429).send({error:{message:'Try again later.'}});
+      const rate=await admit(publicPool,'login_source','phone-recovery/'+requestSource(req),1);if(!rate.allowed)return r.header('retry-after',rate.wait_seconds).code(429).send({error:{message:'Try again later.'}});
       const i=req.body;
-      if(!i || typeof i.recoveryCode!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(i.recoveryCode)) throw new IdentityError();
+      if (!i || typeof i.tenantId !== 'string' || typeof i.email !== 'string') throw new IdentityError();
+      const account = await admit(publicPool,'login_account',staffLoginAccount(i.tenantId,i.email,requestSource(req)),1);
+      if (!account.allowed) return r.header('retry-after',account.wait_seconds).code(429).send({error:{message:'Try again later.'}});
+      if(typeof i.recoveryCode!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(i.recoveryCode)) throw new IdentityError();
       const session=await login(identity,i);issued=session.accessToken;
       const a=await authenticate(identity,issued);
       const result=await withStaffContext(actorCtx(a),true,(db,p)=>sec.beginPhoneChange(db,p,a,identity,{password:i.password,phone:i.phone,recoveryCode:i.recoveryCode}));
@@ -97,10 +100,10 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
     }catch(e){if(issued)await revokeSession(identity,issued).catch(()=>{});return ownerFailure(r,e);}
   });
   app.post<{Body:{handle:string;code:string;remember?:boolean}}>('/v1/security/confirm-login',async(req,r)=>{
-    try {const result=await sec.confirmLogin(pool,req.body);if('denied' in result)return r.code(403).send({error:{message:'Expired or invalid verification code.'}});return r.header('cache-control','no-store').send(result);}catch(e){return ownerFailure(r,e);}
+    try {const result=await sec.confirmLogin(publicPool,req.body);if('denied' in result)return r.code(403).send({error:{message:'Expired or invalid verification code.'}});return r.header('cache-control','no-store').send(result);}catch(e){return ownerFailure(r,e);}
   });
   app.post<{Body:{handle:string;code:string}}>('/v1/security/confirm-recovered-phone',async(req,r)=>{
-    try {const result=await sec.confirmRecoveredPhone(pool,req.body);if('denied' in result)return ownerFailure(r,new IdentityError());return r.header('cache-control','no-store').send(result);}catch(e){return ownerFailure(r,e);}
+    try {const result=await sec.confirmRecoveredPhone(publicPool,req.body);if('denied' in result)return ownerFailure(r,new IdentityError());return r.header('cache-control','no-store').send(result);}catch(e){return ownerFailure(r,e);}
   });
   app.post<{ Body: { tenantId: string; email: string } }>('/v1/credential/recover', async (req, r) => {
     const b = req.body ?? {},
@@ -108,7 +111,7 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
         .trim()
         .toLowerCase();
     if (!email || email.length > 254) return r.code(400).send({ error: { message: 'Enter a valid email.' } });
-    const rate = await admit(pool, 'login_source', 'recovery/' + requestSource(req), 1);
+    const rate = await admit(publicPool, 'login_source', 'recovery/' + requestSource(req), 1);
     if (!rate.allowed)
       return r
         .header('retry-after', rate.wait_seconds)
@@ -120,7 +123,7 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
     } catch {
       return r.code(202).send({ accepted: true });
     }
-    await inTenant(pool, t, async (db) => {
+    await inTenant(publicPool, t, async (db) => {
       await db.query(
         'INSERT INTO security_recovery_requests(tenant_id,email) SELECT id,$2 FROM tenants WHERE id=$1',
         [t, email],
@@ -135,7 +138,7 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
     '/api/identity/graphql/2026-11-01',
     { bodyLimit: 16384 },
     async (req, r) => {
-      const rate = await admit(pool, 'login_source', 'recovery-reset/' + requestSource(req), 1);
+      const rate = await admit(publicPool, 'login_source', 'recovery-reset/' + requestSource(req), 1);
       if (!rate.allowed)
         return r
           .code(429)
@@ -176,7 +179,7 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
     },
   );
   app.post<{ Body: { token: string; password: string } }>('/v1/credential/reset', async (req, r) => {
-    const rate = await admit(pool, 'login_source', 'recovery-reset/' + requestSource(req), 1);
+    const rate = await admit(publicPool, 'login_source', 'recovery-reset/' + requestSource(req), 1);
     if (!rate.allowed)
       return r
         .code(429)

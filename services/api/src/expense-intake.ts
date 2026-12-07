@@ -1,3 +1,5 @@
+import { admit } from './budget.ts';
+import { requestSource } from './source.ts';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -124,62 +126,63 @@ async function acceptMail(pool: Pool, i: Mail) {
     return lost('Forwarding destination unavailable.');
   if (!i.MessageID.trim() || !i.Attachments.length || i.Attachments.length > 25)
     return bad('Invalid inbound message.');
-  const db = await pool.connect(),
-    dir = await mkdtemp(join(tmpdir(), 'fsm-receipt-mail-'));
+  const target = (await pool.query('SELECT * FROM fsm.expense_forward_target($1)', [parts[0]])).rows[0];
+  if (!target) return lost('Forwarding destination unavailable.');
+  const dir = await mkdtemp(join(tmpdir(), 'fsm-receipt-mail-'));
   try {
-    await db.query('BEGIN');
-    const target = (await db.query('SELECT * FROM fsm.expense_forward_target($1)', [parts[0]])).rows[0];
-    if (!target) return lost('Forwarding destination unavailable.');
-    const t = target.tenant_id;
-    await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [t]);
-    await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
-    if (
-      !(
-        await db.query(
-          'SELECT FROM expense_dropboxes WHERE tenant_id=$1 AND id=$2 AND active AND owner_member_id=$3',
-          [t, target.box_id, target.owner_id],
-        )
-      ).rowCount
-    )
-      return lost('Forwarding destination unavailable.');
-    const c = await delegatedExpenseAuthority(db, t, target.owner_id, target.box_id);
-    access(c, 'EXT-002', tenantTarget(c));
-    const data = i.Attachments.map((a) => {
-      if (!/^[a-zA-Z0-9+/]+={0,2}$/.test(a.Content)) return bad('Invalid encoded attachment.');
+    const data = [];
+    for (const [index, a] of i.Attachments.entries()) {
+      if (typeof a?.Content !== 'string' || !/^[a-zA-Z0-9+/]+={0,2}$/.test(a.Content))
+        return bad('Invalid encoded attachment.');
       const bytes = Buffer.from(a.Content, 'base64');
       if (bytes.length !== a.ContentLength) return bad('Attachment size mismatch.');
-      return { name: a.Name, mime: a.ContentType, size: bytes.length, bytes };
-    });
-    const key = 'mail:' + target.box_id + ':' + i.MessageID;
-    const batch = await beginExpenseBatch(db, c, {
-      commandId: mailKey(key),
-      source: key,
-      channel: 'email',
-      dropbox: target.box_id,
-      mode: 'auto',
-      files: data.map(({ bytes, ...meta }) => meta),
-    });
-    for (let n = 0; n < data.length; n++) {
-      const f = data[n],
-        path = join(dir, String(n));
-      await writeFile(path, f.bytes, { mode: 0o600 });
-      await storeReceiptFile(
-        db,
-        c,
-        batch.batchId,
-        n + 1,
+      const path = join(dir, String(index));
+      await writeFile(path, bytes, { mode: 0o600 });
+      data.push({
+        file: { name: a.Name, mime: a.ContentType, size: bytes.length },
         path,
-        createHash('sha256').update(f.bytes).digest(),
-      );
+        hash: createHash('sha256').update(bytes).digest()
+      });
     }
-    const sealed = await sealExpenseBatch(db, c, batch.batchId);
-    await db.query('COMMIT');
-    return sealed;
-  } catch (e) {
-    await db.query('ROLLBACK');
-    throw e;
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const t = target.tenant_id;
+      await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [t]);
+      await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
+      if (
+        !(
+          await db.query(
+            'SELECT FROM expense_dropboxes WHERE tenant_id=$1 AND id=$2 AND active AND owner_member_id=$3 AND address_key=$4',
+            [t, target.box_id, target.owner_id, parts[0]]
+          )
+        ).rowCount
+      )
+        return lost('Forwarding destination unavailable.');
+      const c = await delegatedExpenseAuthority(db, t, target.owner_id, target.box_id);
+      access(c, 'EXT-002', tenantTarget(c));
+      const key = 'mail:' + target.box_id + ':' + i.MessageID;
+      const batch = await beginExpenseBatch(db, c, {
+        commandId: mailKey(key),
+        source: key,
+        channel: 'email',
+        dropbox: target.box_id,
+        mode: 'auto',
+        files: data.map((item) => item.file)
+      });
+      for (const [index, item] of data.entries()) {
+        await storeReceiptFile(db, c, batch.batchId, index + 1, item.path, item.hash);
+      }
+      const sealed = await sealExpenseBatch(db, c, batch.batchId);
+      await db.query('COMMIT');
+      return sealed;
+    } catch (e) {
+      await db.query('ROLLBACK');
+      throw e;
+    } finally {
+      db.release();
+    }
   } finally {
-    db.release();
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -305,11 +308,18 @@ export function registerExpenseIntake(app: FastifyInstance, pool: Pool, session:
     { schema: { body: shape({ action: { enum: ['enable', 'rotate', 'disable'] } }) } },
     (req, rep) => result(rep, () => actor(req, true, (db, c) => expenseForwarding(db, c, req.body.action))),
   );
-  app.post<{ Body: Mail }>('/v1/expenses/inbound', { bodyLimit: 37_000_000 }, (req, rep) =>
-    result(rep, async () => {
+  app.post<{ Body: Mail }>('/v1/expenses/inbound', {
+    bodyLimit: 37_000_000,
+    onRequest: async (req, rep) => {
+      const budget = await admit(pool, 'login_source', 'expense-mail|' + requestSource(req), 1);
+      if (!budget.allowed)
+        return rep.code(429).header('retry-after', budget.wait_seconds).send({ error: { message: 'Try again shortly.' } });
       const auth = authValue();
       if (!auth || !equal(auth, String(req.headers.authorization ?? '')))
-        return rep.code(401).send({ error: { message: 'Inbound delivery authentication required.' } });
+        return rep.header('Cache-Control','private, no-store').code(401).send({ error: { message: 'Inbound delivery authentication required.' } });
+    }
+  }, (req, rep) =>
+    result(rep, async () => {
       const b = req.body;
       if (
         !b ||
@@ -324,7 +334,7 @@ export function registerExpenseIntake(app: FastifyInstance, pool: Pool, session:
   if (process.env.NODE_ENV !== 'production')
     app.post<{ Body: Mail }>(
       '/v1/expenses/simulate-email',
-      { bodyLimit: 37_000_000, schema: { body: mailShape } },
+      { bodyLimit: 37_000_000, onRequest:async req=>{await session(req);}, schema: { body: mailShape } },
       (req, rep) =>
         result(rep, async () => {
           await actor(req, true, async (db, c) => {

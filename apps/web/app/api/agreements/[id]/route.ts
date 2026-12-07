@@ -1,3 +1,4 @@
+import { proxyFetch } from '../../../../../../packages/contracts/src/proxy-fetch';
 import { NextRequest, NextResponse } from 'next/server';
 import { apiOrigin, staffCookie } from '../../../../lib/origin';
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -6,7 +7,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     return new NextResponse(null, { status: 404 });
   const token = req.cookies.get(staffCookie)?.value;
   if (!token) return new NextResponse(null, { status: 401 });
-  const result = await fetch(apiOrigin() + '/v1/partners/docusign/agreements/' + id + '/document', {
+  const result = await proxyFetch(apiOrigin() + '/v1/partners/docusign/agreements/' + id + '/document', {
     headers: { authorization: 'Bearer ' + token },
     cache: 'no-store',
   });

@@ -4,11 +4,11 @@ import { voiceProfiles } from '../../../packages/connectors/src/receptionist-aud
 import { routeIncoming } from '../../../packages/domains/src/receptionist-operations.ts';
 import { yesReply } from '../../../packages/domains/src/service-notices.ts';
 import { receptionistSmsAction } from '../../../packages/domains/src/receptionist-sms.ts';
-import { configuredPlaces } from '../../../packages/connectors/src/places.ts';
+import { configuredPlaces, type AddressPort } from '../../../packages/connectors/src/places.ts';
 import { registerVoiceRecordings, recordingWriter } from './voice-recordings.ts';
 import { proveCallerPhone } from '../../../packages/domains/src/receptionist-changes.ts';
-import { storeTextImage, bindTextImages } from '../../../packages/domains/src/message-images.ts';
-import { receivePhoneMedia } from '../../../packages/connectors/src/phone-media.ts';
+import { inspectTextImage, storeTextImage, bindTextImages } from '../../../packages/domains/src/message-images.ts';
+import { readSimulatedPhoneMedia, downloadPhoneMedia } from '../../../packages/connectors/src/phone-media.ts';
 import { randomUUID } from 'node:crypto';
 import { registerTextImages } from './text-images.ts';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -67,6 +67,39 @@ async function txn<T>(pool: Pool, t: string, fn: (db: PoolClient) => Promise<T>)
     await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [t]);
     return fn(db);
   });
+}
+// A dialogue can discover a needed address lookup only after reading its encrypted state.
+// Roll that attempt back, resolve the lookup, then re-read and apply the current dialogue.
+class PendingAddressLookup {
+  readonly resolve: () => Promise<void>;
+  constructor(resolve: () => Promise<void>) {
+    this.resolve = resolve;
+  }
+}
+async function withAddressLookups<T>(provider: AddressPort, work: (places: AddressPort) => Promise<T>) {
+  function deferred<C, A, R>(lookup: (ctx: C, args: A) => Promise<R>) {
+    const cache = new Map<string, R>();
+    return async (ctx: C, args: A) => {
+      const key = JSON.stringify(args);
+      if (cache.has(key)) return cache.get(key)!;
+      throw new PendingAddressLookup(async () => {
+        cache.set(key, await lookup(ctx, args));
+      });
+    };
+  }
+  const reads = {
+    autocomplete: deferred(provider.autocomplete.bind(provider)),
+    place: deferred(provider.place.bind(provider))
+  };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await work(reads);
+    } catch (error) {
+      if (!(error instanceof PendingAddressLookup)) throw error;
+      if (attempt >= 3) fail('CONFLICT', 'The conversation changed. Please retry.');
+      await error.resolve();
+    }
+  }
 }
 async function runTool(
   pool: Pool,
@@ -228,22 +261,22 @@ export function registerReceptionist(
           [...body].length > 1600
         )
           fail('INVALID_INPUT', 'Invalid inbound message.');
-        await txn(pool, t, async (db) => {
-          const prior = await db.query(
-            'SELECT FROM communication_messages WHERE tenant_id=$1 AND provider_message_id=$2',
-            [t, sid]
-          );
-          if (prior.rowCount) return;
-          const proof = await proveCallerPhone(db, t, to, from, body);
-          if (proof && proof.channel !== 'sms') return;
-          if (body && (await inboundStop(db, t, to, from, sid, body))) return;
+        const mediaCount = Number(param('NumMedia') || '0');
+        const inbound = await txn(pool, t, async (db) => {
+          const prior = (
+            await db.query(
+              'SELECT id,inbound_pending FROM communication_messages WHERE tenant_id=$1 AND provider_message_id=$2',
+              [t, sid]
+            )
+          ).rows[0];
+          if (prior && !prior.inbound_pending) return;
+          if (!prior && body && (await inboundStop(db, t, to, from, sid, body))) return;
           const hasDialogue = (
             await db.query(
               "SELECT FROM receptionist_conversations c JOIN phone_numbers n ON (n.tenant_id,n.id)=(c.tenant_id,c.number_id) WHERE c.tenant_id=$1 AND n.e164=$2 AND c.remote_address=$3 AND c.channel='sms' AND c.state='engaged' AND c.stream_expires>now() AND c.sms_dialogue IS NOT NULL",
               [t, to, from]
             )
           ).rowCount;
-          if (!hasDialogue && body && (await yesReply(db, t, from, sid, body, to))) return;
           const n = (
             await db.query(
               "SELECT id,inbound_target,provisioned_for FROM phone_numbers WHERE tenant_id=$1 AND e164=$2 AND registration_state='verified'",
@@ -258,6 +291,8 @@ export function registerReceptionist(
             )
           ).rows;
           const client = recipients.length === 1 ? recipients[0].client_id : null;
+          const proof = !prior && (await proveCallerPhone(db, t, to, from, body));
+          const confirmed = !prior && !hasDialogue && body && await yesReply(db, t, from, sid, body, to);
           const verification = body.trim().match(/^VERIFY ([0-9A-F]{16})$/i);
           if (verification) {
             const row = (
@@ -271,7 +306,6 @@ export function registerReceptionist(
                 'INSERT INTO receptionist_test_numbers(tenant_id,e164,verified_at,approved_by) VALUES($1,$2,now(),$3) ON CONFLICT DO NOTHING',
                 [t, from, row.requested_by]
               );
-            return;
           }
           const agent = !!(
             await db.query(
@@ -283,118 +317,200 @@ export function registerReceptionist(
             number: n.id,
             remote: from,
             client,
-            source: agent ? 'receptionist' : 'manual',
+            source: verification || proof || confirmed ? 'transactional' : agent ? 'receptionist' : 'manual',
             direction: 'inbound',
-            body,
+            body: verification || /^CALL [A-F0-9]{10}$/i.test(body.trim()) ? 'Phone verification response.' : body,
             mediaOnly: !!Number(param('NumMedia')),
             key: 'inbound:' + sid,
             providerId: sid
           });
-          const mediaCount = Number(param('NumMedia') || '0');
-          if (!Number.isInteger(mediaCount) || mediaCount < 0 || mediaCount > 10)
-            fail('INVALID_INPUT', 'Invalid MMS image count.');
-          const imageIds: string[] = [];
-          if (mediaCount) {
-            const country = (await db.query('SELECT country FROM tenants WHERE id=$1', [t])).rows[0]?.country;
-            if (country === 'GB') fail('INVALID_INPUT', 'Incoming MMS is unavailable in the UK.');
-            for (let i = 0; i < mediaCount; i++) {
-              const mime = param('MediaContentType' + i);
-              const bytes = await receivePhoneMedia(db, t, sid, param('MediaUrl' + i), mime);
-              imageIds.push(await storeTextImage(db, t, received.threadId, null, randomUUID(), bytes, mime));
-            }
-            await bindTextImages(db, t, received.threadId, received.id, null, imageIds);
-          }
-          if (!agent || (!body && (!hasDialogue || !imageIds.length))) return;
-          const inboundConsent = await smsConsent(db, t, from, n.id);
-          if (inboundConsent.optedOut || !inboundConsent.purposeAllowed) return;
-          const previous = (
-            await db.query<{ provider_session_id: string }>(
-              "SELECT provider_session_id FROM receptionist_conversations WHERE tenant_id=$1 AND channel='sms' AND remote_address=$2 AND number_id=$3 AND state='engaged' AND stream_expires>now() ORDER BY started_at DESC LIMIT 1",
-              [t, from, n.id]
-            )
-          ).rows[0];
-          const c = await startCall(db, t, to, from, previous?.provider_session_id ?? sid, 'sms');
-          if (!c.active || !c.id) return;
-          const obj = await conv(db, t, c.id);
-          await engage(db, t, obj);
-          await appendTurn(db, t, obj.id, sid, 'caller', body || 'Photo attached.');
-          const rule = await db.query(
-            'SELECT FROM receptionist_rules WHERE tenant_id=$1 AND position(lower(keyword) in lower($2))>0',
-            [t, body]
-          );
-          let reply: string;
-          const action = await receptionistSmsAction(
-            db,
-            t,
-            obj,
-            sid,
-            body,
-            imageIds,
-            places,
-            !!rule.rowCount
-          );
-          if (action !== null) reply = action;
-          else {
-            const recent = await db.query(
-              "SELECT speaker,transcript_ciphertext FROM receptionist_turns WHERE tenant_id=$1 AND conversation_id=$2 AND event_key NOT IN ($3,'greeting') AND speaker IN ('caller','assistant') ORDER BY sequence DESC LIMIT 6",
-              [t, obj.id, sid]
+          if (verification || confirmed || (proof && proof.channel !== 'sms')) return;
+          if (!prior)
+            await db.query(
+              'UPDATE communication_messages SET inbound_pending=true WHERE tenant_id=$1 AND id=$2',
+              [t, received.id]
             );
-            const history: { role: 'user' | 'assistant'; text: string }[] = [];
-            for (const row of recent.rows.reverse())
-              history.push({
-                role: row.speaker === 'caller' ? 'user' : 'assistant',
-                text: (await reveal(db, t, obj.id, row.transcript_ciphertext)).slice(0, 1200)
-              });
-            const lastPrompt = history.filter((r) => r.role === 'user').at(-1)?.text;
-            const question =
-              lastPrompt && /\b(that|those|they|it|them|same)\b/i.test(body) ? body + ' ' + lastPrompt : body;
-            const evidence = await agentTool(db, t, obj.id, sid + ':info', 'knowledge', {
-              question: question.slice(0, 512)
-            });
-            const provider =
-              telephonyMode() === 'simulator'
-                ? 'simulator'
-                : (process.env.FSM_RECEPTIONIST_TEXT_PROVIDER ?? 'openai');
-            if (!['openai', 'anthropic', 'gemini', 'simulator'].includes(provider))
-              throw new Error('Invalid receptionist text provider');
-            const facts = Array.isArray(evidence.references)
-              ? evidence.references.map((x) => ({
-                  label: 'Approved company information',
-                  value: String(x).slice(0, 1500)
-                }))
-              : [];
-            reply = facts.length
-              ? (
-                  await assistantTextRail(provider as AssistantProvider).complete({
-                    tenantId: t,
-                    requestId: sid,
-                    purpose: 'receptionist',
-                    instructions:
-                      'Answer concisely using only the approved business reference. Never claim an action, appointment or payment was performed. Offer a callback when details are unavailable.',
-                    prompt: body,
-                    history,
-                    evidence: facts
-                  })
-                ).text.slice(0, 1550)
-              : 'Tell us how we can help. Text BOOK, REQUEST, RESCHEDULE, CANCEL or HUMAN.';
-          }
-          const cons = await smsConsent(db, t, from, n.id);
-          if (cons.purposeAllowed && !cons.optedOut)
-            await message(db, t, {
-              number: n.id,
-              remote: from,
-              client,
-              source: 'receptionist',
-              direction: 'outbound',
-              body: reply,
-              key: 'reply:' + sid
-            });
-          await appendTurn(db, t, obj.id, sid + ':reply', 'assistant', reply);
-          await db.query(
-            "UPDATE receptionist_conversations SET stream_expires=now()+interval '24 hours' WHERE tenant_id=$1 AND id=$2 AND channel='sms'",
-            [t, obj.id]
-          );
+          return { received, n, agent, client, hasDialogue };
         });
+        if (!inbound) return xml(rep, '');
+        const { received, n, agent, client, hasDialogue } = inbound;
+        let issue: 'media_unavailable' | 'reply_unavailable' = 'media_unavailable';
+        try {
+          if (!Number.isInteger(mediaCount) || mediaCount < 0 || mediaCount > 10) fail('INVALID_INPUT','Invalid MMS image count.');
+          const media = Array.from({ length: mediaCount }, (_, i) => ({
+            mime: param('MediaContentType' + i),
+            ref: param('MediaUrl' + i)
+          }));
+          const boundImages = async (db: PoolClient) =>
+            (
+              await db.query<{ asset_id: string }>(
+                'SELECT asset_id FROM message_media WHERE tenant_id=$1 AND message_id=$2 ORDER BY position',
+                [t, received.id]
+              )
+            ).rows.map((row) => row.asset_id);
+          const pendingMedia = mediaCount
+            ? await txn(pool, t, async (db) => {
+                const country = (await db.query('SELECT country FROM tenants WHERE id=$1',[t])).rows[0]?.country;
+                if (country === 'GB') fail('INVALID_INPUT','Incoming MMS is unavailable in the UK.');
+                if ((await boundImages(db)).length) return [];
+                if (telephonyMode() !== 'simulator') return media.map((m) => ({ ...m, bytes: null }));
+                return Promise.all(
+                  media.map(async (m) => ({
+                    ...m,
+                    bytes: await readSimulatedPhoneMedia(db, t, sid, m.ref, m.mime)
+                  }))
+                );
+              })
+            : [];
+          const images: Awaited<ReturnType<typeof inspectTextImage>>[] = [];
+          for (const { mime, ref, bytes } of pendingMedia) {
+            images.push(await inspectTextImage(bytes ?? (await downloadPhoneMedia(t, sid, ref, mime)), mime));
+          }
+          const takePending = async (db: PoolClient) =>
+            !!(
+              await db.query(
+                'UPDATE communication_messages SET inbound_pending=false WHERE tenant_id=$1 AND id=$2 AND inbound_pending RETURNING id',
+                [t, received.id]
+              )
+            ).rowCount;
+          const saveReply = async (db: PoolClient, conversationId: string, reply: string) => {
+            const cons = await smsConsent(db, t, from, n.id);
+            if (cons.purposeAllowed && !cons.optedOut)
+              await message(db, t, {
+                number: n.id,
+                remote: from,
+                client,
+                source: 'receptionist',
+                direction: 'outbound',
+                body: reply,
+                key: 'reply:' + sid
+              });
+            await appendTurn(db, t, conversationId, sid + ':reply', 'assistant', reply);
+            await db.query(
+              "UPDATE receptionist_conversations SET stream_expires=now()+interval '24 hours' WHERE tenant_id=$1 AND id=$2 AND channel='sms'",
+              [t, conversationId]
+            );
+          };
+          const completion = await withAddressLookups(places, (reads) =>
+            txn(pool, t, async (db) => {
+              if (!(await takePending(db))) return;
+              const imageIds = mediaCount ? await boundImages(db) : [];
+              if (!imageIds.length && images.length) {
+                for (const image of images)
+                  imageIds.push(await storeTextImage(db, t, received.threadId, null, randomUUID(), image));
+                await bindTextImages(db, t, received.threadId, received.id, null, imageIds);
+                if (telephonyMode() === 'simulator')
+                  await db.query('DELETE FROM comms_sim_inbound_media WHERE tenant_id=$1 AND message_sid=$2', [
+                    t,
+                    sid
+                  ]);
+              }
+              issue = 'reply_unavailable';
+              if (!agent || (!body && (!hasDialogue || !imageIds.length))) return;
+              const inboundConsent = await smsConsent(db, t, from, n.id);
+              if (inboundConsent.optedOut || !inboundConsent.purposeAllowed) return;
+              // A retried completion must use the original conversation and must not apply a dialogue action twice.
+              const recorded = (
+                await db.query<{ conversation_id: string }>(
+                  "SELECT conversation_id FROM receptionist_turns WHERE tenant_id=$1 AND event_key=$2 AND speaker='caller'",
+                  [t, sid]
+                )
+              ).rows[0];
+              let conversationId = recorded?.conversation_id;
+              if (!conversationId) {
+                const previous = (
+                  await db.query<{ provider_session_id: string }>(
+                    "SELECT provider_session_id FROM receptionist_conversations WHERE tenant_id=$1 AND channel='sms' AND remote_address=$2 AND number_id=$3 AND state='engaged' AND stream_expires>now() ORDER BY started_at DESC LIMIT 1",
+                    [t, from, n.id]
+                  )
+                ).rows[0];
+                const c = await startCall(db, t, to, from, previous?.provider_session_id ?? sid, 'sms');
+                if (!c.active || !c.id) return;
+                const obj = await conv(db, t, c.id);
+                await engage(db, t, obj);
+                await appendTurn(db, t, obj.id, sid, 'caller', body || 'Photo attached.');
+                const rule = await db.query(
+                  'SELECT FROM receptionist_rules WHERE tenant_id=$1 AND position(lower(keyword) in lower($2))>0',
+                  [t, body]
+                );
+                const action = await receptionistSmsAction(
+                  db,
+                  t,
+                  obj,
+                  sid,
+                  body,
+                  imageIds,
+                  reads,
+                  !!rule.rowCount
+                );
+                if (action !== null) {
+                  await saveReply(db, obj.id, action);
+                  return;
+                }
+                conversationId = obj.id;
+              }
+              const recent = await db.query(
+                "SELECT speaker,transcript_ciphertext FROM receptionist_turns WHERE tenant_id=$1 AND conversation_id=$2 AND event_key NOT IN ($3,'greeting') AND speaker IN ('caller','assistant') ORDER BY sequence DESC LIMIT 6",
+                [t, conversationId, sid]
+              );
+              const history: { role: 'user' | 'assistant'; text: string }[] = [];
+              for (const row of recent.rows.reverse())
+                history.push({
+                  role: row.speaker === 'caller' ? 'user' : 'assistant',
+                  text: (await reveal(db, t, conversationId, row.transcript_ciphertext)).slice(0, 1200)
+                });
+              const lastPrompt = history.filter((r) => r.role === 'user').at(-1)?.text;
+              const question =
+                lastPrompt && /\b(that|those|they|it|them|same)\b/i.test(body) ? body + ' ' + lastPrompt : body;
+              const evidence = await agentTool(db, t, conversationId, sid + ':info', 'knowledge', {
+                question: question.slice(0, 512)
+              });
+              const provider =
+                telephonyMode() === 'simulator'
+                  ? 'simulator'
+                  : (process.env.FSM_RECEPTIONIST_TEXT_PROVIDER ?? 'openai');
+              if (!['openai', 'anthropic', 'gemini', 'simulator'].includes(provider))
+                throw new Error('Invalid receptionist text provider');
+              const facts = Array.isArray(evidence.references)
+                ? evidence.references.map((x) => ({
+                    label: 'Approved company information',
+                    value: String(x).slice(0, 1500)
+                  }))
+                : [];
+              if (!facts.length) {
+                await saveReply(
+                  db,
+                  conversationId,
+                  'Tell us how we can help. Text BOOK, REQUEST, RESCHEDULE, CANCEL or HUMAN.'
+                );
+                return;
+              }
+              await db.query(
+                'UPDATE communication_messages SET inbound_pending=true WHERE tenant_id=$1 AND id=$2',
+                [t, received.id]
+              );
+              return { provider: provider as AssistantProvider, conversation: conversationId, history, facts };
+            })
+          );
+          if (completion) {
+            const answer = await assistantTextRail(completion.provider).complete({
+              tenantId: t,
+              requestId: sid,
+              purpose: 'receptionist',
+              instructions:
+                'Answer concisely using only the approved business reference. Never claim an action, appointment or payment was performed. Offer a callback when details are unavailable.',
+              prompt: body,
+              history: completion.history,
+              evidence: completion.facts
+            });
+            await txn(pool, t, async (db) => {
+              if (await takePending(db))
+                await saveReply(db, completion.conversation, answer.text.slice(0, 1550));
+            });
+          }
+        } catch {
+          await txn(pool,t,db=>db.query('UPDATE communication_messages SET inbound_pending=false,inbound_issue=$3 WHERE tenant_id=$1 AND id=$2 AND inbound_pending',[t,received.id,issue]));
+        }
         return xml(rep, '');
       }
       return rep.code(404).send();

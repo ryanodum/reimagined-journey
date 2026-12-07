@@ -127,56 +127,53 @@ export function access(
   return decision;
 }
 export const tenantTarget = (c: WorkContext): Target => ({ id: c.actor.tenantId, tenantId: c.actor.tenantId });
-export async function memberTarget(db: PoolClient, c: WorkContext, member: string, key?: string) {
-  const r = (
-    await db.query("SELECT id FROM members WHERE tenant_id=$1 AND id=$2 AND state='active'", [
-      c.actor.tenantId,
-      id(member),
-    ])
-  ).rows[0];
-  if (!r) return lost('Active team member unavailable.');
-  const crews = (
-    await db.query<{ crew_id: string }>(
-      'SELECT crew_id FROM fsm.current_crew_memberships WHERE tenant_id=$1 AND member_id=$2',
-      [c.actor.tenantId, member]
-    )
-  ).rows;
-  const actorCrews = (
-    await db.query<{ crew_id: string }>(
-      'SELECT crew_id FROM fsm.current_crew_memberships WHERE tenant_id=$1 AND member_id=$2',
-      [c.actor.tenantId, c.actor.memberId]
-    )
-  ).rows;
+export function memberScope(c: WorkContext, member: string, key: string, crews: string[], actorCrews: string[]) {
   return {
     ctx: {
       ...c,
-      policy: { ...c.policy, principal: { ...c.policy.principal, crewIds: actorCrews.map((x) => x.crew_id) } },
+      policy: { ...c.policy, principal: { ...c.policy.principal, crewIds: actorCrews } },
     },
     target: {
       tenantId: c.actor.tenantId,
-      id: key ?? member,
+      id: key,
       ownerId: member,
       memberIds: [member],
-      crewIds: crews.map((x) => x.crew_id),
+      crewIds: crews,
     },
   };
 }
-export async function workJob(db: PoolClient, c: WorkContext, jobId: string) {
-  const t = c.actor.tenantId,
-    row = (
-      await db.query(
-        `SELECT j.id,j.client_id,j.kind,j.job_type,j.currency,j.title,acl.owner_id owner,acl.member_ids members,acl.crew_ids crews, ARRAY(SELECT unnest(acl.member_ids) UNION SELECT cm.member_id FROM fsm.current_crew_memberships cm WHERE cm.tenant_id=j.tenant_id AND cm.crew_id=ANY(acl.crew_ids)) active_workers,
+export async function activeTimeMembers(db: PoolClient, c: WorkContext, member: string | null = null) {
+  return (await db.query<{id:string;name:string;crews:string[];actor_crews:string[]}>(
+    `SELECT m.id,m.display_name name,
+       ARRAY(SELECT crew_id FROM fsm.current_crew_memberships WHERE tenant_id=$1 AND member_id=m.id) crews,
+       ARRAY(SELECT crew_id FROM fsm.current_crew_memberships WHERE tenant_id=$1 AND member_id=$2) actor_crews
+     FROM members m WHERE m.tenant_id=$1 AND m.state='active' AND ($3::uuid IS NULL OR m.id=$3)
+     ORDER BY m.display_name,m.id`, [c.actor.tenantId,c.actor.memberId,member]
+  )).rows;
+}
+export async function memberTarget(db: PoolClient, c: WorkContext, member: string, key?: string) {
+  const [row] = await activeTimeMembers(db,c,id(member));
+  if (!row) return lost('Active team member unavailable.');
+  return memberScope(c,member,key ?? member,row.crews,row.actor_crews);
+}
+export async function workJobRows(db: PoolClient, c: WorkContext, jobId: string | null) {
+  return (await db.query(
+    `SELECT j.id,j.client_id,j.kind,j.job_type,j.currency,j.title,acl.owner_id owner,acl.member_ids members,acl.crew_ids crews, ARRAY(SELECT unnest(acl.member_ids) UNION SELECT cm.member_id FROM fsm.current_crew_memberships cm WHERE cm.tenant_id=j.tenant_id AND cm.crew_id=ANY(acl.crew_ids)) active_workers,
   ARRAY(SELECT cm.crew_id FROM fsm.current_crew_memberships cm WHERE cm.tenant_id=j.tenant_id AND cm.member_id=$3) own_crews
   FROM jobs j JOIN fsm.job_access acl ON(acl.tenant_id,acl.id)=(j.tenant_id,j.id)
-  WHERE j.tenant_id=$1 AND j.id=$2`,
-        [t, id(jobId), c.actor.memberId]
-      )
-    ).rows[0];
+  WHERE j.tenant_id=$1 AND (($2::uuid IS NULL AND j.status<>'archived') OR j.id=$2) ORDER BY j.job_number`, [c.actor.tenantId,jobId,c.actor.memberId]
+  )).rows;
+}
+export async function workJob(db: PoolClient, c: WorkContext, jobId: string) {
+  const [row] = await workJobRows(db,c,id(jobId));
   if (!row) return lost('Job unavailable.');
+  return workJobScope(c,row);
+}
+export function workJobScope(c: WorkContext, row: Awaited<ReturnType<typeof workJobRows>>[number]) {
   const ctx = { ...c, policy: { ...c.policy, principal: { ...c.policy.principal, crewIds: row.own_crews } } };
   const target = {
     id: row.id,
-    tenantId: t,
+    tenantId: c.actor.tenantId,
     ownerId: row.owner ?? undefined,
     customerId: row.client_id,
     memberIds: row.members,

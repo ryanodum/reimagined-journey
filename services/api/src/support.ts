@@ -112,7 +112,7 @@ const failure = (r: FastifyReply, e: unknown) => {
     )
     .send({ error: { message: known ? e.message : 'Support request unavailable.' } });
 };
-export function registerSupport(app: FastifyInstance, pool: Pool, identity: Pool) {
+export function registerSupport(app: FastifyInstance, pool: Pool, identity: Pool, publicPool = pool) {
   app.post<{ Body: { email: string; password: string } }>('/v1/support/login', async (r, p) => {
     try {
       const account = String(r.body?.email ?? '')
@@ -120,8 +120,8 @@ export function registerSupport(app: FastifyInstance, pool: Pool, identity: Pool
         .toLowerCase()
         .slice(0, 255);
       const limits = await Promise.all([
-        admit(pool, 'login_source', 'specialist/' + requestSource(r), 1),
-        admit(pool, 'login_account', 'specialist/' + account, 1),
+        admit(publicPool, 'login_source', 'specialist/' + requestSource(r), 1),
+        admit(publicPool, 'login_account', 'specialist/' + account, 1),
       ]);
       const denied = limits.find((x) => !x.allowed);
       if (denied)

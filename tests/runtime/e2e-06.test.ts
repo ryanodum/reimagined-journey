@@ -216,7 +216,7 @@ test('E2E-06 offline field day survives restart, replays files, checklists, time
   let stockCommand: Parameters<OfflineTransport['send']>[0] | undefined;
   const remote: OfflineTransport = {
     upload: async (v, p, file, key) => {
-      const res = await fetch(origin + '/v1/field-records/visit/' + v + '/assets?purpose=' + p, {
+      const res = await fetch(origin + '/v1/field/sync/visit/' + v + '/assets?purpose=' + p, {
         method: 'POST',
         headers: {
           'content-type': 'application/octet-stream',

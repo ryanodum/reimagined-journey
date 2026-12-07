@@ -12,6 +12,16 @@ import type { IdentityPrincipal } from './identity.ts';
 import { CrmError } from './crm.ts';
 import type { FieldParent, FieldParentKind } from '../../contracts/src/field-records.ts';
 
+export async function requireVisitWorkDay(db: PoolClient, tenant: string, visit: string) {
+  const result = await db.query(
+    `SELECT coalesce(s.local_day,(s.starts_at AT TIME ZONE t.timezone)::date) <> ($3::timestamptz AT TIME ZONE t.timezone)::date AS other_day
+     FROM visits v JOIN schedule_items s ON (s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
+     JOIN tenants t ON t.id=v.tenant_id WHERE v.tenant_id=$1 AND v.id=$2 FOR SHARE OF s`,
+    [tenant, visit, new Date(Date.now())]
+  );
+  if (result.rows[0]?.other_day) fail('CONFLICT', 'New work requires a visit scheduled for today.');
+}
+
 export interface FieldRecordContext {
   actor: IdentityPrincipal;
   policy: TrustedPolicyContext;

@@ -8,6 +8,7 @@ import { Alert } from './ui';
 import './receptionist.css';
 type Thread = { id: string; name: string | null; remote: string; unread: boolean };
 type Message = {
+  inboundIssue: 'media_unavailable' | 'reply_unavailable' | null;
   at: string;
   delivery: string | null;
   openCount: number;
@@ -106,7 +107,7 @@ export function CommunicationInbox({ human }: { human: boolean }) {
       const revision = ++readEpoch.current;
       if (!id) return;
       const r = await graph<{ visibleThreadMessages: Message[] }>(
-        'query($id:ID!,$human:Boolean!,$before:ID){visibleThreadMessages(id:$id,human:$human,limit:50,before:$before){id author direction body images at delivery openCount lastOpenedAt bouncedAt work{kind path}}}',
+        'query($id:ID!,$human:Boolean!,$before:ID){visibleThreadMessages(id:$id,human:$human,limit:50,before:$before){id author direction body inboundIssue images at delivery openCount lastOpenedAt bouncedAt work{kind path}}}',
         { id, human, before: before ?? null }
       );
       if (revision !== readEpoch.current || currentThread.current !== id) return;
@@ -326,6 +327,7 @@ export function CommunicationInbox({ human }: { human: boolean }) {
                     <strong>{m.author ?? (m.direction === 'inbound' ? 'Customer' : 'Office')}</strong>
                     <span>
                       {m.body}
+                      {m.inboundIssue && <small>{m.inboundIssue === 'media_unavailable' ? 'Attachment unavailable.' : 'Automatic reply unavailable.'}</small>}
                       <small>
                         {new Date(m.at).toLocaleString()}
                         {m.delivery ? ' · ' + m.delivery : ''}

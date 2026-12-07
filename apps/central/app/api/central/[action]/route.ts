@@ -1,3 +1,4 @@
+import { proxyFailure, proxyFetch } from '../../../../../../packages/contracts/src/proxy-fetch';
 import { NextRequest, NextResponse } from 'next/server';
 import { signedIngressHeaders } from '../../../../../../packages/contracts/src/ingress';
 const cookie = 'fsm_central_access',
@@ -32,14 +33,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
   if (token) headers.set('authorization', 'Bearer ' + token);
   const forwarded = signedIngressHeaders(req.headers, 'POST', path);
   if (forwarded) for (const [k, v] of Object.entries(forwarded)) headers.set(k, v);
-  const upstream = await fetch(new URL(path, origin), {
+  const upstream = await proxyFetch(new URL(path, origin), {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
     cache: 'no-store',
     redirect: 'error',
   });
-  const data = upstream.status === 204 ? null : await upstream.json();
+  let data;
+  try {
+    data = upstream.status === 204 ? null : await upstream.json();
+  } catch (error) {
+    return proxyFailure(error);
+  }
   const cred = ['login', 'confirmLogin', 'switch'].includes(action) ? data : null;
   const out =
     data === null

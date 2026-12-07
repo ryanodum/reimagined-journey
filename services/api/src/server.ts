@@ -43,7 +43,7 @@ import {dispatchSchema,dispatchResolvers} from './dispatch.ts';
 import {jobsSchema,jobsResolvers} from './jobs.ts';
 import {registerFieldSync} from './field-sync.ts';
 import {pricebookSchema,pricebookResolvers,registerQuoteCsvUpload} from './pricebook-api.ts';
-import {requestSource} from './source.ts';
+import {requestSource, staffLoginAccount} from './source.ts';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createSchema, createYoga } from 'graphql-yoga';
@@ -84,6 +84,7 @@ import { publicError,registerPublicForms } from './public-forms.ts';
 export interface ApiOptions {
   appPool: Pool;
   identityPool: Pool;
+  publicPool?: Pool;
   requireTls?: boolean;
   trustLoopbackTlsProxy?: boolean;
 }
@@ -135,7 +136,8 @@ function isLoopback(address: string|undefined) {
 }
 
 export async function buildServer(options: ApiOptions): Promise<FastifyInstance> {
-  const { appPool, identityPool } = options;
+  const { appPool, identityPool, publicPool = appPool } = options;
+  if (publicPool !== appPool) await verifyPool(publicPool,'fsm_app_runtime','fsm_identity_runtime');
   await Promise.all([verifyPool(appPool,'fsm_app_runtime','fsm_identity_runtime'),verifyPool(identityPool,'fsm_identity_runtime','fsm_app_runtime')]);
   const app = Fastify({bodyLimit:65536,requestTimeout:15000,connectionTimeout:15000,
     ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger:false});
@@ -155,7 +157,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const failedAdmission = new WeakMap<FastifyRequest, BudgetKind>();
   async function admitRequest(request: FastifyRequest, stage: BudgetKind, subject: string, cost: number) {
     try {
-      return await admit(appPool, stage, subject, cost);
+      return await admit(stage === 'staff_graphql' ? appPool : publicPool, stage, subject, cost);
     } catch (error) {
       failedAdmission.set(request, stage);
       throw error;
@@ -198,14 +200,14 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     });
     return failure(reply,500,'internal_error','The request could not be completed.');
   });
-  registerPublicForms(app,appPool);
-  registerQuoteWebhooks(app,appPool);
-  registerHubRoutes(app,appPool);
-  registerHubQuotes(app,appPool);
-  registerWalletRoutes(app,appPool);
-  registerCustomerBanks(app,appPool);
-  registerInvoiceCheckout(app,appPool);
-  registerRecurringHubRoutes(app,appPool);
+  registerPublicForms(app,publicPool);
+  registerQuoteWebhooks(app,publicPool);
+  registerHubRoutes(app,publicPool);
+  registerHubQuotes(app,publicPool);
+  registerWalletRoutes(app,publicPool);
+  registerCustomerBanks(app,publicPool);
+  registerInvoiceCheckout(app,publicPool);
+  registerRecurringHubRoutes(app,publicPool);
   async function staffActor(request: FastifyRequest) {
     const actor = await authenticate(identityPool, bearer(request));
     const expected = request.headers[expectedWorkspaceHeader];
@@ -217,30 +219,30 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const staffSession=async(request:FastifyRequest):Promise<ApiContext>=>({actor:await staffActor(request),appPool,transport:tls(request)?'tls':'authenticated_service'});
   registerQuoteMedia(app,staffSession);
   registerFieldSync(app,staffSession);
-  registerStaffInvitations(app,appPool,identityPool,staffSession);
-  await registerReceptionist(app,appPool,staffSession);
-  registerAutomationCallbacks(app,appPool);
-  registerDeveloper(app,appPool,identityPool);
-  registerRetentionRoutes(app,appPool);
+  registerStaffInvitations(app,publicPool,identityPool,staffSession);
+  await registerReceptionist(app,publicPool,staffSession);
+  registerAutomationCallbacks(app,publicPool);
+  registerDeveloper(app,publicPool,identityPool);
+  registerRetentionRoutes(app,publicPool);
   registerCentralRoutes(app,staffSession,identityPool);
   registerCustomReports(app,staffSession);
   registerReportDownloads(app,staffSession);
-  registerInvoiceContentRoutes(app,appPool,staffSession);
-  registerBookkeeperRoutes(app,appPool,identityPool);
-  registerMarketingRoutes(app,appPool);
-  registerWebsites(app,appPool,staffSession);
-  registerSupport(app,appPool,identityPool);
-  registerPartnerMarketplace(app,appPool,staffSession);
-  registerServiceNoticeRoutes(app,appPool);
-  registerMoneyServicesRoutes(app,appPool,identityPool);
-  registerAccountSecurity(app,appPool,identityPool);
-  registerAccounting(app,appPool);
-  registerVoip(app,appPool,staffSession);
-  registerExpenseIntake(app,appPool,staffSession);
-  registerVehicle(app,appPool,staffSession);
-  registerFieldTerminal(app,appPool,staffSession);
+  registerInvoiceContentRoutes(app,publicPool,staffSession);
+  registerBookkeeperRoutes(app,appPool,identityPool,publicPool);
+  registerMarketingRoutes(app,publicPool);
+  registerWebsites(app,publicPool,staffSession);
+  registerSupport(app,appPool,identityPool,publicPool);
+  registerPartnerMarketplace(app,publicPool,staffSession);
+  registerServiceNoticeRoutes(app,publicPool);
+  registerMoneyServicesRoutes(app,publicPool,identityPool);
+  registerAccountSecurity(app,appPool,identityPool,publicPool);
+  registerAccounting(app,publicPool);
+  registerVoip(app,publicPool,staffSession);
+  registerExpenseIntake(app,publicPool,staffSession);
+  registerVehicle(app,appPool,staffSession,publicPool);
+  registerFieldTerminal(app,publicPool,staffSession);
   registerFieldRecordRoutes(app,staffSession);
-  registerDispatchExports(app,appPool,staffSession);
+  registerDispatchExports(app,publicPool,staffSession);
   registerStaffQuoteLogo(app,staffSession);
   registerQuoteCsvUpload(app,staffSession);
   registerInvoiceImports(app,staffSession);
@@ -256,7 +258,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
       reply.header('retry-after',source.wait_seconds);
       return failure(reply,429,'rate_limited','Too many login attempts.');
     }
-    const account = await admitRequest(request,'login_account',tenantId.toLowerCase()+'|'+email.trim().toLowerCase(),1);
+    const account = await admitRequest(request,'login_account',staffLoginAccount(tenantId,email,requestSource(request)),1);
     if (!account.allowed) {
       reply.header('retry-after',account.wait_seconds);
       return failure(reply,429,'rate_limited','Too many login attempts.');
@@ -265,7 +267,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     try {issued=await login(identityPool,request.body);}
     catch(e){if(e instanceof IdentityError)throw e;return ownerFailure(reply,e);}
     let session;
-    try {session=await protectOwnerLogin(appPool, identityPool, issued, String(request.headers['x-fieldwork-device-trust'] ?? ''));}
+    try {session=await protectOwnerLogin(publicPool, identityPool, issued, String(request.headers['x-fieldwork-device-trust'] ?? ''));}
     catch(e){await revokeSession(identityPool,issued.accessToken).catch(()=>{});return ownerFailure(reply,e);}
     if ('verificationRequired' in session) reply.code(202);
     return session;
@@ -278,8 +280,12 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     await revokeSession(identityPool,bearer(request));
     return reply.code(204).send();
   });
-  app.post<{Body:GraphBody}>(GRAPHQL_PATH,{schema:{body:graphSchema},bodyLimit:3500000},async (request,reply) => {
-    const actor = await staffActor(request);
+  const graphActors = new WeakMap<FastifyRequest, ApiContext['actor']>();
+  app.post<{Body:GraphBody}>(GRAPHQL_PATH,{
+    schema:{body:graphSchema},bodyLimit:3500000,
+    onRequest:async request=>{graphActors.set(request,await staffActor(request));}
+  },async (request,reply) => {
+    const actor = graphActors.get(request)!;
     let cost=1;
     let documentError: unknown;
     try { cost=documentCost(request.body); } catch (err) { documentError=err; }

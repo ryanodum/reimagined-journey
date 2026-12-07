@@ -238,7 +238,7 @@ export function parseImport(source: Buffer, format: Format, mapping: readonly Co
     return row;
   });
 }
-function safeCsv(s: string): string {
+export function safeCsv(s: string): string {
   const safe = spreadsheetTrigger.test(s) ? "'" + s : s;
   return '"' + safe.replaceAll('"', '""') + '"';
 }

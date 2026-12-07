@@ -147,7 +147,7 @@ export async function beginInstall(db: PoolClient, c: WorkContext, key: Partner,
   admin(db, c, true);
   checkOffer(db, c, key);
   if (!['production', 'simulator'].includes(mode)) return bad('Unknown integration mode.');
-  if (mode === 'simulator' && process.env.FSM_PARTNER_MODE === 'production')
+  if (mode === 'simulator' && (process.env.FSM_PARTNER_MODE === 'production' || process.env.NODE_ENV === 'production'))
     return forbidden('Local simulators are disabled on this deployment.');
   const attempt = randomUUID(),
     verifier = key === 'yelp' ? randomBytes(48).toString('base64url') : undefined,
@@ -191,8 +191,10 @@ export async function finishInstall(
     ).rows[0];
   if (!row || !row.state_hash.equals(hash(state)))
     return forbidden('Provider consent expired or belongs to another administrator.');
-  const mode = row.mode as Mode,
-    credential: Credential | undefined =
+  const mode = row.mode as Mode;
+  if (mode === 'simulator' && (process.env.FSM_PARTNER_MODE === 'production' || process.env.NODE_ENV === 'production'))
+    return forbidden('Local simulators are disabled on this deployment.');
+  const credential: Credential | undefined =
       mode === 'production' ? await exchange(key, { ...i, verifier: row.pkce_verifier }) : undefined;
   const account = credential?.account ?? 'sandbox-' + key + '-' + t,
     registration = (

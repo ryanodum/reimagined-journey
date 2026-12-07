@@ -1,3 +1,4 @@
+import { submitDelivery } from './delivery-submission.ts';
 import type { Pool, PoolClient } from 'pg';
 import { recurringTransaction } from '../../../packages/domains/src/recurring-transaction.ts';
 import {
@@ -339,36 +340,37 @@ type Notice = Execution & {
   state: string;
 };
 export async function drainAutomationNotice(pool: Pool, t: string) {
-  const id = await recurringTransaction(pool, t, async (db) => {
+  const claim = await recurringTransaction(pool, t, async (db) => {
     const row = (
-      await db.query<{ id: string; state: string }>(
-        "SELECT id,state FROM automation_notices WHERE tenant_id=$1 AND state IN('queued','sending') AND retry_at<=now() ORDER BY retry_at,id LIMIT 1 FOR UPDATE SKIP LOCKED",
+      await db.query<{ id: string; state: string; attempts:number }>(
+        "SELECT id,state,attempts FROM automation_notices WHERE tenant_id=$1 AND state IN('queued','sending') AND retry_at<=now() ORDER BY retry_at,id LIMIT 1 FOR UPDATE SKIP LOCKED",
         [t],
       )
     ).rows[0];
     if (!row) return null;
     if (row.state === 'sending') {
       await db.query(
-        "UPDATE automation_notices SET state='uncertain',error_code='worker_interrupted' WHERE tenant_id=$1 AND id=$2",
+        "UPDATE automation_notices SET state=CASE WHEN send_started_at IS NULL THEN 'queued' ELSE 'uncertain' END,error_code='worker_interrupted' WHERE tenant_id=$1 AND id=$2",
         [t, row.id],
       );
       return null;
     }
     await db.query(
-      "UPDATE automation_notices SET state='sending',attempts=attempts+1,retry_at=now()+interval '5 minutes' WHERE tenant_id=$1 AND id=$2",
+      "UPDATE automation_notices SET state='sending',send_started_at=NULL,attempts=attempts+1,retry_at=now()+interval '2 minutes' WHERE tenant_id=$1 AND id=$2",
       [t, row.id],
     );
-    return row.id;
+    return {id:row.id, attempt:row.attempts+1};
   });
-  if (!id) return false;
-  return recurringTransaction(pool, t, async (db) => {
+  if (!claim) return false;
+  const {id,attempt} = claim;
+  await submitDelivery(pool, t, async (db) => {
     const n = (
       await db.query<Notice>(
-        `SELECT e.id,e.source_event_id,e.quote_id,e.invoice_id,e.job_id,e.visit_id,e.payment_id,e.membership_id,d.enabled,d.configured_by,n.id notice_id,n.recipient,n.channel,n.subject,n.body,n.client_id,n.attempts,n.state ${join} JOIN automation_notices n ON (n.tenant_id,n.execution_id)=(e.tenant_id,e.id) WHERE n.tenant_id=$1 AND n.id=$2 AND n.state='sending' FOR UPDATE OF n`,
-        [t, id],
+        `SELECT e.id,e.source_event_id,e.quote_id,e.invoice_id,e.job_id,e.visit_id,e.payment_id,e.membership_id,d.enabled,d.configured_by,n.id notice_id,n.recipient,n.channel,n.subject,n.body,n.client_id,n.attempts,n.state ${join} JOIN automation_notices n ON (n.tenant_id,n.execution_id)=(e.tenant_id,e.id) WHERE n.tenant_id=$1 AND n.id=$2 AND n.state='sending' AND n.attempts=$3 AND n.send_started_at IS NULL FOR UPDATE OF n`,
+        [t, id,attempt],
       )
     ).rows[0];
-    if (!n) return false;
+    if (!n) return null;
     const consent = (
       await db.query(
         `SELECT FROM contact_methods m JOIN contacts c ON (c.tenant_id,c.id)=(m.tenant_id,m.contact_id) WHERE c.tenant_id=$1 AND c.client_id=$2 AND m.kind=$3 AND m.normalized_value=$4 AND CASE WHEN $5='email' THEN coalesce((c.communication_preferences->>'emailAllowed')::boolean,true) ELSE coalesce((c.communication_preferences->>'smsAllowed')::boolean,false) END AND NOT EXISTS(SELECT FROM channel_suppressions WHERE tenant_id=$1 AND channel=$5 AND address=$4 AND scope='all' AND resumed_at IS NULL) AND NOT EXISTS(SELECT FROM contact_notice_preferences p WHERE p.tenant_id=c.tenant_id AND p.contact_id=c.id AND p.purpose=$6 AND NOT p.allowed)`,
@@ -382,9 +384,6 @@ export async function drainAutomationNotice(pool: Pool, t: string) {
         ],
       )
     ).rowCount;
-    let state = 'suppressed',
-      error: string | null = 'access_or_consent_changed',
-      provider: string | null = null;
     if (consent && (await eligible(db, t, n)) && quoteSenderAvailable(t, n.channel)) {
       const sim =
         (process.env.FSM_QUOTE_MESSAGES_MODE ?? 'simulator') === 'simulator' &&
@@ -399,7 +398,14 @@ export async function drainAutomationNotice(pool: Pool, t: string) {
         body: n.body,
         files: [],
       };
-      const res = await (sim ? localMessenger : new ProductionQuoteMessenger()).send(db, m);
+      await db.query("UPDATE automation_notices SET send_started_at=clock_timestamp(),retry_at=clock_timestamp()+interval '2 minutes' WHERE tenant_id=$1 AND id=$2",[t,id]);
+      return {rail:sim ? localMessenger : new ProductionQuoteMessenger(),m};
+    }
+    await db.query("UPDATE automation_notices SET state='suppressed',error_code='access_or_consent_changed' WHERE tenant_id=$1 AND id=$2",[t,id]);
+    return null;
+  }, async (db,notice)=>{
+      let state: string, error: string | null, provider: string | null = null;
+      const res = await notice.rail.send(db, notice.m);
       if (res.state === 'sent') {
         state = 'sent';
         provider = res.providerRef;
@@ -407,19 +413,18 @@ export async function drainAutomationNotice(pool: Pool, t: string) {
       } else {
         error = res.code;
         state =
-          res.state === 'retryable' && n.attempts < 8
+          res.state === 'retryable' && attempt < 8
             ? 'queued'
             : res.state === 'uncertain'
               ? 'uncertain'
               : 'failed';
       }
-    }
     await db.query(
       "UPDATE automation_notices SET state=$3,error_code=$4,provider_ref=$5,callback_due_at=CASE WHEN $5 LIKE 'sim-automation-%' THEN now() END,retry_at=now()+make_interval(secs=>least(3600,15*2^attempts)::int) WHERE tenant_id=$1 AND id=$2",
       [t, id, state, error, provider],
     );
-    return true;
   });
+  return true;
 }
 
 export async function drainAutomationCallback(

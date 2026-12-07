@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { open, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +14,7 @@ import {
   label,
   type FieldRecordContext
 } from './field-records-access.ts';
-import { getFieldAsset, getFieldChunk, stageFieldAsset } from './field-records-media.ts';
+import { getFieldAsset, getFieldChunk, stageFieldAsset, stageFieldFile } from './field-records-media.ts';
 
 type Point = { x: number; y: number };
 export type Mark = {
@@ -60,6 +60,14 @@ export async function withFieldImage<T>(
   asset: FieldAsset,
   use: (p: string) => Promise<T>
 ): Promise<T> {
+  return withFieldImageChunks(asset, (index) => getFieldChunk(db, tenant, asset.id, index), use);
+}
+
+export async function withFieldImageChunks<T>(
+  asset: FieldAsset,
+  chunk: (index: number) => Promise<Buffer | undefined>,
+  use: (path: string) => Promise<T>
+): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), 'fsm-photo-')),
     path = join(dir, 'input');
   try {
@@ -67,7 +75,7 @@ export async function withFieldImage<T>(
     try {
       let size = 0;
       for (let index = 0; size < asset.byteCount; index++) {
-        const c = await getFieldChunk(db, tenant, asset.id, index);
+        const c = await chunk(index);
         if (!c) fail('CONFLICT', 'Stored attachment is incomplete.');
         await file.writeFile(c);
         size += c.length;
@@ -163,18 +171,19 @@ export async function readFieldAnnotation(
     ).rows[0] ?? { revision: 0, drawing: [], renderedId: null }
   );
 }
-export async function annotateFieldPhoto(
-  db: PoolClient,
-  ctx: FieldRecordContext,
-  input: {
-    parent: FieldParent;
-    commandId: string;
-    assetId: string;
-    expectedRevision: number;
-    drawing: Mark[];
-    purpose: 'note' | 'checklist';
-  }
-) {
+export type FieldAnnotation = {
+  parent: FieldParent;
+  commandId: string;
+  assetId: string;
+  expectedRevision: number;
+  drawing: Mark[];
+  purpose: 'note' | 'checklist';
+};
+export type FieldTransaction = <T>(
+  work: (db: PoolClient, ctx: FieldRecordContext) => Promise<T>
+) => Promise<T>;
+type RenderedFile = { path: string; size: number; hash: Buffer; width: number; height: number };
+async function annotationSource(db: PoolClient, ctx: FieldRecordContext, input: FieldAnnotation) {
   const b = await fieldParent(db, ctx, input.parent);
   fieldDecision(b, 'OPS-SUP12');
   if (!['note', 'checklist'].includes(input.purpose))
@@ -183,22 +192,84 @@ export async function annotateFieldPhoto(
   if (!['image/png', 'image/jpeg', 'image/heif', 'image/heic'].includes(asset.mimeType))
     fail('INVALID_INPUT', 'Select a photo for markup.');
   const marks = checkedMarks(input.drawing);
+  return { asset, marks };
+}
+
+// Original assets are immutable. Reauthorize each read, then check the revision and
+// command receipt again when applying all rendered files in the caller's write transaction.
+export async function withRenderedFieldPhotos<T>(
+  inputs: FieldAnnotation[],
+  read: FieldTransaction,
+  authorize: FieldTransaction,
+  apply: (files: Map<string, RenderedFile>) => Promise<T>
+) {
+  const files = new Map<string, RenderedFile>();
+  if (!inputs.length) return apply(files);
+  const dir = await mkdtemp(join(tmpdir(), 'fsm-markup-'));
+  try {
+    for (const input of inputs) {
+      const source = await authorize(async (db, ctx) => {
+        const source = await annotationSource(db, ctx, input);
+        const latest = await readFieldAnnotation(db, ctx, input.parent, input.assetId);
+        return latest.revision === input.expectedRevision ? source : null;
+      });
+      if (!source) continue;
+      const rendered = await withFieldImageChunks(
+        source.asset,
+        (index) =>
+          read(async (db, ctx) => {
+            await getFieldAsset(db, ctx, input.parent, input.assetId);
+            return getFieldChunk(db, ctx.actor.tenantId, input.assetId, index);
+          }),
+        (path) => compositePhoto(path, source.marks)
+      );
+      const path = join(dir, randomUUID());
+      await writeFile(path, rendered.bytes, { mode: 0o600 });
+      files.set(input.commandId, {
+        path,
+        size: rendered.bytes.length,
+        hash: createHash('sha256').update(rendered.bytes).digest(),
+        width: rendered.width,
+        height: rendered.height
+      });
+    }
+    return await apply(files);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+export async function annotateFieldPhoto(
+  db: PoolClient,
+  ctx: FieldRecordContext,
+  input: FieldAnnotation,
+  files?: Map<string, RenderedFile>
+) {
+  const { asset, marks } = await annotationSource(db, ctx, input);
   return fieldCommand(db, ctx, input.commandId, 'photo.annotate', input, async () => {
     const t = ctx.actor.tenantId;
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [t + '/annotation/' + asset.id]);
     if ((await readFieldAnnotation(db, ctx, input.parent, asset.id)).revision !== input.expectedRevision)
       fail('CONFLICT', 'This photo annotation has changed.');
-    const composite = await withFieldImage(db, t, asset, async (path) => {
-      return compositePhoto(path,marks);
-    });
-    const out = await stageFieldAsset(db, ctx, {
+    const meta = {
       commandId: randomUUID(),
       parent: input.parent,
       name: asset.name.replace(/\.[^.]+$/, '') + '-marked.png',
       mimeType: 'image/png',
-      bytes: composite.bytes,
       purpose: input.purpose
-    });
+    };
+    let rendered: { width: number; height: number }, out: FieldAsset;
+    if (files) {
+      const file = files.get(input.commandId);
+      if (!file) fail('CONFLICT', 'This photo annotation has changed.');
+      rendered = file;
+      out = await stageFieldFile(db, ctx, meta, file, file.hash);
+    } else {
+      // Legacy callers that own their transaction can still render a single command directly.
+      const composite = await withFieldImage(db, t, asset, (path) => compositePhoto(path, marks));
+      rendered = composite;
+      out = await stageFieldAsset(db, ctx, { ...meta, bytes: composite.bytes });
+    }
     const revision = input.expectedRevision + 1;
     await db.query(
       'INSERT INTO media_annotations(tenant_id,asset_id,rendered_asset_id,author_id,revision,canvas_width,canvas_height,drawing) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
@@ -208,8 +279,8 @@ export async function annotateFieldPhoto(
         out.id,
         ctx.actor.memberId,
         revision,
-        composite.width,
-        composite.height,
+        rendered.width,
+        rendered.height,
         JSON.stringify(marks)
       ]
     );
@@ -217,15 +288,12 @@ export async function annotateFieldPhoto(
   });
 }
 
-export async function fieldImagePreview(db: PoolClient, t: string, asset: FieldAsset, offline = false) {
-  if (offline) return withFieldImage(db,t,asset,path=>sharp(path,{limitInputPixels:64000000}).rotate().resize({width:512,height:512,fit:"inside",withoutEnlargement:true}).jpeg({quality:72}).toBuffer());
-  return withFieldImage(db, t, asset, (path) =>
-    sharp(path, { limitInputPixels: 64000000 })
-      .rotate()
-      .resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true })
-      .png()
-      .toBuffer()
-  );
+export function fieldImagePreview(path: string, offline = false) {
+  const size = offline ? 512 : 1536;
+  const preview = sharp(path, { limitInputPixels: 64000000 })
+    .rotate()
+    .resize({ width: size, height: size, fit: 'inside', withoutEnlargement: true });
+  return (offline ? preview.jpeg({ quality: 72 }) : preview.png()).toBuffer();
 }
 
 export async function compositePhoto(path:string,marks:Mark[]){

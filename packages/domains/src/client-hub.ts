@@ -10,10 +10,10 @@ import { authorize, authorizeNamed } from '../../policy/src/index.ts';
 import type { AccountState, Grant, TrustedPolicyContext, PolicyRequest } from '../../policy/src/types.ts';
 import { clientDetail, clientPolicyTarget } from './crm.ts';
 import { customerDocumentCustomFields } from './custom-fields.ts';
-import { decodeIntakePhoto } from './intake.ts';
+import { prepareSubmission } from './intake.ts';
 import { bookingAreaEligibility, customerBookingSlots, submitBooking, visibleFormServiceSnapshot, lockSelectedFormServices } from './booking.ts';
 import { sendHubMail } from './client-hub-mail.ts';
-import { digest, validateSubmission, uuid } from './intake-validation.ts';
+import { digest, uuid } from './intake-validation.ts';
 import type { IntakePage, SubmissionInput } from './intake-validation.ts';
 import type { ServiceChoice } from './booking.ts';
 
@@ -133,7 +133,7 @@ async function staffScope(db: PoolClient, actor: Staff, clientId: string, resour
   }
   throw new HubError('FORBIDDEN', 'Portal administration is unavailable for this client');
 }
-async function challenge(db: PoolClient, t: string, c: Contact, requestedInvoiceId?: string) {
+async function challenge(db: PoolClient, t: string, c: Contact, requestedInvoiceId?: string, browserNonce?: string) {
   if (!c.email || !c.hub_access)
     throw new HubError('INVALID_INPUT', 'The selected contact needs an email address and portal access');
   const returnInvoiceId = requestedInvoiceId && (await documents(
@@ -149,8 +149,8 @@ async function challenge(db: PoolClient, t: string, c: Contact, requestedInvoice
   const grant = randomUUID(),
     token = makeToken('hi1', t, grant);
   await db.query(
-    `INSERT INTO portal_grants(tenant_id,id,client_id,contact_id,token_digest,address_digest,return_invoice_id) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-    [t, grant, c.clientId, c.contactId, sha(token), sha(c.email), returnInvoiceId ?? null]
+    `INSERT INTO portal_grants(tenant_id,id,client_id,contact_id,token_digest,address_digest,return_invoice_id,requester_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [t, grant, c.clientId, c.contactId, sha(token), sha(c.email), returnInvoiceId ?? null, browserNonce ? sha(browserNonce) : null]
   );
   await sendHubMail(db, t, c.contactId, c.email, token, returnInvoiceId);
 }
@@ -168,7 +168,7 @@ export async function issueHubInvitation(db: PoolClient, actor: Staff, input: In
   await challenge(db, actor.tenantId, c);
   return { accepted: true };
 }
-export async function requestHubLogin(pool: Pool, input: { tenantId: string; email: string; returnInvoiceId?: string }) {
+export async function requestHubLogin(pool: Pool, input: { tenantId: string; email: string; returnInvoiceId?: string; browserNonce?: string }) {
   if (typeof input.email !== 'string' || input.email.length > 254) return { accepted: true };
   const normalized = input.email.trim().toLowerCase();
   return tx(pool, uuid(input.tenantId), async (db) => {
@@ -183,7 +183,7 @@ export async function requestHubLogin(pool: Pool, input: { tenantId: string; ema
     if (found.rowCount === 1) {
       const row = found.rows[0],
         c = await contact(db, input.tenantId, row.client_id, row.id);
-      if (c?.email === normalized) await challenge(db, input.tenantId, c, input.returnInvoiceId);
+      if (c?.email === normalized) await challenge(db, input.tenantId, c, input.returnInvoiceId, input.browserNonce);
     }
     return { accepted: true };
   });
@@ -215,6 +215,11 @@ export async function startHubPreview(db: PoolClient, actor: Staff, input: Invit
   return newSession(db, actor.tenantId, c, null, actor);
 }
 export async function exchangeHubLink(pool: Pool, token: string) {
+  const result = await exchangeBrowserHubLink(pool,token);
+  if ('confirmationRequired' in result) throw new HubError('FORBIDDEN','Confirm the account in the Client Hub.');
+  return result;
+}
+export async function exchangeBrowserHubLink(pool: Pool, token: string, options: {browserNonce?: string; confirmDifferentBrowser?: boolean; portalExchange?: boolean} = {}) {
   const p = parts('hi1', token);
   return tx(pool, p.tenant, async (db) => {
     const grant = (
@@ -224,9 +229,10 @@ export async function exchangeHubLink(pool: Pool, token: string) {
         address_digest: Buffer;
         challenge_expires_at: Date;
         challenge_channel: string;
+        requester_digest: Buffer | null;
         document_id: string | null;
       }>(
-        `SELECT client_id,contact_id,address_digest,challenge_expires_at,challenge_channel,document_id
+        `SELECT client_id,contact_id,address_digest,challenge_expires_at,challenge_channel,document_id,requester_digest
       FROM portal_grants WHERE tenant_id=$1 AND id=$2 AND token_digest=$3 AND redeemed_at IS NULL AND revoked_at IS NULL
       AND challenge_expires_at>clock_timestamp() AND (document_id IS NULL OR document_kind='quote') FOR UPDATE`,
         [p.tenant, p.id, sha(token)]
@@ -284,6 +290,13 @@ export async function exchangeHubLink(pool: Pool, token: string) {
       }).allowed
     )
       throw refused();
+    const needsConfirmation = grant.requester_digest
+      ? !grant.requester_digest.equals(sha(options.browserNonce ?? ''))
+      : options.portalExchange && !grant.document_id;
+    if (needsConfirmation && options.confirmDifferentBrowser !== true) {
+      const [local,domain] = (c.email ?? '').split('@');
+      return {confirmationRequired:true as const,account:domain ? local.slice(0,1)+'***@'+domain : c.clientName};
+    }
     await db.query('UPDATE portal_grants SET redeemed_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2', [
       p.tenant,
       p.id
@@ -387,7 +400,7 @@ async function principal(db: PoolClient, token: string, allowExpired = false): P
     delegateSession: session.delegate_session_id
   };
 }
-export async function requestHubReverification(pool: Pool, token: string, returnInvoiceId?: string) {
+export async function requestHubReverification(pool: Pool, token: string, returnInvoiceId?: string, browserNonce?: string) {
   try {
     const p = parts('hs1', token);
     return await tx(pool, p.tenant, async (db) => {
@@ -398,17 +411,17 @@ export async function requestHubReverification(pool: Pool, token: string, return
           c.tenantId + '/quote-reverify/' + c.contactId
         ]);
         await db.query(
-          `INSERT INTO quote_message_queue(tenant_id,delivery_id,recipient,reverification_session_id)
-        SELECT g.tenant_id,d.id,z.recipient,$3 FROM portal_grants g JOIN quote_message_queue old ON (old.tenant_id,old.id)=(g.tenant_id,g.id)
+          `INSERT INTO quote_message_queue(tenant_id,delivery_id,recipient,reverification_session_id,requester_digest)
+        SELECT g.tenant_id,d.id,z.recipient,$3,$4 FROM portal_grants g JOIN quote_message_queue old ON (old.tenant_id,old.id)=(g.tenant_id,g.id)
         JOIN quote_deliveries d ON (d.tenant_id,d.id)=(old.tenant_id,old.delivery_id) JOIN quote_message_queue z ON(z.tenant_id,z.delivery_id)=(d.tenant_id,d.id)
         WHERE g.tenant_id=$1 AND g.id=$2 AND z.reminder_id IS NULL AND z.reverification_session_id IS NULL AND d.sent_at IS NOT NULL
         AND NOT EXISTS(SELECT FROM quote_message_queue q WHERE q.tenant_id=$1 AND q.reverification_session_id=$3
            AND coalesce(q.sent_at,q.due_at)>now()-interval '60 seconds')`,
-          [c.tenantId, c.grantId, c.sessionId]
+          [c.tenantId, c.grantId, c.sessionId,browserNonce ? sha(browserNonce) : null]
         );
         return { accepted: true };
       }
-      await challenge(db, c.tenantId, c, returnInvoiceId);
+      await challenge(db, c.tenantId, c, returnInvoiceId, browserNonce);
       return { accepted: true };
     });
   } catch (error) {
@@ -1209,61 +1222,82 @@ export interface HubSubmission {
   services?: ServiceChoice[];
   booking?: SubmissionInput['booking'];
 }
+async function hubSubmissionContext(
+  db: PoolClient,
+  c: Principal,
+  input: HubSubmission,
+  key: string,
+  hash: Buffer
+) {
+  if (c.preview) throw new HubError('FORBIDDEN', 'Staff preview is read-only');
+  const prior = (
+    await db.query<{ contact_id: string; input_digest: Buffer; request_id: string; status: string }>(
+      `SELECT hc.contact_id,hc.input_digest,hc.request_id,r.status
+    FROM hub_request_commands hc JOIN requests r ON(r.tenant_id,r.id)=(hc.tenant_id,hc.request_id) WHERE hc.tenant_id=$1 AND hc.id=$2`,
+      [c.tenantId, key]
+    )
+  ).rows[0];
+  if (prior) {
+    if (prior.contact_id !== c.contactId || !hash.equals(prior.input_digest))
+      throw new HubError('CONFLICT', 'Submission ID already used');
+    return { prior: { requestId: prior.request_id, status: prior.status } } as const;
+  }
+  // Serialize with form publication before validating the current immutable form snapshot.
+  await db.query(
+    "SELECT id FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND status='published' AND visible_in_hub FOR SHARE",
+    [c.tenantId, uuid(input.formId)]
+  );
+  const form = (await forms(db, c.tenantId)).find((x) => x.id === input.formId),
+    prop = (await properties(db, c)).find((x) => x.id === uuid(input.propertyId));
+  if (!form || !prop) throw new HubError('NOT_FOUND', 'Form or property unavailable');
+  if (form.version !== input.version) throw new HubError('CONFLICT', 'The form has changed');
+  await checkPolicy(db, c, input.booking ? 'OPS028' : 'OPS024', true, {
+    expected: String(input.version),
+    current: String(form.version),
+    permitted: true
+  });
+  if (prop.latitude === null || prop.longitude === null)
+    throw new HubError('INVALID_INPUT', 'The property needs a map pin');
+  if (
+    !(await bookingAreaEligibility(db, c.tenantId, {
+      formId: form.id,
+      postalCode: prop.postalCode,
+      longitude: prop.longitude,
+      latitude: prop.latitude
+    }))
+  )
+    throw new HubError('INVALID_INPUT', 'This property is outside the service area');
+  return {
+    form,
+    prop,
+    submission: {
+      ...input,
+      name: c.contactName,
+      email: c.email,
+      address: {
+        ...prop,
+        postalCode: prop.postalCode ?? undefined,
+        latitude: prop.latitude,
+        longitude: prop.longitude
+      }
+    }
+  } as const;
+}
 export async function submitHubRequest(pool: Pool, token: string, input: HubSubmission) {
+  const key = uuid(input.submissionKey),
+    hash = digest(input);
+  const snapshot = await withHub(pool, token, 'CC-001', false, (db, c) =>
+    hubSubmissionContext(db, c, input, key, hash)
+  );
+  if (snapshot.prior) return snapshot.prior;
+  const photos = await prepareSubmission(snapshot.submission, snapshot.form.pages);
   return withHub(pool, token, 'CC-001', false, async (db, c) => {
-    if (c.preview) throw new HubError('FORBIDDEN', 'Staff preview is read-only');
-    const key = uuid(input.submissionKey),
-      hash = digest(input);
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
       c.tenantId + '/hub-submit/' + key
     ]);
-    const prior = (
-      await db.query<{ contact_id: string; input_digest: Buffer; request_id: string; status: string }>(
-        `SELECT hc.contact_id,hc.input_digest,hc.request_id,r.status
-    FROM hub_request_commands hc JOIN requests r ON(r.tenant_id,r.id)=(hc.tenant_id,hc.request_id) WHERE hc.tenant_id=$1 AND hc.id=$2`,
-        [c.tenantId, key]
-      )
-    ).rows[0];
-    if (prior) {
-      if (prior.contact_id !== c.contactId || !hash.equals(prior.input_digest))
-        throw new HubError('CONFLICT', 'Submission ID already used');
-      return { requestId: prior.request_id, status: prior.status };
-    }
-    // Serialize with form publication before validating the current immutable form snapshot.
-    await db.query(
-      "SELECT id FROM booking_forms WHERE tenant_id=$1 AND id=$2 AND status='published' AND visible_in_hub FOR SHARE",
-      [c.tenantId, uuid(input.formId)]
-    );
-    const form = (await forms(db, c.tenantId)).find((x) => x.id === input.formId),
-      prop = (await properties(db, c)).find((x) => x.id === uuid(input.propertyId));
-    if (!form || !prop) throw new HubError('NOT_FOUND', 'Form or property unavailable');
-    if (form.version !== input.version) throw new HubError('CONFLICT', 'The form has changed');
-    await checkPolicy(db, c, input.booking ? 'OPS028' : 'OPS024', true, {
-      expected: String(input.version),
-      current: String(form.version),
-      permitted: true
-    });
-    if (prop.latitude === null || prop.longitude === null)
-      throw new HubError('INVALID_INPUT', 'The property needs a map pin');
-    if (
-      !(await bookingAreaEligibility(db, c.tenantId, {
-        formId: form.id,
-        postalCode: prop.postalCode,
-        longitude: prop.longitude,
-        latitude: prop.latitude
-      }))
-    )
-      throw new HubError('INVALID_INPUT', 'This property is outside the service area');
-    const photos = validateSubmission(
-      {
-        ...input,
-        name: c.contactName,
-        email: c.email,
-        address: { ...prop, postalCode: prop.postalCode ?? undefined, latitude: prop.latitude, longitude: prop.longitude }
-      },
-      form.pages
-    );
-    for (const photo of photos) await decodeIntakePhoto(photo);
+    const live = await hubSubmissionContext(db, c, input, key, hash);
+    if (live.prior) return live.prior;
+    const { form, prop } = live;
     const choices = input.services ?? [];
     if (
       !Array.isArray(choices) ||
@@ -1290,7 +1324,13 @@ export async function submitHubRequest(pool: Pool, token: string, input: HubSubm
         throw new HubError('INVALID_INPUT', 'Invalid selected service');
       return { svc, quantity: choice.quantity };
     });
-    if (!input.booking) await lockSelectedFormServices(db,c.tenantId,form.id,selected.map(({svc})=>svc.id));
+    if (!input.booking)
+      await lockSelectedFormServices(
+        db,
+        c.tenantId,
+        form.id,
+        selected.map(({ svc }) => svc.id)
+      );
     const requestId = randomUUID();
     await db.query(
       `INSERT INTO requests(tenant_id,id,client_id,property_id,form_id,form_version,submitted_contact_id,origin,status,summary,answers,submission_key)
@@ -1328,7 +1368,7 @@ export async function submitHubRequest(pool: Pool, token: string, input: HubSubm
       const asset = randomUUID();
       await db.query(
         `INSERT INTO media_assets(tenant_id,id,storage_key,byte_length,mime_type,display_name,sha256,scan_state)
-       VALUES($1,$2,$3,$4,$5,$6,$7,'quarantined')`,
+       VALUES($1,$2,$3,$4,$5,$6,$7,'ready')`,
         [c.tenantId, asset, 'intake/' + asset, photo.bytes.length, photo.mimeType, photo.name, photo.sha256]
       );
       await db.query('INSERT INTO intake_image_content(tenant_id,id,content) VALUES($1,$2,$3)', [

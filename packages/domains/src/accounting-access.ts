@@ -1,3 +1,4 @@
+import { withCredentialTransaction } from './partner-credential-context.ts';
 import { createCipheriv, createDecipheriv, randomBytes, createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
@@ -238,22 +239,25 @@ function open(t: string, id: string, v: string): Tokens {
 export async function readyRail(db: PoolClient, c: Conn): Promise<BookConnection> {
   if (c.credential === 'simulator:books')
     return { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: '',syncDirection:c.syncDirection };
-  const x = (
-    await db.query<{ encrypted_token: string; expires_at: Date }>(
-      'SELECT encrypted_token,expires_at FROM accounting_tokens WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
-      [c.tenant, c.id],
-    )
-  ).rows[0];
-  if (!x) throw new BookError('authentication', 'Reconnect the accounting organization.');
-  let tokens = open(c.tenant, c.id, x.encrypted_token);
-  if (x.expires_at.valueOf() < Date.now() + 60000) {
-    tokens = await exchangeBookToken(c.provider, 'refresh', tokens.refresh, c.account);
-    await db.query(
-      "UPDATE accounting_tokens SET encrypted_token=$3,expires_at=now()+$4::int*interval '1 second' WHERE tenant_id=$1 AND id=$2",
-      [c.tenant, c.id, protect(c.tenant, c.id, tokens), tokens.expiresIn],
-    );
-  }
-  return { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: tokens.access,syncDirection:c.syncDirection };
+  const role = (await db.query('SELECT current_user AS role')).rows[0].role;
+  return withCredentialTransaction(c.tenant,role,async (credentials) => {
+    const x = (
+      await credentials.query<{ encrypted_token: string; expires_at: Date }>(
+        'SELECT encrypted_token,expires_at FROM accounting_tokens WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+        [c.tenant, c.id],
+      )
+    ).rows[0];
+    if (!x) throw new BookError('authentication', 'Reconnect the accounting organization.');
+    let tokens = open(c.tenant, c.id, x.encrypted_token);
+    if (x.expires_at.valueOf() < Date.now() + 60000) {
+      tokens = await exchangeBookToken(c.provider, 'refresh', tokens.refresh, c.account);
+      await credentials.query(
+        "UPDATE accounting_tokens SET encrypted_token=$3,expires_at=now()+$4::int*interval '1 second' WHERE tenant_id=$1 AND id=$2",
+        [c.tenant, c.id, protect(c.tenant, c.id, tokens), tokens.expiresIn],
+      );
+    }
+    return { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: tokens.access,syncDirection:c.syncDirection };
+  });
 }
 export async function beginConnect(
   db: PoolClient,

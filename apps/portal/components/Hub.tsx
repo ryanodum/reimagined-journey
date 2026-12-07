@@ -194,6 +194,7 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
     [selected, setSelected] = useState<HubRequest | null>(null);
   const [pastOffset, setPastOffset] = useState(0);
   const [doc, setDoc] = useState<{ kind: string; item: DocumentSummary } | null>(null);
+  const [confirmation,setConfirmation] = useState<{account:string;accept:()=>void} | null>(null);
   const launched = useRef(false);
   const routeVersion = useRef(0);
   const fetchHub = useCallback(async (offset = 0, version = routeVersion.current) => {
@@ -207,6 +208,7 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
   useEffect(() => {
     function openLink() {
       const version = ++routeVersion.current;
+      setConfirmation(null);
       setMenuOpen(false); setDraft(false); setSelected(null); setDoc(null); setError(''); setNotice('');
       const url = new URL(window.location.href),
         fragment = new URLSearchParams(url.hash.slice(1));
@@ -241,9 +243,16 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
         setHub(null);
         setTab('Overview');
       }
-      void (async () => {
+      async function load(confirmed = false) {
         try {
-          if (verify) await hubApi('exchange', { token: verify });
+          if (verify) {
+            const result = await hubApi<{confirmationRequired?:boolean; account:string}>('exchange', {token:verify, confirmDifferentBrowser:confirmed});
+            if (version !== routeVersion.current) return;
+            if (result.confirmationRequired) {
+              setConfirmation({account:result.account, accept:()=>{setConfirmation(null);setLoading(true);void load(true);}});
+              return;
+            }
+          }
           else if (preview) await hubApi('preview', { token: preview });
           if (version !== routeVersion.current) return;
           const current = await fetchHub(0,version);
@@ -323,7 +332,8 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
         } finally {
           if (version === routeVersion.current) setLoading(false);
         }
-      })();
+      }
+      void load();
     }
     function onNewLink() {
       const hash = new URLSearchParams(window.location.hash.slice(1));
@@ -418,6 +428,8 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
             </h1>
             {loading ? (
               <p role="status">Checking your secure session.</p>
+            ) : confirmation ? (
+              <><p>This link opens the Client Hub for {confirmation.account}.</p><button onClick={confirmation.accept}>Continue as {confirmation.account}</button><button onClick={()=>setConfirmation(null)}>Cancel</button></>
             ) : (
               <>
                 {feedback}

@@ -218,7 +218,7 @@ export async function issueStage(
     r = await contract(db, t, job),
     s = (
       await db.query(
-        'SELECT * FROM progress_stages WHERE tenant_id=$1 AND contract_id=$2 AND id=$3 FOR UPDATE',
+        'SELECT *,due_on::text AS due_day FROM progress_stages WHERE tenant_id=$1 AND contract_id=$2 AND id=$3 FOR UPDATE',
         [t, r.id, id(stageId)]
       )
     ).rows[0];
@@ -246,7 +246,7 @@ export async function issueStage(
   const tax = (s.tax_snapshot as TaxPart[]).reduce((a, x) => a + BigInt(x.minor), 0n),
     net = money(s.amount_minor) - tax;
   const d = day(when),
-    due = s.due_on ? new Date(s.due_on).toISOString().slice(0, 10) : d;
+    due = s.due_day ?? d;
   const inv = await issueInvoiceDocument(db, {
     tenantId: t,
     clientId: j.client_id,
@@ -380,7 +380,7 @@ export async function reviseProgress(
     d = day(i.approvedOn);
   const current = (
     await db.query(
-      'SELECT * FROM progress_stages WHERE tenant_id=$1 AND contract_id=$2 ORDER BY sequence FOR UPDATE',
+      'SELECT *,due_on::text AS due_day FROM progress_stages WHERE tenant_id=$1 AND contract_id=$2 ORDER BY sequence FOR UPDATE',
       [t, r.id]
     )
   ).rows;
@@ -434,7 +434,7 @@ export async function reviseProgress(
         kind: s.calculation,
         amountMinor: s.amount_minor,
         basisPoints: s.percent_basis,
-        dueOn: s.due_on ? new Date(s.due_on).toISOString().slice(0, 10) : null,
+        dueOn: s.due_day,
       })),
     locked.length
   );

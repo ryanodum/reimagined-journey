@@ -1,3 +1,8 @@
+import { securityHeaders } from '../security-headers.mjs';
+
 /** @type {import('next').NextConfig} */
-const config = { poweredByHeader:false, devIndicators:false };
-export default config;
+export default {
+  poweredByHeader: false,
+  devIndicators: false,
+  headers: async () => securityHeaders(),
+};

@@ -213,6 +213,8 @@ export async function executeOfficeClaim(appPool: Pool, claim: Claim) {
         if (!failure) throw error;
         await db.query('ROLLBACK TO SAVEPOINT office_work');
       }
+      // Keep the claimed row locked across its ten-second lease while the terminal receipt commits.
+      await db.query("SET LOCAL lock_timeout = '30s'");
       await db.query(
         `UPDATE ${table} SET state=$3,affected=$4,error_code=$5,error_message=$6,
         claim_id=NULL,payload=NULL,finished_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2`,

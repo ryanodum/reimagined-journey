@@ -129,7 +129,7 @@ export async function drainFieldPush(pool: Pool, t: string) {
       return false;
     }
     const keys = [t, r.mention_id, r.device_id];
-    if (r.expired || !(await allowed(db, t, r))) {
+    if ((r.mode === 'simulator' && process.env.NODE_ENV === 'production') || r.expired || !(await allowed(db, t, r))) {
       await db.query(
         "UPDATE field_mention_pushes SET state='cancelled' WHERE tenant_id=$1 AND mention_id=$2 AND device_id=$3",
         keys

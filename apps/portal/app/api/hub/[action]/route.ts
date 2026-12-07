@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { signedIngressHeaders } from '../../../../../../packages/contracts/src/ingress';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -177,6 +178,10 @@ async function serve(req: NextRequest, route: Route) {
   ))
     headers.set(name, value);
   if(action==='bankAuthorize' && req.headers.get('user-agent')) headers.set('user-agent',req.headers.get('user-agent')!.slice(0,500));
+  if (action === 'exchange') headers.set('x-hub-portal-exchange','1');
+  let binding = req.cookies.get('fsm_hub_browser')?.value;
+  if (action === 'invite' || action === 'reverify') binding = binding && /^[a-f0-9]{64}$/.test(binding) ? binding : randomBytes(32).toString('hex');
+  if (binding && ['invite','reverify','exchange'].includes(action)) headers.set('x-hub-browser', binding);
   if (body) headers.set('content-type', 'application/json');
   if (token) headers.set('authorization', 'Bearer ' + token);
   const options: RequestInit & { duplex?: 'half' } = {
@@ -233,13 +238,15 @@ async function serve(req: NextRequest, route: Route) {
   const payload = result.status === 204 ? null : await result.json().catch(() => null);
   if (action === 'preview' && result.ok && !payload?.preview)
     return fail(403, 'A read-only preview session is required.');
-  const setSession = result.ok && (action === 'exchange' || action === 'preview');
+  const setSession = result.ok && ((action === 'exchange' && !payload?.confirmationRequired) || action === 'preview');
   const exposed = setSession ? { verified: true } : payload;
   const out =
     result.status === 204
       ? new NextResponse(null, { status: 204 })
       : NextResponse.json(exposed, { status: result.status });
   out.headers.set('cache-control', 'no-store');
+  if (result.ok && binding && (action === 'invite' || action === 'reverify'))
+    out.cookies.set('fsm_hub_browser', binding, {httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/api/hub',maxAge:86400});
   if (setSession) {
     const session = action === 'preview' ? token : payload?.sessionToken;
     if (typeof session !== 'string') return fail(502, 'Unable to establish a client session.');

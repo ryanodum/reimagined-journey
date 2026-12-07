@@ -31,6 +31,7 @@ import {
 import { readInvoiceMoney } from './financial-invoices.ts';
 import { WorkError } from './workforce-access.ts';
 import { recordInvoicePayment } from './financial-payments.ts';
+import { partnerCredentialContext } from './partner-credential-context.ts';
 import { recurringTransaction } from './recurring-transaction.ts';
 type Item = {
   id: string;
@@ -608,7 +609,7 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
         await db.query('SELECT FROM payment_gateways WHERE tenant_id=$1 AND enabled', [tenant])
       ).rowCount;
       const p = connected(await authorizerPolicy(db, c), c, processor),
-        auth = await readyRail(db, c),
+        auth = await partnerCredentialContext.run(pool, () => readyRail(db, c)),
         rail = bookRail(c.credential === 'simulator:books');
       async function publish(item: Item) {
         const primary = source(p, item.kind, item.local),
@@ -1074,7 +1075,8 @@ export async function drainAccountingPull(pool: Pool, t: string) {
     await db.query('SAVEPOINT provider_pull');
     try {
       const c = await getConn(db, t, next.id);
-      await pullAccountingChanges(db, await authorizerPolicy(db, c), c.id);
+      const policy = await authorizerPolicy(db,c);
+      await partnerCredentialContext.run(pool, () => pullAccountingChanges(db, policy, c.id));
       return true;
     } catch (error) {
       await db.query('ROLLBACK TO SAVEPOINT provider_pull');

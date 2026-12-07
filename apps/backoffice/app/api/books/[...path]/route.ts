@@ -1,3 +1,5 @@
+import { proxyFailure, proxyFetch } from '../../../../../../packages/contracts/src/proxy-fetch';
+import { signedIngressHeaders } from '../../../../../../packages/contracts/src/ingress';
 import { NextRequest, NextResponse } from 'next/server';
 const name = 'fw_bookkeeper',
   identifier = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
@@ -41,18 +43,25 @@ async function proxy(req: NextRequest, { params }: { params: Promise<{ path: str
   if (action !== 'login' && !credential)
     return NextResponse.json({ error: { message: 'Sign in as an assigned bookkeeper.' } }, { status: 401 });
   const origin = new URL(process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4100');
-  const r = await fetch(new URL('/v1/bookkeepers/' + action, origin), {
+  const target = new URL('/v1/bookkeepers/' + action, origin);
+  const r = await proxyFetch(target, {
     method: req.method,
     cache: 'no-store',
     redirect: 'error',
     headers: {
+      ...signedIngressHeaders(req.headers, req.method, target.pathname),
       ...(credential ? { authorization: 'Bearer ' + credential } : {}),
       ...(write ? { 'content-type': 'application/json' } : {}),
     },
     body: write ? await req.text() : undefined,
   });
   if (action === 'login' && r.ok) {
-    const b = (await r.json()) as { accessToken: string; expiresAt: string };
+    let b: { accessToken: string; expiresAt: string };
+    try {
+      b = await r.json();
+    } catch (error) {
+      return proxyFailure(error);
+    }
     const reply = NextResponse.json({ signedIn: true });
     reply.cookies.set(name, b.accessToken, {
       httpOnly: true,
@@ -73,7 +82,7 @@ async function proxy(req: NextRequest, { params }: { params: Promise<{ path: str
         'x-content-type-options': 'nosniff',
       },
     });
-  const out = new NextResponse(await r.text(), {
+  const out = new NextResponse(r.body, {
     status: r.status,
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
   });

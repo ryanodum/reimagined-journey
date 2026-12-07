@@ -128,8 +128,12 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
   day(i.dueOn);
   if (i.dueOn < when) return bad('Due date precedes invoice date.');
   const frozen = i.taxSnapshot ?? (!i.taxProfileId && i.jobId ? (await db.query(
-    'SELECT tax_profile_id AS id,discount_order,effective_rates AS rates FROM document_tax_overrides WHERE tenant_id=$1 AND job_id=$2',
-    [t,i.jobId]
+    `SELECT o.tax_profile_id AS id,o.discount_order,
+       CASE WHEN j.quote_id IS NULL AND o.tax_profile_id IS NOT NULL THEN fsm.tax_rates_on(o.tenant_id,o.tax_profile_id,$3::date)
+            ELSE o.effective_rates END AS rates
+     FROM document_tax_overrides o JOIN jobs j ON(j.tenant_id,j.id)=(o.tenant_id,o.job_id)
+     WHERE o.tenant_id=$1 AND o.job_id=$2`,
+    [t,i.jobId,when]
   )).rows[0] : undefined);
   const tax = frozen ?? (
     await db.query(

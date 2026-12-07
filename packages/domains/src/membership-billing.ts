@@ -43,7 +43,7 @@ async function reserve(
   );
 }
 // Reserve in the issuing transaction. The worker dispatches the committed attempt ID to the gateway.
-export async function billMembershipCycle(db: PoolClient, t: string, id: string, cycleDate: string) {
+export async function billMembershipCycle(db: PoolClient, t: string, id: string, cycleDate: string, initialTerm = false) {
   const account = await financeTenant(db, t);
   const prior = (
     await db.query(
@@ -57,9 +57,9 @@ export async function billMembershipCycle(db: PoolClient, t: string, id: string,
       await db.query(
         `SELECT m.*,o.name,o.fee_minor::text fee,o.currency FROM service_memberships m
     JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id) WHERE m.tenant_id=$1 AND m.id=$2 AND m.state='active'
-    AND $3::date<=$4::date AND ($3=m.starts_on OR $3=m.renews_on OR EXISTS(SELECT FROM membership_renewal_events e
+    AND ($3::date<=$4::date OR ($5 AND $3=m.starts_on)) AND ($3=m.starts_on OR $3=m.renews_on OR EXISTS(SELECT FROM membership_renewal_events e
       WHERE e.tenant_id=m.tenant_id AND e.membership_id=m.id AND e.billable AND e.renewal_date=$3)) FOR UPDATE OF m`,
-        [t, id, cycleDate, account.today],
+        [t, id, cycleDate, account.today, initialTerm],
       )
     ).rows[0] ?? conflict('Choose an active membership and a due cycle.');
   const cycle = (

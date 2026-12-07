@@ -9,7 +9,7 @@ import type {
 import * as F from '../../../packages/domains/src/field-records.ts';
 import * as C from '../../../packages/domains/src/field-records-chemicals.ts';
 import {
-  annotateFieldPhoto,
+  annotateFieldPhoto, withRenderedFieldPhotos, type FieldAnnotation,
   readFieldAnnotation
 } from '../../../packages/domains/src/field-records-markup.ts';
 import {
@@ -85,16 +85,31 @@ async function tx<T>(
   write: boolean,
   f: (db: PoolClient, b: FieldRecordContext) => Promise<T>
 ) {
+  return fieldResult(() =>
+    withStaffContext(ctx, write, (db, p) => f(db, { actor: ctx.actor, policy: { ...p, transaction: db } }))
+  );
+}
+async function fieldResult<T>(work: () => Promise<T>) {
   try {
-    return await withStaffContext(ctx, write, (db, p) =>
-      f(db, { actor: ctx.actor, policy: { ...p, transaction: db } })
-    );
+    return await work();
   } catch (e) {
-    if (e instanceof Error && 'code' in e && ['INVALID_INPUT','FORBIDDEN','NOT_FOUND','CONFLICT'].includes(String(e.code)))
+    if (
+      e instanceof Error &&
+      'code' in e &&
+      ['INVALID_INPUT', 'FORBIDDEN', 'NOT_FOUND', 'CONFLICT'].includes(String(e.code))
+    )
       throw new GraphQLError(e.message, { extensions: { code: e.code } });
-    if(e instanceof Error && 'status' in e){
-      const code=({403:'FORBIDDEN',404:'NOT_FOUND',409:'CONFLICT',413:'INVALID_INPUT',422:'INVALID_INPUT'} as Record<number,string>)[Number(e.status)];
-      if(code)throw new GraphQLError(e.message,{extensions:{code}});
+    if (e instanceof Error && 'status' in e) {
+      const code = (
+        {
+          403: 'FORBIDDEN',
+          404: 'NOT_FOUND',
+          409: 'CONFLICT',
+          413: 'INVALID_INPUT',
+          422: 'INVALID_INPUT'
+        } as Record<number, string>
+      )[Number(e.status)];
+      if (code) throw new GraphQLError(e.message, { extensions: { code } });
     }
     if (['23503', '23505', '23514', '22003'].includes((e as { code: string }).code))
       throw new GraphQLError('The field record contains an invalid or conflicting value.', {
@@ -142,7 +157,18 @@ export const fieldRecordsResolvers = {
     )
   },
   Mutation: {
-    annotateRecordPhoto: command(annotateRecordPhoto),
+    annotateRecordPhoto: (
+      _: unknown,
+      { input }: { input: Parameters<typeof annotateRecordPhoto>[2] },
+      ctx: ApiContext
+    ) =>
+      fieldResult(() =>
+        annotateRecordPhoto(
+          (fn) => tx(ctx, false, fn),
+          (fn) => tx(ctx, true, fn),
+          input
+        )
+      ),
     setFieldPush: command(setFieldPush),
     appendFieldNote: command(F.appendFieldNote),
     linkOrPinNote: command(F.linkOrPinNote),
@@ -174,7 +200,15 @@ export const fieldRecordsResolvers = {
         return F.saveChecklistAnswers(db, b, { ...input, answers });
       }
     ),
-    annotateFieldPhoto: command(annotateFieldPhoto),
+    annotateFieldPhoto: (_: unknown, { input }: { input: FieldAnnotation }, ctx: ApiContext) =>
+      fieldResult(() =>
+        withRenderedFieldPhotos(
+          [input],
+          (fn) => tx(ctx, false, fn),
+          (fn) => tx(ctx, true, fn),
+          (files) => tx(ctx, true, (db, b) => annotateFieldPhoto(db, b, input, files))
+        )
+      ),
     saveChemicalProduct: command(C.saveChemicalProduct),
     saveApplicatorLicense: command(C.saveApplicatorLicense),
     saveChemicalMixture: command(C.saveChemicalMixture),
@@ -208,7 +242,7 @@ export function registerFieldRecordRoutes(
     registerFieldAssets(app, session);
     app.get<{Params:RecordImage}>('/v1/record-photos/:kind/:recordId/:assetId/preview',async(req,reply)=>{
       const ctx=await session(req);
-      const bytes=await tx(ctx,false,(db,c)=>previewRecordPhoto(db,c,req.params));
+      const bytes=await previewRecordPhoto(fn=>tx(ctx,false,fn),req.params);
       return reply.type('image/png').header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff').send(bytes);
     });
     app.get<{ Params: { id: string } }>('/v1/field-records/checklists/:id/pdf', async (req, reply) => {

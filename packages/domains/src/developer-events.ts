@@ -177,7 +177,7 @@ export async function receiveSimHook(pool: Pool, t: string, id: string, raw: str
   });
 }
 export async function drainDeveloperHook(pool: Pool, t: string, apiOrigin: string) {
-  return inTenant(pool, t, async (db) => {
+  const claim = await inTenant(pool, t, async (db) => {
     await db.query('SELECT FROM tenants WHERE id=$1 FOR SHARE', [t]);
     const r = (
       await db.query<
@@ -201,7 +201,7 @@ export async function drainDeveloperHook(pool: Pool, t: string, apiOrigin: strin
  FROM webhook_deliveries d JOIN webhook_subscriptions s ON(s.tenant_id,s.id)=(d.tenant_id,d.subscription_id) JOIN oauth_grants g ON(g.tenant_id,g.id)=(s.tenant_id,s.grant_id)
  JOIN oauth_apps app ON app.id=g.app_id JOIN members m ON(m.tenant_id,m.id)=(g.tenant_id,g.member_id) JOIN tenants t ON t.id=m.tenant_id
  WHERE d.tenant_id=$1 AND d.status IN('queued','retry') AND d.available_at<=now() ORDER BY d.available_at,d.id FOR UPDATE OF d SKIP LOCKED LIMIT 1`,
-        [t],
+        [t]
       )
     ).rows[0];
     if (!r) return false;
@@ -210,7 +210,7 @@ export async function drainDeveloperHook(pool: Pool, t: string, apiOrigin: strin
     if (valid) {
       try {
         await searchRecords(db, policyFromMemberRow(r, t, r.member, 'authenticated_service', false), scope, {
-          id: r.payload.recordId,
+          id: r.payload.recordId
         });
       } catch (e) {
         if (!(e instanceof DeveloperError)) throw e;
@@ -220,7 +220,7 @@ export async function drainDeveloperHook(pool: Pool, t: string, apiOrigin: strin
     if (!valid) {
       await db.query(
         "UPDATE webhook_deliveries SET status='dead',last_error='authorization_revoked' WHERE tenant_id=$1 AND id=$2",
-        [t, r.id],
+        [t, r.id]
       );
       return true;
     }
@@ -229,20 +229,30 @@ export async function drainDeveloperHook(pool: Pool, t: string, apiOrigin: strin
         r.destination_mode === 'simulator'
           ? new URL('/v1/developer-simulator/hooks/' + t + '/' + r.sid, apiOrigin).href
           : r.endpoint_uri;
-    let status = 0;
-    try {
-      status = await developerEventRails[r.destination_mode].send({
-        endpoint,
-        body: JSON.stringify(r.payload),
-        eventId: r.payload.id,
-        secret,
-        timestamp: Math.floor(Date.now() / 1000),
-      });
-    } catch {}
-    const attempt = r.attempt + 1,
-      ok = status >= 200 && status < 300;
+    const attempt = r.attempt + 1;
+    // A crashed sender becomes eligible again after the lease. The attempt fences late completions.
+    const lease = await db.query<{ until: string }>(
+      "UPDATE webhook_deliveries SET attempt=$3,lease_until=now()+interval '30 seconds',available_at=now()+interval '30 seconds' WHERE tenant_id=$1 AND id=$2 RETURNING lease_until::text AS until",
+      [t, r.id, attempt]
+    );
+    return { r, secret, endpoint, attempt, until: lease.rows[0].until };
+  });
+  if (typeof claim === 'boolean') return claim;
+  const { r, secret, endpoint, attempt } = claim;
+  let status = 0;
+  try {
+    status = await developerEventRails[r.destination_mode].send({
+      endpoint,
+      body: JSON.stringify(r.payload),
+      eventId: r.payload.id,
+      secret,
+      timestamp: Math.floor(Date.now() / 1000)
+    });
+  } catch {}
+  const ok = status >= 200 && status < 300;
+  return inTenant(pool, t, async (db) => {
     await db.query(
-      'UPDATE webhook_deliveries SET status=$3,attempt=$4,last_http_status=$5,last_error=$6,available_at=now()+make_interval(secs=>$7) WHERE tenant_id=$1 AND id=$2',
+      "UPDATE webhook_deliveries SET status=$3,lease_until=NULL,last_http_status=$5,last_error=$6,available_at=now()+make_interval(secs=>$7) WHERE tenant_id=$1 AND id=$2 AND attempt=$4 AND lease_until=$8::timestamptz AND status IN('queued','retry')",
       [
         t,
         r.id,
@@ -251,7 +261,8 @@ export async function drainDeveloperHook(pool: Pool, t: string, apiOrigin: strin
         status || null,
         ok ? null : status ? 'receiver_http_error' : 'transport_unavailable',
         Math.min(3600, 2 ** attempt),
-      ],
+        claim.until
+      ]
     );
     return true;
   });

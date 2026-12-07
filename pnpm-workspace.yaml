@@ -3,4 +3,6 @@ packages:
   - services/*
   - packages/*
 allowBuilds:
+  '@stripe/stripe-terminal-react-native': false
+  msgpackr-extract: false
   protobufjs: false

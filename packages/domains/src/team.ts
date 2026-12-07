@@ -68,16 +68,17 @@ export async function requireAdmin(db: PoolClient, actor: TeamActor, capability:
        AND EXISTS (SELECT FROM subscriptions WHERE tenant_id=m.tenant_id AND state IN ('paid','trial')
                     AND valid_during @> clock_timestamp()) FOR SHARE OF s,m`, [actor.tenantId,actor.memberId,actor.sessionId,capability]);
   if (!active.rowCount) throw new TeamError('FORBIDDEN','Active administrator access is required.');
+  return active.rows[0].role_key as TeamRole;
 }
 
 type MutationResult<T> = {value: T; diff?: Record<string,unknown>; deactivatedIdentity?: string};
 export async function teamCommand<T>(
   db: PoolClient, actor: TeamActor, capability: 'team' | 'settings', operation: string, requestId: string,
   objectType: 'member' | 'tenant', objectId: string, input: readonly unknown[],
-  apply: () => Promise<MutationResult<T>>,
+  apply: (actorRole: TeamRole) => Promise<MutationResult<T>>,
 ): Promise<T> {
   const key = uuid(requestId);
-  await requireAdmin(db,actor,capability,true);
+  const actorRole = await requireAdmin(db,actor,capability,true);
   // Callers supply an ordered tuple of validated primitives, stable across input field order.
   const digest = createHash('sha256').update(JSON.stringify([operation,objectId,...input])).digest();
   const previous = (await db.query<{member_id: string; input_hash: Buffer; response: T}>(
@@ -89,7 +90,7 @@ export async function teamCommand<T>(
     }
     return previous.response;
   }
-  const { value, diff, deactivatedIdentity } = await apply();
+  const { value, diff, deactivatedIdentity } = await apply(actorRole);
   if (diff) {
     const epoch = (await db.query<{policy_epoch: string}>(
       'UPDATE tenants SET policy_epoch=policy_epoch+1 WHERE id=$1 RETURNING policy_epoch', [actor.tenantId])).rows[0]!.policy_epoch;
@@ -145,8 +146,10 @@ export async function listTeamMembers(db: PoolClient, actor: TeamActor, options:
 export async function assignTeamRole(db: PoolClient, actor: TeamActor, input: MemberCommand & {role: string}): Promise<TeamMember> {
   const id = uuid(input.memberId);
   if (!editableRoles.has(input.role)) throw new TeamError('INVALID_INPUT','Select an assignable team role.');
-  return teamCommand(db,actor,'team','member.role_assigned',input.requestId,'member',id,[input.role],async () => {
+  return teamCommand(db,actor,'team','member.role_assigned',input.requestId,'member',id,[input.role],async (actorRole) => {
     const member = await target(db,actor.tenantId,id);
+    if (actorRole !== 'owner' && (input.role === 'admin' || member.role === 'admin'))
+      throw new TeamError('FORBIDDEN','Only the owner can manage administrators.');
     if (member.role===input.role) return {value:projection(member)};
     const next = (await db.query<TeamMember>(
       `UPDATE members SET role_key=$3 WHERE tenant_id=$1 AND id=$2 RETURNING ${memberProjection}`, [actor.tenantId,id,input.role])).rows[0]!;
@@ -156,8 +159,10 @@ export async function assignTeamRole(db: PoolClient, actor: TeamActor, input: Me
 
 async function changeState(db: PoolClient, actor: TeamActor, input: MemberCommand, activate: boolean): Promise<TeamMember> {
   const id=uuid(input.memberId);
-  return teamCommand(db,actor,'team',activate ? 'member.reactivated' : 'member.deactivated',input.requestId,'member',id,[],async () => {
+  return teamCommand(db,actor,'team',activate ? 'member.reactivated' : 'member.deactivated',input.requestId,'member',id,[],async (actorRole) => {
     const member = await target(db,actor.tenantId,id);
+    if (actorRole !== 'owner' && member.role === 'admin')
+      throw new TeamError('FORBIDDEN','Only the owner can manage administrators.');
     if (activate !== (member.state==='deactivated')) return {value:projection(member)};
     const state = activate ? (member.activated ? 'active' : 'invited') : 'deactivated';
     const readOrigin = async () => (await db.query('SELECT fsm.shared_seat_origin($1,$2) id',[actor.tenantId,id])).rows[0].id;
@@ -213,6 +218,7 @@ export async function memberPermissionOptions(db: PoolClient, actor: TeamActor, 
 }
 export async function setMemberPermission(db: PoolClient, actor: TeamActor, input: PermissionInput, originSessionId?:string): Promise<PermissionSelection> {
   const id=uuid(input.memberId);
+  if (id === actor.memberId.toLowerCase()) throw new TeamError('FORBIDDEN','A member cannot change their own permissions.');
   const {capability,action,effect}=input;
   const scope=input.scope ?? null;
   if (!configurableResources.has(capability) || !['allow','deny','inherit'].includes(effect)
@@ -223,8 +229,10 @@ export async function setMemberPermission(db: PoolClient, actor: TeamActor, inpu
   if(origin!==actor.tenantId && (!originSessionId || !(await db.query('SELECT fsm.verify_original_seat_admin($1,$2,$3) allowed',[originSessionId,actor.sessionId,id])).rows[0].allowed)){
     throw new TeamError('FORBIDDEN','Manage this shared teammate from the workspace that originally invited them.');
   }
-  return teamCommand(db,actor,'team','member.permission_changed',input.requestId,'member',id,[capability,action,effect,scope],async () => {
+  return teamCommand(db,actor,'team','member.permission_changed',input.requestId,'member',id,[capability,action,effect,scope],async (actorRole) => {
     const member = await target(db,actor.tenantId,id);
+    if (actorRole !== 'owner' && member.role === 'admin')
+      throw new TeamError('FORBIDDEN','Only the owner can manage administrators.');
     const eligibleRoles = roleCeilings.get(capability + '/' + action);
     if (effect==='allow' && eligibleRoles && !eligibleRoles.has(member.role)) {
       throw new TeamError('INVALID_INPUT','The role ceiling excludes this operational permission.');

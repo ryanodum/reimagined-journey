@@ -1,8 +1,9 @@
+import { withRenderedFieldPhotos } from '../../../packages/domains/src/field-records-markup.ts';
 import { fieldNoteLimit } from '../../../packages/contracts/src/field-offline.ts';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { FieldCommand, FieldSnapshot, ValidatedFieldDay, UnchangedFieldDay } from '../../../packages/contracts/src/field-offline.ts';
-import { fieldDaySnapshot, replayFieldCommand } from '../../../packages/domains/src/field-sync.ts';
+import { fieldDaySnapshot, pendingFieldCaptions, replayFieldCommand } from '../../../packages/domains/src/field-sync.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 const id = { type: 'string', format: 'uuid' },
   integer = { type: 'integer', minimum: 1, maximum: 2147483647 },
@@ -114,8 +115,16 @@ export function registerFieldSync(
     async (req, rep) =>
       result(rep, async () => {
         const ctx = await session(req);
-        return withStaffContext(ctx, true, (db, policy) =>
-          replayFieldCommand(db, { actor: ctx.actor, policy }, req.body)
+        const transact =
+          (write: boolean): Parameters<typeof withRenderedFieldPhotos>[1] =>
+          (fn) =>
+            withStaffContext(ctx, write, (db, policy) => fn(db, { actor: ctx.actor, policy }));
+        const write = transact(true);
+        if (req.body.body.kind !== 'add_note' || !req.body.body.captions?.length)
+          return write((db, c) => replayFieldCommand(db, c, req.body));
+        const captions = await write((db, c) => pendingFieldCaptions(db, c, req.body));
+        return withRenderedFieldPhotos(captions, transact(false), write, (files) =>
+          write((db, c) => replayFieldCommand(db, c, req.body, files))
         );
       })
   );

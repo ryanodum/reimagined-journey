@@ -217,6 +217,14 @@ async function verify(
     )
   ).rows[0];
   if (!r || (actor && (r.session_id !== actor.sessionId || r.member_id !== actor.memberId))) return denied;
+  // Issuance and verification serialize on the tenant lock. Count across all SMS purposes and sessions.
+  const budget = await db.query(
+    `SELECT coalesce(sum(h.failures),0)::int AS failures FROM auth_challenges h
+     JOIN security_challenge_contexts x USING(tenant_id,id)
+     WHERE h.tenant_id=$1 AND x.member_id=$2 AND h.expires_at>clock_timestamp()-interval '24 hours'`,
+    [t, r.member_id]
+  );
+  if (budget.rows[0].failures >= 15) return denied;
   const k = await vault(db, t);
   if (
     !timingSafeEqual(

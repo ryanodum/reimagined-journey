@@ -37,7 +37,7 @@ export function transport(spool: DeviceSpool): OfflineTransport {
         'x-command-id': id,
       };
       const res = await spool.upload(
-          url('/v1/field-records/visit/' + v + '/assets?purpose=' + p),
+          url('/v1/field/sync/visit/' + v + '/assets?purpose=' + p),
           headers,
           file.hash
         ),

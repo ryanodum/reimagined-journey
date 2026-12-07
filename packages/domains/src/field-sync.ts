@@ -13,6 +13,7 @@ import {
   fieldParent,
   fieldVisitParents,
   permitsFieldAction,
+  requireVisitWorkDay,
   type Bound,
   fieldDecision,
   uuid,
@@ -23,7 +24,7 @@ import { listDayChecklists } from './field-records-checklists.ts';
 import { applyOfflineTimer } from './workforce.ts';
 import { completeJobVisit } from './jobs-visits.ts';
 import { deductJobMaterial, listStockLevels } from './inventory.ts';
-import { annotateFieldPhoto } from './field-records-markup.ts';
+import { annotateFieldPhoto, type FieldAnnotation } from './field-records-markup.ts';
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -135,10 +136,10 @@ export async function fieldDaySnapshot(
  JOIN clients c ON(c.tenant_id,c.id)=(j.tenant_id,j.client_id) JOIN properties p ON(p.tenant_id,p.id)=(j.tenant_id,j.property_id)
  LEFT JOIN dispatch_routes r ON r.tenant_id=v.tenant_id AND r.route_day=s.local_day AND r.member_id=$2
  LEFT JOIN dispatch_stops ds ON ds.tenant_id=r.tenant_id AND ds.route_id=r.id AND ds.visit_id=v.id
- WHERE v.tenant_id=$1 AND s.local_day=(now() AT TIME ZONE s.tzid)::date AND s.state<>'cancelled'
+ WHERE v.tenant_id=$1 AND s.local_day=$3::date AND s.state<>'cancelled'
  AND EXISTS(SELECT 1 FROM schedule_assignments a WHERE a.tenant_id=v.tenant_id AND a.member_id=$2 AND a.schedule_item_id=s.id)
  ORDER BY ds.position NULLS LAST,s.starts_at NULLS LAST,s.title,v.id`,
-    [t, m]
+    [t, m, clock.localDay]
   );
   const visits: DayVisit[] = [];
   const permitted: Bound[] = [];
@@ -208,11 +209,11 @@ export async function fieldDaySnapshot(
       : [],
   };
 }
-export async function replayFieldCommand(
+async function fieldCommandContext(
   db: PoolClient,
   ctx: FieldRecordContext,
   input: FieldCommand
-): Promise<FieldAck> {
+) {
   const t = ctx.actor.tenantId,
     m = ctx.actor.memberId,
     op = uuid(input.operationId),
@@ -233,7 +234,7 @@ export async function replayFieldCommand(
   if (prior.rowCount) {
     if (!prior.rows[0].payload_hash.equals(hash))
       fail('CONFLICT', 'This operation ID is already bound to different work.');
-    return { ...prior.rows[0].result, appliedAt: prior.rows[0].appliedAt };
+    return { prior:{ ...prior.rows[0].result, appliedAt: prior.rows[0].appliedAt } };
   }
   const assigned = await db.query<{ version: number; state: string; active_timer: string | null }>(
     `SELECT s.version::int,s.state,CASE WHEN s.state='completed' THEN
@@ -252,6 +253,8 @@ export async function replayFieldCommand(
       input.body.timerId === assigned.rows[0].active_timer)
   )
     fail('CONFLICT', 'This visit is already completed.');
+  if (!(input.body.kind === 'timer_event' && input.body.action === 'stop'))
+    await requireVisitWorkDay(db, t, visit);
   const actual = assigned.rows[0].version;
   if (actual !== input.baseVersion)
     fail(
@@ -288,30 +291,56 @@ export async function replayFieldCommand(
         ? fieldDecision({ ...bound, policy: inherited }, child)
         : allow(inherited, bound.target, child, 'write');
   must(nested(inherited, proof, child, bound.target));
+  return {t,m,op,deviceId,visit,actual,bound,commandId,hash};
+}
+
+function noteCaptions(input: FieldCommand, parent: Bound['parent'], commandId: string): FieldAnnotation[] {
+  const body = input.body;
+  if (body.kind !== 'add_note') return [];
+  return (body.captions ?? []).map((caption) => {
+    if (!body.assetIds.includes(caption.assetId))
+      fail('INVALID_INPUT', 'Choose a photo attached to this note.');
+    return {
+      commandId: stepId(commandId + '/' + caption.assetId),
+      parent,
+      assetId: caption.assetId,
+      expectedRevision: 0,
+      purpose: 'note',
+      drawing: [
+        { kind: 'text', text: caption.text, points: [{ x: 0.05, y: 0.12 }], color: '#B8282F', width: 0.02 }
+      ]
+    };
+  });
+}
+export async function pendingFieldCaptions(db: PoolClient, ctx: FieldRecordContext, input: FieldCommand) {
+  const state = await fieldCommandContext(db, ctx, input);
+  return state.prior ? [] : noteCaptions(input, state.bound.parent, state.commandId);
+}
+export async function replayFieldCommand(
+  db: PoolClient,
+  ctx: FieldRecordContext,
+  input: FieldCommand,
+  files?: Parameters<typeof annotateFieldPhoto>[3]
+): Promise<FieldAck> {
+  const state = await fieldCommandContext(db, ctx, input);
+  if (state.prior) return state.prior;
+  const { t, m, op, deviceId, visit, actual, bound, commandId, hash } = state,
+    body = input.body;
   let id: string,
     revision: number | null = null;
   if (body.kind === 'add_note') {
     const assetIds = [...body.assetIds];
-    for (const caption of body.captions ?? []) {
+    for (const caption of noteCaptions(input, bound.parent, commandId)) {
       const index = assetIds.indexOf(caption.assetId);
       if (index < 0) fail('INVALID_INPUT', 'Choose a photo attached to this note.');
-      const rendered = await annotateFieldPhoto(db, ctx, {
-        commandId: stepId(commandId + '/' + caption.assetId),
-        parent: bound.parent,
-        assetId: caption.assetId,
-        expectedRevision: 0,
-        purpose: 'note',
-        drawing: [
-          { kind: 'text', text: caption.text, points: [{ x: 0.05, y: 0.12 }], color: '#B8282F', width: 0.02 },
-        ],
-      });
+      const rendered = await annotateFieldPhoto(db, ctx, caption, files);
       assetIds[index] = rendered.renderedId;
     }
     const result = await appendFieldNote(db, ctx, {
       commandId,
       parent: { kind: 'visit', id: visit },
       body: body.body,
-      assetIds,
+      assetIds
     });
     id = result.id;
     revision = result.revision;
@@ -327,7 +356,7 @@ export async function replayFieldCommand(
       instanceId: body.instanceId,
       expectedRevision: body.expectedRevision,
       answers: body.answers,
-      offline: true,
+      offline: true
     });
     id = r.id;
     revision = r.revision;
@@ -338,14 +367,18 @@ export async function replayFieldCommand(
       timerId: body.timerId,
       visitId: visit,
       instant: body.instant,
-      action: body.action,
+      action: body.action
     });
     id = r.id;
     revision = r.version;
   } else if (body.kind === 'deduct_stock') {
     const movement = await deductJobMaterial(db, ctx, {
-      commandId, visitId: visit, jobId: bound.jobId!, locationId: body.locationId,
-      catalogItemId: body.catalogItemId, quantity: body.quantity,
+      commandId,
+      visitId: visit,
+      jobId: bound.jobId!,
+      locationId: body.locationId,
+      catalogItemId: body.catalogItemId,
+      quantity: body.quantity
     });
     id = movement.id;
   } else if (body.kind === 'complete_visit') {
@@ -353,7 +386,7 @@ export async function replayFieldCommand(
       requestId: commandId,
       visitId: visit,
       expectedVersion: actual,
-      acceptWarnings: body.acceptWarnings,
+      acceptWarnings: body.acceptWarnings
     });
     id = r.visitId;
     revision = r.version;
@@ -363,7 +396,7 @@ export async function replayFieldCommand(
     `INSERT INTO field_sync_receipts(tenant_id,device_id,operation_id,kind,payload_hash,result,applied_at)
      VALUES($1,$2,$3,$4,$5,$6,clock_timestamp())
      RETURNING to_char(applied_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "appliedAt"`,
-    [t, deviceId, op, body.kind, hash, JSON.stringify(result)],
+    [t, deviceId, op, body.kind, hash, JSON.stringify(result)]
   );
   return { ...result, appliedAt: receipt.rows[0].appliedAt };
 }

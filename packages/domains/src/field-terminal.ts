@@ -1,3 +1,5 @@
+import { updateInvoicePaid } from './financial-payments.ts';
+import { emitMoneyEvent } from './financial-ledger.ts';
 import { storePaymentReceipt } from './financial-receipts.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -359,11 +361,11 @@ async function postPayment(db: PoolClient, t: string, c: ChargeRow, ref: string)
   VALUES($1,$2,$3,'overpayment',$4,$5,$6)`,
       [t, c.clientId, payment, c.currency, excess.toString(), entry]
     );
-  await db.query(
-    `UPDATE invoices i SET state='paid' WHERE i.tenant_id=$1 AND i.id=$2 AND i.state='issued' AND (${outstanding})=0`,
-    [t, c.invoiceId]
-  );
+  await updateInvoicePaid(db,t,c.invoiceId,entry,c.createdBy);
   await storePaymentReceipt(db, t, payment);
+  await emitMoneyEvent(db,t,'payment.settled','payment',payment,1,{
+    paymentId:payment,journalId:entry,currency:c.currency,invoiceId:c.invoiceId,attemptId:c.id
+  });
 }
 function response(c: ChargeRow, state: TerminalCharge['status'], secret?: string, location?: string | null) {
   return {

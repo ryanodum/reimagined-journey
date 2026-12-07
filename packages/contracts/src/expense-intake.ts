@@ -54,6 +54,7 @@ export type ExpenseView = {
   receiptAssetId: string | null;
 };
 export type ExpenseWorkspace = {
+  today: string;
   canScan: boolean;
   canForward: boolean;
   jobs: { id: string; title: string; number: string }[];

@@ -120,16 +120,18 @@ async function respond<T>(reply: FastifyReply, fn: () => Promise<T>) {
     throw e;
   }
 }
-export function registerBookkeeperRoutes(app: FastifyInstance, pool: Pool, identity: Pool) {
-  registerBookNoticeCallbacks(app, pool);
+export function registerBookkeeperRoutes(app: FastifyInstance, pool: Pool, identity: Pool, publicPool = pool) {
+  registerBookNoticeCallbacks(app, publicPool);
   const prefix = '/v1/bookkeepers';
   app.post<{ Body: { email: string; password: string } }>(
     prefix + '/login',
     { schema: { body: shape({ email: str, password: str }, ['email', 'password']) } },
     (q, r) =>
       respond(r, async () => {
-        if (!(await admit(pool, 'login_source', requestSource(q), 1)).allowed)
-          return r.code(429).send({ error: { message: 'Too many login attempts.' } });
+        const source = await admit(publicPool,'login_source',requestSource(q),1);
+        if (!source.allowed) return r.header('retry-after',source.wait_seconds).code(429).send({error:{message:'Too many login attempts.'}});
+        const account = await admit(publicPool,'login_account','bookkeeper/'+q.body.email.trim().toLowerCase(),1);
+        if (!account.allowed) return r.header('retry-after',account.wait_seconds).code(429).send({ error: { message: 'Too many login attempts.' } });
         return operatorLogin(identity, q.body.email, q.body.password);
       })
   );

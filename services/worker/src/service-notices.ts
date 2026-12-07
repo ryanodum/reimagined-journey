@@ -1,3 +1,4 @@
+import { submitDelivery } from './delivery-submission.ts';
 import {receiptSenderStillAllowed} from '../../../packages/domains/src/receipt-deliveries.ts';
 import type { Pool, PoolClient } from 'pg';
 import { vehicleTransaction as tx } from '../../api/src/vehicle.ts';
@@ -227,7 +228,7 @@ async function materialize(db: PoolClient, t: string) {
 }
 async function prepare(db: PoolClient, t: string) {
   await db.query(
-    "UPDATE service_notice_deliveries SET state='uncertain' WHERE tenant_id=$1 AND state='submitting' AND submitted_at<now()-interval '2 minutes'",
+    "UPDATE service_notice_deliveries SET state=CASE WHEN send_started_at IS NULL THEN 'queued' ELSE 'uncertain' END WHERE tenant_id=$1 AND state='submitting' AND submitted_at<now()-interval '2 minutes'",
     [t]
   );
   const d = (
@@ -346,7 +347,7 @@ async function prepare(db: PoolClient, t: string) {
     )
   ).rows;
   await db.query(
-    "UPDATE service_notice_deliveries SET state='submitting',attempts=attempts+1,submitted_at=now() WHERE tenant_id=$1 AND id=$2",
+    "UPDATE service_notice_deliveries SET state='submitting',send_started_at=NULL,attempts=attempts+1,submitted_at=now() WHERE tenant_id=$1 AND id=$2",
     [t, d.id]
   );
   const escape = (text: string) =>
@@ -373,7 +374,7 @@ async function prepare(db: PoolClient, t: string) {
     replyTo: d.reply_to ?? undefined,
     callbackKind: 'service-notices',
   };
-  return { skip: false, id: d.id, notice: d.notice_id, envelope } as const;
+  return { skip: false, id: d.id, notice: d.notice_id, attempt: d.attempts + 1, envelope } as const;
 }
 export async function drainServiceNotices(pool: Pool, t: string, limit = 30) {
   for (let n = 0; n < limit; n++) {
@@ -402,7 +403,12 @@ export async function drainServiceNotices(pool: Pool, t: string, limit = 30) {
     const work = await tx(pool, t, (db) => prepare(db, t));
     if (!work) break;
     if (work.skip) continue;
-    const result = await tx(pool, t, (db) => configuredQuoteMessenger().send(db, work.envelope));
+    const messenger = configuredQuoteMessenger();
+    const result = await submitDelivery(pool,t,async db=>{
+      const started = await db.query("UPDATE service_notice_deliveries SET send_started_at=clock_timestamp(),submitted_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND attempts=$3 AND state='submitting' AND send_started_at IS NULL",[t,work.id,work.attempt]);
+      return started.rowCount ? work.envelope : null;
+    }, (db,envelope)=>messenger.send(db,envelope));
+    if (!result) continue;
     await tx(pool, t, async (db) => {
       if (result.state === 'sent') {
         await db.query(

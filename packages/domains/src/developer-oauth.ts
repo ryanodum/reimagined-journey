@@ -269,7 +269,7 @@ export async function exchange(pool: Pool, i: TokenInput) {
         record.revoked_at ||
         record.member_state !== 'active' ||
         record.visibility === 'suspended' ||
-        record.expires_at <= new Date() ||
+        (!record.consumed_at && record.expires_at <= new Date()) ||
         (refresh && record.kind !== 'refresh')
       )
         stop('invalid_grant', 'The credential is invalid or expired.');
@@ -284,11 +284,12 @@ export async function exchange(pool: Pool, i: TokenInput) {
       )
         stop('invalid_grant', 'Authorization verifier or redirect differs.');
       if (record.consumed_at) {
-        if (refresh)
-          await db.query(
-            'UPDATE oauth_tokens SET revoked_at=now() WHERE tenant_id=$1 AND family_id=$2 AND revoked_at IS NULL',
-            [t, record.family_id],
-          );
+        // Consent creates a separate grant for each authorization code. This also covers pre-upgrade families.
+        const scope = refresh ? 'family_id' : 'grant_id';
+        await db.query(
+          `UPDATE oauth_tokens SET revoked_at=now() WHERE tenant_id=$1 AND ${scope}=$2 AND revoked_at IS NULL`,
+          [t, refresh ? record.family_id : record.gid]
+        );
         return null;
       }
       await db.query(`UPDATE ${table} SET consumed_at=now() WHERE tenant_id=$1 AND id=$2`, [t, record.id]);

@@ -278,7 +278,7 @@ export default function Expenses() {
                     name="date"
                     type="date"
                     required
-                    defaultValue={rec?.date ?? new Date().toISOString().slice(0, 10)}
+                    defaultValue={rec?.date ?? data?.today}
                   />
                 </label>
                 <label>

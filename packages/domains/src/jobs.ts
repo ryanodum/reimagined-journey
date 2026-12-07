@@ -8,6 +8,7 @@ import {
   activeMembers,
   configureBilling,
   configurePattern,
+  resumeRecurringSchedule,
   insertVisit,
   type BillInput,
   type PatternInput,
@@ -505,11 +506,11 @@ export async function setJobStatus(
       if (remaining.rowCount && !input.cancelOpenVisits)
         conflict('Complete open visits or confirm cancelling them before closing.');
       await db.query(
-        "UPDATE schedule_items SET state='cancelled',version=version+1 WHERE tenant_id=$1 AND id=ANY($2::uuid[])",
+        "UPDATE schedule_items SET state='cancelled',cancelled_by_job=true,version=version+1 WHERE tenant_id=$1 AND state='open' AND id=ANY($2::uuid[])",
         [t, remaining.rows.map((r) => r.id)],
       );
       await db.query(
-        'UPDATE billing_schedules SET stopped_at=now() WHERE tenant_id=$1 AND job_id=$2 AND stopped_at IS NULL',
+        'UPDATE billing_schedules SET stopped_at=now(),stopped_by_job=true WHERE tenant_id=$1 AND job_id=$2 AND stopped_at IS NULL',
         [t, j],
       );
     }
@@ -518,6 +519,8 @@ export async function setJobStatus(
       j,
       input.status,
     ]);
+    if (input.status === 'active' && old.kind === 'recurring' && ['closed','archived'].includes(old.status))
+      await resumeRecurringSchedule(db, t, j);
     if (input.status === 'closed')
       await jobEvent(db, t, 'job.closed', 'job', j, old.version + 1, input.requestId, {
         jobId: j,

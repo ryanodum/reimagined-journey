@@ -14,7 +14,6 @@ import type { PhotoSource } from './field/spool.types';
 import { request, url, fieldUploadHeaders, describe } from './transport';
 import { commandId } from './upload';
 import { Button, Heading, Input, Notice, Check, s } from './ui';
-const today = () => new Date().toISOString().slice(0, 10);
 function money(minor: string | null) {
   if (!minor) return '';
   const n = BigInt(minor),
@@ -46,7 +45,7 @@ export function Expenses({ jobId }: { jobId?: string }) {
     [editing, setEditing] = useState<ExpenseDraft | ExpenseView | 'manual' | null>(null);
   const receiptKey = useRef(commandId());
   const [amount, setAmount] = useState(''),
-    [date, setDate] = useState(today),
+    [date, setDate] = useState(''),
     [title, setTitle] = useState(''),
     [supplier, setSupplier] = useState(''),
     [ref, setRef] = useState(''),
@@ -120,7 +119,7 @@ export function Expenses({ jobId }: { jobId?: string }) {
       d = value && 'batchId' in value ? value : null,
       e = value && 'workerId' in value ? value : null;
     setAmount(money(value?.amountMinor ?? null));
-    setDate(value?.date ?? today());
+    setDate(value?.date ?? data.today);
     setTitle(e?.title ?? d?.supplier ?? '');
     setSupplier(value?.supplier ?? '');
     setRef(e?.receiptReference ?? d?.invoiceReference ?? '');

@@ -16,7 +16,7 @@ export const membershipsSchema = `
   input MembershipOfferInput {requestId:ID!,${terms}}
   input UpdateMembershipOfferInput {requestId:ID!,offerId:ID!,${terms}}
   input MembershipBenefitInput {offerId:ID!,serviceId:ID!,includedQuantity:String!,discountBps:Int}
-  input EnrollMembershipInput {requestId:ID!,clientId:ID!,offerId:ID!,startsOn:String!,autoCharge:Boolean,autoRenew:Boolean,paymentMethodId:ID,equipmentIds:[ID!]}
+  input EnrollMembershipInput {requestId:ID!,clientId:ID!,offerId:ID!,startsOn:String!,billInitialTerm:Boolean,autoCharge:Boolean,autoRenew:Boolean,paymentMethodId:ID,equipmentIds:[ID!]}
   input MembershipEquipmentInput {membershipId:ID!,equipmentId:ID!}
   input MembershipStateInput {requestId:ID!,membershipId:ID!,reason:String}
   input ArchiveMembershipInput {requestId:ID!,offerId:ID!}

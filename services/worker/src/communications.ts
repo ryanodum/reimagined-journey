@@ -1,3 +1,4 @@
+import { submitDelivery } from './delivery-submission.ts';
 import { outboundImages } from '../../../packages/domains/src/message-images.ts';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -47,12 +48,13 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
   for (let i = 0; i < limit; i++) {
     const item = await tx(pool, t, async (db) => {
       await db.query(
-        "UPDATE comms_sms_queue SET state='uncertain' WHERE tenant_id=$1 AND state='submitting' AND submitted_at<now()-interval '2 minutes'",
+        "UPDATE comms_sms_queue SET state=CASE WHEN send_started_at IS NULL THEN 'queued' ELSE 'uncertain' END WHERE tenant_id=$1 AND state='submitting' AND submitted_at<now()-interval '2 minutes'",
         [t]
       );
       const r = (
         await db.query<{
           id: string;
+          attempts: number;
           line: string;
           recovery: boolean;
           alertMember: string | null;
@@ -72,7 +74,7 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
           addon: boolean;
           active: boolean;
         }>(
-          `SELECT q.message_id id,q.local_number line,m.staff_id staff,m.thread_id thread,m.alert_member_id AS "alertMember",th.client_id AS "currentClient",(m.sent_for_client IS NOT DISTINCT FROM th.client_id AND NOT th.removed AND m.recorded_at>th.hidden_through) AS "sameCustomer",EXISTS(SELECT FROM notice_staff_phones np JOIN members am ON(am.tenant_id,am.id)=(np.tenant_id,np.member_id) WHERE np.tenant_id=q.tenant_id AND np.member_id=m.alert_member_id AND np.callback_e164=q.remote_address AND am.state='active') AS "staffReachable",EXISTS(SELECT FROM message_media mm WHERE mm.tenant_id=m.tenant_id AND mm.message_id=m.id) AS "withMedia",EXISTS(SELECT FROM missed_call_recoveries mc WHERE mc.tenant_id=q.tenant_id AND mc.message_id=q.message_id) recovery,q.remote_address remote,n.e164 sender,m.body_ciphertext body,n.registration_state='verified' verified,m.source,n.provisioned_for purpose,coalesce(s.custom_base_plan,s.plan) plan,EXISTS(SELECT FROM addon_subscriptions a WHERE a.tenant_id=q.tenant_id AND a.addon='receptionist' AND a.effective_during @> now()) addon,(t.access_state='open' AND s.state='paid') active FROM comms_sms_queue q JOIN communication_messages m ON(m.tenant_id,m.id)=(q.tenant_id,q.message_id) JOIN communication_threads th ON(th.tenant_id,th.id)=(m.tenant_id,m.thread_id) JOIN phone_numbers n ON(n.tenant_id,n.id)=(q.tenant_id,q.local_number) JOIN tenants t ON t.id=q.tenant_id LEFT JOIN subscriptions s ON s.tenant_id=t.id AND s.valid_during @> now() WHERE q.tenant_id=$1 AND q.state='queued' AND q.next_at<=now() ORDER BY q.next_at,q.message_id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`,
+          `SELECT q.message_id id,q.attempts,q.local_number line,m.staff_id staff,m.thread_id thread,m.alert_member_id AS "alertMember",th.client_id AS "currentClient",(m.sent_for_client IS NOT DISTINCT FROM th.client_id AND NOT th.removed AND m.recorded_at>th.hidden_through) AS "sameCustomer",EXISTS(SELECT FROM notice_staff_phones np JOIN members am ON(am.tenant_id,am.id)=(np.tenant_id,np.member_id) WHERE np.tenant_id=q.tenant_id AND np.member_id=m.alert_member_id AND np.callback_e164=q.remote_address AND am.state='active') AS "staffReachable",EXISTS(SELECT FROM message_media mm WHERE mm.tenant_id=m.tenant_id AND mm.message_id=m.id) AS "withMedia",EXISTS(SELECT FROM missed_call_recoveries mc WHERE mc.tenant_id=q.tenant_id AND mc.message_id=q.message_id) recovery,q.remote_address remote,n.e164 sender,m.body_ciphertext body,n.registration_state='verified' verified,m.source,n.provisioned_for purpose,coalesce(s.custom_base_plan,s.plan) plan,EXISTS(SELECT FROM addon_subscriptions a WHERE a.tenant_id=q.tenant_id AND a.addon='receptionist' AND a.effective_during @> now()) addon,(t.access_state='open' AND s.state='paid') active FROM comms_sms_queue q JOIN communication_messages m ON(m.tenant_id,m.id)=(q.tenant_id,q.message_id) JOIN communication_threads th ON(th.tenant_id,th.id)=(m.tenant_id,m.thread_id) JOIN phone_numbers n ON(n.tenant_id,n.id)=(q.tenant_id,q.local_number) JOIN tenants t ON t.id=q.tenant_id LEFT JOIN subscriptions s ON s.tenant_id=t.id AND s.valid_during @> now() WHERE q.tenant_id=$1 AND q.state='queued' AND q.next_at<=now() ORDER BY q.next_at,q.message_id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`,
           [t]
         )
       ).rows[0];
@@ -100,11 +102,12 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
         return { skipped: true } as const;
       }
       await db.query(
-        "UPDATE comms_sms_queue SET state='submitting',attempts=attempts+1,submitted_at=now() WHERE tenant_id=$1 AND message_id=$2",
+        "UPDATE comms_sms_queue SET state='submitting',send_started_at=NULL,attempts=attempts+1,submitted_at=now() WHERE tenant_id=$1 AND message_id=$2",
         [t, r.id]
       );
       return {
         skipped: false,
+        attempt: r.attempts + 1,
         id: r.id,
         body: await reveal(db, t, r.id, r.body),
         to: r.remote,
@@ -113,9 +116,13 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
     });
     if (!item) break;
     if (item.skipped) continue;
-    const result = await tx(pool, t, async (db) =>
-      telephony().send(db, { tenant: t, ...item, mediaUrls: await outboundImages(db, t, item.id) })
-    );
+    const rail = telephony();
+    const result = await submitDelivery(pool,t,async db=>{
+      const urls = await outboundImages(db,t,item.id);
+      const started = await db.query("UPDATE comms_sms_queue SET send_started_at=clock_timestamp(),submitted_at=clock_timestamp() WHERE tenant_id=$1 AND message_id=$2 AND attempts=$3 AND state='submitting' AND send_started_at IS NULL",[t,item.id,item.attempt]);
+      return started.rowCount ? urls : null;
+    }, (db,mediaUrls)=>rail.send(db,{tenant:t,...item,mediaUrls}));
+    if (!result) continue;
     await tx(pool, t, async (db) => {
       await db.query(
         `UPDATE comms_sms_queue SET state=CASE WHEN state IN('delivered','failed') THEN state WHEN $3='retryable' AND attempts<8 THEN 'queued' WHEN $3='retryable' THEN 'failed' ELSE $3 END,provider_sid=coalesce(provider_sid,$4),next_at=now()+least(3600,2^least(attempts,10))::int*interval '1 second' WHERE tenant_id=$1 AND message_id=$2`,

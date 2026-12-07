@@ -134,7 +134,7 @@ export default function TimePanel({
                     {new Date(e.startedAt).toLocaleString()} –{' '}
                     {e.endedAt ? new Date(e.endedAt).toLocaleTimeString() : 'Running'}
                   </td>
-                  <td>{e.paidAt ? 'Paid' : e.approvedAt ? 'Approved' : 'Open'}</td>
+                  <td>{e.paidAt ? 'Paid' : e.approvedAt ? 'Approved' : e.source === 'offline_timer' ? 'Review offline time' : 'Open'}</td>
                   <td>
                     {e.source === 'manual' && !e.approvedAt && (
                       <>

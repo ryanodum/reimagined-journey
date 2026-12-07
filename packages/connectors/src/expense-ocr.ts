@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, open, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -103,6 +103,26 @@ const options = {
   maxBuffer: 3 * 1024 * 1024,
   encoding: 'utf8' as const,
 };
+const receiptLimit = 25 * 1024 * 1024;
+function checkReceiptSize(size: number) {
+  if (size > receiptLimit) throw Error('Receipt exceeds the 25 MiB OCR limit.');
+}
+async function receiptBytes(path: string) {
+  const file = await open(path, 'r');
+  try {
+    const { size } = await file.stat();
+    checkReceiptSize(size);
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await file.read(bytes, offset, size-offset, offset);
+      if (!bytesRead) throw Error('Receipt changed during OCR.');
+      offset += bytesRead;
+    }
+    if ((await file.stat()).size !== size) throw Error('Receipt changed during OCR.');
+    return bytes;
+  } finally { await file.close(); }
+}
 async function imageText(path: string) {
   return (await run('tesseract', [path, 'stdout', '-l', 'eng', '--psm', '6'], options)).stdout;
 }
@@ -164,13 +184,15 @@ export class LocalExpenseExtractor implements ExpenseDocumentExtractor {
   readonly provider = 'tesseract-poppler-v1';
   async extract(i: ExpenseScan) {
     const output: ExtractedExpense[] = [];
-    for (const f of i.files)
+    for (const f of i.files) {
+      checkReceiptSize((await stat(f.path)).size);
       output.push(
         readExpenseText(
           f.mime === 'application/pdf' ? await pdfText(f.path) : await receiptImageText(f),
           i.currency,
         ),
       );
+    }
     return combine(output);
   }
 }
@@ -208,7 +230,7 @@ export class AzureExpenseExtractor implements ExpenseDocumentExtractor {
         {
           method: 'POST',
           headers: { ...headers, 'Content-Type': f.mime },
-          body: new Uint8Array(await readFile(f.path)),
+          body: await receiptBytes(f.path),
           redirect: 'error',
           signal: AbortSignal.timeout(40000),
         },

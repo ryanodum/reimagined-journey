@@ -10,7 +10,10 @@ import {
   day as checkedDay,
   WorkError,
   memberTarget,
-  workJob,
+  workJobRows,
+  workJobScope,
+  activeTimeMembers,
+  memberScope,
   type WorkContext
 } from '../../../packages/domains/src/workforce-access.ts';
 import {
@@ -107,17 +110,11 @@ function can(f: () => unknown) {
   }
 }
 async function visibleTimeMembers(db: PoolClient, c: WorkContext, includePayrollMembers = false) {
-  const staff = (
-    await db.query(
-      "SELECT id,display_name name FROM members WHERE tenant_id=$1 AND state='active' ORDER BY display_name,id",
-      [c.actor.tenantId]
-    )
-  ).rows;
   const members: { id: string; name: string }[] = [];
-  for (const m of staff) {
-    const b = await memberTarget(db, c, m.id);
-    if (can(() => access(b.ctx, 'OPS082', b.target, 'read', 'workforceTime')) || includePayrollMembers)
-      members.push(m);
+  for (const m of await activeTimeMembers(db,c)) {
+    const b = memberScope(c,m.id,m.id,m.crews,m.actor_crews);
+    if (includePayrollMembers || can(() => access(b.ctx, 'OPS082', b.target, 'read', 'workforceTime')))
+      members.push({id:m.id,name:m.name});
   }
   return members;
 }
@@ -167,11 +164,9 @@ async function home(db: PoolClient, c: WorkContext) {
     costing = can(() => access(c, 'OPS101', tenantTarget(c), 'read'));
   const members = await visibleTimeMembers(db, c, prepare || rates);
   const jobs = [];
-  for (const j of (
-    await db.query("SELECT id FROM jobs WHERE tenant_id=$1 AND status<>'archived' ORDER BY job_number", [t])
-  ).rows) {
+  for (const row of await workJobRows(db,c,null)) {
     try {
-      const r = await workJob(db, c, j.id);
+      const r = workJobScope(c,row);
       jobs.push({
         id: r.row.id,
         title: r.row.title,
@@ -260,7 +255,7 @@ async function home(db: PoolClient, c: WorkContext) {
         )
       ).rows[0] ?? { mode: 'off', radiusM: 100 })
     : null;
-  const self = await memberTarget(db, c, c.actor.memberId);
+  const self = own;
   const currentTimer = can(() => access(self.ctx, 'OPS082', self.target, 'read', 'workforceTime'))
     ? ((
         await db.query(

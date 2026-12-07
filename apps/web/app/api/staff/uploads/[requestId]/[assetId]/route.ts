@@ -1,3 +1,4 @@
+import { proxyFetch } from '../../../../../../../../packages/contracts/src/proxy-fetch';
 import { NextRequest, NextResponse } from 'next/server';
 import { apiOrigin, staffCookie } from '../../../../../../lib/origin';
 export async function GET(
@@ -9,7 +10,7 @@ export async function GET(
   const { requestId, assetId } = await ctx.params;
   if (![requestId, assetId].every((v) => /^[a-f0-9-]{36}$/i.test(v)))
     return new NextResponse('Invalid attachment.', { status: 400 });
-  const result = await fetch(apiOrigin() + '/v1/requests/' + requestId + '/uploads/' + assetId, {
+  const result = await proxyFetch(apiOrigin() + '/v1/requests/' + requestId + '/uploads/' + assetId, {
     headers: { authorization: 'Bearer ' + token },
     cache: 'no-store',
     redirect: 'error',

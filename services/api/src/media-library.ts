@@ -1,3 +1,4 @@
+import { inspectFieldFile } from '../../../packages/domains/src/field-records-media.ts';
 import { GraphQLError } from 'graphql';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { PoolClient } from 'pg';
@@ -101,9 +102,10 @@ export function registerMediaLibraryRoutes(
             'uploadLibraryAsset'
           );
         });
-        return spoolUpload(reply, req.body, 500000000, (path, digest) =>
-          tx(ctx, true, (db, c) => M.uploadLibraryFile(db, c, meta, path, digest))
-        );
+        return spoolUpload(reply, req.body, 500000000, async (path, digest) => {
+          const file=await inspectFieldFile({mimeType:meta.mimeType,purpose:'library'},path);
+          return tx(ctx, true, (db, c) => M.uploadLibraryFile(db, c, meta, file, digest));
+        });
       }
     );
     app.get<{ Params: { assetId: string }; Querystring: { origin: string; view?: string } }>(

@@ -1,3 +1,4 @@
+import type { CameraBatch } from './marketplace-camera.ts';
 import { partnerCredentialContext } from './partner-credential-context.ts';
 import { fetchMeasurement, publishBookingInventory } from './partner-properties.ts';
 import { randomUUID } from 'node:crypto';
@@ -247,6 +248,7 @@ async function execute(
   c: WorkContext,
   x: Installed,
   work: { id: string; operation: string; inputs: Wire },
+  pool:Pool, camera?:CameraBatch,
 ) {
   const i = work.inputs,
     t = c.actor.tenantId,
@@ -274,7 +276,7 @@ async function execute(
     action: 'read',
     id: str(i.sourceId) || x.id,
   });
-  if(work.operation==='camera.sync')return (await import('./marketplace-camera.ts')).syncCamera(db,c,x,i,work.id);
+  if(work.operation==='camera.sync')return (await import('./marketplace-camera.ts')).syncCamera(db,c,x,i,work.id,pool,camera);
   if(work.operation==='audience.sync')return (await import('./marketplace-audiences.ts')).audienceBatch(db,c,x,i,work.id);
   if(work.operation==='ply.reserve')return (await import('./supplier-materials.ts')).bookedReservation(db,c,x,id(i.reservationId));
   if (work.operation === 'agreement.draft') {
@@ -457,31 +459,38 @@ export async function runPartnerWork(pool: Pool, tenantId: string) {
   );
   if (!work) return false;
   try {
-    await tenantTransaction(pool, tenantId, async (db) => {
-      const j = (
+    const processJob = (camera?: CameraBatch) =>
+      tenantTransaction(pool, tenantId, async (db) => {
+        const j = (
+          await db.query(
+            `SELECT j.id,j.operation,c.provider_key,j.connection_id,p.member_id,p.inputs FROM connector_jobs j JOIN provider_operations p USING(tenant_id,id) JOIN connector_connections c ON(c.tenant_id,c.id)=(j.tenant_id,j.connection_id) WHERE j.tenant_id=$1 AND j.id=$2 AND j.status='running' AND j.attempts=$3 FOR UPDATE OF j`,
+            [tenantId, work.id, work.attempts]
+          )
+        ).rows[0];
+        if (!j) return;
+        const x = await installation(db, tenantId, j.provider_key, j.connection_id);
+        const authority = await delegated(db, tenantId, j.member_id, x.grant_id);
+        const result = await execute(db, authority, x, j, pool, camera);
+        if (typeof result === 'function') return result;
         await db.query(
-          `SELECT j.id,j.operation,c.provider_key,j.connection_id,p.member_id,p.inputs FROM connector_jobs j JOIN provider_operations p USING(tenant_id,id) JOIN connector_connections c ON(c.tenant_id,c.id)=(j.tenant_id,j.connection_id) WHERE j.tenant_id=$1 AND j.id=$2 AND j.status='running' AND j.attempts=$3 FOR UPDATE OF j`,
-          [tenantId, work.id, work.attempts],
-        )
-      ).rows[0];
-      if (!j) return;
-      const x = await installation(db, tenantId, j.provider_key, j.connection_id);
-      const authority = await delegated(db, tenantId, j.member_id, x.grant_id);
-      const result = await execute(db, authority, x, j);
-      await db.query(
-        "UPDATE connector_jobs SET status='done',lease_until=NULL,last_error_detail=NULL WHERE tenant_id=$1 AND id=$2",
-        [tenantId, j.id],
-      );
-      await db.query('UPDATE provider_operations SET result=$3 WHERE tenant_id=$1 AND id=$2', [
-        tenantId,
-        j.id,
-        result,
-      ]);
-      await db.query('UPDATE connector_connections SET last_sync_at=now() WHERE tenant_id=$1 AND id=$2', [
-        tenantId,
-        x.id,
-      ]);
-    });
+          "UPDATE connector_jobs SET status='done',lease_until=NULL,last_error_detail=NULL WHERE tenant_id=$1 AND id=$2",
+          [tenantId, j.id]
+        );
+        await db.query('UPDATE provider_operations SET result=$3 WHERE tenant_id=$1 AND id=$2', [
+          tenantId,
+          j.id,
+          result
+        ]);
+        await db.query('UPDATE connector_connections SET last_sync_at=now() WHERE tenant_id=$1 AND id=$2', [
+          tenantId,
+          x.id
+        ]);
+      });
+    const download = await processJob();
+    if (download)
+      await download(async (batch:CameraBatch) => {
+        await processJob(batch);
+      });
   } catch (e) {
     const code = (e as { code?: string }).code,
       known =

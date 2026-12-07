@@ -48,15 +48,15 @@ The reference supplies office, field and customer screens. Central, Backoffice a
 
 ## Verification
 
-The Fieldwork revision was checked with production web builds, authenticated browser workflows, a local PostgreSQL and Redis stack, and Expo release exports. Browser groups ran across integrated builds during the revision. The affected groups were rerun after the corresponding application fixes.
+Audit Wave C used a fresh WSL PostgreSQL database and Redis 7.4.2. Each runtime, domain and worker test file ran against its own clone of the migrated database. The browser workflows and mobile release exports below were verified during the earlier Fieldwork revision.
 
 | Gate | Result |
 | --- | --- |
-| Source and architecture | Both inventories reconciled. All 474 blueprint checks passed. The frozen pnpm lock verified across 16 workspace projects. All 121 migrations installed on PostgreSQL 16.9 with PostGIS 3.5.2 and pgvector 0.8.1. The physical diagram records 558 tables and 1,623 foreign keys. |
-| Core, policy and worker | Strict TypeScript passed. All 19 policy tests, 189 runtime and domain tests across eight disposable database batches, and the PostgreSQL/Redis worker test passed. |
-| Benchmark scenarios | All 12 scenarios passed together. The runner reported 13 passing tests because the marketing suite includes an additional Google Business Profile transport assertion. |
+| Source and architecture | The manifest matched both source inventories, covering 448 features in 29 areas. All 475 Python blueprint tests and nine SQL suites passed. All 182 migrations installed on PostgreSQL 16.16 with PostGIS 3.7.0 and pgvector 0.8.7. A second migration run applied zero. The generated ERD matched the checked-in diagram with 598 application tables and 1,768 foreign keys between public tables. |
+| Core, policy and worker | All 10 TypeScript checks, 19 policy tests and seven Redis worker tests passed. The runtime and domain suites passed 365 tests across 124 files, including 15 Wave C regression tests. |
+| Benchmark scenarios | All 12 numbered E2E files passed, with 19 tests. The separate T01–T12 parity file passed 21 tests. Both totals are included in the runtime count. |
 | Design regressions | Dedicated checks exercise the default Today screen, role-restricted directory data, tenant-local conversion reporting, request filter persistence and payment decline and settlement. |
-| Web applications | Optimized Next.js production builds passed for all five applications. Staff, portal, public booking, Central and operator pages were exercised through their normal routes. |
+| Web applications | Optimized Next.js production builds passed for Web, Portal, Sites, Central and Backoffice in Wave C. |
 | Browser workflows | All 58 registered Chromium workflows passed in 17 groups. Customers, dispatch, reporting, Backoffice, customer integrations and marketing tools passed on the final staff bundle. The other 11 groups passed on earlier integrated bundles with the same Portal, Sites, Central and Backoffice builds. |
 | Mobile | iOS and Android Hermes exports, Expo Web and the strict mobile TypeScript projects passed. Authenticated Chromium exercised the offline field day, break and time controls, scoped customer access and the sync queue. The previous checkpoint also compiled the Android vehicle service and Stripe bindings. Physical devices, a linked iOS build and full Android native assembly remain open. |
 

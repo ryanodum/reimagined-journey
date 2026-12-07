@@ -15,6 +15,10 @@ export function signedIngressHeaders(headers:HeadersReader,method:string,path:st
   const nonce=randomBytes(12).toString('hex');
   return {[ipHeader]:ip,[proofHeader]:[time,nonce,proof(key,ip,time,nonce,method,path)].join('.')};
 }
+export function requireProductionIngress(env: NodeJS.ProcessEnv) {
+  if (env.NODE_ENV === 'production' && (env.FSM_TRUST_INGRESS_CLIENT_HEADER !== 'true' || (env.FSM_INGRESS_HMAC_KEY?.length ?? 0) < 32))
+    throw new Error('Production ingress requires FSM_TRUST_INGRESS_CLIENT_HEADER=true and a signing key of at least 32 characters.');
+}
 function normalized(ip:string){return ip.startsWith('::ffff:')&&isIP(ip.slice(7))===4?ip.slice(7):ip;}
 export function verifiedIngressSource(headers:Record<string,string|string[]|undefined>,peer:string,method:string,path:string):string {
   const key=process.env.FSM_INGRESS_HMAC_KEY;
