@@ -1,12 +1,13 @@
 import type { PoolClient } from 'pg';
 import { configuredQuoteMessenger } from '../../connectors/src/quote-messenger.ts';
 import { sendHubNotification } from './client-hub-mail.ts';
+import { requireHubOrigin } from './hub-origin.ts';
 import { eligibleRecipient } from './service-notices.ts';
 
 export function hubLink(tenant: string, anchor: string) {
-  const link = new URL(
-    process.env.FSM_HUB_ORIGIN ?? process.env.FSM_PORTAL_ORIGIN ?? 'http://localhost:3102',
-  );
+  const link = requireHubOrigin({
+    production: process.env.FSM_HUB_MAIL_MODE === 'production',
+  });
   link.searchParams.set('tenant', tenant);
   link.hash = anchor;
   return link.toString();

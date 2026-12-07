@@ -207,7 +207,7 @@ async function balanceDays(db: PoolClient, p: TrustedPolicyContext, commandId: s
     const work = rows.filter((r) => r.memberId === member);
     const loads = days.map((day) => ({ day, rows: work.filter((r) => r.day === day) }));
     // Respect explicit dispatch hours, published booking hours and blocked calendar time.
-    const available = (await db.query<{day: string; minutes: number}>(
+    const available = (await db.query<{day: string; slots: number[]}>(
       `WITH hours AS (
          SELECT weekday,local_start,local_end,timezone FROM dispatch_worker_hours WHERE tenant_id=$1 AND member_id=$2
          UNION ALL SELECT w.iso_weekday,w.local_start,w.local_end,f.timezone FROM booking_work_windows w
@@ -224,17 +224,40 @@ async function balanceDays(db: PoolClient, p: TrustedPolicyContext, commandId: s
            FROM schedule_assignments a JOIN schedule_items s ON (s.tenant_id,s.id)=(a.tenant_id,a.schedule_item_id)
            WHERE a.tenant_id=$1 AND a.member_id=$2 AND s.state='open' AND s.starts_at IS NOT NULL),'{}') spans
          FROM shifts GROUP BY d
-       ) SELECT d::text AS day,max(extract(epoch FROM upper(r)-lower(r))/60)::int minutes
-         FROM free,unnest(spans) r GROUP BY d`, [t,member,days],
+       ) SELECT d::text AS day,array_agg(floor(extract(epoch FROM upper(r)-lower(r))/60)::int ORDER BY lower(r)) slots
+         FROM free,unnest(spans) r WHERE extract(epoch FROM upper(r)-lower(r))>=60 GROUP BY d`, [t,member,days],
     )).rows;
-    const capacity = new Map(available.map(a => [a.day,a.minutes]));
+    const slots = new Map(available.map((a) => [a.day, [...a.slots]]));
+    const consumeSlot = (daySlots: number[], minutes: number) => {
+      let best = -1;
+      for (let i = 0; i < daySlots.length; i++) {
+        if (daySlots[i] >= minutes && (best < 0 || daySlots[i] < daySlots[best])) best = i;
+      }
+      if (best < 0) return false;
+      daySlots[best] -= minutes;
+      return true;
+    };
+    // Subtract anytime visits already assigned on each day before moving additional stops there.
+    for (const load of loads) {
+      const daySlots = slots.get(load.day);
+      if (!daySlots) continue;
+      for (const existing of [...load.rows].sort((a, b) => b.minutes - a.minutes)) {
+        if (!consumeSlot(daySlots, existing.minutes) && daySlots.length) {
+          let largest = 0;
+          for (let i = 1; i < daySlots.length; i++) if (daySlots[i] > daySlots[largest]) largest = i;
+          daySlots[largest] = Math.max(0, daySlots[largest] - existing.minutes);
+        }
+      }
+    }
     function nextMove() {
       const ordered = loads.toSorted((a,b) => a.rows.length-b.rows.length);
       for (const light of ordered) {
-        const minutes = capacity.get(light.day) ?? 0;
+        const daySlots = slots.get(light.day) ?? [];
+        const maxSlot = daySlots.reduce((m, s) => (s > m ? s : m), 0);
+        if (maxSlot <= 0) continue;
         for (const heavy of [...ordered].reverse()) {
           if (heavy.rows.length <= light.rows.length + 1) break;
-          const stop = heavy.rows.findLast(r => r.movable && !r.pin && r.minutes <= minutes);
+          const stop = heavy.rows.findLast(r => r.movable && !r.pin && r.minutes <= maxSlot);
           if (stop) return {stop,heavy,light};
         }
       }
@@ -256,6 +279,8 @@ async function balanceDays(db: PoolClient, p: TrustedPolicyContext, commandId: s
       await pruneRouteStops(db, t, [stop.itemId]);
       stop.day = light.day;
       light.rows.push(stop);
+      const daySlots = slots.get(light.day);
+      if (daySlots) consumeSlot(daySlots, stop.minutes);
     }
   }
 }

@@ -9,6 +9,7 @@ import {
 } from '../../../packages/policy/src/index.ts';
 import { staffQuoteContext } from '../../../packages/domains/src/quotes-access.ts';
 import { quoteRecipient, type QuoteChannel } from '../../../packages/domains/src/quote-delivery.ts';
+import { requireHubOrigin } from '../../../packages/domains/src/hub-origin.ts';
 import {
   configuredQuoteMessenger,
   quoteSenderAvailable,
@@ -261,11 +262,10 @@ async function grant(db: PoolClient, t: string, m: Work) {
   VALUES($1,$2,$3,$4,$5,$6,'quote',$7,$8,$9) ON CONFLICT(tenant_id,id) DO NOTHING`,
     [t, m.id, m.clientId, m.contactId, sha(token), sha(m.recipient), m.quoteId, m.channel,m.requesterDigest]
   );
-  const portal = new URL(
-    process.env.FSM_HUB_ORIGIN ?? process.env.FSM_PORTAL_ORIGIN ?? 'http://localhost:3102'
-  );
-  if (process.env.FSM_QUOTE_MESSAGES_MODE === 'production' && portal.protocol !== 'https:')
-    throw new Error('Quote delivery requires an HTTPS Client Hub');
+  const portal = requireHubOrigin({
+    production: process.env.FSM_QUOTE_MESSAGES_MODE === 'production',
+    message: 'Quote delivery requires an HTTPS Client Hub',
+  });
   const url = new URL('/', portal.origin);
   url.searchParams.set('tenant', t);
   url.searchParams.set('kind', 'quote');

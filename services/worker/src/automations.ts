@@ -1,4 +1,5 @@
 import { formatMinor } from '../../../packages/domains/src/quote-pdf.ts';
+import { requireHubOrigin } from '../../../packages/domains/src/hub-origin.ts';
 import { submitDelivery } from './delivery-submission.ts';
 import type { Pool, PoolClient } from 'pg';
 import { recurringTransaction } from '../../../packages/domains/src/recurring-transaction.ts';
@@ -143,15 +144,16 @@ interface ActionRow {
   body: string;
 }
 function render(s: string, d: Document) {
-  const origin = process.env.FSM_HUB_ORIGIN ?? (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:3102');
-  if (!origin && s.includes('{{link}}')) throw new Error('Configure FSM_HUB_ORIGIN for customer links.');
+  const origin = s.includes('{{link}}')
+    ? requireHubOrigin({ message: 'Configure FSM_HUB_ORIGIN for customer links.' })
+    : undefined;
   const vars: Record<string, string> = {
     client: d.client,
     document: d.label,
     business: d.business,
     amount: formatMinor(d.value_minor, d.currency),
     date: d.date,
-    link: origin ? new URL('/?tenant=' + encodeURIComponent(d.tenant_id),origin).href : '',
+    link: origin ? new URL('/?tenant=' + encodeURIComponent(d.tenant_id), origin).href : '',
   };
   return s.replace(/\{\{(client|document|business|amount|date|link)\}\}/g, (_, k: string) => vars[k]);
 }

@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { requireHubOrigin } from './hub-origin.ts';
 export async function customerInvoiceLinks(db: PoolClient, t: string, invoice: string) {
   const rows = (
     await db.query<{ id: string; caption: string }>(
@@ -7,9 +8,9 @@ export async function customerInvoiceLinks(db: PoolClient, t: string, invoice: s
     )
   ).rows;
   if (!rows.length) return [];
-  const origin = new URL(process.env.FSM_HUB_ORIGIN ?? 'http://127.0.0.1:3102');
-  if (origin.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(origin.hostname))
-    throw Error('A verified Client Hub origin is required.');
+  const origin = requireHubOrigin({
+    message: 'A verified Client Hub origin is required.',
+  });
   return rows.map((row) => ({
     caption: row.caption,
     href: new URL('/invoice/' + invoice + '/file/' + row.id + '?tenant=' + encodeURIComponent(t), origin).href,

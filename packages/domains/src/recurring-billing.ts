@@ -4,6 +4,7 @@ import { authorize, commercialFacts, authorizeNamed } from '../../policy/src/ind
 import { HubError, withWalletSession } from './client-hub.ts';
 import { quoteSenderAvailable } from '../../connectors/src/quote-messenger.ts';
 import { sendHubNotification } from './client-hub-mail.ts';
+import { requireHubOrigin } from './hub-origin.ts';
 import { clientPolicyTarget } from './crm.ts';
 import { financialCommand, financeTenant } from './financial-ledger.ts';
 import { readInvoiceMoney } from './financial-invoices.ts';
@@ -172,9 +173,11 @@ export async function requestRecurringMandate(
    ON CONFLICT(tenant_id,job_id) DO UPDATE SET request_channel=CASE WHEN autopay_instructions.state='active' THEN autopay_instructions.request_channel ELSE excluded.request_channel END,request_id=CASE WHEN autopay_instructions.state='active' THEN autopay_instructions.request_id ELSE excluded.request_id END,state=CASE WHEN autopay_instructions.state='active' THEN 'active' ELSE 'requested' END`,
       [t, j, terms.clientId, id, channel],
     );
-    const origin = process.env.FSM_HUB_ORIGIN ?? process.env.FSM_PORTAL_ORIGIN ?? 'http://localhost:3102';
-    if (process.env.NODE_ENV === 'production' && !origin.startsWith('https://'))
-      invalid('Configure the secure Client Hub origin.');
+    const origin = requireHubOrigin({
+      production: process.env.FSM_HUB_MAIL_MODE === 'production',
+      message: 'Configure the secure Client Hub origin.',
+      onError: invalid,
+    });
     const link = new URL('/recurring', origin);
     link.searchParams.set('tenant', t);
     link.searchParams.set('request', id);

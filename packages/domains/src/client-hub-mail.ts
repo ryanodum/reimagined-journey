@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:
 import pg from 'pg';
 import type { Pool, PoolClient } from 'pg';
 import { setTimeout as wait } from 'node:timers/promises';
+import { requireHubOrigin } from './hub-origin.ts';
 
 interface Mail {
   recipient: string;
@@ -31,14 +32,10 @@ export async function sendHubMail(
   const production = process.env.FSM_HUB_MAIL_MODE === 'production';
   if (process.env.NODE_ENV === 'production' && !production)
     throw new Error('Production portal requires a production mail transport');
-  const origin = new URL(
-    process.env.FSM_HUB_ORIGIN ?? process.env.FSM_PORTAL_ORIGIN ?? 'http://localhost:3102',
-  );
-  if (
-    production &&
-    (origin.protocol !== 'https:' || !(process.env.FSM_HUB_ORIGIN || process.env.FSM_PORTAL_ORIGIN))
-  )
-    throw new Error('A secure portal origin is required');
+  const origin = requireHubOrigin({
+    production,
+    message: 'A secure portal origin is required',
+  });
   const link = new URL('/', origin.origin);
   link.searchParams.set('tenant', t);
   if (returnInvoiceId) {

@@ -13,6 +13,7 @@ import { memberPolicyColumns, policyFromMemberRow, type LiveRow } from './member
 import { clientPolicyTarget } from './crm.ts';
 import { quoteSenderAvailable, noticeSmsSender } from '../../connectors/src/quote-messenger.ts';
 import { seal, sha } from './receptionist-core.ts';
+import { requireHubOrigin } from './hub-origin.ts';
 export type Channel = 'email' | 'sms';
 export type Purpose = 'booking' | 'reminder' | 'reschedule' | 'on_my_way' | 'followup' | 'general';
 export const features: Record<Purpose, string> = {
@@ -954,8 +955,8 @@ export async function createServiceDelivery(
           : undefined
     );
   let token: string | undefined, kind: 'survey' | 'appointment' | undefined;
-  const portal = (process.env.FSM_PORTAL_ORIGIN ?? 'http://127.0.0.1:3102').replace(/\/$/, '');
   if (i.survey || (i.slot && !settings.suppress && c.allowed)) {
+    const portal = requireHubOrigin().origin;
     kind = i.survey ? 'survey' : 'appointment';
     token = randomBytes(32).toString('hex');
     full +=

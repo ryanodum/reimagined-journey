@@ -8,6 +8,7 @@ import { financialPermission, financialInvoiceTarget, financialClientTarget } fr
 import { postInvoiceDraft } from './financial-invoices.ts';
 import { WorkError, type WorkContext } from './workforce-access.ts';
 import { resolveInvoiceTerms } from './invoice-terms.ts';
+import { requireHubOrigin } from './hub-origin.ts';
 export type NoticeChannel = 'email' | 'sms';
 type Consent = { purposeAllowed: boolean; optedOut: boolean; verifiedSender: boolean };
 export const defaultReminder = 'Your invoice is past due. Please review the balance in the Client Hub.';
@@ -19,14 +20,12 @@ function textBody(v: string | null | undefined, defaultText: string) {
   return value;
 }
 export function invoiceHubLink(k: string, t: string) {
-  const url = new URL(process.env.FSM_HUB_ORIGIN ?? process.env.FSM_PORTAL_ORIGIN ?? 'http://127.0.0.1:3102');
-  if (
-    url.protocol !== 'https:' &&
-    (process.env.NODE_ENV === 'production' ||
-      url.protocol !== 'http:' ||
-      !['127.0.0.1', 'localhost'].includes(url.hostname))
-  )
-    throw Error('A secure Hub origin is required.');
+  const url = requireHubOrigin({
+    production:
+      process.env.FSM_HUB_MAIL_MODE === 'production' ||
+      process.env.FSM_QUOTE_MESSAGES_MODE === 'production',
+    message: 'A secure Hub origin is required.',
+  });
   url.pathname = '/';
   url.search = '';
   url.hash = '';

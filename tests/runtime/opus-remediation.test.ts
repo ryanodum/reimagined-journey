@@ -361,7 +361,7 @@ test('combined remediation on a real workspace', async (suite) => {
       assert.match(domain('crm-transfer'), /if \(communications\) kinds.push\('message'\)/);
       assert.match(
         source('services/worker/src/automations.ts'),
-        /if \(!origin && s.includes\('\{\{link\}\}'\)\) throw/,
+        /s\.includes\('\{\{link\}\}'\)\s*\?\s*requireHubOrigin\(/,
       );
     },
   );

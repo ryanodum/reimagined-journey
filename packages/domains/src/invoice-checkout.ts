@@ -10,6 +10,7 @@ import {
   type ChargeResult
 } from '../../connectors/src/invoice-payments.ts';
 import { HubError, withHubInvoice } from './client-hub.ts';
+import { requireHubOrigin } from './hub-origin.ts';
 import { readInvoiceMoney } from './financial-invoices.ts';
 import { reserveInvoiceCharge, settleInvoiceCharge, settleQuoteDeposit, declineInvoiceCharge } from './financial-payments.ts';
 
@@ -186,11 +187,14 @@ export async function openHostedCheckout(db: PoolClient, o: HostedOrder) {
     )
       throw new HubError('CONFLICT', 'The payment gateway is no longer available.');
     if (o.old) throw new HubError('CONFLICT', 'This payment requires processor reconciliation.');
-    const checkout = await invoicePaymentRail(o.merchant).startCheckout(
-      db,
-      o,
-      process.env.FSM_PORTAL_ORIGIN ?? 'http://127.0.0.1:3102'
-    );
+    const portalOrigin = requireHubOrigin({
+      production: !o.merchant.credentialRef.startsWith('simulator:'),
+      message: 'The payment return address is unavailable.',
+      onError: (m) => {
+        throw new HubError('CONFLICT', m);
+      },
+    }).origin;
+    const checkout = await invoicePaymentRail(o.merchant).startCheckout(db, o, portalOrigin);
     await db.query(
       'INSERT INTO invoice_checkout_sessions(tenant_id,attempt_id,session_ref,expires_at,checkout_url) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,attempt_id) DO NOTHING',
       [o.merchant.tenantId, attempt, checkout.sessionRef, checkout.expiresAt, checkout.checkoutUrl]

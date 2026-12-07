@@ -4,6 +4,7 @@ import { readInvoiceMoney } from './financial-invoices.ts';
 import { reserveInvoiceCharge, declineInvoiceCharge } from './financial-payments.ts';
 import { loadInvoiceOrder, receiveInvoiceCharge } from './invoice-checkout.ts';
 import { savedInvoiceRail } from '../../connectors/src/invoice-payments.ts';
+import { requireHubOrigin } from './hub-origin.ts';
 const missing = (): never => {
   throw new HubError('NOT_FOUND', 'Saved payment unavailable.');
 };
@@ -141,11 +142,18 @@ export function readSavedInvoice(pool: Pool, token: string, invoice: string, att
         { progress: inv.isProgress, partialEnabled: inv.allowPartial },
         channel
       );
+      const portalOrigin = requireHubOrigin({
+        production: !o.merchant.credentialRef.startsWith('simulator:'),
+        message: 'The payment return address is unavailable.',
+        onError: (m) => {
+          throw new HubError('CONFLICT', m);
+        },
+      }).origin;
       result = await rail.chargeSaved(
         db,
         o,
         { customerRef: m.customer_ref, methodRef: m.provider_token, type: m.type },
-        process.env.FSM_PORTAL_ORIGIN ?? 'http://127.0.0.1:3102'
+        portalOrigin
       );
       actionUrl = result.actionUrl;
       await db.query('UPDATE saved_invoice_charges SET action_url=$3 WHERE tenant_id=$1 AND attempt_id=$2', [
