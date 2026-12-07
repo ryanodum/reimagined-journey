@@ -1,5 +1,24 @@
 # Field service platform handoff
 
+## Wave 1 review remediation · December 7, 2026
+
+Implementation commit `1a47bc171979cee78f83db102db01bee5554770b` follows the four-track merge at `326ea4f8165514e041b302bb456484c667931fce`. Apply [migration 263](db/263-wave1-opus-remediation.sql) before deploying the revised API and workers. It marks legacy pending membership charges with an unacknowledged processor attempt for reconciliation, restores missing membership billing start dates, and disables competing legacy registrations of a shared push token until its device registers again.
+
+The nine mandatory fixes cover business-unit saves, job-currency billing and deposits, global and tenant upload limits, delivery of contractor-executed waivers, offline timer evidence and audit history, mobile session clock skew, membership charge recovery, vCard property identity, and net payroll tips. The additional review fixes cover office workflows, Hub reads, signed records, site routing, field admission and shared devices, notices, accounting snapshots, provider connections, and deposit recognition. Full-suite verification also exposed fixes needed in site preview, wallet default selection, spoken rescheduling confirmation and mobile Spanish copy. [Cross-track regression tests](tests/runtime/wave1-opus-remediation.test.ts)
+
+| Verification gate | Result |
+| --- | --- |
+| Fresh PostgreSQL installation and replay | 195 migrations applied, then 0 |
+| Catalog ERD | Byte-for-byte LF match across 625 public tables and 1,859 public-to-public foreign keys |
+| Manifest and blueprints | 448 features in 29 areas reconciled, 475 Python tests and 9 SQL suites passed |
+| Policy, domains and Redis worker | 19 policy tests, 8 domain tests across 3 files, and 7 worker tests across 5 files passed |
+| Runtime | 492 tests across 135 files passed, including the 12 new remediation tests and all 52 tests in the four Wave 1 track suites |
+| Benchmark coverage within runtime | All 12 numbered E2E files passed (19 tests), as did the T01–T12 parity suite (21 tests) |
+| TypeScript | Root, blueprint, web, portal, sites, central, backoffice and mobile passed |
+| Next.js production builds | Web, portal, sites, central and backoffice passed with `CIRCLE_NODE_TOTAL=3 OMP_THREAD_LIMIT=1` |
+
+Verification used Node 24.23.0, PostgreSQL 16.16, PostGIS 3.7.0, pgvector 0.8.7 and Redis 7.4.2 in WSL. Each runtime, domain and worker test file used its own disposable database clone. The WSL root filesystem became read-only during verification, so the final runs used a memory-backed Linux mirror and database. All Node suites reported zero failures, cancellations, skips and todos.
+
 ## Combined Fix Packs 1–4 · December 7, 2026
 
 Remediation commit `2db4ad77516c45ecef4548c39650502f06219696` follows the combined `42feca0` baseline. Apply `db/257-opus-review-remediation.sql` and `db/258-review-nit-fixes.sql` before deploying the updated API and workers. Configure `FSM_HUB_ORIGIN` (or `FSM_PORTAL_ORIGIN`) with an HTTPS URL for all production customer-facing Client Hub links (automations, memberships, change orders, invoices, PDFs, quotes, service notices, recurring mandates, and checkout return URLs). Dispatchers can opt into cross-day rebalancing (which now tracks per-visit free-window capacity across existing loads and moved stops) and choose whether an arrival SMS includes a tracking link.
