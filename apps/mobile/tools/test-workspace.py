@@ -30,7 +30,7 @@ def stop(process):
         os.killpg(process.pid,signal.SIGKILL)
         process.wait()
 
-def run():
+def run(export, field_recovery=False):
     messages="--messages" in sys.argv
     invoice_sign="--invoice-signature" in sys.argv
     external_payments="--external-payments" in sys.argv
@@ -46,8 +46,6 @@ def run():
     env.update(CI='1',EXPO_NO_TELEMETRY='1',FSM_SEED_LEGACY_VISIT_TIMER='true' if legacy else 'false',FSM_HUB_MAIL_MODE='simulator',FSM_PROPERTY_MODE='simulator',FSM_SEED_FIELD_DAY='true' if field or expenses else 'false')
     with tempfile.TemporaryDirectory(prefix='fieldwork-expo-smoke-') as dirname:
         work=Path(dirname)
-        export=work/'dist'
-        subprocess.run([str(APP/'node_modules/.bin/expo'),'export','--platform','web','--max-workers','2','--output-dir',str(export)],cwd=APP,env=env,check=True)
         api_port=port()
         web_port=port()
         while web_port==api_port:
@@ -105,7 +103,7 @@ def run():
                         if frontend.poll() is not None:
                             raise RuntimeError('Mobile web server exited early.')
                         time.sleep(.1)
-                    if field:
+                    if field and not field_recovery:
                         subprocess.run([sys.executable,ROOT/'tests/browser/app_icons.py',env['FSM_MOBILE_ORIGIN']],check=True)
                     deadline=time.monotonic()+120
                     while staff is not None:
@@ -118,11 +116,12 @@ def run():
                             raise RuntimeError('Staff Next workspace failed to start.')
                         time.sleep(.3)
                     # Login credentials stay in the disposable process environment.
+                    if field_recovery:
+                        subprocess.run([sys.executable, 'tests/field_recovery.py'], cwd=APP, env=env, check=True)
+                        return
                     result=subprocess.run([sys.executable,'tests/messages.py' if messages else 'tests/invoice-signature.py' if invoice_sign else 'tests/recorded-payments.py' if external_payments else 'tests/support-voice.py' if support_voice else 'tests/request-ai.py' if request_ai else 'tests/location-switch.py' if location else 'tests/assistant.py' if assistant else 'tests/expenses.py' if expenses else 'tests/staff-invite.py' if invitation else 'tests/field-day.py' if field else 'tests/quote-mobile.py'],cwd=APP,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
                     if result.returncode:
                         raise RuntimeError(result.stdout.replace(env['FSM_TEST_PASSWORD'],'[redacted]'))
-                    if field and not legacy:
-                        subprocess.run([sys.executable, 'tests/field_recovery.py'], cwd=APP, env=env, check=True)
                     print(result.stdout.strip() if messages or legacy or assistant or location or request_ai or external_payments or invoice_sign else 'Passed expense receipt OCR, field posting and staff journal correction.' if expenses else 'Passed Spanish invitation, first-login membership switch and mobile language override.' if invitation else 'Passed offline SQLite field day, file replay and reconnect.' if field else 'Passed Expo and staff web editing of the same quote, real images, revision conflict, renewed consent and job conversion.')
                 finally:
                     if staff:stop(staff)
@@ -131,4 +130,11 @@ def run():
                 stop(backend)
 
 if __name__=='__main__':
-    run()
+    with tempfile.TemporaryDirectory(prefix='fieldwork-expo-export-') as dirname:
+        export = Path(dirname) / 'dist'
+        subprocess.run([str(APP/'node_modules/.bin/expo'), 'export', '--platform', 'web', '--max-workers', '2',
+                        '--output-dir', str(export)], cwd=APP, env=dict(os.environ, CI='1', EXPO_NO_TELEMETRY='1'), check=True)
+        run(export)
+        if '--field' in sys.argv and '--legacy-timer' not in sys.argv:
+            # The overnight shift needs a worker with no overlapping time entries.
+            run(export, field_recovery=True)

@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
+from offline_browser import reload_offline
 
 expect.set_options(timeout=30000)
 photo=Path(__file__).resolve().parents[3]/'tests/runtime/fixtures/inspection-flower.jpg'
@@ -11,6 +12,7 @@ def main():
         browser=pw.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
         ctx=browser.new_context(viewport={'width':390,'height':844},service_workers='allow',geolocation={'latitude':44.479,'longitude':-73.212,'accuracy':5},permissions=['geolocation'])
         page=ctx.new_page()
+        network = ctx.new_cdp_session(page)
         # Hold only the second authoritative read so a real dispatcher can edit the
         # selected visit after the first snapshot has become visible.
         page.add_init_script("""const fieldFetch=window.fetch;
@@ -144,11 +146,16 @@ def main():
         b('Sign in').click()
         tab('Today').click()
         b('Open Irrigation field inspection').click()
-        expect(page.get_by_label('Visit note')).to_have_value('Unsaved crew handoff')
+        note = page.get_by_label('Visit note')
+        expect(note).to_have_value('')
+        note.fill('Handoff from the new session')
+        b('Back to assigned visits').click()
         page.wait_for_function("navigator.serviceWorker.controller !== null",timeout=30000)
-        ctx.set_offline(True);page.reload();b('Open Irrigation field inspection').click()
-        expect(page.get_by_label('Visit note')).to_have_value('Unsaved crew handoff')
-        page.get_by_label('Visit note').fill('')
+        ctx.set_offline(True)
+        reload_offline(page, network)
+        b('Open Irrigation field inspection').click()
+        expect(note).to_have_value('Handoff from the new session')
+        note.fill('')
         b('Back to assigned visits').click();tab('More').click();b('Quotes').click()
         expect(page.get_by_role('heading',name='Connection required')).to_be_visible()
         expect(b('New quote')).to_have_count(0)
@@ -216,7 +223,7 @@ def main():
         expect(b('Open Other crew inspection')).to_have_count(0)
         page.wait_for_function("navigator.serviceWorker.controller !== null",timeout=30000)
         ctx.set_offline(True)
-        page.reload()
+        reload_offline(page, network)
         expect(page.get_by_role('heading',name='Your day',exact=True)).to_be_visible()
         expect(open_visit).to_be_visible()
         open_visit.click()
@@ -248,7 +255,7 @@ def main():
         expect(page.get_by_text('Completion saved on this device')).to_be_visible()
         b('Sync queue').click();expect(page.get_by_text('5 pending',exact=False)).to_be_visible();phone();shot('field-queue')
         assert not card_calls
-        page.reload()
+        reload_offline(page, network)
         expect(open_visit).to_be_visible()
         b('Sync queue').click();expect(page.get_by_text('5 pending',exact=False)).to_be_visible();tab('Today').click()
         open_visit.click()
@@ -268,7 +275,7 @@ def main():
         previews = page.get_by_role('img',name=photo.name,exact=True)
         expect(previews.first).to_be_visible()
         ctx.set_offline(True)
-        page.reload()
+        reload_offline(page, network)
         open_visit.click()
         expect(page.get_by_text('Checked valve head in the field.',exact=True)).to_be_visible()
         expect(previews.first).to_be_visible()

@@ -48,17 +48,18 @@ The reference supplies office, field and customer screens. Central, Backoffice a
 
 ## Verification
 
-Audit Wave C used a fresh WSL PostgreSQL database and Redis 7.4.2. Each runtime, domain and worker test file ran against its own clone of the migrated database. The browser workflows and mobile release exports below were verified during the earlier Fieldwork revision.
+The December 7 verification covered the three tracks merged at `04da0ea`, through migration `252`. Each runtime, domain and worker test file ran against its own clone of a fresh WSL PostgreSQL database. The worker tests used Redis 7.4.2.
 
 | Gate | Result |
 | --- | --- |
-| Source and architecture | The manifest matched both source inventories, covering 448 features in 29 areas. All 475 Python blueprint tests and nine SQL suites passed. All 182 migrations installed on PostgreSQL 16.16 with PostGIS 3.7.0 and pgvector 0.8.7. A second migration run applied zero. The generated ERD matched the checked-in diagram with 598 application tables and 1,768 foreign keys between public tables. |
-| Core, policy and worker | All 10 TypeScript checks, 19 policy tests and seven Redis worker tests passed. The runtime and domain suites passed 365 tests across 124 files, including 15 Wave C regression tests. |
+| Source and architecture | The manifest matched both source inventories, covering 448 features in 29 areas. All 475 Python blueprint tests and nine SQL suites passed. All 185 migrations installed on PostgreSQL 16.16 with PostGIS 3.7.0 and pgvector 0.8.7. Replay applied zero. The catalog-generated ERD matched the checked-in diagram byte-for-byte, with 612 application tables and 1,821 foreign keys between public tables. |
+| Dependencies and TypeScript | The frozen pnpm install passed and the audit reported zero advisories. All ten TypeScript checks passed across the root project, integration ports, policy, five Next.js apps and both mobile projects. |
+| Policy, runtime and worker | All 19 policy tests and seven Redis worker tests passed. The runtime suite passed 379 tests across 124 files, and the domain suite passed eight across three files. The runtime total includes 13 production-hardening tests, five dispatch and business-unit tests, and four commercial project, call QA and replenishment tests. |
 | Benchmark scenarios | All 12 numbered E2E files passed, with 19 tests. The separate T01–T12 parity file passed 21 tests. Both totals are included in the runtime count. |
 | Design regressions | Dedicated checks exercise the default Today screen, role-restricted directory data, tenant-local conversion reporting, request filter persistence and payment decline and settlement. |
-| Web applications | Optimized Next.js production builds passed for Web, Portal, Sites, Central and Backoffice in Wave C. |
-| Browser workflows | All 58 registered Chromium workflows passed in 17 groups. Customers, dispatch, reporting, Backoffice, customer integrations and marketing tools passed on the final staff bundle. The other 11 groups passed on earlier integrated bundles with the same Portal, Sites, Central and Backoffice builds. |
-| Mobile | iOS and Android Hermes exports, Expo Web and the strict mobile TypeScript projects passed. Authenticated Chromium exercised the offline field day, break and time controls, scoped customer access and the sync queue. The previous checkpoint also compiled the Android vehicle service and Stripe bindings. Physical devices, a linked iOS build and full Android native assembly remain open. |
+| Web applications | Optimized Next.js production builds passed for Web, Portal, Sites, Central and Backoffice on the combined checkout. |
+| Browser workflows | Earlier Fieldwork verification passed all 58 registered Chromium workflows in 17 groups. Customers, dispatch, reporting, Backoffice, customer integrations and marketing tools passed on the final staff bundle. The other 11 groups passed on earlier integrated bundles with the same Portal, Sites, Central and Backoffice builds. |
+| Mobile | The field gate passed both Chromium workflows on one Expo Web export. The field-day test verified that sign-out erases private drafts, offline reload restores a new draft, and queued photos and checklists reach the API on reconnect. The recovery test verified Spanish conflict resolution and one closed timer across midnight. Earlier releases verified iOS and Android Hermes exports and compiled the Android vehicle service and Stripe bindings. Physical devices, a linked iOS build and full Android native assembly remain open. |
 
 The browser runs used the normal staff, customer, operator and franchise sign-in flows. The integrated runs include an invoice attachment travelling from staff upload to an authorized customer download, a scoped completed roof-report PDF, and the payment, scheduling and marketing flows. Signed callbacks and provider HTTP fixtures use local accounts and synthetic transactions.
 

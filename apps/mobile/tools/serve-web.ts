@@ -62,7 +62,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     ['/api/graphql/2026-11-01', 'POST'],
   ]);
   if (/^\/v1\/quotes\/[0-9a-f-]{36}\/document-logo$/i.test(path)) allowed.set(path, 'GET');
-  const fieldAsset=/^\/v1\/field-records\/visit\/[a-f0-9-]{36}\/assets$/i.test(path);
+  const fieldAsset = /^\/v1\/(?:field-records|field\/sync)\/visit\/[a-f0-9-]{36}\/assets$/i.test(path);
   const fieldRead=/^\/v1\/field-records\/visit\/[a-f0-9-]{36}\/assets\/[a-f0-9-]{36}(?:\/preview)?$/i.test(path);
   const libraryRead=/^\/v1\/media-library\/[0-9a-f-]{36}$/i.test(path);
   const fieldInvoice=/^\/v1\/field\/visits\/[a-f0-9-]{36}\/collectible-invoices$/i.test(path);

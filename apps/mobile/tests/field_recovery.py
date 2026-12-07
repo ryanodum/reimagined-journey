@@ -1,11 +1,11 @@
 """Recover Spanish field notes and an overnight timer through the production Expo UI."""
 from datetime import datetime, time, timedelta, timezone
 import os
-from time import monotonic, sleep
 from uuid import uuid4
-from zoneinfo import ZoneInfo, available_timezones
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import expect, sync_playwright
+from offline_browser import reload_offline
 
 
 def graph(page, query, **variables):
@@ -19,27 +19,17 @@ def graph(page, query, **variables):
     }""", [query, variables])
 
 
-def nearby_midnight():
-    # Prefer a real business timezone with midnight roughly 30 minutes from now.
-    # Keep a margin for job creation, snapshot hydration and the actual session TTL.
-    zones = [ZoneInfo(name) for name in available_timezones()
-             if '/' in name and not name.startswith(('posix/', 'right/'))]
-    deadline = monotonic() + 90
-    while monotonic() < deadline:
-        now = datetime.now(timezone.utc)
-        candidates = []
-        for zone in zones:
-            day = now.astimezone(zone).date()
-            midnight = datetime.combine(day + timedelta(days=1), time.min, zone)
-            seconds = (midnight.astimezone(timezone.utc) - now).total_seconds()
-            if 25 < seconds < 3550:
-                candidates.append((abs(seconds - 1800), zone.key, day, midnight))
-        if candidates:
-            _, zone_name, day, midnight = min(candidates)
-            return zone_name, day, midnight
-        # Whole-hour offsets always work just outside the hour boundary.
-        sleep(2)
-    raise AssertionError('A visit timezone with midnight inside the credential lifetime is required.')
+def overnight_visit():
+    # Each office is one calendar day behind its visit. The server can still accept
+    # work for its current service date while the phone replays a past local midnight.
+    now = datetime.now(timezone.utc)
+    for office, site in [('Pacific/Honolulu', 'Pacific/Kiritimati'), ('Pacific/Pago_Pago', 'Pacific/Tongatapu')]:
+        zone = ZoneInfo(site)
+        midnight = datetime.combine(now.astimezone(zone).date(), time.min, zone)
+        elapsed = now - midnight
+        if timedelta(minutes=10) < elapsed < timedelta(hours=23, minutes=50):
+            return office, site, now.astimezone(ZoneInfo(office)).date(), midnight
+    raise AssertionError('Expected a service date clear of midnight during the test.')
 
 
 def main():
@@ -48,6 +38,7 @@ def main():
         browser = pw.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
         phone = browser.new_context(locale='es-ES', viewport={'width':390,'height':844}, service_workers='allow')
         page = phone.new_page()
+        network = phone.new_cdp_session(page)
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
         button = lambda label: page.get_by_role('button', name=label, exact=True)
@@ -79,7 +70,7 @@ def main():
             note.fill(content)
             button('Guardar nota').click()
             expect(note).to_have_value('')
-        page.reload()
+        reload_offline(page, network)
         button('Cola de sincronización').click()
         expect(page.get_by_text('2 pendientes', exact=False)).to_be_visible()
         result = graph(desk, 'mutation($i:DispatchMoveInput!){moveScheduleItem(input:$i){version}}',
@@ -103,9 +94,9 @@ def main():
         expect(text(retain)).to_be_visible()
         expect(text(discard)).to_have_count(0)
 
-        # Create a real assigned visit whose local midnight falls inside the newly
-        # issued one-hour credential. Only the phone clock advances during capture.
-        zone_name, local_day, midnight = nearby_midnight()
+        office_zone, zone_name, local_day, midnight = overnight_visit()
+        graph(desk, 'mutation($i:RegionalSettingsInput!){updateRegionalSettings(input:$i){timezone}}',
+              i={'requestId': str(uuid4()), 'timezone': office_zone})
         jobs = graph(desk, 'query($id:ID!){viewer{memberId} job(id:$id){clientId propertyId}}', id=valve['jobId'])
         title = 'Prueba de guardia ' + str(uuid4())[:8]
         created = graph(desk, 'mutation($i:CreateJobInput!){createJob(input:$i){visits{id day tzid}}}', i={
@@ -113,16 +104,16 @@ def main():
             'visits':[{'day':str(local_day),'tzid':zone_name,'durationMinutes':30,'memberIds':[jobs['viewer']['memberId']]}],
         })['createJob']['visits'][0]
         assert created['tzid']==zone_name and created['day']==str(local_day)
+        phone.clock.set_fixed_time(midnight-timedelta(seconds=30))
         page.reload()
         button('Abrir ' + title).click()
         expect(button('Iniciar temporizador')).to_be_enabled()
         phone.set_offline(True)
         expect(text('Sin conexión')).to_be_visible()
-        phone.clock.set_fixed_time(midnight-timedelta(seconds=30))
         button('Iniciar temporizador').click()
         expect(button('Detener temporizador')).to_be_visible()
         phone.clock.set_fixed_time(midnight)
-        page.reload()
+        reload_offline(page, network)
         expect(text('Temporizador activo de un día anterior')).to_be_visible()
         expect(button('Abrir '+title)).to_have_count(0)
         expect(note).to_have_count(0)
