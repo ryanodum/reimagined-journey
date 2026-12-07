@@ -1,8 +1,31 @@
+import type {FastifyInstance,FastifyRequest} from 'fastify';
+import {withStaffContext,type ApiContext} from './staff-context.ts';
 import * as projects from '../../../packages/domains/src/commercial-projects.ts';
 import * as qa from '../../../packages/domains/src/call-qa.ts';
 import * as stock from '../../../packages/domains/src/replenishment.ts';
 import { staffOperation } from './change-orders.ts';
 
+export function registerProjectDownloads(
+  app: FastifyInstance,
+  session: (req: FastifyRequest) => Promise<ApiContext>,
+) {
+  for (const [kind, render] of [
+    ['aia', projects.renderAiaG702G703Pdf],
+    ['lien', projects.renderLienWaiverPdf],
+  ] as const) {
+    app.get<{ Params: { id: string } }>('/v1/projects/' + kind + '/:id/pdf', async (req, reply) => {
+      const ctx = await session(req);
+      const pdf = await withStaffContext(ctx, false, (db, policy) =>
+        render(db, { actor: ctx.actor, policy }, req.params.id),
+      );
+      return reply
+        .type('application/pdf')
+        .header('cache-control', 'private, no-store')
+        .header('content-disposition', 'attachment; filename="' + kind + '.pdf"')
+        .send(pdf);
+    });
+  }
+}
 export const enterpriseOpsSchema = `
   type CommercialProject {
     id:ID!, projectNumber:String!, name:String!, description:String, clientId:ID!, propertyId:ID, status:String!,
@@ -14,22 +37,27 @@ export const enterpriseOpsSchema = `
     percentCompleteBps:Int!, earnedRevenueMinor:String!, billedToDateMinor:String!, underbillingMinor:String!, overbillingMinor:String!, retainageHeldMinor:String!
   }
   type CommercialBillingReceipt {id:ID!, number:String!, totalMinor:String!, retainageEntryId:ID}
-  type CommercialInvoice {id:ID!, number:String!, totalMinor:String!, isRelease:Boolean!}
+  type CommercialInvoice {id:ID!, number:String!, totalMinor:String!, isRelease:Boolean!,hasSov:Boolean!}
   type CommercialRetainage {id:ID!, sourceInvoiceId:ID!, number:String!, retainedMinor:String!, releasedMinor:String!, heldMinor:String!, status:String!}
   type CommercialLienWaiver {id:ID!, projectId:ID!, invoiceId:ID, waiverKind:String!, throughDate:String!, amountMinor:String!,
     currency:String!, status:String!, signedByName:String, signedAt:String, signatureData:String}
+  input SovLineInput {commandId:ID!,projectId:ID!,id:ID,position:Int!,code:String!,description:String!,scheduled:String!,percentBps:Int!,stored:String!}
+  input DeleteSovInput {commandId:ID!,projectId:ID!,id:ID!}
+  input SendLienInput {commandId:ID!,waiverId:ID!,contactId:ID!}
+  extend type Query {sovWorkspace(input:CommercialProjectKey!):Answers!}
+  extend type Mutation {saveSovLine(input:SovLineInput!):WaveRecord!,deleteSovLine(input:DeleteSovInput!):WaveRecord!,sendLienWaiver(input:SendLienInput!):WaveRecord!}
   input CommercialProjectKey {projectId:ID!}
   input CommercialProjectInput {commandId:ID!, projectNumber:String!, clientId:ID!, propertyId:ID, name:String!, description:String, status:String,
     currency:String!, contractValueMinor:String!, retainageBps:Int, startOn:String, targetEndOn:String}
   input CommercialProjectUpdate {commandId:ID!, projectId:ID!, name:String, description:String, status:String,
     contractValueMinor:String, retainageBps:Int, startOn:String, targetEndOn:String}
   input CommercialPhaseInput {commandId:ID!, projectId:ID!, jobId:ID!, phaseName:String!, phasePosition:Int, budgetMinor:String}
-  input ProjectProgressInput {commandId:ID!, projectId:ID!, amountMinor:String!, issuedOn:String!, dueOn:String!}
+  input ProjectProgressInput {commandId:ID!, projectId:ID!, useSov:Boolean, amountMinor:String, issuedOn:String!, dueOn:String!}
   input ProjectReleaseInput {commandId:ID!, projectId:ID!, retainageEntryId:ID!, amountMinor:String!, issuedOn:String!, dueOn:String!}
   input ProjectWaiverInput {commandId:ID!, projectId:ID!, invoiceId:ID, waiverKind:String!, throughDate:String!, amountMinor:String!}
   input ProjectWaiverSignature {commandId:ID!, waiverId:ID!, signedByName:String!, signatureData:String!}
 
-  type CallQaScorecard {id:ID!, callId:ID!, agentMemberId:ID, agentName:String, reviewerMemberId:ID, disposition:String!,
+  type CallQaScorecard {id:ID!, callId:ID!, hasRecording:Boolean!, agentMemberId:ID, agentName:String, reviewerMemberId:ID, disposition:String!,
     unbookedReason:String, score:Int, criteriaScores:Answers!, coachingNotes:String, bookedJobId:ID}
   type CallQaReason {reason:String!, count:Int!}
   type CallQaAgent {agentMemberId:ID, agentName:String, booked:Int!, unbooked:Int!, followUp:Int!, bookingRate:Float, averageScore:Float, unbookedReasons:[CallQaReason!]!}
@@ -63,6 +91,7 @@ export const enterpriseOpsSchema = `
 
 export const enterpriseOpsResolvers = {
   Query: {
+    sovWorkspace: staffOperation(false, projects.sovWorkspace),
     listCommercialProjects: staffOperation(false, projects.listCommercialProjects),
     listProjectInvoices: staffOperation(false, projects.listProjectInvoices),
     projectWipReport: staffOperation(false, projects.projectWipReport),
@@ -73,6 +102,9 @@ export const enterpriseOpsResolvers = {
     listReplenishmentRuns: staffOperation(false, stock.listReplenishmentRuns),
   },
   Mutation: {
+    saveSovLine: staffOperation(true, projects.saveSovLine),
+    deleteSovLine: staffOperation(true, projects.deleteSovLine),
+    sendLienWaiver: staffOperation(true, projects.sendLienWaiver),
     createCommercialProject: staffOperation(true, projects.createCommercialProject),
     updateCommercialProject: staffOperation(true, projects.updateCommercialProject),
     linkProjectJob: staffOperation(true, projects.linkProjectJob),

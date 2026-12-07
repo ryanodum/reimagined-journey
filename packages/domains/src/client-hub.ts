@@ -1,4 +1,5 @@
 import { renderChangeOrderPdf } from './order-pdf.ts';
+import { lienWaiverTerms } from './project-waiver-terms.ts';
 import { uploadDriver } from './media-storage.ts';
 import { CrmError } from './crm.ts';
 import { estimateFinancingOptions, financingEnabled } from './money-services.ts';
@@ -670,6 +671,60 @@ export function answerHubChangeOrder(pool:Pool,token:string,i:{id:string;action:
     catch(error) { if(error instanceof CrmError) throw new HubError(error.code,error.message); throw error; }
   },true);
 }
+async function customerWaivers(db: PoolClient, c: Principal) {
+  if (c.quoteScope) return [];
+  return (
+    await db.query(
+      `SELECT w.id,'service' kind,NULL::text waiver_kind,NULL::text project_name,NULL::text through_date,NULL::text amount_minor,NULL::text currency,w.title,w.body_snapshot body,w.status,w.require_signature,w.signer_name
+    FROM signed_service_waivers w JOIN jobs j ON(j.tenant_id,j.id)=(w.tenant_id,w.job_id)
+    WHERE w.tenant_id=$1 AND w.client_id=$2 AND j.client_id=$2 AND w.status IN ('sent','signed') AND ${propertyScope('j.property_id')}
+    UNION ALL SELECT w.id,'lien',w.waiver_kind,p.name,w.through_date::text,w.amount_minor::text,w.currency,p.name||' — '||replace(w.waiver_kind,'_',' '),
+      NULL,w.status,true,w.signed_by_name
+    FROM project_lien_waivers w JOIN commercial_projects p ON(p.tenant_id,p.id)=(w.tenant_id,w.project_id)
+    WHERE w.tenant_id=$1 AND p.client_id=$2 AND w.status IN ('sent','signed') AND ${propertyScope('p.property_id')}`,
+      identity(c),
+    )
+  ).rows.map(({ waiver_kind, project_name, through_date, amount_minor, currency, ...waiver }) => ({
+    ...waiver,
+    body:
+      waiver.kind === 'lien'
+        ? lienWaiverTerms(waiver_kind, project_name, through_date, amount_minor, currency)
+        : waiver.body,
+  }));
+}
+export function signHubWaiver(
+  pool: Pool,
+  token: string,
+  i: { id: string; kind: string; name: string; consent: boolean },
+) {
+  return withHub(
+    pool,
+    token,
+    'CC-003',
+    false,
+    async (db, c) => {
+      if (c.preview || c.quoteScope || !i.consent || !i.name?.trim())
+        throw new HubError('FORBIDDEN', 'Customer consent and a name are required.');
+      const doc = (await customerWaivers(db, c)).find(
+        (w) => w.id === uuid(i.id) && w.kind === i.kind && w.status === 'sent',
+      );
+      if (!doc) throw new HubError('NOT_FOUND', 'Waiver unavailable.');
+      await checkPolicy(db, c, 'FIN-009', true, { current: i.id, expected: i.id, permitted: true }, i.id);
+      const q =
+        i.kind === 'service'
+          ? "UPDATE signed_service_waivers SET status='signed',signer_name=$3,signature_data=$3,signed_at=now(),channel='portal'"
+          : "UPDATE project_lien_waivers SET status='signed',signed_by_name=$3,signature_data=$3,signed_at=now(),updated_at=now()";
+      const r = await db.query(q + " WHERE tenant_id=$1 AND id=$2 AND status='sent' RETURNING id,status", [
+        c.tenantId,
+        i.id,
+        i.name.trim(),
+      ]);
+      if (!r.rowCount) throw new HubError('CONFLICT', 'Waiver already processed.');
+      return r.rows[0];
+    },
+    true,
+  );
+}
 function propertyScope(expr: string) {
   return `(NOT EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=$1 AND pc.contact_id=$3::uuid)
  OR EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=$1 AND pc.contact_id=$3::uuid AND pc.property_id=${expr}))`;
@@ -1190,6 +1245,7 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
       membershipChoices:await hubPlanChoices(db,c),
       memberships:c.quoteScope?[]:await membershipDetails(db,c.tenantId,c.clientId,c.contactId),
       changeOrders:await customerOrders(db,c),
+      waivers:await customerWaivers(db,c),
       consumerFinancing: c.preview ? [] : (await db.query(`SELECT f.id,j.title,f.state,f.offer_minor::text AS "amountMinor"
         FROM consumer_financing f JOIN jobs j ON(j.tenant_id,j.id)=(f.tenant_id,f.job_id)
         JOIN financial_service_agreements a ON a.tenant_id=f.tenant_id AND a.product='wisetack' AND a.effective_at<=now() AND (a.expires_at IS NULL OR a.expires_at>now())

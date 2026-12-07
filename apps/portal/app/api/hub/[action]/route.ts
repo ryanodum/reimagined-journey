@@ -12,6 +12,7 @@ const upstream: Record<string, string> = {
   pdf: '/hub/documents',
   document: '/hub/documents',
   manageMembership: "/hub/memberships/manage",
+  signWaiver: '/hub/waivers/sign',
   answerChangeOrder: "/hub/change-orders/respond",
   overview: '/hub/overview',
   invite: '/hub/access/request',

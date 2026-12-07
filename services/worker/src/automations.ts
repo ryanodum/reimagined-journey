@@ -1,3 +1,4 @@
+import { formatMinor } from '../../../packages/domains/src/quote-pdf.ts';
 import { submitDelivery } from './delivery-submission.ts';
 import type { Pool, PoolClient } from 'pg';
 import { recurringTransaction } from '../../../packages/domains/src/recurring-transaction.ts';
@@ -94,6 +95,7 @@ interface Document {
   items: string[];
   tags: string[];
   value_minor: string;
+  currency:string; date:string; tenant_id:string;
 }
 async function document(db: PoolClient, t: string, e: Execution) {
   const quote = !!e.quote_id;
@@ -111,17 +113,18 @@ async function document(db: PoolClient, t: string, e: Execution) {
           : "SELECT m.tenant_id,m.client_id,o.name label,m.state status,o.fee_minor value_minor,'{}'::text[] items FROM service_memberships m JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id) WHERE m.tenant_id=$1 AND m.id=$2";
     return (
       await db.query<Document>(
-        `SELECT d.*,d.value_minor::text,c.display_name client,t.display_name business,
+        `SELECT d.*,d.value_minor::text,c.display_name client,t.display_name business,t.currency,
+        (coalesce((SELECT occurred_at FROM automation_events WHERE tenant_id=t.id AND id=$3),now()) AT TIME ZONE t.timezone)::date::text date,
       ARRAY(SELECT k.label FROM client_tag_assignments a JOIN client_tags k ON(k.tenant_id,k.id)=(a.tenant_id,a.tag_id) WHERE a.tenant_id=c.tenant_id AND a.client_id=c.id) tags
       FROM (${relation}) d JOIN clients c ON(c.tenant_id,c.id)=(d.tenant_id,d.client_id) JOIN tenants t ON t.id=d.tenant_id`,
-        [t, e.job_id ?? e.visit_id ?? e.payment_id ?? e.membership_id],
+        [t, e.job_id ?? e.visit_id ?? e.payment_id ?? e.membership_id, e.source_event_id],
       )
     ).rows[0];
   }
   // Column and table identifiers below are selected solely from the two internal document types.
   return (
     await db.query<Document>(
-      `SELECT c.id client_id,c.display_name client,b.display_name business,
+      `SELECT c.id client_id,c.display_name client,b.display_name business,d.tenant_id,d.currency,(now() AT TIME ZONE b.timezone)::date::text date,
  ${quote ? 'coalesce((SELECT sum(round(quantity*unit_price_minor)) FROM quote_lines WHERE tenant_id=d.tenant_id AND quote_id=d.id AND is_selected),0)' : 'd.total_minor'}::text value_minor,
  d.${quote ? 'quote_number' : 'number'} label,d.${quote ? 'status' : 'state'} status,
  ARRAY(SELECT l.${quote ? 'name' : 'description'} FROM ${quote ? 'quote_lines' : 'invoice_lines'} l WHERE l.tenant_id=d.tenant_id AND l.${quote ? 'quote_id' : 'invoice_id'}=d.id ${quote ? 'AND l.is_selected' : ''}) items,
@@ -140,8 +143,18 @@ interface ActionRow {
   body: string;
 }
 function render(s: string, d: Document) {
-  const vars: Record<string, string> = { client: d.client, document: d.label, business: d.business };
-  return s.replace(/\{\{(client|document|business)\}\}/g, (_, k: string) => vars[k]);
+  const vars: Record<string, string> = {
+    client: d.client,
+    document: d.label,
+    business: d.business,
+    amount: formatMinor(d.value_minor, d.currency),
+    date: d.date,
+    link: new URL(
+      '/?tenant=' + encodeURIComponent(d.tenant_id),
+      process.env.FSM_HUB_ORIGIN ?? 'http://127.0.0.1:3102',
+    ).toString(),
+  };
+  return s.replace(/\{\{(client|document|business|amount|date|link)\}\}/g, (_, k: string) => vars[k]);
 }
 async function notice(db: PoolClient, t: string, e: Execution, d: Document, a: ActionRow) {
   const recipients = (

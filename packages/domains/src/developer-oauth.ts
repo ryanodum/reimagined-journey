@@ -17,7 +17,17 @@ export const toolNames = [
   'create_quote',
 ] as const;
 export type ToolName = (typeof toolNames)[number];
-export const catalogScopes: readonly string[] = [...toolNames, 'api:read', 'sync:export', 'hooks:manage'];
+export const catalogScopes: readonly string[] = [
+  ...toolNames,
+  'manage_clients','manage_jobs','manage_quotes','manage_invoices',
+  'create_job',
+  'issue_invoice',
+  'read_inventory',
+  'read_memberships',
+  'api:read',
+  'sync:export',
+  'hooks:manage',
+];
 export class DeveloperError extends Error {
   readonly code: string;
   constructor(code: string, msg: string) {

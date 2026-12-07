@@ -38,6 +38,7 @@ export interface Rule {
   objectKind: keyof typeof triggers;
   trigger: string;
   days: number;
+  delayDirection?:'before'|'after';
   localHour?: number | null;
   enabled: boolean;
   conditions: Condition[];
@@ -93,6 +94,15 @@ function validate(rule: Rule) {
       !plain(c.operand, 160)
     )
       bad('Invalid automation condition.');
+  if (
+    !['after', 'before'].includes(rule.delayDirection ?? 'after') ||
+    (rule.delayDirection === 'before' &&
+      !(
+        (rule.objectKind === 'visit' && rule.trigger === 'scheduled') ||
+        (rule.objectKind === 'membership' && rule.trigger === 'active')
+      ))
+  )
+    bad('Before timing requires a scheduled visit or an active membership renewal.');
   if (!rule.actions.length || rule.actions.length > 100) bad('Choose between one and 100 actions.');
   for (const a of rule.actions) {
     if (a.action === 'archive_quote' && rule.objectKind === 'quote') continue;
@@ -115,7 +125,8 @@ function validate(rule: Rule) {
     if ((a.action === 'add_tag' || a.action === 'remove_tag') && plain(a.tag, 100)) continue;
     if (a.action === 'send_notice' && plain(a.subject, 160) && plain(a.body, 1600)) {
       for (const m of (a.subject! + ' ' + a.body!).matchAll(/\{\{([^}]+)\}\}/g))
-        if (!['client', 'document', 'business'].includes(m[1])) bad('Unknown notice variable.');
+        if (!['client', 'document', 'business', 'amount', 'date', 'link'].includes(m[1]))
+          bad('Unknown notice variable.');
       continue;
     }
     bad('Archive is limited to quotes. Notices require a subject and body, and tags require a name.');
@@ -124,7 +135,7 @@ function validate(rule: Rule) {
 export async function rules(db: PoolClient, t: string, key?: string) {
   return (
     await db.query<Rule & { id: string; version: number }>(
-      `SELECT DISTINCT ON (r.stable_key) r.id,r.stable_key AS "stableKey",r.version,r.name,r.trigger_object AS "objectKind",r.trigger_event AS trigger,r.delay_days AS days,r.local_hour AS "localHour",r.enabled,
+      `SELECT DISTINCT ON (r.stable_key) r.id,r.stable_key AS "stableKey",r.version,r.name,r.trigger_object AS "objectKind",r.trigger_event AS trigger,r.delay_direction AS "delayDirection",r.delay_days AS days,r.local_hour AS "localHour",r.enabled,
  coalesce((SELECT jsonb_agg(jsonb_build_object('field',field,'comparison',comparison,'operand',operand) ORDER BY position) FROM automation_conditions WHERE tenant_id=r.tenant_id AND definition_id=r.id),'[]') AS conditions,
  coalesce((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('action',a.action,'tag',a.tag_value,'subject',m.subject,'body',m.body,'payload',a.action_payload)) ORDER BY position) FROM automation_actions a LEFT JOIN message_templates m ON (m.tenant_id,m.id)=(a.tenant_id,a.template_id) WHERE a.tenant_id=r.tenant_id AND a.definition_id=r.id),'[]') AS actions
  FROM automation_definitions r WHERE r.tenant_id=$1 AND ($2::uuid IS NULL OR stable_key=$2) ORDER BY stable_key,version DESC`,
@@ -145,7 +156,7 @@ export async function publish(db: PoolClient, t: string, member: string, rule: R
   const version = rule.expectedVersion + 1,
     id = randomUUID();
   await db.query(
-    'INSERT INTO automation_definitions(tenant_id,id,stable_key,version,name,trigger_object,trigger_event,delay_days,local_hour,enabled,configured_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+    'INSERT INTO automation_definitions(tenant_id,id,stable_key,version,name,trigger_object,trigger_event,delay_days,local_hour,enabled,configured_by,delay_direction) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
     [
       t,
       id,
@@ -158,6 +169,7 @@ export async function publish(db: PoolClient, t: string, member: string, rule: R
       rule.localHour,
       rule.enabled,
       member,
+      rule.delayDirection ?? 'after',
     ],
   );
   for (const [i, c] of rule.conditions.entries())
@@ -169,7 +181,7 @@ export async function publish(db: PoolClient, t: string, member: string, rule: R
     const tpl = a.action === 'send_notice' ? randomUUID() : null;
     if (tpl)
       await db.query(
-        "INSERT INTO message_templates(tenant_id,id,kind,channel,locale,revision,subject,body,variable_keys,updated_by) VALUES($1,$2,$3,'email','en',1,$4,$5,ARRAY['client','document','business'],$6)",
+        "INSERT INTO message_templates(tenant_id,id,kind,channel,locale,revision,subject,body,variable_keys,updated_by) VALUES($1,$2,$3,'email','en',1,$4,$5,ARRAY['client','document','business','amount','date','link'],$6)",
         [t, tpl, 'automation/' + tpl, a.subject, a.body, member],
       );
     await db.query(

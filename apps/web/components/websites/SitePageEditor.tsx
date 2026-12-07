@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Page, Release, Section, Sources } from './model';
 type Props = {
   release: Release;
@@ -21,12 +21,35 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
     setTitle(page.title);
     setDesc(page.description);
   }, [page, release.version]);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [ready, refreshPreview] = useState(0),
+    [viewport, setViewport] = useState('desktop'),
+    [preview, openPreview] = useState(false);
+  useEffect(() => {
+    const receive = (event: MessageEvent) => {
+      if (
+        event.source === frame.current?.contentWindow &&
+        event.origin === location.origin &&
+        event.data === 'site-preview-ready'
+      )
+        refreshPreview((n) => n + 1);
+    };
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, []);
+  useEffect(() => {
+    frame.current?.contentWindow?.postMessage(
+      { type: 'site-page-draft', release: release.id, slug: page.slug, sections, title, description: desc },
+      location.origin,
+    );
+  }, [ready, release.id, page.slug, sections, title, desc]);
   const patch = (n: number, value: Partial<Section>) =>
     setSections((v) => v.map((s, idx) => (idx === n ? { ...s, ...value } : s)));
   function reorder(index: number, delta: number) {
     setSections((rows) => {
       const next = [...rows];
-      [next[index], next[index + delta]] = [next[index + delta], next[index]];
+      const [moved]=next.splice(index,1);
+      next.splice(index+delta,0,moved);
       return next;
     });
   }
@@ -55,7 +78,22 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
         <legend>Page sections</legend>
         {err && <p role="alert">{err}</p>}
         {sections.map((s, n) => (
-          <article key={n} className="site-section-editor">
+          <article
+            key={n}
+            className="site-section-editor"
+            draggable={!busy && release.state === 'draft'}
+            onDragStart={(e) => e.dataTransfer.setData('application/x-section-index', String(n))}
+            onDragOver={(e) => {
+              if (!busy && release.state === 'draft') e.preventDefault();
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const raw = e.dataTransfer.getData('application/x-section-index'),
+                from = Number(raw);
+              if (!busy && release.state === 'draft' && /^\d+$/.test(raw) && from < sections.length)
+                reorder(from, n - from);
+            }}
+          >
             <header>
               <strong>{s.kind}</strong>
               <div>
@@ -90,7 +128,7 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
                         value={it.title}
                         onChange={(e) =>
                           patch(n, {
-                            items: s.items!.map((v, k) => (k === j ? { ...v, title: e.target.value } : v))
+                            items: s.items!.map((v, k) => (k === j ? { ...v, title: e.target.value } : v)),
                           })
                         }
                       />
@@ -101,7 +139,7 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
                         value={it.body}
                         onChange={(e) =>
                           patch(n, {
-                            items: s.items!.map((v, k) => (k === j ? { ...v, body: e.target.value } : v))
+                            items: s.items!.map((v, k) => (k === j ? { ...v, body: e.target.value } : v)),
                           })
                         }
                       />
@@ -165,6 +203,14 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
             )}
             {s.kind === 'reviews' && (
               <div>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!s.autoReviews}
+                    onChange={(e) => patch(n, { autoReviews: e.target.checked })}
+                  />
+                  Auto-include latest verified Google reviews
+                </label>
                 {sources.reviews.length === 0 && (
                   <p>Connect a verified Google Business Profile to select reviews.</p>
                 )}
@@ -172,12 +218,13 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
                   <label key={v.id}>
                     <input
                       type="checkbox"
+                      disabled={s.autoReviews}
                       checked={s.reviewIds?.includes(v.id) ?? false}
                       onChange={(e) =>
                         patch(n, {
                           reviewIds: e.target.checked
                             ? [...(s.reviewIds ?? []), v.id]
-                            : (s.reviewIds ?? []).filter((x) => x !== v.id)
+                            : (s.reviewIds ?? []).filter((x) => x !== v.id),
                         })
                       }
                     />
@@ -194,7 +241,7 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
                   patch(n, {
                     button: e.target.value
                       ? { label: s.button?.label ?? 'Learn more', page: e.target.value }
-                      : undefined
+                      : undefined,
                   })
                 }
               >
@@ -230,7 +277,7 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
               'testimonials',
               'form',
               'reviews',
-              'showcase'
+              'showcase',
             ].map((k) => (
               <option key={k}>{k}</option>
             ))}
@@ -241,6 +288,30 @@ export function SitePageEditor({ release, page, sources, busy, save, upload }: P
           Save sections
         </button>
       </fieldset>
+      <details onToggle={(e) => openPreview(e.currentTarget.open)}>
+        <summary>Live page preview</summary>
+        <label>
+          Preview size
+          <select value={viewport} onChange={(e) => setViewport(e.target.value)}>
+            <option value="desktop">Desktop</option>
+            <option value="tablet">Tablet (768px)</option>
+            <option value="mobile">Mobile</option>
+          </select>
+        </label>
+        {preview && (
+          <iframe
+            ref={frame}
+            title="Live page preview"
+            src={'/website-preview/' + release.id + '/' + page.slug}
+            style={{
+              width: viewport === 'tablet' ? 768 : viewport === 'mobile' ? 390 : '100%',
+              maxWidth: '100%',
+              height: 650,
+              border: 0,
+            }}
+          />
+        )}
+      </details>
     </div>
   );
 }

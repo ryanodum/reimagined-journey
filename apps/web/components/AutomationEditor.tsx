@@ -1,4 +1,5 @@
 'use client';
+import {useWebLocale} from './WebLocale';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
@@ -27,6 +28,7 @@ type Rule = {
   objectKind: keyof typeof transitions;
   trigger: string;
   days: number;
+  delayDirection?:'after'|'before';
   localHour: number | null;
   enabled: boolean;
   conditions: Condition[];
@@ -59,6 +61,7 @@ function emptyRule(): Rule {
   };
 }
 export default function AutomationEditor({ initialKey }: { initialKey?: string }) {
+  const {t}=useWebLocale();
   const [home, setHome] = useState<Dashboard>(),
     [rule, setRule] = useState<Rule>(),
     [error, setError] = useState(''),
@@ -70,7 +73,21 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
     if (key && key !== 'new') {
       const r = h.rules.find((r) => r.stableKey === key);
       if (!r) throw Error('Automation not found.');
-      setRule(r);
+      setRule({
+        ...r,
+        conditions: r.conditions.map((c) =>
+          c.field === 'value_minor'
+            ? {
+                ...c,
+                operand:
+                  (c.operand.startsWith('-') ? '-' : '') +
+                  (BigInt(c.operand.replace('-', '')) / 100n).toString() +
+                  '.' +
+                  (BigInt(c.operand.replace('-', '')) % 100n).toString().padStart(2, '0'),
+              }
+            : c,
+        ),
+      });
     } else setRule(emptyRule());
   }, []);
   useEffect(() => {
@@ -103,14 +120,27 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
         trigger: rest.trigger,
         days: rest.days,
         localHour: rest.localHour,
-        conditions: rest.conditions,
+        delayDirection: rest.delayDirection ?? 'after',
+        conditions: rest.conditions.map((c) => {
+          if (c.field !== 'value_minor') return c;
+          if (!/^-?\d+(\.\d{1,2})?$/.test(c.operand))
+            throw Error('Enter a dollar amount with at most two decimal places.');
+          const [whole, frac = ''] = c.operand.replace('-', '').split('.');
+          return {
+            ...c,
+            operand: (
+              (c.operand.startsWith('-') ? -1n : 1n) *
+              (BigInt(whole) * 100n + BigInt(frac.padEnd(2, '0')))
+            ).toString(),
+          };
+        }),
         actions: rest.actions,
-        enabled: rest.enabled
+        enabled: rest.enabled,
       };
       await graph('mutation($i:AutomationRule!){publishAutomation(input:$i){id version}}', { i: input });
       await load(rule.stableKey);
       history.replaceState(null, '', '/automations/' + rule.stableKey);
-      setOk('Revision saved.');
+      setOk(t('Revision saved.'));
     } catch (e) {
       setError(message(e));
     } finally {
@@ -120,14 +150,14 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
   return (
     <section className="wf-page">
       <header>
-        <h1>Automations</h1>
+        <h1>{t('Automations')}</h1>
       </header>
       <Alert>{error}</Alert>
       <Feedback>{ok}</Feedback>
       {home && rule && (
         <>
-          <nav aria-label="Saved automations" className="wf-tabs">
-            <Link href="/automations/new">New automation</Link>
+          <nav aria-label={t('Saved automations')} className="wf-tabs">
+            <Link href="/automations/new">{t('New automation')}</Link>
             {home.rules.map((r) => (
               <Link key={r.stableKey} href={'/automations/' + r.stableKey}>
                 {r.name}
@@ -142,9 +172,9 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
           >
             <fieldset disabled={busy} className="wf-body">
               <section className="wf-card">
-                <h2>{rule.version ? 'Edit automation' : 'Create automation'}</h2>
+                <h2>{t(rule.version ? 'Edit automation' : 'Create automation')}</h2>
                 <label>
-                  Name
+                  {t('Name')}
                   <input
                     required
                     maxLength={160}
@@ -153,34 +183,57 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                   />
                 </label>
                 <label>
-                  Document
-                  <select aria-label="Document"
+                  {t('Document')}
+                  <select
+                    aria-label={t('Document')}
                     value={rule.objectKind}
                     onChange={(e) => {
                       const kind = e.target.value as Rule['objectKind'];
                       patch({
                         objectKind: kind,
+                        delayDirection: 'after',
                         trigger: transitions[kind][0],
-                        actions: rule.actions.filter((a) => a.action !== 'archive_quote' || kind === 'quote')
+                        actions: rule.actions.filter((a) => a.action !== 'archive_quote' || kind === 'quote'),
                       });
                     }}
                   >
-                    <option value="quote">Quote</option>
-                    {['invoice','job','visit','payment','membership'].map(kind=><option key={kind} value={kind}>{titleCase(kind)}</option>)}
-                  </select>
-                </label>
-                <label>
-                  When status changes to
-                  <select aria-label="When status changes to" value={rule.trigger} onChange={(e) => patch({ trigger: e.target.value })}>
-                    {transitions[rule.objectKind].map((v) => (
-                      <option key={v} value={v}>
-                        {titleCase(v)}
+                    <option value="quote">{t('Quote')}</option>
+                    {['invoice', 'job', 'visit', 'payment', 'membership'].map((kind) => (
+                      <option key={kind} value={kind}>
+                        {t(titleCase(kind))}
                       </option>
                     ))}
                   </select>
                 </label>
                 <label>
-                  Days after event
+                  {t('When status changes to')}
+                  <select
+                    aria-label={t('When status changes to')}
+                    value={rule.trigger}
+                    onChange={(e) => patch({ trigger: e.target.value, delayDirection: 'after' })}
+                  >
+                    {transitions[rule.objectKind].map((v) => (
+                      <option key={v} value={v}>
+                        {t(titleCase(v))}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  {t('Timing direction')}
+                  <select
+                    value={rule.delayDirection ?? 'after'}
+                    onChange={(e) => patch({ delayDirection: e.target.value as 'after' | 'before' })}
+                  >
+                    <option value="after">{t('After event')}</option>
+                    {((rule.objectKind === 'visit' && rule.trigger === 'scheduled') ||
+                      (rule.objectKind === 'membership' && rule.trigger === 'active')) && (
+                      <option value="before">{t('Before visit or renewal')}</option>
+                    )}
+                  </select>
+                </label>
+                <label>
+                  {t(rule.delayDirection === 'before' ? 'Days before visit or renewal' : 'Days after event')}
                   <input
                     type="number"
                     min="0"
@@ -191,47 +244,58 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                   />
                 </label>
                 <label>
-                  Account local time
-                  <select aria-label="Account local time"
+                  {t('Account local time')}
+                  <select
+                    aria-label={t('Account local time')}
                     value={rule.localHour ?? ''}
                     onChange={(e) => patch({ localHour: e.target.value ? Number(e.target.value) : null })}
                   >
-                    <option value="">Event time</option>
-                    <option value="8">8 AM</option>
-                    <option value="19">7 PM</option>
+                    <option value="">{t('Event time')}</option>
+                    <option value="8">{t('8 AM')}</option>
+                    <option value="19">{t('7 PM')}</option>
                   </select>
                 </label>
               </section>
               <section className="wf-card">
-                <h2>All conditions must match</h2>
+                <h2>{t('All conditions must match')}</h2>
                 {rule.conditions.map((c, i) => (
                   <fieldset key={i}>
-                    <legend>Condition {i + 1}</legend>
+                    <legend>
+                      {t('Condition')} {i + 1}
+                    </legend>
                     <label>
-                      Field
-                      <select aria-label="Field" value={c.field} onChange={(e) => condition(i, { field: e.target.value,comparison:'equals' })}>
-                        {['status', 'client_tag', 'line_item','value_minor'].map((v) => (
+                      {t('Field')}
+                      <select
+                        aria-label={t('Field')}
+                        value={c.field}
+                        onChange={(e) => condition(i, { field: e.target.value, comparison: 'equals' })}
+                      >
+                        {['status', 'client_tag', 'line_item', 'value_minor'].map((v) => (
                           <option key={v} value={v}>
-                            {titleCase(v)}
+                            {t(titleCase(v))}
                           </option>
                         ))}
                       </select>
                     </label>
                     <label>
-                      Comparison
-                      <select aria-label="Comparison"
+                      {t('Comparison')}
+                      <select
+                        aria-label={t('Comparison')}
                         value={c.comparison}
                         onChange={(e) => condition(i, { comparison: e.target.value })}
                       >
-                        {(c.field==='value_minor'?['equals','gte','lte','gt','lt']:['equals', 'includes', 'excludes']).map((v) => (
+                        {(c.field === 'value_minor'
+                          ? ['equals', 'gte', 'lte', 'gt', 'lt']
+                          : ['equals', 'includes', 'excludes']
+                        ).map((v) => (
                           <option key={v} value={v}>
-                            {titleCase(v)}
+                            {t(titleCase(v))}
                           </option>
                         ))}
                       </select>
                     </label>
                     <label>
-                      Value
+                      {t(c.field === 'value_minor' ? 'Value (dollars)' : 'Value')}
                       <input
                         required
                         value={c.operand}
@@ -242,7 +306,7 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                       type="button"
                       onClick={() => patch({ conditions: rule.conditions.filter((_, j) => j !== i) })}
                     >
-                      Remove condition
+                      {t('Remove condition')}
                     </button>
                   </fieldset>
                 ))}
@@ -251,30 +315,47 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                   disabled={rule.conditions.length === 6}
                   onClick={() =>
                     patch({
-                      conditions: [...rule.conditions, { field: 'status', comparison: 'equals', operand: '' }]
+                      conditions: [
+                        ...rule.conditions,
+                        { field: 'status', comparison: 'equals', operand: '' },
+                      ],
                     })
                   }
                 >
-                  Add condition
+                  {t('Add condition')}
                 </button>
               </section>
               <section className="wf-card">
-                <h2>Actions in order</h2>
+                <h2>{t('Actions in order')}</h2>
                 {rule.actions.map((a, i) => (
                   <fieldset key={i}>
-                    <legend>Action {i + 1}</legend>
+                    <legend>
+                      {t('Action')} {i + 1}
+                    </legend>
                     <label>
-                      Action type
-                      <select aria-label="Action type" value={a.action} onChange={(e) => action(i, { action: e.target.value })}>
-                        {['send_sms','remove_tag','create_task','update_stage','archive_stale'].map(value=><option value={value} key={value}>{titleCase(value)}</option>)}
-                        <option value="add_tag">Add client tag</option>
-                        <option value="send_notice">Send notice on original channel</option>
-                        {rule.objectKind === 'quote' && <option value="archive_quote">Archive quote</option>}
+                      {t('Action type')}
+                      <select
+                        aria-label={t('Action type')}
+                        value={a.action}
+                        onChange={(e) => action(i, { action: e.target.value })}
+                      >
+                        {['send_sms', 'remove_tag', 'create_task', 'update_stage', 'archive_stale'].map(
+                          (value) => (
+                            <option value={value} key={value}>
+                              {t(titleCase(value))}
+                            </option>
+                          ),
+                        )}
+                        <option value="add_tag">{t('Add client tag')}</option>
+                        <option value="send_notice">{t('Send notice on original channel')}</option>
+                        {rule.objectKind === 'quote' && (
+                          <option value="archive_quote">{t('Archive quote')}</option>
+                        )}
                       </select>
                     </label>
                     {a.action === 'send_sms' && (
                       <label>
-                        SMS message
+                        {t('SMS message')}
                         <textarea
                           required
                           value={a.payload?.body ?? ''}
@@ -285,22 +366,27 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                     {a.action === 'create_task' && (
                       <>
                         <label>
-                          Task title
+                          {t('Task title')}
                           <input
                             required
                             value={a.payload?.title ?? ''}
-                            onChange={(e) => action(i, { ...a, payload: { ...a.payload, title: e.target.value } })}
+                            onChange={(e) =>
+                              action(i, { ...a, payload: { ...a.payload, title: e.target.value } })
+                            }
                           />
                         </label>
                         <label>
-                          Days until due
+                          {t('Days until due')}
                           <input
                             type="number"
                             min="0"
                             max="365"
                             value={a.payload?.dueOffsetDays ?? 0}
                             onChange={(e) =>
-                              action(i, { ...a, payload: { ...a.payload, dueOffsetDays: Number(e.target.value) } })
+                              action(i, {
+                                ...a,
+                                payload: { ...a.payload, dueOffsetDays: Number(e.target.value) },
+                              })
                             }
                           />
                         </label>
@@ -308,7 +394,7 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                     )}
                     {a.action === 'update_stage' && (
                       <label>
-                        Pipeline stage key
+                        {t('Pipeline stage key')}
                         <input
                           required
                           value={a.payload?.systemKey ?? ''}
@@ -318,7 +404,7 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                     )}
                     {['add_tag', 'remove_tag'].includes(a.action) && (
                       <label>
-                        Tag name
+                        {t('Tag name')}
                         <input
                           required
                           value={a.tag ?? ''}
@@ -329,7 +415,7 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                     {a.action === 'send_notice' && (
                       <>
                         <label>
-                          Subject
+                          {t('Subject')}
                           <input
                             required
                             maxLength={160}
@@ -338,7 +424,7 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                           />
                         </label>
                         <label>
-                          Message
+                          {t('Message')}
                           <textarea
                             required
                             maxLength={1600}
@@ -347,7 +433,8 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                           />
                         </label>
                         <small>
-                          Available variables include {'{{client}}, {{document}} and {{business}}.'}
+                          {t('Available variables include')}{' '}
+                          {'{{client}}, {{document}}, {{business}}, {{amount}}, {{date}} and {{link}}.'}
                         </small>
                       </>
                     )}
@@ -360,13 +447,13 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                         patch({ actions });
                       }}
                     >
-                      Move up
+                      {t('Move up')}
                     </button>
                     <button
                       type="button"
                       onClick={() => patch({ actions: rule.actions.filter((_, j) => j !== i) })}
                     >
-                      Remove action
+                      {t('Remove action')}
                     </button>
                   </fieldset>
                 ))}
@@ -374,7 +461,7 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                   type="button"
                   onClick={() => patch({ actions: rule.actions.concat({ action: 'add_tag' }) })}
                 >
-                  Add action
+                  {t('Add action')}
                 </button>
               </section>
               <label>
@@ -383,22 +470,22 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                   checked={rule.enabled}
                   onChange={(e) => patch({ enabled: e.target.checked })}
                 />
-                Enabled for new document changes
+                {t('Enabled for new document changes')}
               </label>
               <button type="submit" disabled={!rule.actions.length}>
-                Save revision
+                {t('Save revision')}
               </button>
             </fieldset>
           </form>
           <section className="wf-card">
-            <h2>Recent executions</h2>
+            <h2>{t('Recent executions')}</h2>
             {home.runs.length ? (
               <table>
                 <thead>
                   <tr>
-                    <th>Automation</th>
-                    <th>Due</th>
-                    <th>Result</th>
+                    <th>{t('Automation')}</th>
+                    <th>{t('Due')}</th>
+                    <th>{t('Result')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -409,14 +496,14 @@ export default function AutomationEditor({ initialKey }: { initialKey?: string }
                       </td>
                       <td>{new Date(r.dueAt).toLocaleString()}</td>
                       <td>
-                        {titleCase(r.state)} {r.outcome && titleCase(r.outcome)}
+                        {t(titleCase(r.state))} {r.outcome && titleCase(r.outcome)}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             ) : (
-              <p>No matching document changes yet.</p>
+              <p>{t('No matching document changes yet.')}</p>
             )}
           </section>
         </>

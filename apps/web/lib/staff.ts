@@ -3,14 +3,42 @@ export class StaffTransportError extends Error {
   constructor(message: string, readonly status: number, readonly retryAfterMs = 0) { super(message); }
 }
 
-export async function staffPost<T>(action: 'beginOwnership' | 'confirmOwnership' | 'login' | 'confirmLogin' | 'recover' | 'resetPassword' | 'enrollSms' | 'changePhone' | 'recoverPhone' | 'confirmRecoveredPhone' | 'logout' | 'graphql' | 'invite' | 'invitationList' | 'invitationPreview' | 'invitationAccept', body: unknown, signal?: AbortSignal, expectedActor?: string): Promise<T> {
+export async function staffPost<T>(
+  action:
+    | 'beginOwnership'
+    | 'confirmOwnership'
+    | 'login'
+    | 'confirmLogin'
+    | 'recover'
+    | 'resetPassword'
+    | 'enrollTotp'
+    | 'verifyTotp'
+    | 'disableTotp'
+    | 'enrollSms'
+    | 'changePhone'
+    | 'recoverPhone'
+    | 'confirmRecoveredPhone'
+    | 'logout'
+    | 'graphql'
+    | 'invite'
+    | 'invitationList'
+    | 'invitationPreview'
+    | 'invitationAccept',
+  body: unknown,
+  signal?: AbortSignal,
+  expectedActor?: string,
+): Promise<T> {
   let response: Response;
   try {
     response = await fetch('/api/staff/' + action, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(expectedActor ? { [expectedWorkspaceHeader]: expectedActor } : {}) },
+      headers: {
+        'content-type': 'application/json',
+        ...(expectedActor ? { [expectedWorkspaceHeader]: expectedActor } : {}),
+      },
       body: JSON.stringify(body),
-      cache: 'no-store', signal,
+      cache: 'no-store',
+      signal,
     });
   } catch {
     throw new StaffTransportError('Connection interrupted. Check your connection and try again.', 0);
@@ -20,7 +48,9 @@ export async function staffPost<T>(action: 'beginOwnership' | 'confirmOwnership'
     throw new Error('Your session expired. Sign in again.');
   }
   if (!response.ok) {
-    const value = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
+    const value = (await response.json().catch(() => null)) as {
+      error?: { code?: string; message?: string };
+    } | null;
     if (response.status === 409 && value?.error?.code === 'WORKSPACE_CHANGED')
       throw new StaffGraphError(value.error.message ?? 'Reload your active workspace.', 'WORKSPACE_CHANGED');
     const retry = response.headers.get('retry-after');
@@ -29,7 +59,8 @@ export async function staffPost<T>(action: 'beginOwnership' | 'confirmOwnership'
       response.status === 401
         ? 'Check your workspace ID, email and password.'
         : (value?.error?.message ?? 'The action could not be completed.'),
-      response.status, seconds * 1000
+      response.status,
+      seconds * 1000,
     );
   }
   if (response.status === 204) return undefined as T;

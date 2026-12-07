@@ -333,9 +333,11 @@ export async function clientTimeline(
   // account-wide work/financial history. Assigned technicians can read their
   // actual assigned visits through their normal work and schedule surfaces.
   const kinds: string[] = [];
-  if (communications) kinds.push('message');
-  else {
-    for (const [kind, resource] of [
+  kinds.push('message');
+  {
+    const callKinds=[['call','voip'],['receptionist_call','voip']];
+    for (const [kind, resource] of communications ? callKinds : [
+      ...callKinds,
       ['request', 'requests'],
       ['quote', 'quotes'],
       ['job', 'jobs'],

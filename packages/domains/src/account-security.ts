@@ -46,6 +46,90 @@ function decrypt(k: Buffer, aad: string, b: Buffer) {
   c.setAuthTag(b.subarray(12, 28));
   return Buffer.concat([c.update(b.subarray(28)), c.final()]).toString('utf8');
 }
+function base32(bytes: Buffer) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0,
+    value = 0,
+    out = '';
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += alphabet[(value >>> bits) & 31];
+    }
+  }
+  if (bits) out += alphabet[(value << (5 - bits)) & 31];
+  return out;
+}
+export function totpCode(key: Buffer, step: number) {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const mac = createHmac('sha1', key).update(counter).digest();
+  return String((mac.readUInt32BE(mac[mac.length - 1] & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+export async function beginTotp(db: PoolClient, identity: Pool, a: IdentityPrincipal, password: string) {
+  const row = (await identity.query('SELECT password_hash FROM identities WHERE id=$1', [a.identityId]))
+    .rows[0];
+  if (typeof password !== 'string' || !(await verifyPassword(password, row?.password_hash ?? null)))
+    return stop('forbidden', 'Current password required.');
+  const key = randomBytes(20),
+    secret = base32(key),
+    aad = 'totp/' + a.tenantId + '/' + a.memberId;
+  const r = await db.query(
+    `INSERT INTO member_totp_factors(tenant_id,member_id,totp_secret_encrypted) VALUES($1,$2,$3)
+    ON CONFLICT(tenant_id,member_id) DO UPDATE SET totp_secret_encrypted=excluded.totp_secret_encrypted,last_step=NULL
+    WHERE member_totp_factors.totp_enabled_at IS NULL RETURNING member_id`,
+    [a.tenantId, a.memberId, encrypt(await vault(db, a.tenantId), aad, key.toString('base64'))],
+  );
+  if (!r.rowCount) return stop('conflict', 'Authenticator already enabled.');
+  return {
+    secret,
+    uri:
+      'otpauth://totp/Fieldwork:' +
+      encodeURIComponent(a.tenantId + '/' + a.memberId) +
+      '?issuer=Fieldwork&secret=' +
+      secret,
+  };
+}
+async function matchTotp(db: PoolClient, t: string, m: string, code: string, enroll = false) {
+  if (!/^\d{6}$/.test(code)) return false;
+  const row = (
+    await db.query(
+      'SELECT * FROM member_totp_factors WHERE tenant_id=$1 AND member_id=$2 AND (totp_enabled_at IS NULL)=$3 FOR UPDATE',
+      [t, m, enroll],
+    )
+  ).rows[0];
+  if (!row) return false;
+  const key = Buffer.from(
+    decrypt(await vault(db, t), 'totp/' + t + '/' + m, row.totp_secret_encrypted),
+    'base64',
+  );
+  const now = Math.floor(Date.now() / 30000);
+  for (const step of [now, now - 1, now + 1]) {
+    if (
+      step <= Number(row.last_step ?? -1) ||
+      !timingSafeEqual(Buffer.from(totpCode(key, step)), Buffer.from(code))
+    )
+      continue;
+    await db.query(
+      'UPDATE member_totp_factors SET last_step=$3,totp_enabled_at=coalesce(totp_enabled_at,now()) WHERE tenant_id=$1 AND member_id=$2',
+      [t, m, step],
+    );
+    return true;
+  }
+  return false;
+}
+export async function confirmTotp(db: PoolClient, a: IdentityPrincipal, code: string, disable: boolean) {
+  if (!(await matchTotp(db, a.tenantId, a.memberId, code, !disable)))
+    return stop('forbidden', 'Invalid or previously used code.');
+  if (disable)
+    await db.query('DELETE FROM member_totp_factors WHERE tenant_id=$1 AND member_id=$2', [
+      a.tenantId,
+      a.memberId,
+    ]);
+  return { enabled: !disable };
+}
 async function merchant(db: PoolClient, t: string) {
   return (
     await db.query<Merchant>(
@@ -71,7 +155,8 @@ async function issue(
   arg: string,
   session?: Session,
 ) {
-  if (!/^\+[1-9][0-9]{7,14}$/.test(number))
+  const authenticator=purpose==='login' && arg==='totp';
+  if (!authenticator && !/^\+[1-9][0-9]{7,14}$/.test(number))
     stop('invalid_request', 'Enter the phone number with country code.');
   const recent = (
     await db.query(
@@ -110,7 +195,7 @@ async function issue(
     ],
   );
   try {
-    await ownerSmsRail().deliver(db, { tenantId: t, challengeId: id, number, code });
+    if(!authenticator) await ownerSmsRail().deliver(db, { tenantId: t, challengeId: id, number, code });
   } catch {
     stop('unavailable', 'Verification code delivery failed.');
   }
@@ -118,15 +203,26 @@ async function issue(
     verificationRequired: true,
     handle,
     purpose,
-    maskedPhone: '•••' + number.slice(-4),
+    factor:authenticator?'totp':'sms',
+    maskedPhone: authenticator ? '' : '•••' + number.slice(-4),
     expiresIn: 300,
   };
 }
 export async function protectOwnerLogin(app: Pool, identity: Pool, session: Session, trust: string) {
   const actor = await authenticate(identity, session.accessToken);
-  if (actor.roleKey !== 'owner') return session;
+
   return inTenant(app, actor.tenantId, async (db) => {
     await db.query('SELECT FROM tenants WHERE id=$1 FOR UPDATE', [actor.tenantId]);
+    if (
+      (
+        await db.query(
+          'SELECT FROM member_totp_factors WHERE tenant_id=$1 AND member_id=$2 AND totp_enabled_at IS NOT NULL',
+          [actor.tenantId, actor.memberId],
+        )
+      ).rowCount
+    )
+      return issue(db, actor, 'login', '', 'totp', session);
+    if (actor.roleKey !== 'owner') return session;
     const phone = await factor(db, actor);
     if (!phone || !(await merchant(db, actor.tenantId))) return session;
     if (
@@ -212,7 +308,7 @@ async function verify(
     await db.query(
       `SELECT h.id,h.session_id,h.challenge_digest,h.failures,h.expires_at,x.phone_ciphertext,x.replacement_ciphertext,x.session_ciphertext,x.arguments_hash,x.member_id
  FROM auth_challenges h JOIN security_challenge_contexts x ON(x.tenant_id,x.id)=(h.tenant_id,h.id) JOIN access_sessions s ON(s.tenant_id,s.id,s.member_id)=(h.tenant_id,h.session_id,x.member_id) JOIN members m ON(m.tenant_id,m.id)=(x.tenant_id,x.member_id)
- WHERE h.tenant_id=$1 AND x.handle_digest=$2 AND h.purpose=$3 AND h.consumed_at IS NULL AND h.failures<5 AND h.expires_at>clock_timestamp() AND m.state='active' AND m.role_key='owner' AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() FOR UPDATE OF h`,
+ WHERE h.tenant_id=$1 AND x.handle_digest=$2 AND h.purpose=$3 AND h.consumed_at IS NULL AND h.failures<5 AND h.expires_at>clock_timestamp() AND m.state='active' AND ($3='login' OR m.role_key='owner') AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() FOR UPDATE OF h`,
       [t, hash(i.handle), purpose],
     )
   ).rows[0];
@@ -226,7 +322,8 @@ async function verify(
   );
   if (budget.rows[0].failures >= 15) return denied;
   const k = await vault(db, t);
-  if (
+  const authenticator=purpose==='login' && timingSafeEqual(hash('totp'),r.arguments_hash);
+  if (authenticator ? !await matchTotp(db,t,r.member_id,i.code) :
     !timingSafeEqual(
       r.challenge_digest,
       createHmac('sha256', k)
@@ -238,11 +335,11 @@ async function verify(
     return denied;
   }
   const account = await merchant(db, t);
-  if (!account) return denied;
-  const arg = purpose === 'payout' ? account.id + '/' + i.schedule : purpose;
+  if (!account && !authenticator) return denied;
+  const arg = authenticator?'totp':purpose === 'payout' ? account!.id + '/' + i.schedule : purpose;
   if (!timingSafeEqual(hash(arg), r.arguments_hash)) return denied;
   if (purpose === 'payout') {
-    if (!p || !actor) return denied;
+    if (!p || !actor || !account) return denied;
     const decision = authorize(
       {
         ...p,
@@ -309,7 +406,7 @@ async function verify(
   ]);
   await db.query(
     "INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,safe_diff,request_id) VALUES($1,$2,'member',$3,'payment_gateway',$4,'{}',$5)",
-    [t, r.member_id, 'security.' + purpose, account.id, r.id],
+    [t, r.member_id, 'security.' + purpose, account?.id??r.member_id, r.id],
   );
   if(purpose==='phone_old' && actor) return issue(db,actor,'phone_new',decrypt(k,r.id,r.replacement_ciphertext),'phone_new');
   if (purpose !== 'login') return { verified: true,...(recoveryCode?{recoveryCode}:{}), schedule: purpose === 'payout' ? i.schedule : null };
@@ -346,6 +443,12 @@ export async function status(db: PoolClient, p: TrustedPolicyContext, a: Identit
   const m = await merchant(db, a.tenantId),
     phone = await factor(db, a);
   return {
+    totpEnabled: !!(
+      await db.query(
+        'SELECT FROM member_totp_factors WHERE tenant_id=$1 AND member_id=$2 AND totp_enabled_at IS NOT NULL',
+        [a.tenantId, a.memberId],
+      )
+    ).rowCount,
     owner: a.roleKey === 'owner',
     paymentsActive: !!m,
     phone: phone ? '•••' + phone.slice(-4) : null,

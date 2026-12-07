@@ -14,6 +14,15 @@ import {
 import { startCall, VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
 
 export const voipSchema = `
+ input VoipConfigInput {mode:String!,callerId:ID,record:Boolean!,forward:String}
+ input NumberSearchInput {country:String!,area:String!}
+ input ProvisionNumberInput {commandId:ID!,country:String!,number:String!}
+ input VoipControlInput {callId:ID!,action:String!,digits:String,memberId:ID,groupId:ID,warm:Boolean}
+ extend type Query {searchAvailableNumbers(input:NumberSearchInput!):[String!]!}
+ extend type Mutation {configureVoipSettings(input:VoipConfigInput!):WaveRecord!,provisionPhoneNumber(input:ProvisionNumberInput!):WaveRecord!,
+ controlVoipCall(input:VoipControlInput!):WaveRecord!,declineVoipCall(input:CallActionInput!):WaveRecord!}
+ input LinkVoipCallerInput {callId:ID!,clientId:ID,name:String,commandId:ID!}
+ extend type Mutation {linkVoipCaller(input:LinkVoipCallerInput!):WaveRecord!}
  input RingGroupInput{id:ID,name:String!,strategy:String,ringTimeoutSeconds:Int,fallbackAction:String,fallbackTarget:String,memberIds:[ID!]!,phoneNumberId:ID,active:Boolean}
  input TrackingSourceInput{phoneNumberId:ID!,name:String!,leadSource:String,utmSource:String,utmMedium:String,utmCampaign:String,active:Boolean}
  input ScreenPopInput{callId:ID,phoneE164:String}
@@ -27,12 +36,18 @@ export const voipSchema = `
  answerVoipCall(input:CallActionInput!):WaveRecord!,completeVoipCall(input:CallActionInput!):WaveRecord!,recordVoipVoicemail(input:VoicemailInput!):Answers!}`;
 export const voipResolvers = {
   Query: {
+    searchAvailableNumbers: staffOperation(true, v.searchAvailableNumbers),
     voipWorkspace: staffOperation(false, v.voipWorkspace),
     listRingGroups: staffOperation(false, v.listRingGroups),
     listCallTrackingSources: staffOperation(false, v.listCallTrackingSources),
     callerIdScreenPop: staffOperation(false, v.callerIdScreenPop),
   },
   Mutation: {
+    configureVoipSettings: staffOperation(true, v.configureVoipSettings),
+    provisionPhoneNumber: staffOperation(true, v.provisionPhoneNumber),
+    controlVoipCall: staffOperation(true, v.controlVoipCall),
+    declineVoipCall: staffOperation(true, v.declineVoipCall),
+    linkVoipCaller: staffOperation(true, v.linkVoipCaller),
     voipDeviceToken: staffOperation(true, v.voipDeviceToken),
     saveRingGroup: staffOperation(true, v.saveRingGroup),
     saveCallTrackingSource: staffOperation(true, v.saveCallTrackingSource),
@@ -60,7 +75,8 @@ export async function ringCall(db: PoolClient, t: string, callId: string, index 
       [t, call.strategy ? call.ring_group_id : null],
     )
   ).rows;
-  const url = (action: string) => escapeXml(phoneOrigin() + voipPath(t, action));
+  const settings=await v.voipSettings(db,t),origin=phoneOrigin(await v.voiceMode(db,t));
+  const url = (action: string) => escapeXml(origin + voipPath(t, action));
   if (index < members.length) {
     const round =
       call.strategy === 'round_robin'
@@ -102,16 +118,24 @@ export async function ringCall(db: PoolClient, t: string, callId: string, index 
     return (
       '<Dial timeout="' +
       call.ring_timeout_seconds +
-      '" answerOnBridge="true" action="' +
+      '"' +
+      (settings.recording_enabled
+        ? ' record="record-from-answer" recordingStatusCallback="' + url('status') + '"'
+        : '') +
+      ' answerOnBridge="true" action="' +
       url('next/' + callId + '/' + (call.strategy === 'simultaneous' ? members.length : index + 1)) +
       '">' +
       targets +
       '</Dial>'
     );
   }
-  if (call.fallback_action === 'forward' && call.fallback_target)
+  if ((call.fallback_action === 'forward' && call.fallback_target)||(!call.strategy && settings.forward_to))
     return (
-      '<Dial action="' + url('status') + '"><Number>' + escapeXml(call.fallback_target) + '</Number></Dial>'
+      '<Dial action="' +
+      url('status') +
+      '"><Number>' +
+      escapeXml(call.fallback_target || settings.forward_to) +
+      '</Number></Dial>'
     );
   if (call.fallback_action === 'receptionist') {
     const session = await startCall(
@@ -132,7 +156,7 @@ export async function ringCall(db: PoolClient, t: string, callId: string, index 
         '<Say>' +
         escapeXml(session.message) +
         '</Say><Connect><Stream url="' +
-        escapeXml(phoneOrigin().replace(/^http/, 'ws') + '/v1/voice/stream/' + t + '/' + session.id) +
+        escapeXml(origin.replace(/^http/, 'ws') + '/v1/voice/stream/' + t + '/' + session.id) +
         '"><Parameter name="ticket" value="' +
         escapeXml(session.token!) +
         '"/></Stream></Connect>'
@@ -152,16 +176,29 @@ export function registerVoip(
   pool: Pool,
   staffSession: (request: FastifyRequest) => Promise<ApiContext>,
 ) {
-  app.get<{ Params: { id: string } }>('/v1/voip/voicemails/:id/audio', async (req, reply) => {
+  app.get<{ Params: { id: string } }>('/v1/voip/calls/:id/recording', async (req, reply) => {
     const ctx = await staffSession(req);
-    const ref = await withStaffContext(ctx, true, (db, policy) =>
-      v.recordingForPlayback(db, { actor: ctx.actor, policy }, req.params.id),
-    ).catch(() => null);
-    if (!ref) return reply.code(404).send();
+    const audio = await withStaffContext(ctx, false, async (db, policy) => ({
+      ref: await v.callRecording(db, { actor: ctx.actor, policy }, req.params.id),
+      mode: await v.voiceMode(db, ctx.actor.tenantId),
+    }));
+    if (!audio.ref) return reply.code(404).send();
     return reply
       .header('cache-control', 'private, no-store')
       .type('audio/wav')
-      .send(await voicemailAudio(ctx.actor.tenantId, ref));
+      .send(await voicemailAudio(ctx.actor.tenantId, audio.ref, audio.mode));
+  });
+  app.get<{ Params: { id: string } }>('/v1/voip/voicemails/:id/audio', async (req, reply) => {
+    const ctx = await staffSession(req);
+    const audio = await withStaffContext(ctx, true, async (db, policy) => ({
+      ref: await v.recordingForPlayback(db, { actor: ctx.actor, policy }, req.params.id),
+      mode: await v.voiceMode(db, ctx.actor.tenantId),
+    })).catch(() => null);
+    if (!audio?.ref) return reply.code(404).send();
+    return reply
+      .header('cache-control', 'private, no-store')
+      .type('audio/wav')
+      .send(await voicemailAudio(ctx.actor.tenantId, audio.ref,audio.mode));
   });
   app.register(async (router) => {
     router.addContentTypeParser(
@@ -178,16 +215,17 @@ export function registerVoip(
         const fields = new URLSearchParams(req.body),
           get = (key: string) => fields.get(key) ?? '';
         const xml = await recurringTransaction(pool, t, async (db) => {
+          const mode=await v.voiceMode(db,t);
           const signed = await providerVerified(
             db,
             t,
-            phoneOrigin() + voipPath(t, operation),
+            phoneOrigin(mode) + voipPath(t, operation),
             fields,
             String(
               req.headers[
-                telephonyMode() === 'simulator' ? 'x-fsm-telephony-signature' : 'x-twilio-signature'
+                mode === 'simulator' ? 'x-fsm-telephony-signature' : 'x-twilio-signature'
               ] ?? '',
-            ),
+            ),mode,
           );
           if (!signed) return null;
           if (kind === 'inbound') {

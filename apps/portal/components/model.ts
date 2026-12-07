@@ -67,11 +67,29 @@ export interface Overview {
   walletAvailable: boolean;
   membershipChoices?: {offers:{id:string;name:string;description:string;feeMinor:string;currency:string;renewalPeriod:string;benefitPeriod:string|null;benefits:{id:string;serviceName:string;includedQuantity:string}[]}[];methods:{id:string;name:string}[];canManage:boolean};
   memberships?: {autoRenew:boolean;id:string;name:string;state:string;renewsOn:string;priorityBooking:boolean;currency:string;discountCategoryName:string|null;discountMode:string;discountBps:number;discountFixedMinor:string;equipmentIds:string[];benefits:{id:string;remainingQuantity:string;includedQuantity:string;serviceName:string}[]}[];
+  waivers?: {
+    id: string;
+    kind: string;
+    title: string;
+    body: string;
+    status: string;
+    require_signature: boolean;
+    signer_name: string | null;
+  }[];
   changeOrders?: {id:string;title:string;number:string;scopeSummary:string;status:string;totalDeltaMinor:string;currency:string;lines:{action:string;description:string;quantity:string;unitPriceMinor:string}[]}[];
   consumerFinancing?: { id: string; title: string; state: string; amountMinor: string }[];
   expiresAt: string;
   properties: { id: string; label: string; address: string }[];
-  equipment?: { id: string; propertyId:string; model:string; manufacturer:string|null; equipmentType:string|null; serialNumber:string; installedOn:string|null; warrantyExpiresOn:string|null }[];
+  equipment?: {
+    id: string;
+    propertyId: string;
+    model: string;
+    manufacturer: string | null;
+    equipmentType: string | null;
+    serialNumber: string;
+    installedOn: string | null;
+    warrantyExpiresOn: string | null;
+  }[];
   forms: HubForm[];
   requests: HubRequest[];
   upcoming: Appointment[];

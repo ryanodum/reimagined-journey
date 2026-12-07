@@ -1,4 +1,5 @@
 'use client';
+import {xyzStreetMap} from './schedule/map-tiles';
 import { useOffice } from './workspace/OfficeContext';
 import Link from 'next/link';
 import ReportClientFilter from './ReportClientFilter';
@@ -30,6 +31,18 @@ const fmt = (value: string) => {
 };
 function RevenueMap({ buckets }: { buckets: Bucket[] }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const images = useRef(new Map<string, HTMLImageElement>()),
+    [revision, redraw] = useState(0);
+  useEffect(
+    () => () => {
+      for (const img of images.current.values()) {
+        img.onload = null;
+        img.onerror = null;
+      }
+      images.current.clear();
+    },
+    [],
+  );
   useEffect(() => {
     const ctx = canvas.current?.getContext('2d');
     if (!ctx) return;
@@ -47,12 +60,47 @@ function RevenueMap({ buckets }: { buckets: Bucket[] }) {
         for (const poly of polygons) for (const ring of poly) points.push(...ring);
       }
     }
-    const minX = Math.min(...points.map((p) => p[0])),
-      maxX = Math.max(...points.map((p) => p[0])),
-      minY = Math.min(...points.map((p) => p[1])),
-      maxY = Math.max(...points.map((p) => p[1]));
-    const x = (v: number) => (maxX === minX ? 350 : 50 + ((v - minX) / (maxX - minX)) * 600),
-      y = (v: number) => (maxY === minY ? 155 : 270 - ((v - minY) / (maxY - minY)) * 235);
+    const mercator = (lat: number) => {
+      const rad = (Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI) / 180;
+      return (1 - Math.asinh(Math.tan(rad)) / Math.PI) / 2;
+    };
+    const anchor = points[0][0] / 360 + 0.5,
+      worldX = (lon: number) => {
+        const x = lon / 360 + 0.5;
+        return x - Math.round(x - anchor);
+      };
+    const xs = points.map((p) => worldX(p[0])),
+      ys = points.map((p) => mercator(p[1]));
+    const minX = Math.min(...xs),
+      maxX = Math.max(...xs),
+      minY = Math.min(...ys),
+      maxY = Math.max(...ys);
+    const view = {
+      cx: (minX + maxX) / 2,
+      cy: (minY + maxY) / 2,
+      scale: Math.max(
+        256,
+        Math.min(500000, 600 / Math.max(0.00001, maxX - minX), 230 / Math.max(0.00001, maxY - minY)),
+      ),
+    };
+    const x = (lon: number) => 350 + (worldX(lon) - view.cx) * view.scale,
+      y = (lat: number) => 155 + (mercator(lat) - view.cy) * view.scale;
+    const streets = xyzStreetMap(
+      process.env.NEXT_PUBLIC_FSM_MAP_TILE_URL ?? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      process.env.NEXT_PUBLIC_FSM_MAP_ATTRIBUTION ?? '© OpenStreetMap contributors',
+    );
+    for (const tile of streets.tiles(view, 700, 310)) {
+      let img = images.current.get(tile.url);
+      if (!img) {
+        img = new Image();
+        img.referrerPolicy = 'strict-origin-when-cross-origin';
+        img.onload = () => redraw((v) => v + 1);
+        images.current.set(tile.url, img);
+        img.src = tile.url;
+      }
+      if (img.complete && img.naturalWidth)
+        ctx.drawImage(img, tile.left, tile.top, tile.size + 0.4, tile.size + 0.4);
+    }
     const peak = Math.max(1, ...valid.map((b) => Math.abs(Number(b.revenueMinor))));
     ctx.font = '14px system-ui';
     ctx.textAlign = 'center';
@@ -83,16 +131,21 @@ function RevenueMap({ buckets }: { buckets: Bucket[] }) {
       ctx.fillStyle = '#1A1915';
       ctx.fillText(b.postal, x(b.longitude!), y(b.latitude!) - 24);
     }
-  }, [buckets]);
+  }, [buckets,revision]);
   return (
     buckets.some((b) => b.longitude != null) && (
-      <canvas
-        ref={canvas}
-        width={700}
-        height={310}
-        style={{ width: '100%', maxWidth: 700, background: 'var(--fw-paper)' }}
-        aria-label="Postal revenue map. Revenue amounts are in the table below."
-      />
+      <figure>
+        <canvas
+          ref={canvas}
+          width={700}
+          height={310}
+          style={{ width: '100%', maxWidth: 700, background: 'var(--fw-paper)' }}
+          aria-label="Postal revenue map. Revenue amounts are in the table below."
+        />
+        <figcaption>
+          {process.env.NEXT_PUBLIC_FSM_MAP_ATTRIBUTION ?? '© OpenStreetMap contributors'}
+        </figcaption>
+      </figure>
     )
   );
 }

@@ -84,7 +84,7 @@ function filter(c: WorkContext, i: Range) {
 }
 
 const scored = `WITH scored AS (
-  SELECT q.*,v.started_at,m.display_name agent FROM call_qa_scorecards q JOIN voip_calls v ON (v.tenant_id,v.id)=(q.tenant_id,q.call_id)
+  SELECT q.*,v.started_at,v.recording_ref IS NOT NULL has_recording,m.display_name agent FROM call_qa_scorecards q JOIN voip_calls v ON (v.tenant_id,v.id)=(q.tenant_id,q.call_id)
   JOIN tenants t ON t.id=q.tenant_id LEFT JOIN members m ON (m.tenant_id,m.id)=(q.tenant_id,q.agent_member_id)
   WHERE q.tenant_id=$1 AND ($2 OR q.agent_member_id=$3)
     AND ($6::uuid IS NULL OR q.call_id=$6)
@@ -95,7 +95,7 @@ const scored = `WITH scored AS (
 export async function listCallQaScorecards(db: PoolClient, c: WorkContext, i: Range = {}) {
   return (
     await db.query(
-      `${scored} SELECT id,call_id "callId",agent_member_id "agentMemberId",agent "agentName",reviewer_member_id "reviewerMemberId",
+      `${scored} SELECT id,call_id "callId",has_recording "hasRecording",agent_member_id "agentMemberId",agent "agentName",reviewer_member_id "reviewerMemberId",
     disposition,unbooked_reason "unbookedReason",score,criteria_scores "criteriaScores",coaching_notes "coachingNotes",booked_job_id "bookedJobId"
     FROM scored ORDER BY started_at DESC,id`,
       filter(c, i ?? {}),

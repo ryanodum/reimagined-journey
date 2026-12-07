@@ -44,6 +44,23 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
       async (db,tenant,email)=>(await admit(db,'hub_recipient',tenant+'/'+email.trim().toLowerCase(),1)).allowed);return reply.code(202).send({accepted:true});
   });
   app.post('/hub/access/logout',async(req,reply)=>{await hub.revokeHubSession(pool,bearer(req));return reply.code(204).send();});
+  app.post<{ Body: Parameters<typeof hub.signHubWaiver>[2] }>(
+    '/hub/waivers/sign',
+    {
+      schema: {
+        body: object(
+          {
+            id,
+            kind: { enum: ['service', 'lien'] },
+            name: { ...text, maxLength: 160 },
+            consent: { type: 'boolean' },
+          },
+          ['id', 'kind', 'name', 'consent'],
+        ),
+      },
+    },
+    (req) => hub.signHubWaiver(pool, bearer(req), req.body),
+  );
   app.get('/hub/memberships',req=>hub.listHubMemberships(pool,bearer(req)));
   app.post<{Body:Parameters<typeof hub.manageHubMembership>[2]}>('/hub/memberships/manage',{
     schema:{body:object({action:{enum:['enroll','retry','renew','cancel']},requestId:id,membershipId:id,offerId:id,paymentMethodId:id,autoRenew:{type:'boolean'}},['action','requestId'])}

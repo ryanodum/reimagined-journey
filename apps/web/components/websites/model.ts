@@ -5,6 +5,7 @@ export type Section = {
   images?: { id: string; alt: string }[];
   items?: { title: string; body: string }[];
   formId?: string;
+  autoReviews?:boolean;
   reviewIds?: string[];
   button?: { page: string; label: string };
 };

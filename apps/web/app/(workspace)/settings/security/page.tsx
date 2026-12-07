@@ -1,9 +1,11 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { graph, message, staffPost } from '../../../../lib/staff';
+import {AuthenticatorSettings} from '../../../../components/AuthenticatorSettings';
 import { Alert } from '../../../../components/ui';
 import '../../../../components/accounting-books.css';
 type Status = {
+  totpEnabled:boolean;
   phone: string | null;
   owner: boolean;
   paymentsActive: boolean;
@@ -21,6 +23,7 @@ export default function Security() {
     [digits, code] = useState(''),
     [error, notice] = useState(''),
     [busy, lock] = useState(false);
+
   const refresh = async () =>
     setView((await graph<{ securityStatus: Status }>('{securityStatus}')).securityStatus);
   useEffect(() => {
@@ -46,6 +49,7 @@ export default function Security() {
       <p>
         <a href="/account/recover">Recover or reset your password</a>
       </p>
+      <AuthenticatorSettings/>
       {view && (
         <div className="ab-card">
           <p>Transport · {view.transport}</p>

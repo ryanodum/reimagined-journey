@@ -96,7 +96,7 @@ export function WebsiteEditor({ suffix, sitesOrigin }: { suffix: string; sitesOr
       <header>
         <h1>Website</h1>
         <button
-          disabled={busy||!loaded}
+          disabled={busy || !loaded}
           onClick={() => {
             set(null);
             view('Pages');
@@ -135,7 +135,7 @@ export function WebsiteEditor({ suffix, sitesOrigin }: { suffix: string; sitesOr
                 serviceNames: service
                   .split('\n')
                   .map((v) => v.trim())
-                  .filter(Boolean)
+                  .filter(Boolean),
               });
               view('Pages');
             });
@@ -158,7 +158,7 @@ export function WebsiteEditor({ suffix, sitesOrigin }: { suffix: string; sitesOr
             Services, one per line
             <textarea value={service} onChange={(e) => sv(e.target.value)} />
           </label>
-          <button disabled={busy||!loaded}>Generate draft</button>
+          <button disabled={busy || !loaded}>Generate draft</button>
         </form>
       ) : (
         <>
@@ -167,17 +167,20 @@ export function WebsiteEditor({ suffix, sitesOrigin }: { suffix: string; sitesOr
               Revision {release.revision} · {release.state}
             </span>
             {release.state === 'draft' ? (
-              <button disabled={busy||!loaded} onClick={() => save('submitSiteForPublication', 'SiteRevision', {})}>
+              <button
+                disabled={busy || !loaded}
+                onClick={() => save('submitSiteForPublication', 'SiteRevision', {})}
+              >
                 Submit for review
               </button>
             ) : (
               <button
-                disabled={busy||!loaded}
+                disabled={busy || !loaded}
                 onClick={() =>
                   run(async () => {
                     const r = await graph<{ forkSiteRevision: Release }>(
                       'mutation($c:ID!,$r:ID!){forkSiteRevision(commandId:$c,releaseId:$r){' + full + '}}',
-                      { c: crypto.randomUUID(), r: release.id }
+                      { c: crypto.randomUUID(), r: release.id },
                     );
                     set(r.forkSiteRevision);
                     await load();
@@ -188,7 +191,7 @@ export function WebsiteEditor({ suffix, sitesOrigin }: { suffix: string; sitesOr
               </button>
             )}
             <button
-              disabled={busy||!loaded}
+              disabled={busy || !loaded}
               onClick={() =>
                 run(async () => {
                   await select(release.id);
@@ -307,9 +310,9 @@ export function WebsiteEditor({ suffix, sitesOrigin }: { suffix: string; sitesOr
                         slug: newPage
                           .toLowerCase()
                           .replace(/[^a-z0-9]+/g, '-')
-                          .replace(/^-|-$/g, '')
-                      }
-                    ]
+                          .replace(/^-|-$/g, ''),
+                      },
+                    ],
                   });
                   np('');
                 }}
@@ -378,7 +381,7 @@ export function WebsiteEditor({ suffix, sitesOrigin }: { suffix: string; sitesOr
                 onClick={() =>
                   save('editSiteTheme', 'SiteTheme', {
                     theme: release.theme,
-                    chatEnabled: release.chatEnabled
+                    chatEnabled: release.chatEnabled,
                   })
                 }
               >
@@ -403,54 +406,21 @@ export function WebsiteEditor({ suffix, sitesOrigin }: { suffix: string; sitesOr
                 Viewport
                 <select value={size} onChange={(e) => setSize(e.target.value)}>
                   <option value="desktop">Desktop</option>
+                  <option value="tablet">Tablet (768px)</option>
                   <option value="mobile">Mobile</option>
                 </select>
               </label>
-              <div
-                className="site-draft-frame"
+              <iframe
+                key={release.version}
+                title="Published layout preview"
+                src={'/website-preview/' + release.id + '/' + page.slug}
                 style={{
-                  maxWidth: size === 'mobile' ? 390 : 980,
-                  fontFamily: release.theme.font === 'serif' ? 'Georgia, serif' : 'inherit',
-                  borderTopColor: release.theme.accent
+                  width: size === 'mobile' ? 390 : size === 'tablet' ? 768 : '100%',
+                  maxWidth: '100%',
+                  height: 650,
+                  border: 0,
                 }}
-              >
-                {release.theme.logoId && (
-                  <img
-                    alt="Business logo"
-                    src={'/api/staff/websites/' + release.id + '/' + release.theme.logoId}
-                  />
-                )}
-                <strong>{release.theme.businessName}</strong>
-                {page.sections.map((s, n) => (
-                  <article key={n}>
-                    <h2>{s.heading}</h2>
-                    <p>{s.body}</p>
-                    {s.items?.map((x, j) => (
-                      <div key={j}>
-                        <strong>{x.title}</strong>
-                        <p>{x.body}</p>
-                      </div>
-                    ))}
-                    {s.images?.map((i) => (
-                      <img key={i.id} alt={i.alt} src={'/api/staff/websites/' + release.id + '/' + i.id} />
-                    ))}
-                    {s.reviewIds?.map((id) => {
-                      const review = sources.reviews.find((v) => v.id === id);
-                      return review ? (
-                        <blockquote key={id}>
-                          {review.body} · {review.author}
-                        </blockquote>
-                      ) : null;
-                    })}
-                    {s.formId && <p>{sources.forms.find((f) => f.id === s.formId)?.name}</p>}
-                    {s.button && (
-                      <button onClick={() => pg(release.pages.find((v) => v.slug === s.button!.page)!.id)}>
-                        {s.button.label}
-                      </button>
-                    )}
-                  </article>
-                ))}
-              </div>
+              />
             </section>
           )}
           {tab === 'Domains' && <SiteDomains release={release} />}

@@ -1,4 +1,5 @@
 'use client';
+import {useWebLocale} from './WebLocale';
 import { useState } from 'react';
 import { OperationForm, usePanelQuery } from './enterprise-forms';
 import { useWorkspace } from './WorkspaceContext';
@@ -8,6 +9,7 @@ import { titleCase } from '../lib/staff';
 type Card = {
   id: string;
   callId: string;
+  hasRecording:boolean;
   agentName: string | null;
   agentMemberId: string | null;
   disposition: string;
@@ -29,10 +31,11 @@ type Agent = {
 };
 type Scoreboard = { listCallQaScorecards: Card[]; callQaLeaderboard: Agent[] };
 const scoreboard = `query($range:CallQaRange!){
-  listCallQaScorecards(input:$range){id callId agentName agentMemberId disposition unbookedReason bookedJobId score criteriaScores coachingNotes}
+  listCallQaScorecards(input:$range){id callId hasRecording agentName agentMemberId disposition unbookedReason bookedJobId score criteriaScores coachingNotes}
   callQaLeaderboard(input:$range){agentMemberId agentName booked unbooked followUp bookingRate averageScore unbookedReasons{reason count}}}`;
 
 export function CallQaPanel() {
+  const {t}=useWebLocale();
   const office = ['owner', 'manager', 'admin'].includes(useWorkspace().role);
   const [fromDay, setFrom] = useState(today().slice(0, 7) + '-01'),
     [toDay, setTo] = useState(today());
@@ -41,17 +44,17 @@ export function CallQaPanel() {
   });
   return (
     <main className="panel">
-      <h1>Call quality</h1>
+      <h1>{t('Call quality')}</h1>
       <label>
-        From
+        {t('From')}
         <input type="date" value={fromDay} onChange={(e) => setFrom(e.target.value)} />
       </label>
       <label>
-        Through
+        {t('Through')}
         <input type="date" value={toDay} onChange={(e) => setTo(e.target.value)} />
       </label>
       {error && <p role="alert">{error}</p>}
-      <h2>Booking and quality by agent</h2>
+      <h2>{t('Booking and quality by agent')}</h2>
       <table>
         <thead>
           <tr>
@@ -64,14 +67,14 @@ export function CallQaPanel() {
               'Average score',
               'Unbooked reasons',
             ].map((h) => (
-              <th key={h}>{h}</th>
+              <th key={h}>{t(h)}</th>
             ))}
           </tr>
         </thead>
         <tbody>
           {data?.callQaLeaderboard.map((a) => (
             <tr key={a.agentMemberId ?? 'unassigned'}>
-              <th>{a.agentName ?? 'Unassigned'}</th>
+              <th>{a.agentName ?? t('Unassigned')}</th>
               <td>{a.booked}</td>
               <td>{a.unbooked}</td>
               <td>{a.followUp}</td>
@@ -82,19 +85,27 @@ export function CallQaPanel() {
           ))}
         </tbody>
       </table>
-      <h2>Scorecards</h2>
-      {data?.listCallQaScorecards.length === 0 && <p>No calls scored in this period.</p>}
+      <h2>{t('Scorecards')}</h2>
+      {data?.listCallQaScorecards.length === 0 && <p>{t('No calls scored in this period.')}</p>}
       <ul>
         {data?.listCallQaScorecards.map((c) => (
           <li key={c.id}>
-            {c.agentName ?? 'Unassigned'} · {titleCase(c.disposition)} · {c.score ?? 'Unscored'}
+            {c.agentName ?? t('Unassigned')} · {t(titleCase(c.disposition))} · {c.score ?? t('Unscored')}
             {c.unbookedReason && ' · ' + c.unbookedReason}
+            {c.hasRecording && (
+              <audio
+                controls
+                preload="none"
+                aria-label={t('Call recording')}
+                src={'/api/voip/calls/' + c.callId + '/recording'}
+              />
+            )}
             {c.coachingNotes && <p>{c.coachingNotes}</p>}
             {Object.keys(c.criteriaScores).length > 0 && (
               <dl>
                 {Object.entries(c.criteriaScores).map(([k, v]) => (
                   <div key={k}>
-                    <dt>{titleCase(k)}</dt>
+                    <dt>{t(titleCase(k))}</dt>
                     <dd>{v}/100</dd>
                   </div>
                 ))}
@@ -109,22 +120,23 @@ export function CallQaPanel() {
 }
 type ChoicesData = {
   voipWorkspace: {
-    calls: { id: string; from_e164: string; started_at: string }[];
+    calls: { id: string; from_e164: string; recording_ref:string|null; started_at: string }[];
     members: { id: string; display_name: string }[];
   };
   jobs: { id: string; title: string }[];
 };
 function ScoreCall({ refresh }: { refresh: () => Promise<void> }) {
+  const {t}=useWebLocale();
   const { data, error } = usePanelQuery<ChoicesData>('{voipWorkspace jobs(limit:100){id title}}');
   const [selected, setSelected] = useState('');
   return (
     <section>
-      <h2>Review a call</h2>
+      <h2>{t('Review a call')}</h2>
       {error && <p role="alert">{error}</p>}
       <label>
-        Call
+        {t('Call')}
         <select value={selected} onChange={(e) => setSelected(e.target.value)}>
-          <option value="">Choose a call…</option>
+          <option value="">{t('Choose a call…')}</option>
           {data?.voipWorkspace.calls.map((c) => (
             <option key={c.id} value={c.id}>
               {new Date(c.started_at).toLocaleString()} · {c.from_e164}
@@ -132,6 +144,9 @@ function ScoreCall({ refresh }: { refresh: () => Promise<void> }) {
           ))}
         </select>
       </label>
+      {data?.voipWorkspace.calls.find((c) => c.id === selected)?.recording_ref && (
+        <audio controls src={'/api/voip/calls/' + selected + '/recording'} />
+      )}
       {selected && data && <ScoreEditor key={selected} selected={selected} data={data} refresh={refresh} />}
     </section>
   );
@@ -145,19 +160,20 @@ function ScoreEditor({
   data: ChoicesData;
   refresh: () => Promise<void>;
 }) {
+  const {t}=useWebLocale();
   const score = usePanelQuery<{ listCallQaScorecards: Card[] }>(
     'query($i:CallQaRange!){listCallQaScorecards(input:$i){id callId agentMemberId disposition unbookedReason bookedJobId score criteriaScores coachingNotes}}',
     { i: { callId: selected } },
   );
   if (score.error) return <p role="alert">{score.error}</p>;
-  if (!score.data) return <p>Loading scorecard…</p>;
+  if (!score.data) return <p>{t("Loading scorecard…")}</p>;
   const card = score.data.listCallQaScorecards[0];
   return (
     <OperationForm
       key={JSON.stringify(card)}
       name="saveCallQaScorecard"
       type="CallQaInput"
-      label="Save scorecard"
+      label={t("Save scorecard")}
       after={async () => {
         await Promise.all([refresh(), score.refresh()]);
       }}
@@ -181,9 +197,9 @@ function ScoreEditor({
       }}
     >
       <label>
-        Agent
+        {t("Agent")}
         <select name="agent" defaultValue={card?.agentMemberId ?? ''}>
-          <option value="">Use call agent</option>
+          <option value="">{t("Use call agent")}</option>
           {data?.voipWorkspace.members.map((m) => (
             <option key={m.id} value={m.id}>
               {m.display_name}
@@ -192,19 +208,19 @@ function ScoreEditor({
         </select>
       </label>
       <label>
-        Disposition
+        {t("Disposition")}
         <select name="disposition" defaultValue={card?.disposition ?? 'unbooked'}>
           {['booked', 'unbooked', 'follow_up', 'existing_job', 'non_lead', 'spam'].map((s) => (
             <option key={s} value={s}>
-              {titleCase(s)}
+              {t(titleCase(s))}
             </option>
           ))}
         </select>
       </label>
       <label>
-        Booked job
+        {t("Booked job")}
         <select name="job" defaultValue={card?.bookedJobId ?? ''}>
-          <option value="">Choose if booked</option>
+          <option value="">{t("Choose if booked")}</option>
           {data?.jobs.map((j) => (
             <option key={j.id} value={j.id}>
               {j.title}
@@ -213,7 +229,7 @@ function ScoreEditor({
         </select>
       </label>
       <label>
-        Unbooked reason
+        {t("Unbooked reason")}
         <input name="reason" defaultValue={card?.unbookedReason ?? ''} />
       </label>
       {['greeting', 'discovery', 'next_steps', 'score'].map((k) => (
@@ -229,7 +245,7 @@ function ScoreEditor({
         </label>
       ))}
       <label>
-        Coaching notes
+        {t("Coaching notes")}
         <textarea name="notes" defaultValue={card?.coachingNotes ?? ''} />
       </label>
     </OperationForm>

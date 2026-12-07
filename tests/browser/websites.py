@@ -42,7 +42,7 @@ with sync_playwright() as pw:
     page.get_by_role('button',name='Save appearance').click()
     page.get_by_role('button',name='Preview',exact=True).click()
     page.get_by_label('Viewport').select_option('mobile')
-    expect(page.locator('.site-draft-frame')).to_contain_text('Saturday morning.')
+    expect(page.frame_locator('iframe[title="Published layout preview"]').locator('body')).to_contain_text('Saturday morning.')
     page.get_by_role('button',name='Submit for review').click()
     expect(page.get_by_role('status')).to_contain_text('publication review')
     for _ in range(50):
