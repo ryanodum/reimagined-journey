@@ -16,6 +16,7 @@
   },
   "exports": {
     ".": "./src/controls.tsx",
+    "./location-map": "./src/LocationMap.tsx",
     "./brand": "./src/FieldworkWordmark.tsx",
     "./tokens": "./src/tokens.ts",
     "./native-fonts": "./src/native-fonts.ts",

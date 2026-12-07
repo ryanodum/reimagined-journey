@@ -100,6 +100,7 @@ export function ScheduleEditor({
     [duration, setDuration] = useState(String(first.durationMinutes));
   const [workers, setWorkers] = useState(multi ? [] : first.directMemberIds),
     [crews, setCrews] = useState(multi ? [] : first.crewIds);
+  const [overrideSkillCheck, setOverride] = useState(false);
   const [replace, setReplace] = useState(false),
     [changeDuration, setChangeDuration] = useState(false),
     [error, setError] = useState(''),
@@ -135,6 +136,7 @@ export function ScheduleEditor({
         if (canMove && (!multi || changeDuration)) c.durationMinutes = amount();
         if (canAssign && replace) {
           c.memberIds = workers;
+          if (overrideSkillCheck) c.overrideSkillCheck = true;
           if (access.crew) c.crewIds = crews;
         }
         return c;
@@ -178,7 +180,9 @@ export function ScheduleEditor({
             {kindNames[first.kind]} · {first.state}
           </strong>
           {first.address && <p>{first.address}</p>}
-          {['visit','assessment'].includes(first.kind) && first.day && <Link href={'/schedule/'+first.id+'/notices'}>Appointment messages</Link>}
+          {['visit', 'assessment'].includes(first.kind) && first.day && (
+            <Link href={'/schedule/' + first.id + '/notices'}>Appointment messages</Link>
+          )}
           {first.jobId && <Link href={'/jobs/' + first.jobId}>View job</Link>}
           {first.arrivalWindowMinutes != null && <p>Arrival window · {first.arrivalWindowMinutes} minutes</p>}
         </div>
@@ -268,6 +272,14 @@ export function ScheduleEditor({
           )}
           {(!multi || replace) && (
             <fieldset disabled={!canAssign} className="dc-stack">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={overrideSkillCheck}
+                  onChange={(e) => setOverride(e.target.checked)}
+                />
+                Override required skills
+              </label>
               <Checks
                 label="Direct staff assignments"
                 choices={resources.members}

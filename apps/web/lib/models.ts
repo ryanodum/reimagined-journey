@@ -28,6 +28,7 @@ export interface Contact {
   methods: Method[];
 }
 export interface Property {
+  archivedAt?: string | null;
   id: string;
   revision: number;
   label: string | null;
@@ -65,7 +66,7 @@ export const clientFields = 'id displayName kind lifecycle archived revision lea
 export const contactFields =
   'id revision displayName roleLabel billingContact hubAccess emailAllowed smsAllowed methods { id kind value label primary }';
 export const propertyFields =
-  'id revision label addressLine city region postalCode countryCode latitude longitude contactIds';
+  'id revision archivedAt label addressLine city region postalCode countryCode latitude longitude contactIds';
 export const detailFields =
   clientFields +
   ' billingAddress { addressLine line2 city region postalCode countryCode } contacts { ' +

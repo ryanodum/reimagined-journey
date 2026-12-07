@@ -47,6 +47,7 @@ export function BusinessUnitsPanel() {
     [data, setData] = useState<Data>(),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const [kind, setKind] = useState('job');
   const [edit, setEdit] = useState<Unit>();
   useEffect(() => {
     const controller = new AbortController();
@@ -203,14 +204,20 @@ export function BusinessUnitsPanel() {
               GL class <input name="glClassCode" defaultValue={edit?.glClassCode ?? ''} />
             </label>
             <label>
-              Phone number ID <input name="phoneNumberId" defaultValue={edit?.phoneNumberId ?? ''} />
+              Phone number{' '}
+              <RecordPicker kind="phone" name="phoneNumberId" initial={edit?.phoneNumberId ?? ''} />
             </label>
             <label>
-              Default warehouse ID{' '}
-              <input name="defaultWarehouseId" defaultValue={edit?.defaultWarehouseId ?? ''} />
+              Default warehouse{' '}
+              <RecordPicker
+                kind="warehouse"
+                name="defaultWarehouseId"
+                initial={edit?.defaultWarehouseId ?? ''}
+              />
             </label>
             <label>
-              Currency <input name="currency" pattern="[A-Z]{3}" defaultValue={edit?.currency ?? 'USD'} required />
+              Currency{' '}
+              <input name="currency" pattern="[A-Z]{3}" defaultValue={edit?.currency ?? 'USD'} required />
             </label>
             <label>
               Monthly goal in minor units{' '}
@@ -243,14 +250,14 @@ export function BusinessUnitsPanel() {
             <h3>Assign a record</h3>
             <label>
               Record type{' '}
-              <select name="kind">
-                {['quote', 'job', 'invoice', 'member'].map((k) => (
+              <select name="kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+                {['client', 'quote', 'job', 'invoice', 'member'].map((k) => (
                   <option key={k}>{k}</option>
                 ))}
               </select>
             </label>
             <label>
-              Record ID <input name="record" required />
+              Record <RecordPicker key={kind} kind={kind} name="record" required />
             </label>
             <label>
               Division{' '}
@@ -273,5 +280,157 @@ export function BusinessUnitsPanel() {
         </fieldset>
       )}
     </main>
+  );
+}
+
+type RecordChoice = { id: string; name: string; businessUnitId: string | null };
+const recordsQuery =
+  'query($i:BusinessUnitRecordFilter!){businessUnitRecords(input:$i){id name businessUnitId}}';
+function RecordPicker({
+  kind,
+  name,
+  initial = '',
+  required = false,
+}: {
+  kind: string;
+  name: string;
+  initial?: string;
+  required?: boolean;
+}) {
+  const graph = useWorkspaceGraph(),
+    [search, setSearch] = useState(''),
+    [rows, setRows] = useState<RecordChoice[]>([]),
+    [error, setError] = useState('');
+  const [selected, setSelected] = useState<RecordChoice>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () =>
+        graph<{ businessUnitRecords: RecordChoice[] }>(
+          recordsQuery,
+          { i: { kind, search } },
+          controller.signal,
+        )
+          .then((r) => {
+            if (!controller.signal.aborted) {
+              setRows(r.businessUnitRecords);
+              setError('');
+            }
+          })
+          .catch((e) => {
+            if (!controller.signal.aborted) setError(message(e));
+          }),
+      150,
+    );
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [graph, kind, search]);
+  useEffect(() => {
+    const controller = new AbortController();
+    if (initial)
+      graph<{ businessUnitRecords: RecordChoice[] }>(
+        recordsQuery,
+        { i: { kind, recordId: initial } },
+        controller.signal,
+      )
+        .then((r) => {
+          if (!controller.signal.aborted) setSelected(r.businessUnitRecords[0]);
+        })
+        .catch((e) => {
+          if (!controller.signal.aborted) setError(message(e));
+        });
+    return () => controller.abort();
+  }, [graph, kind, initial]);
+  return (
+    <>
+      <input
+        aria-label={'Search ' + kind}
+        type="search"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+      />
+      <select
+        name={name}
+        value={selected?.id ?? ''}
+        onChange={(e) => setSelected(rows.find((r) => r.id === e.target.value))}
+        required={required}
+      >
+        <option value="">Select {kind}</option>
+        {selected && !rows.some((r) => r.id === selected.id) && (
+          <option value={selected.id}>{selected.name}</option>
+        )}
+        {rows.map((r) => (
+          <option key={r.id} value={r.id}>
+            {r.name}
+          </option>
+        ))}
+      </select>
+      {error && <small role="alert">{error}</small>}
+    </>
+  );
+}
+export function RecordBusinessUnit({ kind, id }: { kind: string; id: string }) {
+  const graph = useWorkspaceGraph(),
+    { role } = useWorkspace();
+  const [units, setUnits] = useState<Unit[]>([]),
+    [unit, setUnit] = useState(''),
+    [busy, lock] = useState(false),
+    [error, setError] = useState('');
+  const admin = ['owner', 'admin'].includes(role);
+  useEffect(() => {
+    if (!admin) return;
+    const controller = new AbortController();
+    graph<{ listBusinessUnits: Unit[]; businessUnitRecords: RecordChoice[] }>(
+      'query($i:BusinessUnitRecordFilter!){listBusinessUnits{id name active} businessUnitRecords(input:$i){id businessUnitId}}',
+      { i: { kind, recordId: id } },
+      controller.signal,
+    )
+      .then((r) => {
+        if (!controller.signal.aborted) {
+          setUnits(r.listBusinessUnits);
+          setUnit(r.businessUnitRecords[0]?.businessUnitId ?? '');
+        }
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(message(e));
+      });
+    return () => controller.abort();
+  }, [admin, graph, kind, id]);
+  async function assign(next: string) {
+    lock(true);
+    setError('');
+    try {
+      await mutate(
+        'assignRecordBusinessUnit',
+        'AssignBusinessUnitInput',
+        { recordKind: kind, recordId: id, businessUnitId: next || null },
+        'id',
+        graph,
+      );
+      setUnit(next);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      lock(false);
+    }
+  }
+  if (!admin) return null;
+  return (
+    <label>
+      Business unit{' '}
+      <select value={unit} disabled={busy} onChange={(e) => assign(e.target.value)}>
+        <option value="">Unassigned</option>
+        {units
+          .filter((u) => u.active || u.id === unit)
+          .map((u) => (
+            <option key={u.id} disabled={!u.active} value={u.id}>
+              {u.name}
+            </option>
+          ))}
+      </select>
+      {error && <span role="alert">{error}</span>}
+    </label>
   );
 }

@@ -9,15 +9,16 @@ const fields =
 export const equipmentSchema = `
   type EquipmentPhoto {id:ID!,mediaAssetId:ID!,name:String!,originKey:String,caption:String}
   type EquipmentServiceEntry {id:ID!,eventKind:String!,description:String!,performedOn:String!,nextServiceOn:String,jobId:ID,visitId:ID}
-  type PropertyEquipment {id:ID!,${fields},model:String!,serialNumber:String!,updatedAt:String!,retiredOn:String,photos:[EquipmentPhoto!]!,history:[EquipmentServiceEntry!]!}
-  type SavedPropertyEquipment {id:ID!,${fields},model:String!,serialNumber:String!,updatedAt:String!,retiredOn:String}
+  type PropertyEquipment {id:ID!,${fields},model:String!,serialNumber:String,updatedAt:String!,retiredOn:String,photos:[EquipmentPhoto!]!,history:[EquipmentServiceEntry!]!}
+  type SavedPropertyEquipment {id:ID!,${fields},model:String!,serialNumber:String,updatedAt:String!,retiredOn:String}
   type EquipmentPhotoResult {id:ID!}
-  input CreatePropertyEquipmentInput {requestId:ID!,${fields},model:String!,serialNumber:String!}
+  input CreatePropertyEquipmentInput {requestId:ID!,${fields},model:String!,serialNumber:String}
   input UpdatePropertyEquipmentInput {requestId:ID!,equipmentId:ID!,${fields},model:String,serialNumber:String}
   input RetirePropertyEquipmentInput {requestId:ID!,propertyId:ID!,equipmentId:ID!,retiredOn:String!}
   input AttachEquipmentPhotoInput {requestId:ID!,propertyId:ID!,equipmentId:ID!,mediaAssetId:ID!,originKey:String,caption:String}
   input RemoveEquipmentPhotoInput {requestId:ID!,propertyId:ID!,equipmentId:ID!,photoId:ID!}
-  extend type Query { propertyEquipmentEditable(propertyId:ID!):Boolean!, listPropertyEquipment(propertyId:ID!,includeRetired:Boolean,warrantyExpiringBefore:String):[PropertyEquipment!]! }
+  type ExpiringWarranty {id:ID!,model:String!,clientId:ID!,propertyId:ID!,clientName:String!,address:String!,warrantyExpiresOn:String!}
+  extend type Query { listExpiringEquipmentWarranties(beforeDate:String!):[ExpiringWarranty!]!, propertyEquipmentEditable(propertyId:ID!):Boolean!, listPropertyEquipment(propertyId:ID!,includeRetired:Boolean,warrantyExpiringBefore:String):[PropertyEquipment!]! }
   extend type Mutation {
     createPropertyEquipment(input:CreatePropertyEquipmentInput!):SavedPropertyEquipment!
     updatePropertyEquipment(input:UpdatePropertyEquipmentInput!):SavedPropertyEquipment!
@@ -44,6 +45,8 @@ function mutation<I, R>(apply: (db: PoolClient, context: JobContext, input: I) =
 }
 export const equipmentResolvers = {
   Query: {
+    listExpiringEquipmentWarranties: (_: unknown, { beforeDate }: { beforeDate: string }, c: ApiContext) =>
+      run(c, false, (db, ctx) => equipment.listExpiringEquipmentWarranties(db, ctx, beforeDate)),
     propertyEquipmentEditable: (_: unknown, { propertyId }: { propertyId: string }, ctx: ApiContext) =>
       run(ctx, false, async (db, context) => {
         // A read may project an edit hint. The command reloads authorization under the tenant lock.

@@ -635,8 +635,8 @@ async function properties(db: PoolClient, c: Principal): Promise<HubProperty[]> 
       `SELECT p.id,coalesce(p.label,p.address_line) AS label,
    concat_ws(', ',p.address_line,p.city,p.region,p.postal_code) AS address,p.address_line AS line,p.postal_code AS "postalCode",p.city,p.country_code AS country,
    ST_Y(p.location::geometry) AS latitude,ST_X(p.location::geometry) AS longitude FROM properties p
-   WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.merged_into IS NULL AND ${propertyScope('p.id')} ORDER BY label,p.id`,
-      identity(c)
+   WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.merged_into IS NULL AND p.archived_at IS NULL AND ${propertyScope('p.id')} ORDER BY label,p.id`,
+      identity(c),
     )
   ).rows;
 }

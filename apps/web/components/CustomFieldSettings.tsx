@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
 import { Alert, Feedback } from './ui';
-import { RecordCustomFields, type FieldEntity, type FieldType } from './RecordCustomFields';
+import { type FieldEntity, type FieldType } from './RecordCustomFields';
 const kinds: FieldEntity[] = ['client', 'property', 'quote', 'job', 'invoice', 'member'];
 const types: FieldType[] = ['text', 'numeric', 'area', 'date', 'dropdown', 'boolean'];
 type Definition = {
@@ -34,9 +34,7 @@ export function CustomFieldSettings() {
     [editing, setEditing] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
-    [notice, setNotice] = useState(''),
-    [record, setRecord] = useState(''),
-    [target, setTarget] = useState('');
+    [notice, setNotice] = useState('');
   useEffect(() => {
     let current = true;
     setBusy(true);
@@ -83,8 +81,6 @@ export function CustomFieldSettings() {
               onChange={(e) => {
                 setKind(e.target.value as FieldEntity);
                 setEditing(false);
-                setTarget('');
-                setRecord('');
                 setNotice('');
               }}
             >
@@ -238,22 +234,9 @@ export function CustomFieldSettings() {
       </section>
       <section className="panel">
         <h2>Record values</h2>
-        <form
-          className="form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setTarget(record.trim());
-          }}
-        >
-          <label>
-            {kind === 'member' ? 'Team member' : titleCase(kind)} ID
-            <input value={record} required onChange={(e) => setRecord(e.target.value)} />
-          </label>
-          <div className="actions">
-            <button className="secondary">Open record fields</button>
-          </div>
-        </form>
-        {target && <RecordCustomFields key={kind + target} entityKind={kind} entityId={target} />}
+        <a href={{client:'/clients',property:'/clients',job:'/jobs',quote:'/quotes',invoice:'/billing',member:'/settings/team'}[kind]}>
+          Choose a {kind==='member'?'team member':kind} to edit its custom fields
+        </a>
       </section>
     </>
   );

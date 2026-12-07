@@ -400,7 +400,16 @@ export async function recordInquiry(db:PoolClient,actor:TeamActor,input:{command
     if(prior.recorded_by!==actor.memberId||!prior.staff_input_digest.equals(hash))throw new IntakeError('CONFLICT','Inquiry command ID already used.');
     return {id:prior.id};
   }
-  if(property&&!(await db.query('SELECT FROM properties WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND merged_into IS NULL',[t,client,property])).rowCount)invalid('Choose a service property of this customer.');
+  if (
+    property &&
+    !(
+      await db.query(
+        'SELECT FROM properties WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND merged_into IS NULL AND archived_at IS NULL',
+        [t, client, property],
+      )
+    ).rowCount
+  )
+    invalid('Choose a service property of this customer.');
   const id=randomUUID();
   await db.query(`INSERT INTO requests(tenant_id,id,client_id,property_id,origin,status,summary,submission_key,recorded_by,staff_input_digest)
     VALUES($1,$2,$3,$4,'staff','new',$5,$6,$7,$8)`,[t,id,client,property,input.summary.trim(),key,actor.memberId,hash]);

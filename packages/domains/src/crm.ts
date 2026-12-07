@@ -77,6 +77,7 @@ export interface PropertyInput {
   longitude?: number | null;
 }
 export interface Property {
+  archivedAt: string | null;
   id: string;
   revision: number;
   clientId: string;
@@ -357,10 +358,14 @@ const contactProjection = `ct.id,ct.revision,ct.display_name AS "displayName",ct
   COALESCE((ct.communication_preferences->>'smsAllowed')::boolean,false) AS "smsAllowed",
   COALESCE((SELECT jsonb_agg(jsonb_build_object('id',m.id,'kind',m.kind,'value',m.normalized_value,'label',m.label,'primary',m.is_primary)
     ORDER BY m.kind,m.is_primary DESC,m.id) FROM contact_methods m WHERE m.tenant_id=ct.tenant_id AND m.contact_id=ct.id),'[]') AS methods`;
-const propertyProjection = `p.id,p.revision,p.client_id AS "clientId",p.label,p.address_line AS "addressLine",p.city,p.region,p.postal_code AS "postalCode",
+const propertyProjection = `p.id,p.revision,p.archived_at::text AS "archivedAt",p.client_id AS "clientId",p.label,p.address_line AS "addressLine",p.city,p.region,p.postal_code AS "postalCode",
   p.country_code AS "countryCode",ST_Y(p.location::geometry) AS latitude,ST_X(p.location::geometry) AS longitude,
   ARRAY(SELECT pc.contact_id FROM property_contacts pc WHERE pc.tenant_id=p.tenant_id AND pc.property_id=p.id ORDER BY pc.contact_id) AS "contactIds"`;
-export async function clientDetail(db: Db, actor: Actor, input: { clientId: string }): Promise<ClientDetail> {
+export async function clientDetail(
+  db: Db,
+  actor: Actor,
+  input: { clientId: string; includeArchivedProperties?: boolean },
+): Promise<ClientDetail> {
   const client = await scopedClient(
     db,
     actor,
@@ -376,8 +381,8 @@ export async function clientDetail(db: Db, actor: Actor, input: { clientId: stri
   ).rows;
   const properties = (
     await db.query<Property>(
-      `SELECT ${propertyProjection} FROM properties p WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.merged_into IS NULL ORDER BY p.id`,
-      params,
+      `SELECT ${propertyProjection} FROM properties p WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.merged_into IS NULL AND ($3 OR p.archived_at IS NULL) ORDER BY p.id`,
+      [...params, input.includeArchivedProperties === true],
     )
   ).rows;
   const tags = (
@@ -876,3 +881,35 @@ export async function updateProperty(
 
 // Other CRM commands share the same transaction, permission, audit and replay contract.
 export { permission as crmPermission, mutation as crmMutation, scopedClient as requireClientScope };
+
+type ArchivePropertyInput = ClientCommand & { propertyId: string; expectedRevision: number };
+async function propertyArchiveState(db: Db, actor: Actor, input: ArchivePropertyInput, archived: boolean) {
+  const scope = await permission(db, actor, 'properties', 'edit', true);
+  const client = await scopedClient(db, actor, scope, input.clientId);
+  return mutation(
+    db,
+    actor,
+    archived ? 'property.archived' : 'property.restored',
+    input,
+    'client',
+    client.id,
+    async () => {
+      const result = await db.query(
+        `UPDATE properties SET archived_at=CASE WHEN $5 THEN now() END,revision=revision+1
+      WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND revision=$4 AND merged_into IS NULL RETURNING id`,
+        [actor.tenantId, client.id, uuid(input.propertyId), revision(input.expectedRevision), archived],
+      );
+      if (!result.rowCount) throw new CrmError('CONFLICT', 'Property is unavailable or has changed.');
+      return (
+        await db.query<Property>(
+          `SELECT ${propertyProjection} FROM properties p WHERE p.tenant_id=$1 AND p.id=$2`,
+          [actor.tenantId, input.propertyId],
+        )
+      ).rows[0];
+    },
+  );
+}
+export const archiveProperty = (db: Db, actor: Actor, i: ArchivePropertyInput) =>
+  propertyArchiveState(db, actor, i, true);
+export const restoreProperty = (db: Db, actor: Actor, i: ArchivePropertyInput) =>
+  propertyArchiveState(db, actor, i, false);

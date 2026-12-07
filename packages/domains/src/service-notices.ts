@@ -7,6 +7,7 @@ import {
   type TrustedPolicyContext,
   type Target,
 } from '../../policy/src/index.ts';
+import { configuredBookingRoutes } from './booking-routing.ts';
 import { withCurrentCrews } from './dispatch-read.ts';
 import { memberPolicyColumns, policyFromMemberRow, type LiveRow } from './member-policy.ts';
 import { clientPolicyTarget } from './crm.ts';
@@ -106,8 +107,8 @@ type Appointment = {
 export async function appointment(db: PoolClient, t: string, id: string) {
   const r = (
     await db.query<Appointment>(
-      `SELECT s.id item,s.version::int revision,s.kind,s.title,s.starts_at starts,s.local_day::text AS day,s.tzid zone,fsm.visit_arrival_window(s.tenant_id,j.id) AS "arrivalWindowMinutes",s.state,coalesce(j.client_id,r.client_id) client,coalesce(j.property_id,r.property_id) property,j.id job,v.id visit,r.id request,ARRAY(SELECT member_id FROM schedule_assignments a WHERE a.tenant_id=s.tenant_id AND a.schedule_item_id=s.id) members,ARRAY(SELECT crew_id FROM schedule_crews c WHERE c.tenant_id=s.tenant_id AND c.schedule_item_id=s.id) crews FROM schedule_items s LEFT JOIN visits v ON(v.tenant_id,v.schedule_item_id)=(s.tenant_id,s.id) LEFT JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) LEFT JOIN assessments a ON(a.tenant_id,a.schedule_item_id)=(s.tenant_id,s.id) LEFT JOIN requests r ON(r.tenant_id,r.id)=(s.tenant_id,a.request_id) WHERE s.tenant_id=$1 AND (s.id=$2 OR v.id=$2 OR a.id=$2) AND s.kind IN('assessment','visit')`,
-      [t, uuid(id)]
+      `SELECT s.id item,s.version::int revision,s.kind,s.title,s.starts_at starts,s.local_day::text AS day,s.tzid zone,fsm.visit_arrival_window(s.tenant_id,j.id) AS "arrivalWindowMinutes",s.state,coalesce(j.client_id,r.client_id) client,coalesce(j.property_id,r.property_id) property,j.id job,v.id visit,r.id request,ARRAY(SELECT member_id FROM schedule_assignments a WHERE a.tenant_id=s.tenant_id AND a.schedule_item_id=s.id ORDER BY member_id) members,ARRAY(SELECT crew_id FROM schedule_crews c WHERE c.tenant_id=s.tenant_id AND c.schedule_item_id=s.id) crews FROM schedule_items s LEFT JOIN visits v ON(v.tenant_id,v.schedule_item_id)=(s.tenant_id,s.id) LEFT JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) LEFT JOIN assessments a ON(a.tenant_id,a.schedule_item_id)=(s.tenant_id,s.id) LEFT JOIN requests r ON(r.tenant_id,r.id)=(s.tenant_id,a.request_id) WHERE s.tenant_id=$1 AND (s.id=$2 OR v.id=$2 OR a.id=$2) AND s.kind IN('assessment','visit')`,
+      [t, uuid(id)],
     )
   ).rows[0];
   if (!r || !r.client) deny('NOT_FOUND', 'Scheduled work is unavailable.');
@@ -316,24 +317,87 @@ export type NoticeInput = {
   replyMemberId?: string;
   trackingMemberId?: string;
 };
-export async function prepareNotice(
-  db: PoolClient,
-  p: TrustedPolicyContext,
-  i: NoticeInput,
-  purpose: Purpose
-) {
+type LocationReport = {
+  latitude: number;
+  longitude: number;
+  headingDeg?: number;
+  speedMps?: number;
+  accuracyMeters?: number;
+  observedAt?: string;
+};
+export async function reportTechnicianLocation(db: PoolClient, p: TrustedPolicyContext, i: LocationReport) {
+  const member = p.principal.memberId;
+  if (
+    !member ||
+    !authorize(p, {
+      featureId: 'OPS037',
+      surface: 'api',
+      operation: 'read',
+      target: { tenantId: p.account.id, id: member, memberIds: [member], ownerId: member },
+    }).allowed
+  )
+    deny('FORBIDDEN', 'Schedule access is required to share your location.');
+  const at = i.observedAt ? Date.parse(i.observedAt) : Date.now();
+  if (
+    !Number.isFinite(at) ||
+    at > Date.now() + 30000 ||
+    at < Date.now() - 900000 ||
+    !Number.isFinite(i.latitude) ||
+    Math.abs(i.latitude) > 90 ||
+    !Number.isFinite(i.longitude) ||
+    Math.abs(i.longitude) > 180 ||
+    (i.headingDeg != null && (i.headingDeg < 0 || i.headingDeg >= 360)) ||
+    (i.speedMps != null && i.speedMps < 0) ||
+    (i.accuracyMeters != null && i.accuracyMeters < 0)
+  )
+    deny('INVALID_INPUT', 'Supply a recent, valid GPS observation.');
+  await db.query(
+    `INSERT INTO member_live_locations(tenant_id,member_id,latitude,longitude,heading_deg,speed_mps,accuracy_meters,source,observed_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,'mobile_gps',$8) ON CONFLICT(tenant_id,member_id) DO UPDATE SET
+    (latitude,longitude,heading_deg,speed_mps,accuracy_meters,source,observed_at)=
+    (excluded.latitude,excluded.longitude,excluded.heading_deg,excluded.speed_mps,excluded.accuracy_meters,excluded.source,excluded.observed_at)
+    WHERE excluded.observed_at>=member_live_locations.observed_at`,
+    [p.account.id, member, i.latitude, i.longitude, i.headingDeg, i.speedMps, i.accuracyMeters, new Date(at)],
+  );
+  return true;
+}
+function trackingMember(slot: Appointment, caller: string, explicit?: string) {
+  if (explicit && !slot.members.includes(explicit))
+    deny('INVALID_INPUT', 'Choose a technician assigned to this visit.');
+  return explicit ?? (slot.members.includes(caller) ? caller : slot.members[0]);
+}
+async function arrivalEstimate(db: PoolClient, p: TrustedPolicyContext, i: NoticeInput, slot: Appointment) {
+  const member = trackingMember(slot, p.principal.id, i.trackingMemberId);
+  const point =
+    member &&
+    (
+      await db.query(
+        `SELECT l.latitude,l.longitude,ST_Y(pr.location::geometry) lat,ST_X(pr.location::geometry) lon
+    FROM properties pr CROSS JOIN fsm.technician_position($1,$2) l WHERE pr.tenant_id=$1 AND pr.id=$3 AND pr.location IS NOT NULL`,
+        [p.account.id, member, slot.property],
+      )
+    ).rows[0];
+  if (point) {
+    const seconds = await configuredBookingRoutes().seconds(
+      { latitude: point.latitude, longitude: point.longitude },
+      { latitude: point.lat, longitude: point.lon },
+    );
+    if (seconds === null)
+      deny('INVALID_INPUT', 'No driving route connects this technician to the service address.');
+    return Math.max(1, Math.ceil(seconds / 60));
+  }
+  if (!Number.isInteger(i.etaMinutes) || i.etaMinutes! < 5 || i.etaMinutes! > 60)
+    deny('INVALID_INPUT', 'Enter a fallback arrival time from 5 to 60 minutes.');
+  return i.etaMinutes!;
+}
+async function noticeContext(db: PoolClient, p: TrustedPolicyContext, i: NoticeInput, purpose: Purpose) {
   const t = p.account.id,
     slot = await appointment(db, t, i.scheduleId);
   if (slot.state !== 'open' || !slot.day || slot.revision !== i.expectedRevision)
     deny('CONFLICT', 'This appointment is unscheduled or has changed.');
   if (
     (purpose === 'reschedule' && slot.kind !== 'visit') ||
-    (purpose === 'on_my_way' &&
-      (i.channel !== 'sms' ||
-        slot.kind !== 'visit' ||
-        !Number.isInteger(i.etaMinutes) ||
-        i.etaMinutes! < 5 ||
-        i.etaMinutes! > 60))
+    (purpose === 'on_my_way' && (i.channel !== 'sms' || slot.kind !== 'visit'))
   )
     deny('INVALID_INPUT', 'Choose an eligible visit and a 5–60 minute arrival time.');
   const c = await eligibleRecipient(db, t, slot.client, i.contactId, i.channel, purpose);
@@ -350,22 +414,30 @@ export async function prepareNotice(
       config.email,
       slot.client,
       i.replyMemberId,
-      await appointmentTarget(db, t, slot)
+      await appointmentTarget(db, t, slot),
     );
   }
-  const text = await render(
-    db,
-    p,
-    purpose,
-    i.channel,
-    slot.client,
-    c,
-    slot,
-    i.etaMinutes,
-    i.body,
-    i.subject
-  );
-  return { slot, c, text };
+  return { slot, c };
+}
+async function renderPreparedNotice(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: NoticeInput,
+  purpose: Purpose,
+  { slot, c }: Awaited<ReturnType<typeof noticeContext>>,
+  legacyShare = false,
+) {
+  const eta = purpose === 'on_my_way' && !legacyShare ? await arrivalEstimate(db, p, i, slot) : i.etaMinutes;
+  const text = await render(db, p, purpose, i.channel, slot.client, c, slot, eta, i.body, i.subject);
+  return { slot, c, text, eta };
+}
+export async function prepareNotice(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: NoticeInput,
+  purpose: Purpose,
+) {
+  return renderPreparedNotice(db, p, i, purpose, await noticeContext(db, p, i, purpose));
 }
 function canonical(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(canonical);
@@ -415,12 +487,38 @@ export async function queueAppointment(
   db: PoolClient,
   p: TrustedPolicyContext,
   i: NoticeInput,
-  purpose: 'booking' | 'reminder' | 'reschedule' | 'on_my_way'
+  purpose: 'booking' | 'reminder' | 'reschedule' | 'on_my_way',
+  legacyShare = false,
 ) {
-  const { slot } = await prepareNotice(db, p, i, purpose);
+  const context = await noticeContext(db, p, i, purpose);
   return command(db, p, i.commandId, purpose, i, async () => {
     if (i.decision === 'skip' && purpose !== 'reschedule')
       deny('INVALID_INPUT', 'Skipping is only available for rescheduling notices.');
+    const { slot, eta, text } = await renderPreparedNotice(db, p, i, purpose, context, legacyShare);
+    let trackingUrl: string | null = null;
+    const member = purpose === 'on_my_way' && trackingMember(slot, p.principal.id, i.trackingMemberId);
+    if (member && slot.visit && eta && !legacyShare) {
+      const token = randomBytes(32).toString('base64url');
+      trackingUrl = new URL(
+        '/arrival/' + token,
+        process.env.FSM_PUBLIC_SITES_ORIGIN ?? process.env.FSM_SITES_ORIGIN ?? 'http://127.0.0.1:3101',
+      ).href;
+      await db.query(
+        `INSERT INTO visit_arrival_shares(tenant_id,id,visit_id,member_id,schedule_revision,token_digest,eta_minutes,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,now()+($7::int+15)*interval '1 minute')`,
+        [
+          p.account.id,
+          i.commandId,
+          slot.visit,
+          member,
+          slot.revision,
+          createHash('sha256').update(token).digest(),
+          eta,
+        ],
+      );
+    }
+    const body = trackingUrl ? text.body + ' Track arrival: ' + trackingUrl : i.body;
+    if (body) templateText(body, i.channel, purpose);
     const id = (
       await db.query(
         `INSERT INTO appointment_notices(tenant_id,visit_id,request_id,kind,revision,eta_minutes,due_at,status,schedule_item_id,contact_id,channel,sender_id,body_override,subject_override,manual,reply_member_id)VALUES($1,$2,$3,$4,$5,$6,now(),$7,$8,$9,$10,$11,$12,$13,true,$14) RETURNING id`,
@@ -430,28 +528,30 @@ export async function queueAppointment(
           slot.kind === 'assessment' ? slot.request : null,
           purpose,
           slot.revision,
-          i.etaMinutes ?? null,
+          eta ?? null,
           i.decision === 'skip' ? 'skipped' : 'scheduled',
           slot.item,
           i.contactId,
           i.channel,
           p.principal.id,
-          i.body ?? null,
+          body ?? null,
           i.subject ?? null,
           i.replyMemberId ?? null,
-        ]
+        ],
       )
     ).rows[0].id;
     if (purpose === 'on_my_way') {
       await ensureSettings(db, p);
       await db.query('UPDATE communication_settings SET last_eta_minutes=$2 WHERE tenant_id=$1', [
         p.account.id,
-        i.etaMinutes,
+        eta,
       ]);
     }
-    return { id, state: i.decision === 'skip' ? 'skipped' : 'scheduled' };
+    return { id, trackingUrl, etaMinutes: eta, state: i.decision === 'skip' ? 'skipped' : 'scheduled' };
   });
 }
+export const sendOnMyWay = (db: PoolClient, p: TrustedPolicyContext, i: NoticeInput) =>
+  queueAppointment(db, p, i, 'on_my_way');
 async function ensureSettings(db: PoolClient, p: TrustedPolicyContext) {
   await db.query(
     "INSERT INTO communication_settings(tenant_id,company_reply_email,business_timezone) SELECT id,coalesce(fsm.notice_member_address($2),''),timezone FROM tenants WHERE id=$1 ON CONFLICT(tenant_id) DO NOTHING",
@@ -757,12 +857,13 @@ export async function noticeAppointment(db: PoolClient, p: TrustedPolicyContext,
   decide(p, 'CC-017', await appointmentTarget(db, p.account.id, s), undefined, true);
   return {
     ...s,
+    trackingMemberId: trackingMember(s, p.principal.id),
     contacts: await contactOptions(db, p, s.client),
     lastEta: (await noticeSettings(db, p.account.id)).lastEta,
     confirmed: !!(
       await db.query(
         'SELECT FROM appointment_confirmations WHERE tenant_id=$1 AND schedule_item_id=$2 AND schedule_revision=$3',
-        [p.account.id, s.item, s.revision]
+        [p.account.id, s.item, s.revision],
       )
     ).rowCount,
   };

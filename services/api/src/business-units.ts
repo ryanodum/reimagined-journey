@@ -30,9 +30,13 @@ export const businessUnitsSchema = `
   type DispatchScore {businessUnit:Float!,closingRate:Float!,averageTicket:Float!,proximity:Float!,workload:Float!}
   type DispatchCandidate {memberId:ID!,memberName:String!,eligible:Boolean!,reasons:[String!]!,score:Float,breakdown:DispatchScore!,driveMinutes:Int,
     closingRatePct:Float,averageTicketMinor:String,remainingMinutes:Int!}
+  input BusinessUnitRecordFilter {kind:String!,recordId:ID,search:String}
+  type BusinessUnitRecordChoice {id:ID!,name:String!,businessUnitId:ID}
   type DispatchChoice {id:ID!,name:String!}
-  type DispatchProChoices {members:[DispatchChoice!]!,jobs:[DispatchChoice!]!}
+  type DispatchVisitChoice {id:ID!,jobId:ID!,itemId:ID!,version:Int!,day:String,title:String!,directMemberIds:[ID!]!}
+  type DispatchProChoices {visits:[DispatchVisitChoice!]!,members:[DispatchChoice!]!,jobs:[DispatchChoice!]!}
   extend type Query {
+    businessUnitRecords(input:BusinessUnitRecordFilter!):[BusinessUnitRecordChoice!]!
     listBusinessUnits:[BusinessUnit!]!
     divisionalPnlReport(input:DivisionalPnlFilter!):[DivisionalPnlRow!]!
     dispatchProChoices:DispatchProChoices!
@@ -53,6 +57,7 @@ export const businessUnitsSchema = `
   }`;
 export const businessUnitsResolvers = {
   Query: {
+    businessUnitRecords: staffOperation(false, units.businessUnitRecords),
     listBusinessUnits: staffOperation(false, units.listBusinessUnits),
     divisionalPnlReport: staffOperation(false, units.divisionalPnlReport),
     dispatchProChoices: staffOperation(false, dispatch.dispatchProChoices),

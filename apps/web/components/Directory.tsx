@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { formatMinor } from '../lib/format-minor';
 import { useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
+import { WarrantyDirectory } from './EquipmentPanel';
 import ListInsights from './ListInsights';
 import { useWebLocale } from './WebLocale';
 import { useOffice } from './workspace/OfficeContext';
@@ -21,6 +22,7 @@ type Row = {
   balances: { currency: string; minor: string }[];
 };
 type Page = {
+  tags: string[];
   rows: Row[];
   total: number;
   allCount: number;
@@ -32,16 +34,38 @@ type Page = {
   currency: string;
 };
 const query =
-  'query Clients($search:String,$view:String,$offset:Int){staffClientDirectory(search:$search,view:$view,offset:$offset)}';
-export function Directory() {
+  'query Clients($search:String,$view:String,$offset:Int,$tag:String){staffClientDirectory(search:$search,view:$view,offset:$offset,tag:$tag)}';
+export function Directory({ memberships = false }: { memberships?: boolean } = {}) {
   const { t, locale } = useWebLocale();
   const { role } = useWorkspace();
   const { card } = useOffice();
+  const [tag, setTag] = useState(''),
+    [label, setLabel] = useState(''),
+    [selected, select] = useState<string[]>([]);
+  async function tagSelection(remove: boolean) {
+    setBusy(true);
+    try {
+      await graph('mutation($i:BulkTagClientsInput!){bulkTagClients(input:$i)}', {
+        i: {
+          requestId: crypto.randomUUID(),
+          clientIds: selected,
+          add: remove ? [] : [label.trim()],
+          remove: remove ? [label.trim()] : [],
+        },
+      });
+      select([]);
+      setLabel('');
+      retry((n) => n + 1);
+    } catch (e) {
+      setError(message(e));
+      setBusy(false);
+    }
+  }
   const [term, setTerm] = useState(''),
     [search, setSearch] = useState('');
   const [view, setView] = useState<View>('all'),
     [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<Page & { search: string; view: View; offset: number }>(),
+  const [page, setPage] = useState<Page & { tag: string; search: string; view: View; offset: number }>(),
     [busy, setBusy] = useState(true);
   const [error, setError] = useState(''),
     [attempt, retry] = useState(0);
@@ -56,9 +80,9 @@ export function Directory() {
     let active = true;
     setBusy(true);
     setError('');
-    graph<{ staffClientDirectory: Page }>(query, { search, view, offset })
+    graph<{ staffClientDirectory: Page }>(query, { search, view, offset, tag })
       .then((data) => {
-        if (active) setPage({ ...data.staffClientDirectory, search, view, offset });
+        if (active) setPage({ ...data.staffClientDirectory, tag, search, view, offset });
       })
       .catch((e) => {
         if (active) {
@@ -72,8 +96,9 @@ export function Directory() {
     return () => {
       active = false;
     };
-  }, [search, view, offset, attempt]);
-  const pageMatchesFilters = page?.search === term.trim() && page.view === view && page.offset === offset;
+  }, [search, view, offset, tag, attempt]);
+  const pageMatchesFilters =
+    page?.search === term.trim() && page.view === view && page.tag === tag && page.offset === offset;
   const filters: { id: View; label: string; count?: number }[] = [
     { id: 'all', label: 'All' },
     ...(page?.canVisit ? [{ id: 'booked' as const, label: 'Work booked', count: page.bookedCount }] : []),
@@ -85,7 +110,8 @@ export function Directory() {
     <section className="office-directory">
       <header className="office-heading">
         <h1 aria-label={t('Client directory')}>
-          {t('Clients')} {page && !busy && <small>{page.total.toLocaleString(locale)}</small>}
+          {t(memberships ? 'Memberships by client' : 'Clients')}{' '}
+          {page && !busy && <small>{page.total.toLocaleString(locale)}</small>}
         </h1>
         <div className="actions">
           {['owner', 'admin'].includes(role) && (
@@ -93,10 +119,12 @@ export function Directory() {
               {t('Data tools')}
             </Link>
           )}
-          {card?.actions.includes('clients') && <Link className="fw-button" href="/clients/new">
-            <Icon name="plus" />
-            {t('Add client')}
-          </Link>}
+          {card?.actions.includes('clients') && (
+            <Link className="fw-button" href="/clients/new">
+              <Icon name="plus" />
+              {t('Add client')}
+            </Link>
+          )}
         </div>
       </header>
       <div className="directory-tools">
@@ -127,6 +155,37 @@ export function Directory() {
           ))}
         </div>
       </div>
+      <WarrantyDirectory />
+      <label>
+        Filter by tag{' '}
+        <select
+          value={tag}
+          onChange={(e) => {
+            setTag(e.target.value);
+            setOffset(0);
+            select([]);
+          }}
+        >
+          <option value="">All tags</option>
+          {Array.from(new Set([tag, ...(page?.tags ?? [])]))
+            .filter(Boolean)
+            .map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+        </select>
+      </label>
+      {selected.length > 0 && (
+        <fieldset disabled={busy}>
+          <legend>Bulk add or remove tags · {selected.length} selected</legend>
+          <input aria-label="Tag name" value={label} onChange={(e) => setLabel(e.target.value)} />
+          <button disabled={!label.trim()} onClick={() => tagSelection(false)}>
+            Add tag
+          </button>
+          <button disabled={!label.trim()} onClick={() => tagSelection(true)}>
+            Remove tag
+          </button>
+        </fieldset>
+      )}
       <Alert>{t(error)}</Alert>
       {error && (
         <button className="secondary" onClick={() => retry((n) => n + 1)}>
@@ -137,6 +196,7 @@ export function Directory() {
         <table className="fw-table client-table">
           <thead>
             <tr>
+              <th>Select</th>
               <th>{t('Client')}</th>
               <th>{t('Property')}</th>
               {page?.canVisit && <th>{t('Next visit')}</th>}
@@ -147,8 +207,23 @@ export function Directory() {
             {!busy &&
               page?.rows.map((row) => (
                 <tr className="client-row" key={row.id}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={'Select ' + row.name}
+                      checked={selected.includes(row.id)}
+                      onChange={(e) =>
+                        select(
+                          e.target.checked ? [...selected, row.id] : selected.filter((id) => id !== row.id),
+                        )
+                      }
+                    />
+                  </td>
                   <th scope="row">
-                    <Link className="client-record-link" href={'/clients/' + row.id}>
+                    <Link
+                      className="client-record-link"
+                      href={'/clients/' + row.id + (memberships ? '#memberships' : '')}
+                    >
                       <Monogram name={row.name} />
                       <span>
                         <strong>{row.name}</strong>{' '}

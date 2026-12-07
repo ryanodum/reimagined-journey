@@ -26,8 +26,17 @@ type Bucket = {
   maxMinutes: number;
   active: boolean;
 };
+type OpenVisit = {
+  id: string;
+  jobId: string;
+  itemId: string;
+  version: number;
+  day: string | null;
+  title: string;
+  directMemberIds: string[];
+};
 type Data = {
-  dispatchProChoices: { members: Choice[]; jobs: Choice[] };
+  dispatchProChoices: { members: Choice[]; jobs: Choice[]; visits: OpenVisit[] };
   listMemberSkills: Skill[];
   listBusinessUnits?: Choice[];
   listCapacityBuckets?: Bucket[];
@@ -64,7 +73,10 @@ const form = (e: FormEvent<HTMLFormElement>) => {
   e.preventDefault();
   return new FormData(e.currentTarget);
 };
-export function DispatchProPanel() {
+export function DispatchProPanel({
+  onAssigned,
+  recommendOnly = false,
+}: { onAssigned?: () => void; recommendOnly?: boolean } = {}) {
   const graph = useWorkspaceGraph();
   const { role } = useWorkspace(),
     admin = ['owner', 'admin'].includes(role),
@@ -72,6 +84,10 @@ export function DispatchProPanel() {
   const [data, setData] = useState<Data>(),
     [expires, setExpires] = useState(''),
     [revision, setRevision] = useState(0);
+  const [targetDay, setDay] = useState(''),
+    [visitId, selectVisit] = useState(''),
+    [rankedVisit, setRankedVisit] = useState<OpenVisit>(),
+    [override, setOverride] = useState(false);
   const [job, setJob] = useState(''),
     [requirements, setRequirements] = useState<Requirement[]>(),
     [bucket, setBucket] = useState<Bucket>();
@@ -82,8 +98,8 @@ export function DispatchProPanel() {
   useEffect(() => {
     const controller = new AbortController();
     graph<Data>(
-      `query($i:MemberSkillFilter){dispatchProChoices{members{id name} jobs{id name}} listMemberSkills(input:$i){id memberName skillKey label proficiency certificationNumber expiresOn}
-      ${office ? 'listBusinessUnits{id name} listCapacityBuckets{id businessUnitId dayOfWeek zoneLabel windowStart windowEnd maxJobs maxMinutes active}' : ''}}`,
+      `query${recommendOnly ? '' : '($i:MemberSkillFilter)'}{dispatchProChoices{visits{id jobId itemId version day title directMemberIds} members{id name} jobs{id name}} ${recommendOnly ? '' : 'listMemberSkills(input:$i){id memberName skillKey label proficiency certificationNumber expiresOn}'}
+      ${office && !recommendOnly ? 'listBusinessUnits{id name} listCapacityBuckets{id businessUnitId dayOfWeek zoneLabel windowStart windowEnd maxJobs maxMinutes active}' : ''}}`,
       { i: { expiresBy: expires || null } },
       controller.signal,
     )
@@ -94,7 +110,7 @@ export function DispatchProPanel() {
         if (!controller.signal.aborted) setError(message(e));
       });
     return () => controller.abort();
-  }, [graph, office, revision, expires]);
+  }, [graph, office, revision, expires, recommendOnly]);
   useEffect(() => {
     setRequirements(undefined);
     setCandidates(undefined);
@@ -141,84 +157,94 @@ export function DispatchProPanel() {
     <main className="panel">
       <h1>Dispatch Pro</h1>
       {error && <p role="alert">{error}</p>}
-      <fieldset disabled={busy}>
-        <legend>Technician skills and certifications</legend>
-        <label>
-          Expires by <input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
-        </label>
-        <table>
-          <thead>
-            <tr>
-              <th>Technician</th>
-              <th>Skill</th>
-              <th>Proficiency</th>
-              <th>Certificate</th>
-              <th>Expires</th>
-              {office && <th>Actions</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {data?.listMemberSkills.map((s) => (
-              <tr key={s.id}>
-                <td>{s.memberName}</td>
-                <td>
-                  {s.label} ({s.skillKey})
-                </td>
-                <td>{s.proficiency}/5</td>
-                <td>{s.certificationNumber ?? '—'}</td>
-                <td>{s.expiresOn ?? '—'}</td>
-                {office && (
-                  <td>
-                    <button onClick={() => save('removeMemberSkill', 'DivisionRecordAction', { id: s.id })}>
-                      Remove
-                    </button>
-                  </td>
-                )}
+      {!recommendOnly && (
+        <fieldset disabled={busy}>
+          <legend>Technician skills and certifications</legend>
+          <label>
+            Expires by <input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+          </label>
+          <table>
+            <thead>
+              <tr>
+                <th>Technician</th>
+                <th>Skill</th>
+                <th>Proficiency</th>
+                <th>Certificate</th>
+                <th>Expires</th>
+                {office && <th>Actions</th>}
               </tr>
-            ))}
-          </tbody>
-        </table>
-        {office && (
-          <form
-            onSubmit={(e) => {
-              const f = form(e);
-              void save('upsertMemberSkill', 'MemberSkillInput', {
-                ...Object.fromEntries(f),
-                expiresOn: val(f, 'expiresOn') || null,
-                proficiency: Number(f.get('proficiency')),
-              });
-            }}
-          >
-            <label>
-              Technician{' '}
-              <select name="memberId" required>
-                {options(data?.dispatchProChoices.members)}
-              </select>
-            </label>
-            <label>
-              Skill key <input name="skillKey" required />
-            </label>
-            <label>
-              Label <input name="label" required />
-            </label>
-            <label>
-              Proficiency <input name="proficiency" type="number" min="1" max="5" defaultValue="3" required />
-            </label>
-            <label>
-              Certificate number <input name="certificationNumber" />
-            </label>
-            <label>
-              Expires <input type="date" name="expiresOn" />
-            </label>
-            <button>Save skill</button>
-          </form>
-        )}
-      </fieldset>
+            </thead>
+            <tbody>
+              {data?.listMemberSkills.map((s) => (
+                <tr key={s.id}>
+                  <td>{s.memberName}</td>
+                  <td>
+                    {s.label} ({s.skillKey})
+                  </td>
+                  <td>{s.proficiency}/5</td>
+                  <td>{s.certificationNumber ?? '—'}</td>
+                  <td>{s.expiresOn ?? '—'}</td>
+                  {office && (
+                    <td>
+                      <button onClick={() => save('removeMemberSkill', 'DivisionRecordAction', { id: s.id })}>
+                        Remove
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {office && (
+            <form
+              onSubmit={(e) => {
+                const f = form(e);
+                void save('upsertMemberSkill', 'MemberSkillInput', {
+                  ...Object.fromEntries(f),
+                  expiresOn: val(f, 'expiresOn') || null,
+                  proficiency: Number(f.get('proficiency')),
+                });
+              }}
+            >
+              <label>
+                Technician{' '}
+                <select name="memberId" required>
+                  {options(data?.dispatchProChoices.members)}
+                </select>
+              </label>
+              <label>
+                Skill key <input name="skillKey" required />
+              </label>
+              <label>
+                Label <input name="label" required />
+              </label>
+              <label>
+                Proficiency{' '}
+                <input name="proficiency" type="number" min="1" max="5" defaultValue="3" required />
+              </label>
+              <label>
+                Certificate number <input name="certificationNumber" />
+              </label>
+              <label>
+                Expires <input type="date" name="expiresOn" />
+              </label>
+              <button>Save skill</button>
+            </form>
+          )}
+        </fieldset>
+      )}
       <fieldset disabled={busy}>
         <legend>Assignment recommendations</legend>
         <label>
           Job{' '}
-          <select value={job} onChange={(e) => setJob(e.target.value)}>
+          <select
+            value={job}
+            onChange={(e) => {
+              setJob(e.target.value);
+              selectVisit('');
+              setCandidates(undefined);
+            }}
+          >
             <option value="">Choose a job</option>
             {options(jobs)}
           </select>
@@ -246,7 +272,11 @@ export function DispatchProPanel() {
                     skillKey = val(f, 'key');
                   void setSkills([
                     ...requirements.filter((r) => r.skillKey !== skillKey),
-                    { skillKey, minProficiency: Number(f.get('level')), requireValidCertification: f.has('cert') },
+                    {
+                      skillKey,
+                      minProficiency: Number(f.get('level')),
+                      requireValidCertification: f.has('cert'),
+                    },
                   ]);
                 }}
               >
@@ -280,12 +310,25 @@ export function DispatchProPanel() {
                       },
                     },
                   );
+                  setRankedVisit(
+                    data?.dispatchProChoices.visits.find((v) => v.id === val(f, 'visit') && v.jobId === job),
+                  );
                   setCandidates(result.recommendDispatchAssignments);
                 });
               }}
             >
               <label>
-                Day <input type="date" name="day" required />
+                Day{' '}
+                <input
+                  type="date"
+                  name="day"
+                  required
+                  value={targetDay}
+                  onChange={(e) => {
+                    setDay(e.target.value);
+                    setCandidates(undefined);
+                  }}
+                />
               </label>
               <label>
                 Start <input type="time" name="start" />
@@ -294,11 +337,37 @@ export function DispatchProPanel() {
                 End <input type="time" name="end" />
               </label>
               <label>
-                Existing visit ID <input name="visit" />
+                Open visit{' '}
+                <select
+                  name="visit"
+                  value={visitId}
+                  onChange={(e) => {
+                    selectVisit(e.target.value);
+                    setDay(
+                      data?.dispatchProChoices.visits.find((v) => v.id === e.target.value)?.day ?? targetDay,
+                    );
+                    setCandidates(undefined);
+                  }}
+                >
+                  <option value="">Plan without a visit</option>
+                  {data?.dispatchProChoices.visits
+                    .filter((v) => v.jobId === job)
+                    .map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.day ?? 'Unscheduled'} · {v.title}
+                      </option>
+                    ))}
+                </select>
               </label>
               <button>Rank technicians</button>
             </form>
           </>
+        )}
+        {rankedVisit && candidates && office && (
+          <label>
+            <input type="checkbox" checked={override} onChange={(e) => setOverride(e.target.checked)} />
+            Override required skills
+          </label>
         )}
         {candidates && (
           <table>
@@ -328,6 +397,32 @@ export function DispatchProPanel() {
                   ))}
                   <td>
                     {r.reasons.join(', ') || 'Eligible'} · {r.remainingMinutes} min free
+                    {office && rankedVisit && (
+                      <button
+                        disabled={busy || (r.score == null && !override)}
+                        onClick={() =>
+                          run(async () => {
+                            await mutate(
+                              'assignWorkers',
+                              'DispatchAssignInput',
+                              {
+                                itemId: rankedVisit.itemId,
+                                expectedVersion: rankedVisit.version,
+                                memberIds: Array.from(new Set([...rankedVisit.directMemberIds, r.memberId])),
+                                overrideSkillCheck: override,
+                              },
+                              'id',
+                              graph,
+                            );
+                            setCandidates(undefined);
+                            setRevision((n) => n + 1);
+                            onAssigned?.();
+                          })
+                        }
+                      >
+                        Assign technician
+                      </button>
+                    )}
                     {r.driveMinutes !== null && ' · ' + r.driveMinutes + ' min drive'}
                   </td>
                 </tr>
@@ -336,7 +431,7 @@ export function DispatchProPanel() {
           </table>
         )}
       </fieldset>
-      {office && (
+      {office && !recommendOnly && (
         <fieldset disabled={busy}>
           <legend>Capacity planning</legend>
           <ul>
@@ -391,7 +486,8 @@ export function DispatchProPanel() {
                 Closes <input type="time" name="windowEnd" defaultValue={bucket?.windowEnd} required />
               </label>
               <label>
-                Visit limit <input type="number" min="1" name="maxJobs" defaultValue={bucket?.maxJobs} required />
+                Visit limit{' '}
+                <input type="number" min="1" name="maxJobs" defaultValue={bucket?.maxJobs} required />
               </label>
               <label>
                 Minute limit{' '}

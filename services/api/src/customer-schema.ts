@@ -9,7 +9,7 @@ export const customerSchema = `
   type ClientContact { id:ID!,revision:Int!,displayName:String!,roleLabel:String,billingContact:Boolean!,hubAccess:Boolean!,
       emailAllowed:Boolean!,smsAllowed:Boolean!,methods:[ContactMethod!]! }
   type ContactMethod { id:ID!,kind:String!,value:String!,label:String,primary:Boolean! }
-  type ClientProperty { id:ID!,revision:Int!,clientId:ID!,label:String,addressLine:String!,city:String!,region:String,
+  type ClientProperty { archivedAt:String, id:ID!,revision:Int!,clientId:ID!,label:String,addressLine:String!,city:String!,region:String,
       postalCode:String,countryCode:String!,latitude:Float,longitude:Float,contactIds:[ID!]! }
   type LeadSource { id:ID!,name:String!,origin:String! }
   type Attribution { source:String,medium:String,campaign:String,term:String,content:String }
@@ -36,6 +36,7 @@ export const customerSchema = `
   input RecordInquiryInput { commandId:ID!,clientId:ID!,propertyId:ID,summary:String! }
   input AssignPropertyContactInput { requestId:ID!,clientId:ID!,propertyId:ID!,contactId:ID!,billingContact:Boolean }
   input SetContactMethodsInput { requestId:ID!,clientId:ID!,contactId:ID!,methods:[ContactMethodInput!]! }
+  input ArchivePropertyInput {requestId:ID!,clientId:ID!,propertyId:ID!,expectedRevision:Int!}
   input SaveLeadSourceInput { requestId:ID!,name:String! }
   input BulkTagClientsInput { requestId:ID!,clientIds:[ID!]!,add:[String!]!,remove:[String!]! }
   input ConvertLeadInput { requestId:ID!,clientId:ID! }
@@ -64,9 +65,9 @@ export const customerSchema = `
   input CompleteAssessmentInput { requestId:ID!,commandId:ID! }
   extend type Query {
     clientActions(clientId:ID!):[String!]!
-    staffClientDirectory(search:String,view:String,offset:Int):Answers!
+    staffClientDirectory(search:String,view:String,offset:Int,tag:String):Answers!
     clientDirectory(search:String,archived:Boolean,limit:Int,afterId:ID,tag:String):[ClientSummary!]!
-    clientDetail(clientId:ID!):ClientDetail!
+    clientDetail(clientId:ID!,includeArchivedProperties:Boolean):ClientDetail!
     leadSources:[LeadSource!]!
     duplicateCandidates(email:String,phone:String):[ClientSummary!]!
     intakeRequests(limit:Int,afterId:ID,bucket:String):[IntakeRequest!]!
@@ -88,6 +89,8 @@ export const customerSchema = `
     recordInquiry(input:RecordInquiryInput!):InquiryReference!
     setContactMethods(input:SetContactMethodsInput!):ClientContact!
     saveLeadSource(input:SaveLeadSourceInput!):LeadSource!
+    archiveProperty(input:ArchivePropertyInput!):ClientProperty!
+    restoreProperty(input:ArchivePropertyInput!):ClientProperty!
     bulkTagClients(input:BulkTagClientsInput!):Int!
     convertLead(input:ConvertLeadInput!):ClientSummary!
     publishBookingForm(input:PublishBookingFormInput!):PublishedForm!

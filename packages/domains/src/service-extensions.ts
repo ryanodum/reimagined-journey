@@ -16,7 +16,8 @@ import {
 } from './jobs-access.ts';
 export interface EquipmentServiceInput {
   requestId: string;
-  jobId: string;
+  jobId?: string;
+  propertyId?: string;
   visitId?: string | null;
   equipmentId?: string | null;
   serialNumber?: string | null;
@@ -32,16 +33,18 @@ export async function recordEquipmentService(
 ) {
   const ctx = await crewContext(db, context),
     tenant = ctx.actor.tenantId,
-    jobId = uuid(input.jobId);
-  permit(ctx, await jobTarget(db, tenant, jobId), 'OPS060');
+    jobId = input.jobId ? uuid(input.jobId) : null;
+  if(jobId) permit(ctx, await jobTarget(db, tenant, jobId), 'OPS060');
   if (!['installed', 'inspection', 'maintenance', 'repair', 'retired'].includes(input.eventKind))
     invalid('Choose an equipment service event.');
   if (input.equipmentId ? !!(input.serialNumber || input.model) : !(input.serialNumber && input.model))
     invalid('Select existing equipment or identify it by serial number and model.');
   const description = str(input.description, 2000),
     visitId = input.visitId ? uuid(input.visitId) : null;
-  return crmMutation(db, ctx.actor, 'equipment.service.recorded', input, 'job', jobId, async () => {
-    const row = (
+  if(!jobId && (!input.propertyId || !input.equipmentId || visitId)) invalid('Select installed equipment on a property.');
+  if(input.propertyId) await requireEquipmentAccess(db,ctx,input.propertyId,true);
+  return crmMutation(db, ctx.actor, 'equipment.service.recorded', input, jobId?'job':'property', jobId??input.propertyId!, async () => {
+    const row = jobId ? (
       await db.query<{
         client_id: string;
         property_id: string | null;
@@ -57,11 +60,12 @@ export async function recordEquipmentService(
       WHERE j.tenant_id=$1 AND j.id=$2 FOR UPDATE OF j`,
         [tenant, jobId, visitId],
       )
-    ).rows[0];
-    if (!row?.property_id) return missing();
+    ).rows[0] : (await db.query(`SELECT p.id property_id,p.client_id,(now() AT TIME ZONE t.timezone)::date::text today
+      FROM properties p JOIN tenants t ON p.tenant_id=t.id WHERE p.tenant_id=$1 AND p.id=$2`,[tenant,input.propertyId])).rows[0];
+    if (!row?.property_id || (input.propertyId && row.property_id!==input.propertyId)) return missing();
     await requireEquipmentAccess(db,ctx,row.property_id,true);
     if (visitId && !row.completion_day) conflict('The selected visit must be completed on this job.');
-    if (!visitId && !['closed', 'archived'].includes(row.status))
+    if (!input.propertyId && !visitId && !['closed', 'archived'].includes(row.status))
       conflict('Close the job or select a completed visit.');
     const performed = input.performedOn ? date(input.performedOn) : row.completion_day;
     if (!performed || performed > row.today || (row.completion_day && performed !== row.completion_day))
@@ -77,7 +81,7 @@ export async function recordEquipmentService(
       const serial = str(input.serialNumber, 200),
         model = str(input.model, 200);
       await db.query(
-        'INSERT INTO property_equipment(tenant_id,property_id,model,serial_number) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,property_id,serial_number) DO NOTHING',
+        'INSERT INTO property_equipment(tenant_id,property_id,model,serial_number) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,property_id,serial_number) WHERE serial_number IS NOT NULL DO NOTHING',
         [tenant, row.property_id, model, serial],
       );
       const known = (

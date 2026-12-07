@@ -20,7 +20,7 @@ interface EquipmentKey extends PropertyKey {
 }
 interface EquipmentFields {
   model?: string;
-  serialNumber?: string;
+  serialNumber?: string | null;
   manufacturer?: string | null;
   equipmentType?: string | null;
   notes?: string | null;
@@ -28,8 +28,7 @@ interface EquipmentFields {
   warrantyExpiresOn?: string | null;
   catalogItemId?: string | null;
 }
-type CreateEquipment = PropertyKey &
-  EquipmentFields & { requestId: string; model: string; serialNumber: string };
+type CreateEquipment = PropertyKey & EquipmentFields & { requestId: string; model: string };
 const unavailable = () => new CrmError('NOT_FOUND', 'Property or equipment unavailable.');
 
 export async function requireEquipmentAccess(db: PoolClient, context: JobContext, propertyId: string, write: boolean) {
@@ -126,7 +125,10 @@ async function save(
     async () => {
       const old = editing ? await activeEquipment(db, ctx, input) : undefined;
       const model = str(input.model === undefined ? old?.model : input.model, 200);
-      const serial = str(input.serialNumber === undefined ? old?.serialNumber : input.serialNumber, 200);
+      const serial = optionalText(
+        input.serialNumber === undefined ? old?.serialNumber : input.serialNumber,
+        200,
+      );
       const catalog = input.catalogItemId === undefined ? old?.catalogItemId : input.catalogItemId;
       if (
         catalog != null &&
@@ -278,4 +280,34 @@ export async function removeEquipmentPhoto(
       return removed;
     },
   );
+}
+
+export async function listExpiringEquipmentWarranties(db: PoolClient, ctx: JobContext, beforeDate: string) {
+  const scope = authorizeNamed(ctx.policy, 'listPropertyEquipment', {
+    featureId: 'OPS001',
+    surface: 'api',
+    operation: 'read',
+    target: { id: ctx.actor.tenantId, tenantId: ctx.actor.tenantId, collection: true },
+  });
+  if (!scope.allowed) throw new CrmError('FORBIDDEN', 'Equipment access is required.');
+  const rows = (
+    await db.query(
+      `SELECT e.id,e.model,e.property_id AS "propertyId",p.client_id AS "clientId",c.display_name AS "clientName",
+    p.address_line AS address,e.warranty_expires_on::text AS "warrantyExpiresOn" FROM property_equipment e
+    JOIN properties p ON(p.tenant_id,p.id)=(e.tenant_id,e.property_id) JOIN clients c ON(c.tenant_id,c.id)=(p.tenant_id,p.client_id)
+    WHERE e.tenant_id=$1 AND e.retired_on IS NULL AND e.warranty_expires_on<$2 ORDER BY e.warranty_expires_on,e.id`,
+      [ctx.actor.tenantId, date(beforeDate)],
+    )
+  ).rows;
+  if (scope.scope === 'all') return rows;
+  const visible = new Set<string>();
+  for (const property of new Set<string>(rows.map((r) => r.propertyId))) {
+    try {
+      await requireEquipmentAccess(db, ctx, property, false);
+      visible.add(property);
+    } catch (e) {
+      if (!(e instanceof CrmError && e.code === 'FORBIDDEN')) throw e;
+    }
+  }
+  return rows.filter((r) => visible.has(r.propertyId));
 }

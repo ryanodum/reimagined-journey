@@ -226,7 +226,7 @@ export function ScheduleMap({
             setManual({
               cx: drag.current.cx - (e.clientX - drag.current.x) / view.scale,
               cy: Math.min(1, Math.max(0, drag.current.cy - (e.clientY - drag.current.y) / view.scale)),
-              scale: view.scale
+              scale: view.scale,
             });
         }}
         onPointerUp={() => {
@@ -237,7 +237,27 @@ export function ScheduleMap({
         }}
       >
         <canvas ref={canvas} aria-hidden="true" />
-        {vehicles.map(v=>{const [x,y]=pos(project(v.longitude,v.latitude));return <button type="button" className="dc-pin" style={{left:x,top:y,backgroundColor:'#815118'}} key={v.id} aria-label={v.vehicle+' · '+v.motion} title={v.provider+' · '+v.vehicle+' · '+v.motion+' · '+(v.assignedName??'Unassigned')} onClick={()=>{setFocus(v.id);document.getElementById('fleet-'+v.id)?.scrollIntoView({block:'nearest'})}}>V</button>})}
+        {vehicles.map((v) => {
+          const [x, y] = pos(project(v.longitude, v.latitude));
+          return (
+            <button
+              type="button"
+              className="dc-pin"
+              style={{ left: x, top: y, backgroundColor: '#815118' }}
+              key={v.id}
+              aria-label={v.vehicle + ' · ' + v.motion}
+              title={
+                v.provider + ' · ' + v.vehicle + ' · ' + v.motion + ' · ' + (v.assignedName ?? 'Unassigned')
+              }
+              onClick={() => {
+                setFocus(v.id);
+                document.getElementById('fleet-' + v.id)?.scrollIntoView({ block: 'nearest' });
+              }}
+            >
+              {v.provider === 'Phone GPS' ? 'T' : v.provider === 'GPS waypoint' ? '•' : 'V'}
+            </button>
+          );
+        })}
         {located.map(({ item, pt }, i) => {
           const [x, y] = pos(pt);
           return (
@@ -272,7 +292,26 @@ export function ScheduleMap({
         <h3>Stops on the map</h3>
         {mapError && <p role="status">{mapError}</p>}
         {!items.length && <p>No work matches these filters.</p>}
-        {vehicles.map(v=><div id={'fleet-'+v.id} key={v.id}><button type="button" onClick={()=>{const p=project(v.longitude,v.latitude);setManual({...view,cx:p[0],cy:p[1]});setFocus(v.id)}}><span><strong>{v.vehicle}</strong><small>{v.provider} · {v.assignedName??'Unassigned'} · {v.motion} · {new Date(v.observedAt).toLocaleTimeString()}</small></span></button></div>)}
+        {vehicles.map((v) => (
+          <div id={'fleet-' + v.id} key={v.id}>
+            <button
+              type="button"
+              onClick={() => {
+                const p = project(v.longitude, v.latitude);
+                setManual({ ...view, cx: p[0], cy: p[1] });
+                setFocus(v.id);
+              }}
+            >
+              <span>
+                <strong>{v.vehicle}</strong>
+                <small>
+                  {v.provider} · {v.assignedName ?? 'Unassigned'} · {v.motion} ·{' '}
+                  {new Date(v.observedAt).toLocaleTimeString()}
+                </small>
+              </span>
+            </button>
+          </div>
+        ))}
         {items.map((i, index) => (
           <div id={'map-item-' + i.id} className={i.id === focus ? 'dc-map-focus' : ''} key={i.id}>
             <button
@@ -296,7 +335,12 @@ export function ScheduleMap({
                 </small>
               </span>
             </button>
-            <button className="dc-link" aria-label={'Open ' + i.title} data-open-schedule-item={i.id} onClick={() => open(i)}>
+            <button
+              className="dc-link"
+              aria-label={'Open ' + i.title}
+              data-open-schedule-item={i.id}
+              onClick={() => open(i)}
+            >
               Open
             </button>
           </div>

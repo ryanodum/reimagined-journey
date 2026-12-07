@@ -149,6 +149,7 @@ export type Change = {
   durationMinutes?: number | null;
   memberIds?: string[] | null;
   crewIds?: string[] | null;
+  overrideSkillCheck?: boolean;
 };
 type WithCommand = { commandId: string };
 async function change(db: PoolClient, p: TrustedPolicyContext, c: Change) {
@@ -197,6 +198,27 @@ async function change(db: PoolClient, p: TrustedPolicyContext, c: Change) {
     await replaceWorkers(db, t, item.id, members);
   }
   if (c.crewIds != null) await replaceCrews(db, t, item.id, ids(c.crewIds));
+  if (item.jobId && (c.memberIds != null || c.crewIds != null)) {
+    const override = c.overrideSkillCheck === true;
+    if (override && !['owner', 'admin', 'manager'].includes(p.principal.role ?? '')) deny();
+    if (!override) {
+      const missing = await db.query(
+        `SELECT DISTINCT m.display_name,r.skill_key FROM schedule_assignments a
+        JOIN members m ON(m.tenant_id,m.id)=(a.tenant_id,a.member_id)
+        JOIN job_required_skills r ON r.tenant_id=a.tenant_id AND r.job_id=$3
+        LEFT JOIN member_skills k ON(k.tenant_id,k.member_id,k.skill_key)=(a.tenant_id,a.member_id,r.skill_key)
+        WHERE a.tenant_id=$1 AND a.schedule_item_id=$2 AND (k.id IS NULL OR k.proficiency<r.min_proficiency
+        OR (r.require_valid_certification AND (nullif(trim(k.certification_number),'') IS NULL OR k.expires_on<coalesce($4::date,current_date))))`,
+        [t, item.id, item.jobId, c.day ?? item.day],
+      );
+      if (missing.rowCount)
+        conflict(
+          'Missing required skills: ' +
+            missing.rows.map((r) => r.display_name + ' (' + r.skill_key + ')').join(', ') +
+            '. A dispatcher can override the skill check.',
+        );
+    }
+  }
   let start = c.startsAt === undefined ? item.startsAt : c.startsAt;
   const day = c.day === undefined ? item.day : c.day,
     minutes = c.durationMinutes ?? item.durationMinutes;

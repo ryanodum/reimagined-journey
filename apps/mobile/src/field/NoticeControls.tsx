@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FieldText as Text } from '../FieldText';
-import { View } from 'react-native';
+import * as Location from 'expo-location';
+import { Linking, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { t } from '../locale';
 import { Button, Heading, Input, Notice, s } from '../ui';
@@ -13,7 +14,13 @@ type Contact = {
   phones: string[];
   emails: string[];
 };
-type Slot = { item: string; revision: number; lastEta: number | null; contacts: Contact[] };
+type Slot = {
+  trackingMemberId?: string;
+  item: string;
+  revision: number;
+  lastEta: number | null;
+  contacts: Contact[];
+};
 const kinds = {
   on_my_way: { name: 'On my way', mutation: 'sendOnMyWay' },
   booking: { name: 'Booking confirmation', mutation: 'confirmScheduledBooking' },
@@ -41,6 +48,47 @@ export function NoticeControls({
     [preview, show] = useState(''),
     [error, say] = useState(''),
     [busy, lock] = useState(false);
+  const [trackingUrl, setTrackingUrl] = useState('');
+  const [sharing, setSharing] = useState(false);
+  useEffect(() => {
+    if (!sharing || !online) return;
+    let active = true,
+      subscription: Location.LocationSubscription | undefined;
+    async function start() {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (!permission.granted) throw Error('Location permission is required to share your position.');
+      if (!active) return;
+      subscription = await Location.watchPositionAsync(
+        { accuracy: Location.Accuracy.High, distanceInterval: 20, timeInterval: 15000 },
+        async (position) => {
+          if (!active) return;
+          try {
+            await graph('mutation($i:TechnicianLocationInput!){reportTechnicianLocation(input:$i)}', {
+              i: {
+                latitude: position.coords.latitude,
+                longitude: position.coords.longitude,
+                accuracyMeters: position.coords.accuracy,
+                observedAt: new Date(position.timestamp).toISOString(),
+              },
+            });
+          } catch (e) {
+            if (active) say(describe(e));
+          }
+        },
+      );
+      if (!active) subscription.remove();
+    }
+    start().catch((e) => {
+      if (active) {
+        say(describe(e));
+        setSharing(false);
+      }
+    });
+    return () => {
+      active = false;
+      subscription?.remove();
+    };
+  }, [online, sharing]);
   const channel = kind === 'on_my_way' ? 'sms' : medium;
   useEffect(() => {
     let live = true;
@@ -55,7 +103,7 @@ export function NoticeControls({
         .then(({ serviceNoticeAppointment: r }) => {
           if (live) {
             load(r);
-            setEta(String(r.lastEta ?? 15));
+            setEta(String(Math.max(5, Math.min(60, r.lastEta ?? 15))));
           }
         })
         .catch((e) => live && setLoadError(describe(e)));
@@ -89,7 +137,9 @@ export function NoticeControls({
           expectedRevision: slot.revision,
           channel,
           ...(body ? { body } : {}),
-          ...(kind === 'on_my_way' ? { etaMinutes: Number(eta) } : {}),
+          ...(kind === 'on_my_way'
+            ? { etaMinutes: Number(eta), trackingMemberId: slot.trackingMemberId }
+            : {}),
         };
         if (action === 'preview') {
           const r = await graph<{ appointmentNoticePreview: { body: string; recipient: string } }>(
@@ -98,10 +148,14 @@ export function NoticeControls({
           );
           show(r.appointmentNoticePreview.recipient + '\n' + r.appointmentNoticePreview.body);
         } else {
-          await graph('mutation($i:NoticeInput!){' + kinds[kind].mutation + '(input:$i){id state}}', {
-            i: { ...i, decision: action },
-          });
+          const result = await graph<Record<string, { trackingUrl?: string }>>(
+            'mutation($i:NoticeInput!){' + kinds[kind].mutation + '(input:$i){id state trackingUrl}}',
+            {
+              i: { ...i, decision: action },
+            },
+          );
           show('');
+          setTrackingUrl(result[kinds[kind].mutation].trackingUrl ?? '');
           say(t(action === 'skip' ? 'Notification skipped.' : 'Message queued for delivery.'));
         }
       }
@@ -116,12 +170,18 @@ export function NoticeControls({
       <Button onPress={() => toggle(!open)}>
         {t(open ? 'Hide appointment messages' : 'Appointment messages')}
       </Button>
-      {open && !slot && (
-        loadError ? <>
-          <Notice text={loadError} error />
-          <Text style={s.small}>{t('Ask the office to send an arrival update when appointment messaging is unavailable.')}</Text>
-        </> : <Text style={s.small}>{t('Loading appointment messages…')}</Text>
-      )}
+      {open &&
+        !slot &&
+        (loadError ? (
+          <>
+            <Notice text={loadError} error />
+            <Text style={s.small}>
+              {t('Ask the office to send an arrival update when appointment messaging is unavailable.')}
+            </Text>
+          </>
+        ) : (
+          <Text style={s.small}>{t('Loading appointment messages…')}</Text>
+        ))}
       {open && slot && (
         <>
           <Heading small>{t('Appointment messages')}</Heading>
@@ -145,10 +205,25 @@ export function NoticeControls({
               ))}
             </View>
           )}
-          {kind === 'on_my_way' && <Text style={s.small}>{t('An arrival text shares your ETA with the customer. Record time and completion separately on the visit.')}</Text>}
-          {!eligible.length && <Text style={s.small}>{channel === 'sms'
-            ? t('No contact on this visit is available for text messages.')
-            : t('No contact on this visit is available for email.')}</Text>}
+          {kind === 'on_my_way' && (
+            <Button onPress={() => setSharing(!sharing)}>
+              {sharing ? 'Stop sharing phone GPS' : 'Share live phone GPS'}
+            </Button>
+          )}
+          {kind === 'on_my_way' && (
+            <Text style={s.small}>
+              {t(
+                'An arrival text shares your ETA with the customer. Record time and completion separately on the visit.',
+              )}
+            </Text>
+          )}
+          {!eligible.length && (
+            <Text style={s.small}>
+              {channel === 'sms'
+                ? t('No contact on this visit is available for text messages.')
+                : t('No contact on this visit is available for email.')}
+            </Text>
+          )}
           {eligible.map((c) => (
             <Button
               key={c.id}
@@ -160,7 +235,7 @@ export function NoticeControls({
           ))}
           {kind === 'on_my_way' && (
             <Input
-              label={t('Minutes until arrival (5–60)')}
+              label={t('Fallback arrival in minutes (5–60)')}
               keyboardType="number-pad"
               value={eta}
               onChangeText={setEta}
@@ -168,7 +243,12 @@ export function NoticeControls({
           )}
           <Input label={t('Custom message (optional)')} value={body} multiline onChangeText={edit} />
           <Button
-            disabled={busy || !recipient || (kind === 'on_my_way' && (!Number.isInteger(Number(eta)) || Number(eta) < 5 || Number(eta) > 60))}
+            disabled={
+              busy ||
+              !recipient ||
+              (kind === 'on_my_way' &&
+                (!Number.isInteger(Number(eta)) || Number(eta) < 5 || Number(eta) > 60))
+            }
             onPress={() => send('preview')}
           >
             {t('Preview message')}
@@ -198,6 +278,11 @@ export function NoticeControls({
                 {t('Save callback number')}
               </Button>
             </>
+          )}
+          {trackingUrl && (
+            <Button onPress={() => Linking.openURL(trackingUrl).catch((e) => say(describe(e)))}>
+              Open live arrival tracking
+            </Button>
           )}
           {!!error && <Notice text={error} />}
         </>

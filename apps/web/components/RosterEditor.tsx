@@ -1,4 +1,6 @@
 'use client';
+import { RecordBusinessUnit } from './BusinessUnitsPanel';
+import { RecordCustomFields } from './RecordCustomFields';
 import OwnershipTransfer from './OwnershipTransfer';
 import { useWorkspace } from './WorkspaceContext';
 import { useState, useEffect, useCallback } from 'react';
@@ -22,7 +24,8 @@ export function RosterEditor({
   onClose: () => void;
 }) {
   const workspace = useWorkspace();
-  const [bio,setBio]=useState(member.technicianBio??''),[avatar,setAvatar]=useState(member.avatarAssetId??'');
+  const [bio, setBio] = useState(member.technicianBio ?? ''),
+    [avatar, setAvatar] = useState('');
   const [role, setRole] = useState(member.role),
     [options, setOptions] = useState<Option[]>([]),
     [index, setIndex] = useState(0);
@@ -76,6 +79,8 @@ export function RosterEditor({
   return (
     <section className="panel form">
       <h2>{member.displayName}</h2>
+      <RecordBusinessUnit kind="member" id={member.id} />
+      <RecordCustomFields entityKind="member" entityId={member.id} />
       <p>{titleCase(member.state)}</p>
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -95,10 +100,50 @@ export function RosterEditor({
       >
         Save role
       </button>
-      <fieldset><legend>Customer arrival profile</legend>
-        <label>Technician bio<textarea maxLength={800} value={bio} onChange={e=>setBio(e.target.value)}/></label>
-        <label>Photo asset ID<input value={avatar} onChange={e=>setAvatar(e.target.value)} /></label>
-        <button disabled={busy} onClick={()=>save('updateTechnicianProfile','TechnicianProfileInput',{technicianBio:bio||null,avatarAssetId:avatar.trim()||null})}>Save arrival profile</button>
+      <fieldset>
+        <legend>Customer arrival profile</legend>
+        <label>
+          Technician bio
+          <textarea maxLength={800} value={bio} onChange={(e) => setBio(e.target.value)} />
+        </label>
+        <label>
+          Arrival photo
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              setAvatar('');
+              if (!file) return;
+              if (file.size > 1000000) {
+                setError('Choose a photo under 1 MB.');
+                return;
+              }
+              const reader = new FileReader();
+              setBusy(true);
+              reader.onload = () => {
+                setAvatar(String(reader.result).split(',')[1]);
+                setBusy(false);
+              };
+              reader.onerror = () => {
+                setError('Photo could not be read.');
+                setBusy(false);
+              };
+              reader.readAsDataURL(file);
+            }}
+          />
+        </label>
+        <button
+          disabled={busy}
+          onClick={() =>
+            save('updateTechnicianProfile', 'TechnicianProfileInput', {
+              technicianBio: bio || null,
+              avatarBase64: avatar || undefined,
+            })
+          }
+        >
+          Save arrival profile
+        </button>
       </fieldset>
       {option && (
         <fieldset>
@@ -171,7 +216,9 @@ export function RosterEditor({
           Reactivate teammate
         </button>
       )}
-      {member.state === 'active' && <OwnershipTransfer key={member.id} member={member} canStart={workspace.role === 'owner'}/>}
+      {member.state === 'active' && (
+        <OwnershipTransfer key={member.id} member={member} canStart={workspace.role === 'owner'} />
+      )}
       <button onClick={onClose}>Close team member</button>
     </section>
   );

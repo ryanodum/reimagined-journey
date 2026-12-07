@@ -23,14 +23,16 @@ export const dispatchSchema = `
  input DispatchReplanInput{commandId:ID!,memberId:ID!,day:String!}
  type DispatchAccess {schedule:Boolean!,scope:String,edit:Boolean!,assign:Boolean!,crew:Boolean!,optimize:Boolean!,findTime:Boolean!}
  input DispatchMoveInput {commandId:ID!,itemId:ID!,expectedVersion:Int!,day:String,startsAt:String,durationMinutes:Int}
- input DispatchAssignInput {commandId:ID!,itemId:ID!,expectedVersion:Int!,memberIds:[ID!]!}
- input DispatchAssignCrewInput {commandId:ID!,itemId:ID!,expectedVersion:Int!,crewIds:[ID!]!}
- input DispatchChangeInput {itemId:ID!,expectedVersion:Int!,day:String,startsAt:String,durationMinutes:Int,memberIds:[ID!],crewIds:[ID!]}
+ input DispatchAssignInput {overrideSkillCheck:Boolean,commandId:ID!,itemId:ID!,expectedVersion:Int!,memberIds:[ID!]!}
+ input DispatchAssignCrewInput {overrideSkillCheck:Boolean,commandId:ID!,itemId:ID!,expectedVersion:Int!,crewIds:[ID!]!}
+ input DispatchChangeInput {overrideSkillCheck:Boolean,itemId:ID!,expectedVersion:Int!,day:String,startsAt:String,durationMinutes:Int,memberIds:[ID!],crewIds:[ID!]}
  input DispatchBulkInput {commandId:ID!,changes:[DispatchChangeInput!]!}
  input DispatchMembershipInput {commandId:ID!,memberId:ID!,crewId:ID}
  input DispatchCrewInput {commandId:ID!,name:String!,crewId:ID}
  input DispatchPinInput {commandId:ID!,memberId:ID!,day:String!,visitId:ID!,pin:String}
- input DispatchOptimizeInput {commandId:ID!,memberId:ID,fromDay:String!,days:Int!}
+ input DispatchPointInput {latitude:Float!,longitude:Float!}
+ input DispatchDepotInput {commandId:ID!,address:String!,point:DispatchPointInput!}
+ input DispatchOptimizeInput {rebalanceDays:Boolean,startPoint:DispatchPointInput,endPoint:DispatchPointInput,commandId:ID!,memberId:ID,fromDay:String!,days:Int!}
  input DispatchFindInput {date:String!,memberIds:[ID!]!,propertyId:ID!,durationMinutes:Int!,earliest:String,latest:String,excludeItemId:ID}
  input DispatchCreateInput {commandId:ID!,kind:String!,title:String!,day:String,startsAt:String,durationMinutes:Int!,timezone:String!,propertyId:ID,memberIds:[ID!]}
  input DispatchHourWindow {weekday:Int!,start:String!,end:String!}
@@ -55,6 +57,7 @@ export const dispatchSchema = `
    saveDispatchCrew(input:DispatchCrewInput!):DispatchCrew!
    moveCrewMember(input:DispatchMembershipInput!):DispatchResources!
    pinRouteEndpoint(input:DispatchPinInput!):DispatchRoute!
+   setRouteDepot(input:DispatchDepotInput!):Boolean!
    optimizeAnytimeRoutes(input:DispatchOptimizeInput!):[DispatchRoute!]!
    reorderBacklog(input:DispatchRankInput!):DispatchItem!
    saveMasterRoute(input:DispatchMasterInput!):DispatchMasterRoute!
@@ -108,15 +111,19 @@ export const dispatchResolvers = {
     masterRoute: (_: unknown, { memberId }: { memberId: string }, ctx: ApiContext) =>
       tx(ctx, false, (db, p) => d.masterRoute(db, p, memberId)),
     findTeamTime: (_: unknown, { input }: { input: d.FindInput }, ctx: ApiContext) =>
-      tx(ctx, false, (db, p) => d.findTeamTime(db, p, input))
+      tx(ctx, false, (db, p) => d.findTeamTime(db, p, input)),
   },
   Mutation: {
     moveScheduleItem: change('OPS038'),
     assignWorkers: change('OPS043'),
     assignCrew: change('OPS050'),
-    bulkChangeSchedule: (_:unknown, {input}:{input:{commandId:string;changes:d.Change[]}}, ctx:ApiContext) => {
-      if (input.changes.length>1) ctx.extendCommandTimeout?.();
-      return tx(ctx,true,(db,p)=>d.changeSchedule(db,p,'OPS042',input));
+    bulkChangeSchedule: (
+      _: unknown,
+      { input }: { input: { commandId: string; changes: d.Change[] } },
+      ctx: ApiContext,
+    ) => {
+      if (input.changes.length > 1) ctx.extendCommandTimeout?.();
+      return tx(ctx, true, (db, p) => d.changeSchedule(db, p, 'OPS042', input));
     },
     createCalendarItem: command(d.createCalendarItem),
     saveDispatchCrew: command(d.saveDispatchCrew),
@@ -125,7 +132,8 @@ export const dispatchResolvers = {
     saveMasterRoute: command(d.saveMasterRoute),
     replanRemainingStops: command(d.replanRemainingStops),
     pinRouteEndpoint: command(d.pinRouteEndpoint),
+    setRouteDepot: command(d.setRouteDepot),
     optimizeAnytimeRoutes: command(d.optimizeAnytimeRoutes),
-    setDispatchHours: command(d.setDispatchHours)
-  }
+    setDispatchHours: command(d.setDispatchHours),
+  },
 };

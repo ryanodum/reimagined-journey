@@ -10,7 +10,7 @@ import { updateTechnicianProfile, assignTeamRole, deactivateTeamMember, getRegio
 import { commercialAccount, changeCommercialAccount } from '../../../packages/domains/src/commercial.ts';
 export const typeDefs = `
   type TechnicianProfile {id:ID!,technicianBio:String,avatarAssetId:ID}
-  input TechnicianProfileInput {requestId:ID!,memberId:ID!,technicianBio:String,avatarAssetId:ID}
+  input TechnicianProfileInput {avatarBase64:String,requestId:ID!,memberId:ID!,technicianBio:String,avatarAssetId:ID}
   type Viewer { sessionId: ID!, memberId: ID!, identityId: ID!, tenantId: ID!, roleKey: String! }
   type TeamMember { id: ID!, displayName: String!, role: String!, state: String!, preferredLocale: String!,technicianBio:String,avatarAssetId:ID }
   type RegionalSettings { country: String!, currency: String!, timezone: String!, weekStart: Int!, dateFormat: String!, hourCycle: Int! }
@@ -80,7 +80,7 @@ export const resolvers = {
   },
   Mutation: {
     changeCommercialAccount: (_:unknown,{input}:{input:Parameters<typeof changeCommercialAccount>[2]},ctx:ApiContext)=>withStaffContext(ctx,true,db=>changeCommercialAccount(db,ctx.actor,input)),
-    updateTechnicianProfile: permitted({...teamWrite,inputs:[...teamWrite.inputs,'technicianBio','avatarAssetId'],fields:['id','technicianBio','avatarAssetId']},updateTechnicianProfile),
+    updateTechnicianProfile: permitted({...teamWrite,inputs:[...teamWrite.inputs,'technicianBio','avatarAssetId','avatarBase64'],fields:['id','technicianBio','avatarAssetId']},updateTechnicianProfile),
     assignTeamRole: permitted({...teamWrite,inputs:[...teamWrite.inputs,'role']},assignTeamRole),
     deactivateTeamMember: permitted(teamWrite,deactivateTeamMember),
     reactivateTeamMember: permitted(teamWrite,reactivateTeamMember),

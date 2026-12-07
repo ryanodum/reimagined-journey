@@ -1,4 +1,6 @@
 'use client';
+import { RecordBusinessUnit } from '../BusinessUnitsPanel';
+import { EquipmentPanel } from '../EquipmentPanel';
 import '../operations.css';
 import { useWebLocale } from '../WebLocale';
 import Link from 'next/link';
@@ -659,7 +661,9 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
           <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
             {section === 'details' ? (
               <>
+      <RecordBusinessUnit kind="job" id={job.id}/>
                 <JobOverview job={job} />
+                <EquipmentPanel jobId={job.id} propertyId={job.propertyId} clientId={job.clientId}/>
                 <ChangeOrdersPanel job={job} reloadJob={async () => setJob(await readJob(id))} />
                 <details className="job-edit-disclosure">
                   <summary>{t(job.canEdit ? 'Edit job details' : 'Additional job details')}</summary>

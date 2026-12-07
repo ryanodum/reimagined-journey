@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Property } from '../lib/models';
 import { graph, message } from '../lib/staff';
 
+import { LocationMap } from '@fsm/ui/location-map';
 type Suggestion = { placeId: string; label: string; provider: string };
 type Address = {
   line: string;
@@ -184,6 +185,13 @@ export function PropertyAddressFields({ clientId, property }: { clientId: string
       </div>
       <details>
         <summary>Map pin</summary>
+        <LocationMap
+          destination={{ latitude: Number(address.latitude) || 0, longitude: Number(address.longitude) || 0 }}
+          onPick={(p) =>
+            setAddress((a) => ({ ...a, latitude: p.latitude.toFixed(6), longitude: p.longitude.toFixed(6) }))
+          }
+        />
+        <small>Select a point on the map to move the service pin.</small>
         <div className="cols">
           <label>
             Latitude

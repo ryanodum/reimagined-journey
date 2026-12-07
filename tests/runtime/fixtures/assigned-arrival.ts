@@ -1,3 +1,4 @@
+import { LocalBookingRoutes } from '../../../packages/domains/src/booking-routing.ts';
 import assert from 'node:assert/strict';
 import { randomUUID as uuid } from 'node:crypto';
 import type { Pool } from 'pg';
@@ -106,8 +107,11 @@ export async function verifyAssignedArrival({
   assert.match(a.technician.avatarUrl, /^data:image\/jpeg;base64,/);
   assert.equal(a.latitude, 44.49);
   assert.equal(a.destination.longitude, longitude);
-  assert.equal(a.etaMinutes, 15);
-  assert(Math.abs(Date.parse(a.estimatedArrivalAt) - Date.now() - 15 * 60000) < 60000);
+  const drivingMinutes = Math.ceil(
+    (await new LocalBookingRoutes().seconds({ latitude: 44.49, longitude: -73.22 }, a.destination)) / 60,
+  );
+  assert.equal(a.etaMinutes, drivingMinutes);
+  assert(Math.abs(Date.parse(a.estimatedArrivalAt) - Date.now() - drivingMinutes * 60000) < 60000);
   assert.equal(a.arrivalWindowMinutes, 30);
   assert.doesNotMatch(r.body, /private|storage_key|@example|12065550207|hourly|wage|instructions/i);
   await query('UPDATE schedule_items SET version=version+1 WHERE tenant_id=$1 AND id=$2', [itemId]);

@@ -70,6 +70,7 @@ const summary = `j.id,j.job_number::text number,j.title,j.kind,j.status,j.versio
 const joins = `FROM jobs j JOIN clients c ON(c.tenant_id,c.id)=(j.tenant_id,j.client_id) JOIN properties p ON(p.tenant_id,p.id)=(j.tenant_id,j.property_id)`;
 const statusFilter = `CASE $6
   WHEN 'all' THEN true WHEN 'active' THEN j.status='active' WHEN 'action_required' THEN j.status='action_required'
+  WHEN 'unscheduled' THEN j.status IN ('active','action_required') AND NOT EXISTS (SELECT FROM visits v JOIN schedule_items s ON (s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id) WHERE (v.tenant_id,v.job_id)=(j.tenant_id,j.id) AND s.state='open' AND s.local_day IS NOT NULL)
   WHEN 'closed' THEN j.status='closed' WHEN 'archived' THEN j.status='archived'
   WHEN 'requires_invoicing' THEN j.status='requires_invoicing' OR (j.status NOT IN ('closed','archived') AND (
     EXISTS(SELECT FROM billing_schedules b WHERE (b.tenant_id,b.job_id)=(j.tenant_id,j.id)
@@ -93,7 +94,7 @@ export async function listJobs(db: PoolClient, ctx: JobContext, args: ListJobsIn
     offset < 0 ||
     ![
       'all',
-      'active',
+      'active','unscheduled',
       'action_required',
       'requires_invoicing',
       'late',
@@ -237,7 +238,7 @@ async function assertProperty(db: PoolClient, t: string, c: string, p: string) {
   if (
     !(
       await db.query(
-        'SELECT FROM properties p JOIN clients c ON(c.tenant_id,c.id)=(p.tenant_id,p.client_id) WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.id=$3 AND p.merged_into IS NULL AND c.merged_into IS NULL AND c.archived_at IS NULL',
+        'SELECT FROM properties p JOIN clients c ON(c.tenant_id,c.id)=(p.tenant_id,p.client_id) WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.id=$3 AND p.merged_into IS NULL AND p.archived_at IS NULL AND c.merged_into IS NULL AND c.archived_at IS NULL',
         [t, c, uuid(p)],
       )
     ).rowCount

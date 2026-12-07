@@ -27,10 +27,38 @@ export function ClientRecord({ id }: { id: string }) {
   const [insightLinks, setInsightLinks] = useState<string[]>([]);
   const [actions, setActions] = useState<string[]>([]),
     [hubBusy, setHubBusy] = useState(false);
+  const [tagInput, setTagInput] = useState('');
+  async function editTag(label: string, remove: boolean) {
+    try {
+      await graph('mutation($i:BulkTagClientsInput!){bulkTagClients(input:$i)}', {
+        i: {
+          requestId: crypto.randomUUID(),
+          clientIds: [id],
+          add: remove ? [] : [label],
+          remove: remove ? [label] : [],
+        },
+      });
+      setTagInput('');
+      reload((n) => n + 1);
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+  async function archiveProperty(p: Client['properties'][number]) {
+    const op = p.archivedAt ? 'restoreProperty' : 'archiveProperty';
+    try {
+      await graph('mutation($i:ArchivePropertyInput!){' + op + '(input:$i){id}}', {
+        i: { requestId: crypto.randomUUID(), clientId: id, propertyId: p.id, expectedRevision: p.revision },
+      });
+      reload((n) => n + 1);
+    } catch (e) {
+      setError(message(e));
+    }
+  }
   const editor = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (client?.id === id && window.location.hash === '#contacts')
-      document.getElementById('contacts')?.scrollIntoView();
+    if (client?.id === id && ['#contacts', '#memberships'].includes(window.location.hash))
+      document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
   }, [id, client?.id]);
   const propertyVersions = client?.properties.map((p) => p.id + '-' + p.revision).join(',') ?? '';
   useEffect(() => {
@@ -57,9 +85,9 @@ export function ClientRecord({ id }: { id: string }) {
   useEffect(() => {
     let active = true;
     setError('');
-    graph<{ clientDetail: Client; clientActions: string[]; clientMediaAvailable:boolean }>(
-      `query Record($id:ID!){clientDetail(clientId:$id){${detailFields}} clientActions(clientId:$id) clientMediaAvailable(clientId:$id)}`,
-      { id }
+    graph<{ clientDetail: Client; clientActions: string[]; clientMediaAvailable: boolean }>(
+      `query Record($id:ID!){clientDetail(clientId:$id,includeArchivedProperties:true){${detailFields}} clientActions(clientId:$id) clientMediaAvailable(clientId:$id)}`,
+      { id },
     )
       .then((r) => {
         if (active) {
@@ -151,8 +179,14 @@ export function ClientRecord({ id }: { id: string }) {
           </div>
         </div>
         <div className="actions">
-          <Link className="secondary" href={"/clients/"+id+"/contacts"}>Notification preferences</Link>
-          {mediaAvailable&&<Link className="secondary" href={"/clients/"+id+"/media"}>Files &amp; media</Link>}
+          <Link className="secondary" href={'/clients/' + id + '/contacts'}>
+            Notification preferences
+          </Link>
+          {mediaAvailable && (
+            <Link className="secondary" href={'/clients/' + id + '/media'}>
+              Files &amp; media
+            </Link>
+          )}
           {actions.includes('editClient') && (
             <button className="primary" onClick={() => begin({ kind: 'client' })}>
               Edit client
@@ -310,7 +344,9 @@ export function ClientRecord({ id }: { id: string }) {
                         Assign contact
                       </button>
                     )}
-                    <Link className="text-button" href={'/properties/' + p.id + '/measurements'}>Roof measurements</Link>
+                    <Link className="text-button" href={'/properties/' + p.id + '/measurements'}>
+                      Roof measurements
+                    </Link>
                     {insightLinks.includes(p.id) && (
                       <Link className="text-button" href={'/properties/' + p.id + '/intelligence'}>
                         Property insights
@@ -324,6 +360,12 @@ export function ClientRecord({ id }: { id: string }) {
                   </div>
                 </div>
                 <div className="property-custom">
+                  {actions.includes('updateProperty') && (
+                    <button onClick={() => archiveProperty(p)}>
+                      {p.archivedAt ? 'Restore property' : 'Archive property'}
+                    </button>
+                  )}
+                  {p.archivedAt && <span>Archived property</span>}
                   <EquipmentPanel propertyId={p.id} clientId={id} />
                   <RecordCustomFields entityKind="property" entityId={p.id} />
                 </div>
@@ -391,29 +433,62 @@ export function ClientRecord({ id }: { id: string }) {
           )}
         </div>
       </section>
-      {(client.tags.length > 0 || client.attributions.length > 0) && (
+      {(actions.includes('bulkTagClients') || client.tags.length > 0 || client.attributions.length > 0) && (
         <section className="record-section">
           <h2>Tags and attribution</h2>
           <div className="meta">
             {client.tags.map((t) => (
               <span className="status" key={t}>
-                {t}
+                {t}{' '}
+                {actions.includes('bulkTagClients') && (
+                  <button aria-label={'Remove tag ' + t} onClick={() => editTag(t, true)}>
+                    ×
+                  </button>
+                )}
               </span>
             ))}
           </div>
+          {actions.includes('bulkTagClients') && (
+            <label>
+              Add tag <input value={tagInput} onChange={(e) => setTagInput(e.target.value)} />
+              <button disabled={!tagInput.trim()} onClick={() => editTag(tagInput.trim(), false)}>
+                Add
+              </button>
+            </label>
+          )}
           {client.attributions.map((a, i) => (
             <p key={i}>{[a.source, a.medium, a.campaign, a.term, a.content].filter(Boolean).join(' / ')}</p>
           ))}
         </section>
       )}
-      <MembershipsPanel clientId={id} />
+      <div id="memberships">
+        <MembershipsPanel clientId={id} />
+      </div>
       <RecordCustomFields entityKind="client" entityId={id} />
-      {client.contacts.some(contact=>contact.methods.some(m=>m.kind==='phone'))&&<Link href={'/clients/'+id+'/call'}>Call from Quo</Link>}
-        {client.billingAddress && <section className="panel"><h2>Billing address</h2><address>
-          {client.billingAddress.addressLine}<br/>{client.billingAddress.line2 && <>{client.billingAddress.line2}<br/></>}
-          {[client.billingAddress.city, client.billingAddress.region, client.billingAddress.postalCode].filter(Boolean).join(' ')}<br/>{client.billingAddress.countryCode}
-        </address></section>}
-        <CustomerHistory clientId={id} />
+      {client.contacts.some((contact) => contact.methods.some((m) => m.kind === 'phone')) && (
+        <Link href={'/clients/' + id + '/call'}>Call from Quo</Link>
+      )}
+      {client.billingAddress && (
+        <section className="panel">
+          <h2>Billing address</h2>
+          <address>
+            {client.billingAddress.addressLine}
+            <br />
+            {client.billingAddress.line2 && (
+              <>
+                {client.billingAddress.line2}
+                <br />
+              </>
+            )}
+            {[client.billingAddress.city, client.billingAddress.region, client.billingAddress.postalCode]
+              .filter(Boolean)
+              .join(' ')}
+            <br />
+            {client.billingAddress.countryCode}
+          </address>
+        </section>
+      )}
+      <CustomerHistory clientId={id} />
       <div className="actions record-tools">
         {client.lifecycle === 'lead' && actions.includes('convertLead') && (
           <button className="secondary" onClick={() => begin({ kind: 'convert' })}>
@@ -477,11 +552,13 @@ function Inquiry({
         Property
         <select name="property" aria-label="Property">
           <option value="">No property selected</option>
-          {client.properties.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label || p.addressLine}
-            </option>
-          ))}
+          {client.properties
+            .filter((p) => !p.archivedAt)
+            .map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label || p.addressLine}
+              </option>
+            ))}
         </select>
       </label>
       <Alert>{error}</Alert>

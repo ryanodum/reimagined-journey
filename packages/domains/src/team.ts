@@ -124,15 +124,90 @@ function projection(row: TeamMember): TeamMember {
   return {id:row.id,displayName:row.displayName,role:row.role,state:row.state,preferredLocale:row.preferredLocale};
 }
 
-export async function updateTechnicianProfile(db:PoolClient,actor:TeamActor,input:MemberCommand & {technicianBio?:string|null;avatarAssetId?:string|null}){
-  const member=uuid(input.memberId),bio=input.technicianBio?.trim()||null,avatar=input.avatarAssetId?uuid(input.avatarAssetId):null;
-  if(bio && bio.length>800) throw new TeamError('INVALID_INPUT','Use a technician bio of up to 800 characters.');
-  return teamCommand(db,actor,'team','member.arrival_profile_updated',input.requestId,'member',member,[input.technicianBio!==undefined,bio,input.avatarAssetId!==undefined,avatar],async()=>{
-    const photo=avatar?await (await import('./service-notices.ts')).arrivalAvatar(db,actor.tenantId,avatar):null;
-    const value=(await db.query('UPDATE members SET technician_bio=CASE WHEN $5 THEN $3 ELSE technician_bio END,avatar_asset_id=CASE WHEN $6 THEN $4 ELSE avatar_asset_id END,avatar_preview=CASE WHEN $6 THEN $7 ELSE avatar_preview END WHERE tenant_id=$1 AND id=$2 RETURNING id,technician_bio "technicianBio",avatar_asset_id "avatarAssetId"',[actor.tenantId,member,bio,avatar,input.technicianBio!==undefined,input.avatarAssetId!==undefined,photo])).rows[0];
-    if(!value) throw new TeamError('NOT_FOUND','Technician unavailable.');
-    return {value,diff:{profileUpdated:true}};
-  });
+export async function updateTechnicianProfile(
+  db: PoolClient,
+  actor: TeamActor,
+  input: MemberCommand & {
+    technicianBio?: string | null;
+    avatarAssetId?: string | null;
+    avatarBase64?: string | null;
+  },
+) {
+  const member = uuid(input.memberId),
+    bio = input.technicianBio?.trim() || null,
+    avatar = input.avatarAssetId ? uuid(input.avatarAssetId) : null;
+  if (bio && bio.length > 800)
+    throw new TeamError('INVALID_INPUT', 'Use a technician bio of up to 800 characters.');
+  return teamCommand(
+    db,
+    actor,
+    'team',
+    'member.arrival_profile_updated',
+    input.requestId,
+    'member',
+    member,
+    [
+      input.technicianBio !== undefined,
+      bio,
+      input.avatarAssetId !== undefined,
+      avatar,
+      input.avatarBase64 ? createHash('sha256').update(input.avatarBase64).digest('hex') : null,
+    ],
+    async () => {
+      let photoId = avatar;
+      if (input.avatarBase64) {
+        if (input.avatarBase64.length > 1500000)
+          throw new TeamError('INVALID_INPUT', 'Choose an image smaller than 1 MB.');
+        const { default: sharp } = await import('sharp');
+        const bytes = Buffer.from(input.avatarBase64, 'base64');
+        const image = sharp(bytes, { limitInputPixels: 32000000, failOn: 'warning' });
+        const meta = await image.metadata();
+        if (!['png', 'jpeg', 'webp'].includes(meta.format ?? ''))
+          throw new TeamError('INVALID_INPUT', 'Choose a PNG, JPEG or WebP photo.');
+        const preview = await image
+          .rotate()
+          .resize(256, 256, { fit: 'cover' })
+          .jpeg({ quality: 82 })
+          .toBuffer();
+        photoId = (
+          await db.query(
+            `INSERT INTO media_assets(tenant_id,created_by,storage_key,byte_length,mime_type,display_name,sha256,scan_state)
+        VALUES($1,$2,$3,$4,'image/jpeg','Arrival profile photo',$5,'ready') RETURNING id`,
+            [
+              actor.tenantId,
+              actor.memberId,
+              'arrival/' + input.requestId,
+              preview.length,
+              createHash('sha256').update(preview).digest(),
+            ],
+          )
+        ).rows[0].id;
+        await db.query(
+          "INSERT INTO quote_asset_content(tenant_id,id,preview,preview_mime) VALUES($1,$2,$3,'image/jpeg')",
+          [actor.tenantId, photoId, preview],
+        );
+      }
+      const photo = photoId
+        ? await (await import('./service-notices.ts')).arrivalAvatar(db, actor.tenantId, photoId!)
+        : null;
+      const value = (
+        await db.query(
+          'UPDATE members SET technician_bio=CASE WHEN $5 THEN $3 ELSE technician_bio END,avatar_asset_id=CASE WHEN $6 THEN $4 ELSE avatar_asset_id END,avatar_preview=CASE WHEN $6 THEN $7 ELSE avatar_preview END WHERE tenant_id=$1 AND id=$2 RETURNING id,technician_bio "technicianBio",avatar_asset_id "avatarAssetId"',
+          [
+            actor.tenantId,
+            member,
+            bio,
+            photoId,
+            input.technicianBio !== undefined,
+            input.avatarAssetId !== undefined || !!input.avatarBase64,
+            photo,
+          ],
+        )
+      ).rows[0];
+      if (!value) throw new TeamError('NOT_FOUND', 'Technician unavailable.');
+      return { value, diff: { profileUpdated: true } };
+    },
+  );
 }
 export async function listTeamMembers(db: PoolClient, actor: TeamActor, options: {limit?: number; afterId?: string | null} = {}): Promise<TeamMember[]> {
   await requireAdmin(db,actor,'team',false);

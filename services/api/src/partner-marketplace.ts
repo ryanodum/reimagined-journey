@@ -5,6 +5,7 @@ import {continuedMarketplace} from './continued-marketplace.ts';
 import {marketingPartnerResolvers,marketingPartnerSchema,registerMarketingForms} from './partner-marketing.ts';
 import {jobAgreements,draftJobAgreement,agreementKind} from '../../../packages/domains/src/job-agreements.ts';
 import {materialResolvers,materialSchema} from './supplier-materials.ts';
+import { configuredBookingRoutes, type BookingPoint } from '../../../packages/domains/src/booking-routing.ts';
 import {arrivalGraceMinutes,fleetMarkers,shareArrival} from '../../../packages/domains/src/partner-fleet.ts';
 import {hash} from '../../../packages/connectors/src/partner-rails.ts';
 import { GraphQLError } from 'graphql';
@@ -182,13 +183,29 @@ export function registerPartnerMarketplace(
   registerMarketingForms(app,pool);
   registerResponsibid(app,pool);registerCustomerPartners(app,pool);
   registerZapier(app,pool);
+  // Viewers polling the same observation share a single provider request.
+  const paths = new Map<string, Promise<BookingPoint[]>>();
+  function arrivalPath(from: BookingPoint, to: BookingPoint) {
+    const key = [from.latitude, from.longitude, to.latitude, to.longitude].join('/');
+    const cached = paths.get(key);
+    if (cached) return cached;
+    const path = configuredBookingRoutes().path(from, to).catch(() => []);
+    if (paths.size < 512) {
+      paths.set(key, path);
+      setTimeout(() => paths.delete(key), 60_000).unref();
+    }
+    return path;
+  }
   app.get<{Params:{token:string}}>('/public/arrival/:token',async(req,rep)=>{
     if(!/^[a-zA-Z0-9_-]{43}$/.test(req.params.token))return rep.code(404).send();
     const view=(await pool.query('SELECT * FROM fsm.arrival_status($1)',[hash(req.params.token)])).rows[0];
     rep.header('Cache-Control','no-store').header('Referrer-Policy','no-referrer');
     if(!view) return rep.code(404).send({error:{code:'NOT_AVAILABLE',message:'Live arrival information has expired.'}});
     const estimatedArrivalAt=new Date(view.expiresAt.getTime()-arrivalGraceMinutes*60000).toISOString();
-    return {...view,estimatedArrivalAt};
+    const route = view.destination
+      ? await arrivalPath({ latitude: view.latitude, longitude: view.longitude }, view.destination)
+      : [];
+    return { ...view, estimatedArrivalAt, route };
   });
   app.register(async function partnerCallbacks(routes) {
     routes.addContentTypeParser(

@@ -12,6 +12,7 @@ type Contact = {
   preferences: Record<string, boolean>;
 };
 type Appointment = {
+  trackingMemberId?: string;
   item: string;
   revision: number;
   kind: 'visit' | 'assessment';
@@ -91,6 +92,7 @@ export function AppointmentActions({ id }: { id: string }) {
       .then((r) => setTeam(r.teamMembers.filter((m) => m.state === 'active')))
       .catch(() => {});
   }, []);
+  const [trackingUrl, setTrackingUrl] = useState('');
   const [slot, setSlot] = useState<Appointment>(),
     [contact, setContact] = useState(''),
     [kind, type] = useState('booking'),
@@ -110,7 +112,7 @@ export function AppointmentActions({ id }: { id: string }) {
         if (live) {
           setSlot(v);
           setContact(v.contacts[0]?.id ?? '');
-          setEta(v.lastEta ?? 15);
+          setEta(Math.max(5, Math.min(60, v.lastEta ?? 15)));
         }
       })
       .catch((e) => live && say(message(e)));
@@ -133,7 +135,7 @@ export function AppointmentActions({ id }: { id: string }) {
         channel: kind === 'on_my_way' ? 'sms' : channel,
         ...(channel === 'email' && kind !== 'on_my_way' && reply ? { replyMemberId: reply } : {}),
         ...(body ? { body } : {}),
-        ...(kind === 'on_my_way' ? { etaMinutes: eta } : {}),
+        ...(kind === 'on_my_way' ? { etaMinutes: eta, trackingMemberId: slot.trackingMemberId } : {}),
       };
       if (action === 'preview') {
         const v = await graph<{ appointmentNoticePreview: Preview }>(
@@ -148,7 +150,13 @@ export function AppointmentActions({ id }: { id: string }) {
           on_my_way: 'sendOnMyWay',
           reschedule: 'rescheduleVisitNotice',
         }[kind]!;
-        await mutation(method, 'NoticeInput', { ...input, decision: action }, '{state}');
+        const result = await mutation<{ trackingUrl?: string }>(
+          method,
+          'NoticeInput',
+          { ...input, decision: action },
+          '{state trackingUrl}',
+        );
+        setTrackingUrl(result.trackingUrl ?? '');
         say(action === 'skip' ? 'Reschedule notice skipped.' : 'Message queued for delivery.');
         setPreview(undefined);
       }
@@ -161,6 +169,11 @@ export function AppointmentActions({ id }: { id: string }) {
   return (
     <section className="card">
       <h1>Appointment messages</h1>
+      {trackingUrl && (
+        <a href={trackingUrl} target="_blank" rel="noreferrer">
+          Open live arrival tracking
+        </a>
+      )}
       {slot && (
         <>
           <p>
@@ -183,7 +196,7 @@ export function AppointmentActions({ id }: { id: string }) {
           <ContactSelect value={contact} contacts={slot.contacts} onChange={setContact} />
           {kind === 'on_my_way' ? (
             <label>
-              Arrival in minutes
+              Fallback arrival in minutes
               <input
                 type="number"
                 min={5}

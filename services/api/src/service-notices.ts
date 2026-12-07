@@ -16,7 +16,8 @@ import {
 import { providerVerified, telephonyMode } from '../../../packages/connectors/src/telephony.ts';
 import { admit } from './budget.ts';
 import { requestSource } from './source.ts';
-export const serviceNoticeSchema = `type NoticeResult{id:ID!,state:String!} type NoticePreview{body:String!,subject:String!,callback:String!,linkEnabled:Boolean!,recipient:String!}
+export const serviceNoticeSchema = `input TechnicianLocationInput{latitude:Float!,longitude:Float!,headingDeg:Float,speedMps:Float,accuracyMeters:Float,observedAt:String}
+type NoticeResult{id:ID!,state:String!,trackingUrl:String,etaMinutes:Int} type NoticePreview{body:String!,subject:String!,callback:String!,linkEnabled:Boolean!,recipient:String!}
 input NoticeInput{commandId:ID!,scheduleId:ID!,contactId:ID!,channel:String!,expectedRevision:Int!,body:String,subject:String,etaMinutes:Int,decision:String,replyMemberId:ID,trackingMemberId:ID}
 input NoticeRule {slot:Int!,channel:String!,offsetMinutes:Int!,localTime:String,enabled:Boolean!}
 input NoticeRules{commandId:ID!,kind:String!,rules:[NoticeRule!]!}
@@ -28,7 +29,7 @@ input NoticeSurvey{commandId:ID!,jobId:ID!,contactId:ID!,includeSurvey:Boolean!,
 input NoticeFile{commandId:ID!,clientId:ID!,name:String!,mimeType:String!,base64:String!}
 input GeneralMessage{commandId:ID!,clientId:ID!,contactId:ID!,subject:String!,body:String!,cc:[String!],bcc:[String!],fileIds:[ID!],workType:String,replyMemberId:ID}
 extend type Query{serviceNoticeSettings:Answers!,serviceNoticeAppointment(scheduleId:ID!):Answers!,serviceNoticeContacts(clientId:ID!):Answers!,appointmentNoticePreview(kind:String!,input:NoticeInput!):NoticePreview!,replyWorkAlerts:Answers!}
-extend type Mutation{setAppointmentLinkVisibility(input:NoticeConfig!):Answers!,scheduleAppointmentReminders(input:NoticeRules!):Boolean!,confirmScheduledBooking(input:NoticeInput!):NoticeResult!,sendAppointmentReminder(input:NoticeInput!):NoticeResult!,rescheduleVisitNotice(input:NoticeInput!):NoticeResult!,sendOnMyWay(input:NoticeInput!):NoticeResult!,setServiceNoticeTemplate(input:NoticeTemplate!):Boolean!,setServiceCallbackPhone(number:String!):Boolean!,setReplyRouting(input:NoticeRouting!):Boolean!,configureContactNotices(input:NoticePreference!):Boolean!,sendJobSurvey(input:NoticeSurvey!):NoticeResult!,uploadServiceNoticeFile(input:NoticeFile!):ID!,composeBrandedMessage(input:GeneralMessage!):NoticeResult!}
+extend type Mutation{setAppointmentLinkVisibility(input:NoticeConfig!):Answers!,scheduleAppointmentReminders(input:NoticeRules!):Boolean!,confirmScheduledBooking(input:NoticeInput!):NoticeResult!,sendAppointmentReminder(input:NoticeInput!):NoticeResult!,rescheduleVisitNotice(input:NoticeInput!):NoticeResult!,reportTechnicianLocation(input:TechnicianLocationInput!):Boolean!,sendOnMyWay(input:NoticeInput!):NoticeResult!,setServiceNoticeTemplate(input:NoticeTemplate!):Boolean!,setServiceCallbackPhone(number:String!):Boolean!,setReplyRouting(input:NoticeRouting!):Boolean!,configureContactNotices(input:NoticePreference!):Boolean!,sendJobSurvey(input:NoticeSurvey!):NoticeResult!,uploadServiceNoticeFile(input:NoticeFile!):ID!,composeBrandedMessage(input:GeneralMessage!):NoticeResult!}
 `;
 async function staff<T>(
   c: ApiContext,
@@ -54,11 +55,7 @@ export const serviceNoticeResolvers = {
       staff(c, false, (db, p) => N.noticeAppointment(db, p, a.scheduleId)),
     serviceNoticeContacts: (_: unknown, a: { clientId: string }, c: ApiContext) =>
       staff(c, false, (db, p) => N.contactOptions(db, p, a.clientId)),
-    appointmentNoticePreview: (
-      _: unknown,
-      a: { kind: N.Purpose; input: N.NoticeInput },
-      c: ApiContext
-    ) =>
+    appointmentNoticePreview: (_: unknown, a: { kind: N.Purpose; input: N.NoticeInput }, c: ApiContext) =>
       staff(c, true, async (db, p) => {
         if (!['booking', 'reminder', 'reschedule', 'on_my_way'].includes(a.kind))
           N.deny('INVALID_INPUT', 'Choose an appointment notice.');
@@ -72,7 +69,7 @@ export const serviceNoticeResolvers = {
           'CC-017',
           { tenantId: p.account.id, id: p.principal.id, ownerId: p.principal.id },
           undefined,
-          true
+          true,
         );
         const alerts = (
           await db.query(
@@ -85,7 +82,7 @@ export const serviceNoticeResolvers = {
           FROM document_reply_notices a LEFT JOIN quotes q ON(q.tenant_id,q.id)=(a.tenant_id,a.quote_id) AND q.reverted_at IS NULL
           LEFT JOIN invoices i ON(i.tenant_id,i.id)=(a.tenant_id,a.invoice_id) WHERE a.tenant_id=$1 AND a.delegate_id=$2
         ) alerts WHERE "workId" IS NOT NULL AND "clientId" IS NOT NULL ORDER BY "createdAt" DESC LIMIT 50`,
-            [p.account.id, p.principal.id]
+            [p.account.id, p.principal.id],
           )
         ).rows;
         const permitted = [];
@@ -115,7 +112,7 @@ export const serviceNoticeResolvers = {
             record = await N.appointmentTarget(
               db,
               p.account.id,
-              await N.appointment(db, p.account.id, alert.workId)
+              await N.appointment(db, p.account.id, alert.workId),
             );
           if (N.canViewReplyWork(p, alert.workType, customer, record)) {
             const { id, workType, createdAt, subject } = alert;
@@ -131,15 +128,8 @@ export const serviceNoticeResolvers = {
     confirmScheduledBooking: queue('booking'),
     sendAppointmentReminder: queue('reminder'),
     rescheduleVisitNotice: queue('reschedule'),
-    sendOnMyWay: (_:unknown,{input}:{input:N.NoticeInput},c:ApiContext)=>staff(c,true,async(db,p)=>{
-      if(!input.trackingMemberId) return N.queueAppointment(db,p,input,'on_my_way');
-      if(input.channel!=='sms') return N.deny('INVALID_INPUT','Live arrival links require an SMS notice.');
-      const slot=await N.appointment(db,c.actor.tenantId,input.scheduleId);
-      if(!slot.visit) return N.deny('INVALID_INPUT','Choose a scheduled visit.');
-      const {shareArrival}=await import('../../../packages/domains/src/partner-fleet.ts');
-      return shareArrival(db,{actor:c.actor,policy:p},{commandId:input.commandId,visitId:slot.visit,contactId:input.contactId,
-        memberId:input.trackingMemberId,revision:input.expectedRevision,etaMinutes:input.etaMinutes??0});
-    }),
+    sendOnMyWay: write(N.sendOnMyWay),
+    reportTechnicianLocation: write(N.reportTechnicianLocation),
     setServiceNoticeTemplate: write(N.saveNoticeTemplate),
     setServiceCallbackPhone: (_: unknown, a: { number: string }, c: ApiContext) =>
       staff(c, true, (db, p) => N.updateCallbackPhone(db, p, a.number)),
