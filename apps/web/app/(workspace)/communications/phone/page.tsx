@@ -1,4 +1,4 @@
 import VoipPanel from '../../../../components/VoipPanel';
 export default function Page() {
-  return <VoipPanel />;
+  return <><nav><a href="/communications/phone/qa">Call quality scorecards</a></nav><VoipPanel /></>;
 }

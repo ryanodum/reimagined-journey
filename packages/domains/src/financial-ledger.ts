@@ -52,6 +52,7 @@ export async function financialCommand<T>(
   return result;
 }
 const controls = {
+  retainage_receivable: ['RETAR', 'Construction retainage receivable', 'asset'],
   accounts_receivable: ['AR', 'Accounts receivable', 'asset'],
   sales_revenue: ['SVCREV', 'Service revenue', 'income'],
   sales_discounts: ['SVCDISC', 'Sales discounts', 'income'],
