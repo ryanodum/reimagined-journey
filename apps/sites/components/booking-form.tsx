@@ -224,6 +224,12 @@ export function BookingForm({
         ...(referralCode ? { referralCode } : {}),
         ...(slot ? { booking: { startsAt: slot.startsAt } } : {})
       };
+      if (submitRequest) {
+        const metadata=Object.entries(photos).flatMap(([questionId,files])=>files.map(f=>({questionId,name:f.name,mimeType:f.type,base64:''})));
+        const overhead=new TextEncoder().encode(JSON.stringify({...payload,photos:metadata,submissionKey:crypto.randomUUID()})).length;
+        const encoded=Object.values(photos).flat().reduce((bytes,f)=>bytes+4*Math.ceil(f.size/3),overhead);
+        if (encoded>16*1024*1024) throw Error('The combined answers and photos exceed the 16 MB chat request limit.');
+      }
       const images = await Promise.all(
         Object.entries(photos).flatMap(([questionId, files]) =>
           files.map(async (file) => ({
@@ -286,6 +292,10 @@ export function BookingForm({
     }
     setError('');
     const next = { ...photos, [question]: files };
+    if (submitRequest && Object.values(next).flat().reduce((bytes,file)=>bytes+4*Math.ceil(file.size/3),0)>=16*1024*1024) {
+      setError('The combined photos exceed the 16 MB chat request limit. Choose smaller photos.');
+      return false;
+    }
     if (storageKey) {
       // Duplicating a tab copies sessionStorage, so previous snapshots can still
       // belong to another active draft. Retire those only through expiration.
@@ -320,9 +330,11 @@ export function BookingForm({
     }).format(new Date(start));
   const receiptLines = receipt?.services ?? [];
   const estimate = new Map<string,bigint>();
-  for (const line of receiptLines) {
+  const selectedLines=form.services.filter(s=>selected[s.id]>0).map(s=>({...s,quantity:selected[s.id]}));
+  for (const line of receipt ? receiptLines : selectedLines) {
     estimate.set(line.currency,(estimate.get(line.currency) ?? 0n)+BigInt(line.unitPriceMinor)*BigInt(line.quantity));
   }
+  const estimatedTotal = [...estimate].map(([currency,total])=>formatMoney(total.toString(),currency)).join(' + ');
   const duration = receipt?.booking?.startsAt && receipt.booking.endsAt
     ? Math.round((Date.parse(receipt.booking.endsAt)-Date.parse(receipt.booking.startsAt))/60000)
     : receiptLines.reduce((minutes,line)=>minutes+line.unitDurationMinutes*line.quantity,0);
@@ -381,7 +393,7 @@ export function BookingForm({
               <p className="intro" role="status" tabIndex={-1} ref={receiptNotice}>
                 {booked
                   ? 'Your appointment has been scheduled.'
-                  : form.approvalRequired
+                  : form.bookingType !== 'request' && form.approvalRequired
                     ? 'The team will review your requested appointment.'
                     : 'The team will review your service request.'}
               </p>
@@ -404,7 +416,7 @@ export function BookingForm({
                     {line.name} × {line.quantity} · {formatMoney((BigInt(line.unitPriceMinor)*BigInt(line.quantity)).toString(),line.currency)}
                   </li>)}</ul></dd>
                   <dt>Estimated service total</dt>
-                  <dd>{[...estimate].map(([currency,total])=>formatMoney(total.toString(),currency)).join(' + ')}</dd>
+                  <dd>{estimatedTotal}</dd>
                 </>}
                 {duration > 0 && <><dt>{appointment ? 'Appointment duration' : 'Estimated service duration'}</dt><dd>{duration} minutes</dd></>}
                 <dt>Request reference</dt>
@@ -601,6 +613,7 @@ export function BookingForm({
                   )}
                 </dl>
               )}
+              {final && estimatedTotal && <p>Estimated service total <strong>{estimatedTotal}</strong></p>}
               <div className="actions">
                 {page > 0 && (
                   <button className="back fw-button fw-button--secondary" disabled={busy || resolvingAddress} type="button" onClick={() => move(page - 1)}>

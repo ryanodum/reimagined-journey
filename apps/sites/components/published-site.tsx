@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { SiteChat } from './site-chat';
 import { VisitConsent } from './visit-consent';
 export interface PublicPage {
+  canonicalHost:string;
   revision: number;
   theme: { accent: string; businessName: string; font: string; logoId?: string };
   slug: string;

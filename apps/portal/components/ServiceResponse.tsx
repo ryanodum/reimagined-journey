@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 type Info = {
   business: string;
   title: string;
-  confirmed?: boolean;
+  confirmed?: boolean; rescheduleRequested?:boolean;
   answered?: boolean;
   day?: string;
   startsAt?: string | null;
@@ -29,11 +29,11 @@ export function ServiceResponse({ kind, token }: { kind: 'appointment' | 'survey
       live = false;
     };
   }, [url]);
-  async function send() {
+  async function send(reschedule=false) {
     lock(true);
     say('');
     try {
-      const r = await fetch(url, {
+      const r = await fetch(reschedule ? '/api/service-notices/reschedule/'+token : url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(kind === 'survey' ? { score, feedback } : {}),
@@ -70,10 +70,12 @@ export function ServiceResponse({ kind, token }: { kind: 'appointment' | 'survey
                 {info.confirmed ? (
                   <p role="status">Your appointment is confirmed.</p>
                 ) : (
-                  <button onClick={send} disabled={busy}>
+                  <button onClick={()=>send()} disabled={busy}>
                     Confirm appointment
                   </button>
                 )}
+                {info.rescheduleRequested ? <p role="status">The team received your request to reschedule.</p> :
+                  <button onClick={()=>send(true)} disabled={busy}>Request a different time</button>}
               </>
             ) : info.answered ? (
               <p role="status">Thank you. Your feedback has been received.</p>
@@ -101,7 +103,7 @@ export function ServiceResponse({ kind, token }: { kind: 'appointment' | 'survey
                   Comments (optional)
                   <textarea value={feedback} maxLength={4000} onChange={(e) => edit(e.target.value)} />
                 </label>
-                <button onClick={send} disabled={busy || score === null}>
+                <button onClick={()=>send()} disabled={busy || score === null}>
                   Send feedback
                 </button>
               </>

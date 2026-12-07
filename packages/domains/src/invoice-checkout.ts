@@ -1,3 +1,5 @@
+import { alternativeConfig } from '../../connectors/src/alternative-payments.ts';
+import { connectedStripe } from '../../connectors/src/stripe-connect.ts';
 import { financingEnabled, estimateFinancingOptions } from './money-services.ts';
 import {simulateSettlement} from '../../connectors/src/settlements.ts';
 import type { Pool, PoolClient } from 'pg';
@@ -42,10 +44,10 @@ export async function loadInvoiceOrder(db: PoolClient, t: string, attempt: strin
       state: string;
       old: boolean;
       providerRef: string | null;
-      channel: string;
+      channel: string; methodId: string|null;
     }>(
       `SELECT id AS "attemptId",invoice_id AS "invoiceId",quote_id AS "quoteId",client_id AS "clientId",principal_minor::text AS "principalMinor",tip_minor::text AS "tipMinor",currency,
- gateway_id AS "gatewayId",state,gateway_intent_ref AS "providerRef",channel,created_at<now()-interval '22 hours' old FROM payment_attempts
+ gateway_id AS "gatewayId",state,gateway_intent_ref AS "providerRef",method_id AS "methodId",channel,created_at<now()-interval '22 hours' old FROM payment_attempts
  WHERE tenant_id=$1 AND id=$2 AND reservation_kind IN ('customer','autopay')`,
       [t, attempt]
     )
@@ -97,20 +99,29 @@ export async function receiveInvoiceCharge(db: PoolClient, o: InvoiceOrder, char
     );
   return charge.status;
 }
-export function hubPaymentOptions(pool: Pool, token: string, invoice: string) {
+export function hubPaymentOptions(pool: Pool, token: string, invoice: string,expectedRevision?:number) {
   return withHubInvoice(pool, token, invoice, false, async (db, c) => {
+    // A hosted URL cannot be handed to a browser until the session commits. Saved charges
+    // record dispatch separately because creating their intent can immediately move money.
+    await db.query(`UPDATE payment_attempts a SET state='failed',error_code='checkout_expired'
+      WHERE a.tenant_id=$1 AND a.invoice_id=$2 AND a.client_id=$3 AND a.reservation_kind='customer'
+        AND a.channel IN ('card','ach') AND a.state='created' AND a.gateway_intent_ref IS NULL AND a.created_at<now()-interval '22 hours'
+        AND NOT EXISTS(SELECT FROM invoice_checkout_sessions s WHERE (s.tenant_id,s.attempt_id)=(a.tenant_id,a.id))
+        AND (a.method_id IS NULL OR EXISTS(SELECT FROM saved_invoice_charges s WHERE
+          (s.tenant_id,s.attempt_id)=(a.tenant_id,a.id) AND s.send_started_at IS NULL))`,[c.tenantId,invoice,c.clientId]);
     const inv = await readInvoiceMoney(db, c.tenantId, invoice),
       g = await checkoutMerchant(db, c.tenantId);
     const pending = (
-      await db.query<{ attemptId: string; checkoutUrl: string | null }>(
-        `SELECT a.id AS "attemptId",s.checkout_url AS "checkoutUrl" FROM payment_attempts a JOIN invoice_checkout_sessions s ON(s.tenant_id,s.attempt_id)=(a.tenant_id,a.id)
- WHERE a.tenant_id=$1 AND a.invoice_id=$2 AND a.channel IN('card','ach') AND a.client_id=$3 AND a.state IN ('created','requires_action','processing') ORDER BY a.created_at DESC LIMIT 1`,
+      await db.query<{ attemptId: string; checkoutUrl: string | null; needsSession:boolean; state:string }>(
+        `SELECT a.id AS "attemptId",a.state,s.attempt_id IS NULL AS "needsSession",s.checkout_url AS "checkoutUrl" FROM payment_attempts a LEFT JOIN invoice_checkout_sessions s ON(s.tenant_id,s.attempt_id)=(a.tenant_id,a.id)
+ WHERE a.tenant_id=$1 AND a.invoice_id=$2 AND a.reservation_kind='customer' AND a.method_id IS NULL AND a.channel IN('card','ach') AND a.client_id=$3 AND a.state IN ('created','requires_action','processing') ORDER BY a.created_at DESC LIMIT 1`,
         [c.tenantId, invoice, c.clientId]
       )
     ).rows[0];
     return {
       financingPreview:estimateFinancingOptions(inv.availableMinor,inv.currency,await financingEnabled(db,c.tenantId,c.clientId)),
-      pending: pending ?? null,
+      pending: pending ?? null, revision:inv.revision,
+      requiresManualPayment:!!(await db.query("SELECT FROM recurring_invoice_cycles WHERE tenant_id=$1 AND invoice_id=$2 AND hold_reason='exceeds_authorized_amount'",[c.tenantId,invoice])).rowCount,
       currency: inv.currency,
       outstandingMinor: inv.outstandingMinor,
       availableMinor: inv.availableMinor,
@@ -120,13 +131,13 @@ export function hubPaymentOptions(pool: Pool, token: string, invoice: string) {
         !!(await db.query('SELECT FROM payment_gateways WHERE tenant_id=$1 AND id=$2 AND ach_transaction_limit_minor IS NOT NULL',[c.tenantId,g.id])).rowCount,
       state: inv.state
     };
-  });
+  },expectedRevision);
 }
 export async function startHubCheckout(
   pool: Pool,
   token: string,
   invoice: string,
-  input: { commandId: string; amountMinor: string; tipMinor?: string; channel?: 'card'|'ach' }
+  input: { expectedRevision?:number; commandId: string; amountMinor: string; tipMinor?: string; channel?: 'card'|'ach' }
 ) {
   const attempt = await withHubInvoice(pool, token, invoice, true, async (db, c, check) => {
     const g = await checkoutMerchant(db, c.tenantId),
@@ -151,13 +162,12 @@ export async function startHubCheckout(
       initiator: 'customer'
     });
     return result.attemptId;
-  });
+  }, input.expectedRevision);
   return withHubInvoice(pool, token, invoice, false, async (db, c) => {
     const o = await loadInvoiceOrder(db, c.tenantId, attempt);
     if (o.invoiceId !== invoice || o.clientId !== c.clientId) throw unavailable();
     return openHostedCheckout(db,o);
-
-  });
+  }, input.expectedRevision);
 }
 type HostedOrder = Awaited<ReturnType<typeof loadInvoiceOrder>>;
 export async function openHostedCheckout(db: PoolClient, o: HostedOrder) {
@@ -217,7 +227,7 @@ export async function refreshHubCheckout(
 ) {
   return withHubInvoice(pool, token, invoice, true, async (db, c) => {
     const o = await loadInvoiceOrder(db, c.tenantId, attempt);
-    if (o.clientId !== c.clientId || o.invoiceId !== invoice || !['card','ach'].includes(o.channel)) throw unavailable();
+    if (o.methodId || o.clientId !== c.clientId || o.invoiceId !== invoice || !['card','ach'].includes(o.channel)) throw unavailable();
     return refreshHostedCheckout(db,o,choice);
   });
 }
@@ -243,6 +253,7 @@ export async function refreshHostedCheckout(
     choice && rail instanceof LocalInvoicePayments
       ? await rail.present(db, o, choice)
       : await rail.readCheckout(db, o, s.session_ref);
+  if (result.charge) return {status:await receiveInvoiceCharge(db,o,result.charge)};
   if (result.status === 'expired') {
     await declineInvoiceCharge(db, {
       tenantId: o.merchant.tenantId,
@@ -252,6 +263,62 @@ export async function refreshHostedCheckout(
     });
     return { status: 'expired' };
   }
-  return { status: result.charge ? await receiveInvoiceCharge(db, o, result.charge) : result.status };
+  return { status: result.status };
+}
+export function resumeHubCheckout(pool:Pool,token:string,invoice:string,attempt:string) {
+  return withHubInvoice(pool,token,invoice,true,async(db,c)=>{
+    const o=await loadInvoiceOrder(db,c.tenantId,attempt);
+    if (o.invoiceId!==invoice || o.clientId!==c.clientId || o.methodId || !['card','ach'].includes(o.channel)) throw unavailable();
+    return openHostedCheckout(db,o);
+  });
+}
+
+export function releaseHubCheckout(pool:Pool,token:string,invoice:string,attempt:string) {
+  return withHubInvoice(pool,token,invoice,true,async(db,c)=>{
+    const o=await loadInvoiceOrder(db,c.tenantId,attempt);
+    if (o.invoiceId!==invoice || o.clientId!==c.clientId || !['card','ach'].includes(o.channel)) throw unavailable();
+    const saved=o.methodId && (await db.query(`SELECT send_started_at FROM saved_invoice_charges
+      WHERE tenant_id=$1 AND attempt_id=$2 AND contact_id=$3`,[c.tenantId,attempt,c.contactId])).rows[0];
+    if (o.methodId && !saved) throw unavailable();
+    if (o.state==='succeeded' || o.state==='failed') return {status:o.state==='succeeded'?'succeeded':'expired'};
+    const rail=invoicePaymentRail(o.merchant);
+    const session=(await db.query('SELECT session_ref FROM invoice_checkout_sessions WHERE tenant_id=$1 AND attempt_id=$2',
+      [c.tenantId,attempt])).rows[0];
+    if (session) {
+      const live=await refreshHostedCheckout(db,o);
+      if (live.status!=='open' && live.status!=='requires_action') return live;
+      if (rail instanceof LocalInvoicePayments) return refreshHostedCheckout(db,o,'cancel');
+      if (['stripe','stripe_connect'].includes(o.merchant.provider)) {
+        await connectedStripe()(o.merchant,'POST','checkout/sessions/'+encodeURIComponent(session.session_ref)+'/expire',
+          new URLSearchParams(),attempt+'/expire');
+      } else if (o.merchant.provider === 'square') {
+        const config = alternativeConfig(o.merchant);
+        if (!config.accessToken) throw new InvoiceRailError('Square credentials are unavailable.');
+        const origin = config.sandbox ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com';
+        await fetch(new URL('/v2/online-checkout/payment-links/'+encodeURIComponent(session.session_ref),origin), {
+          method:'DELETE', headers:{authorization:'Bearer '+config.accessToken,'Square-Version':'2025-04-16'},
+          redirect:'error', signal:AbortSignal.timeout(8500)
+        });
+      }
+      // Re-read even if cancellation raced with completion. Other hosted processors
+      // retain their reservation until they confirm expiry or a terminal charge.
+      return refreshHostedCheckout(db,o);
+    }
+    if (o.providerRef) {
+      let charge=await rail.retrieveIntent(db,o,o.providerRef);
+      if (charge.status==='requires_action' && saved) {
+        if (rail instanceof LocalInvoicePayments)
+          await db.query(`UPDATE invoice_sim_intents SET outcome='expired' WHERE tenant_id=$1 AND attempt_id=$2 AND outcome='requires_action'`,[c.tenantId,attempt]);
+        else await connectedStripe()(o.merchant,'POST','payment_intents/'+encodeURIComponent(o.providerRef)+'/cancel',
+          new URLSearchParams(),attempt+'/cancel');
+        charge=await rail.retrieveIntent(db,o,o.providerRef);
+      }
+      return {status:await receiveInvoiceCharge(db,o,charge)};
+    }
+    if (saved?.send_started_at || o.state!=='created')
+      throw new HubError('CONFLICT','Check payment status before cancelling. The processor may have received this payment.');
+    await declineInvoiceCharge(db,{tenantId:c.tenantId,attemptId:attempt,gatewayId:o.gatewayId,reason:'customer_cancelled'});
+    return {status:'expired'};
+  });
 }
 export { InvoiceRailError };

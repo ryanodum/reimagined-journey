@@ -88,7 +88,8 @@ export default function QuoteProposal({
   const running = useRef(false);
   const retry = useRef<{ payload: string; id: string } | null>(null);
   const selected = quote.lines.filter((l) => l.optional && l.selected).map((l) => l.id);
-  const actionable = quote.status === 'awaiting_response';
+  const reason = (quote as PublicQuote & {actionabilityReason?:string|null}).actionabilityReason;
+  const actionable = quote.status === 'awaiting_response' && !reason;
   const canChoose = selectionEnabled && (actionable || (readOnly && quote.status === 'draft'));
   async function run(operation: () => Promise<void>) {
     if (running.current) return;
@@ -267,6 +268,7 @@ export default function QuoteProposal({
             <img className="qp-logo" alt={quote.brand.businessName + ' logo'} src={logoUrl} />
           )}
           <p>{quote.brand.businessName}</p>
+          {reason && <p role="status">{reason}</p>}
           {quote.expiresOn && <p>Valid until {quote.expiresOn}</p>}
           <h2>
             {quote.label} {quote.number}

@@ -22,7 +22,11 @@ export function SiteChat({ host, forms }: { host: string; forms: { name: string;
         body: JSON.stringify(body)
       }),
       value = await res.json();
-    if (!res.ok) throw Error(value.error?.message ?? value.error ?? 'Website service unavailable.');
+    if (!res.ok) {
+      const message=value.error?.message ?? value.error ?? 'Website service unavailable.';
+      if (credential && /start a new (website )?conversation|session expired/i.test(message)) setCompleted(true);
+      throw Error(message);
+    }
     return value;
   }
   async function start(fresh = false) {
@@ -34,7 +38,6 @@ export function SiteChat({ host, forms }: { host: string; forms: { name: string;
       setError('');
       if (fresh) {
         setTurns([]);
-        setText('');
         setCompleted(false);
         setForm(null);
       }

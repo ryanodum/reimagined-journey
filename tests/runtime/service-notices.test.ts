@@ -462,6 +462,13 @@ test('Appointment notices, reply confirmation, reschedule, job feedback and deli
         .confirmed,
       true
     );
+    const reschedule = '/public/appointment-reschedule/' + appointToken;
+    for (let retry=0; retry<2; retry++) {
+      const result = await app.inject({method:'POST', url:reschedule});
+      assert.equal(result.statusCode,200,result.body);
+      assert.equal(result.json().rescheduleRequested,true);
+    }
+    assert.equal((await db.query("SELECT FROM requests WHERE tenant_id=$1 AND submission_key LIKE 'reschedule/%'",[t])).rowCount,1);
     const file = await mutate('uploadServiceNoticeFile', 'NoticeFile', {
       clientId: client,
       name: 'receipt.pdf',
@@ -529,6 +536,7 @@ test('Appointment notices, reply confirmation, reschedule, job feedback and deli
         (await app.inject({ method: 'POST', url, payload: { score, feedback: 'Feedback' } })).statusCode,
         200
       );
+      assert.equal((await app.inject({ method: 'POST', url, payload: { score, feedback: 'Feedback' } })).statusCode, 200);
       assert.equal((await app.inject({ method: 'POST', url, payload: { score } })).statusCode, 409);
     }
     assert.deepEqual(

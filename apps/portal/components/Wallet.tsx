@@ -115,7 +115,7 @@ export default function Wallet() {
     if (!action) return;
     const input = { methodId: action.method.id, commandId: command.current };
     if (action.kind === 'remove') await hubApi('walletRemove', input);
-    else await hubApi('walletDefault', { ...input, replaceAutopay: replaceAuto });
+    else await hubApi('walletDefault', { ...input, replaceAutopay: replaceAuto, sourceMethodId: replaceAuto ? defaultCard?.id : undefined });
     await refresh();
     reset();
     setFeedback(action.kind === 'remove' ? 'Your card was removed.' : 'Your default card was updated.');

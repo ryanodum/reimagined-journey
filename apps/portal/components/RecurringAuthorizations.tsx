@@ -32,7 +32,11 @@ export default function RecurringAuthorizations() {
       if ((e as { status?: number }).status === 401) {
         const q = new URLSearchParams(window.location.search);
         if (q.get('request'))
-          sessionStorage.setItem('fsm_requested_mandate', window.location.pathname + window.location.search);
+          try {
+            localStorage.setItem('fsm_requested_mandate', JSON.stringify({
+              request:q.get('request'), tenant:q.get('tenant'), until:Date.now()+30*60000
+            }));
+          } catch { /* Verification also works without a saved destination. */ }
         window.location.replace('/?tenant=' + encodeURIComponent(q.get('tenant') ?? ''));
       } else setError(errorText(e));
     });
@@ -55,6 +59,7 @@ export default function RecurringAuthorizations() {
       setBusy(false);
     }
   }
+  const requested = model ? new URLSearchParams(window.location.search).get('request') : null;
   return (
     <main className="hub-main">
       <p>
@@ -63,7 +68,8 @@ export default function RecurringAuthorizations() {
       <h1>Automatic payments</h1>
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
-      {model?.requests.length === 0 && <p>You have no pending or active automatic payment authorizations.</p>}
+      {requested && !model?.requests.some(r=>r.id===requested) && <p role="status">This authorization is unavailable or expired. Contact your service team for a new request.</p>}
+      {!requested && model?.requests.length === 0 && <p>You have no pending or active automatic payment authorizations.</p>}
       {model?.requests
         .filter(
           (r) =>

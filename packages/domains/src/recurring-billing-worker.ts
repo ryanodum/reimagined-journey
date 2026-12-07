@@ -7,7 +7,7 @@ import { BankDebitLimitError, declineInvoiceCharge } from './financial-payments.
 import { loadInvoiceOrder, receiveInvoiceCharge } from './invoice-checkout.ts';
 import { invoicePaymentRail } from '../../connectors/src/invoice-payments.ts';
 import { authorizeJobWorker } from './jobs-worker.ts';
-import { assertAuthorizedTerms, currentMandate, mandateEvidence, reserveCycle } from './recurring-billing.ts';
+import { exceedsVisitAuthorization, assertAuthorizedTerms, currentMandate, mandateEvidence, reserveCycle } from './recurring-billing.ts';
 type Status = 'idle' | 'issued' | 'collected' | 'processing' | 'held' | 'declined';
 import { recurringTransaction as tx } from './recurring-transaction.ts';
 
@@ -76,7 +76,7 @@ async function issueDue(db: PoolClient, t: string, asOf: string): Promise<Status
     await db.query('SAVEPOINT issue_cycle');
     try {
       const terms = await resolveInvoiceTerms(db, t, s.client_id, s.due);
-      const invoice = await issueInvoiceDocument(db, {
+      const draft = {
         tenantId: t,
         clientId: s.client_id,
         propertyId: s.property_id,
@@ -93,14 +93,22 @@ async function issueDue(db: PoolClient, t: string, asOf: string): Promise<Status
         allowCard: true,
         allowAch: m?.type === 'us_bank_account',
         ...(s.visit_id ? {} : { billingScheduleId: s.id, cycleOn: s.due })
-      });
+      };
+      const invoice = await issueInvoiceDocument(db, draft);
+      const hold = s.visit_id && await exceedsVisitAuthorization(db,t,s.job_id,invoice.id,invoice.totalMinor)
+        ? 'exceeds_authorized_amount' : null;
       const c = (
         await db.query(
-          `INSERT INTO recurring_invoice_cycles(tenant_id,job_id,schedule_id,source_key,cycle_on,visit_id,invoice_id)
-     VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-          [t, s.job_id, s.id, source, s.due, s.visit_id, invoice.id]
+          `INSERT INTO recurring_invoice_cycles(tenant_id,job_id,schedule_id,source_key,cycle_on,visit_id,invoice_id,hold_reason)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+          [t, s.job_id, s.id, source, s.due, s.visit_id, invoice.id, hold]
         )
       ).rows[0];
+      if (hold) {
+        await db.query('RELEASE SAVEPOINT issue_cycle');
+        await db.query('UPDATE billing_schedules SET billing_error=$3 WHERE tenant_id=$1 AND id=$2',[t,s.id,hold]);
+        return 'held';
+      }
       await reserveCycle(db, t, c.id, s.authorized_by, randomUUID());
       await db.query('RELEASE SAVEPOINT issue_cycle');
     } catch (error) {

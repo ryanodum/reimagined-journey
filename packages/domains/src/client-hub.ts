@@ -1,5 +1,6 @@
+import { contactPaymentMethod } from './wallet.ts';
 import { renderChangeOrderPdf } from './order-pdf.ts';
-import { lienWaiverTerms } from './project-waiver-terms.ts';
+import { lienWaiverPdf } from './commercial-projects.ts';
 import { uploadDriver } from './media-storage.ts';
 import { CrmError } from './crm.ts';
 import { estimateFinancingOptions, financingEnabled } from './money-services.ts';
@@ -97,7 +98,7 @@ async function contact(
   return (
     await db.query<Contact>(
       `SELECT c.id AS "contactId",cl.id AS "clientId",c.display_name AS "contactName",cl.display_name AS "clientName",
-    c.hub_access,${emailAddress} AS email FROM contacts c JOIN clients cl ON (cl.tenant_id,cl.id)=(c.tenant_id,c.client_id)
+    c.hub_access,coalesce(${emailAddress},'') AS email FROM contacts c JOIN clients cl ON (cl.tenant_id,cl.id)=(c.tenant_id,c.client_id)
     JOIN tenants t ON t.id=c.tenant_id WHERE cl.merged_into IS NULL AND c.tenant_id=$1 AND c.client_id=$2 AND c.id=$3 AND ${activeAccount}`,
       [t, clientId, contactId]
     )
@@ -391,7 +392,7 @@ async function principal(db: PoolClient, token: string, allowExpired = false): P
       'preview'
     );
   }
-  if (session.expired && !allowExpired) throw new HubError('REVERIFY', 'Verify your email again to continue');
+  if (session.expired && !allowExpired) throw new HubError('REVERIFY', 'Verify your sign-in link again to continue');
   return {
     ...c,
     tenantId: p.tenant,
@@ -411,8 +412,14 @@ export async function requestHubReverification(pool: Pool, token: string, return
     return await tx(pool, p.tenant, async (db) => {
       const c = await principal(db, token, true);
       if (c.preview) throw new HubError('FORBIDDEN', 'A preview cannot request a customer sign-in link');
-      if (admitRecipient && !(await admitRecipient(db,c.tenantId,c.email))) return { accepted: true };
+
       if (c.quoteScope) {
+        const destination = (await db.query<{channel:'email'|'sms';recipient:string}>(`SELECT d.channel,z.recipient
+          FROM quote_message_queue z JOIN quote_deliveries d ON(d.tenant_id,d.id)=(z.tenant_id,z.delivery_id)
+          WHERE z.tenant_id=$1 AND z.id=$2 AND d.contact_id=$3`,[c.tenantId,c.grantId,c.contactId])).rows[0];
+        if (!destination) throw refused();
+        const response = {accepted:true,channel:destination.channel};
+        if (admitRecipient && !(await admitRecipient(db,c.tenantId,destination.recipient))) return response;
         await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
           c.tenantId + '/quote-reverify/' + c.contactId
         ]);
@@ -425,10 +432,11 @@ export async function requestHubReverification(pool: Pool, token: string, return
            AND coalesce(q.sent_at,q.due_at)>now()-interval '60 seconds')`,
           [c.tenantId, c.grantId, c.sessionId,browserNonce ? sha(browserNonce) : null]
         );
-        return { accepted: true };
+        return response;
       }
-      await challenge(db, c.tenantId, c, returnInvoiceId, browserNonce);
-      return { accepted: true };
+      if (c.email && (!admitRecipient || await admitRecipient(db,c.tenantId,c.email)))
+        await challenge(db, c.tenantId, c, returnInvoiceId, browserNonce);
+      return { accepted: true, channel:'email' as const };
     });
   } catch (error) {
     if (error instanceof HubError && error.code === 'UNAUTHORIZED') return { accepted: true };
@@ -603,22 +611,23 @@ async function hubPlanChoices(db: PoolClient,c: Principal) {
   const methods=merchant ? (await db.query(`SELECT p.id,concat_ws(' ',p.brand,p.last_four) name FROM payment_methods p
     JOIN payment_gateways g ON(g.tenant_id,g.id)=(p.tenant_id,p.gateway_id)
     WHERE p.tenant_id=$1 AND p.client_id=$2 AND g.enabled AND g.id=$3 AND p.type='card'
-      AND p.consented_at IS NOT NULL AND p.disabled_at IS NULL ORDER BY p.id`,[c.tenantId,c.clientId,merchant.id])).rows : [];
+      AND p.mandate_ref IS NOT NULL AND p.consented_at IS NOT NULL AND p.disabled_at IS NULL AND ${contactPaymentMethod('$4')}
+      ORDER BY p.id`,[c.tenantId,c.clientId,merchant.id,c.contactId])).rows : [];
   return {offers:await membershipOffers(db,c.tenantId,true),methods,canManage:!!billing};
 }
-export function manageHubMembership(pool:Pool,token:string,i:{action:'enroll'|'retry'|'renew'|'cancel';
+export function manageHubMembership(pool:Pool,token:string,i:{action:'enroll'|'retry'|'renew'|'cancel'|'change_card';
   membershipId?:string;offerId?:string;paymentMethodId?:string;autoRenew?:boolean;requestId:string}) {
   return withHub(pool,token,'CC-001',true,async(db,c)=>{
+    await db.query('SELECT id FROM clients WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[c.tenantId,c.clientId]);
     const choices=await hubPlanChoices(db,c);
     if (!choices.canManage) throw new HubError('FORBIDDEN','A billing contact must manage the membership.');
-    if (['enroll','retry'].includes(i.action) && !choices.methods.some(p=>p.id===i.paymentMethodId))
-      throw new HubError('INVALID_INPUT','Select an authorized saved card.');
-    if (i.action==='enroll' || i.action==='retry') {
+    if (['enroll','retry','change_card'].includes(i.action)) {
+      if (!choices.methods.some(p=>p.id===i.paymentMethodId))
+        throw new HubError('INVALID_INPUT','Select an authorized saved card.');
       await checkPolicy(db,c,'FIN-053',true,{expected:c.sessionId,current:c.sessionId,permitted:true});
     }
     if (i.action==='enroll') {
       const today=(await db.query('SELECT (now() AT TIME ZONE timezone)::date::text AS day FROM tenants WHERE id=$1',[c.tenantId])).rows[0].day;
-      await db.query('SELECT id FROM clients WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[c.tenantId,c.clientId]);
       const prior=(await db.query(`SELECT id,offer_id,payment_method_id FROM service_memberships WHERE tenant_id=$1 AND client_id=$2
         AND (id=$3 OR offer_id=$4 AND state IN ('active','paused','past_due')) LIMIT 1`,
         [c.tenantId,c.clientId,i.requestId,uuid(i.offerId)])).rows[0];
@@ -633,8 +642,9 @@ export function manageHubMembership(pool:Pool,token:string,i:{action:'enroll'|'r
     if (i.action==='retry') return retryMembershipPayment(db,c.tenantId,{membershipId,paymentMethodId:uuid(i.paymentMethodId)});
     if (i.action==='renew' && typeof i.autoRenew!=='boolean') throw new HubError('INVALID_INPUT','Select auto-renew on or off.');
     const request = uuid(i.requestId);
-    const event = i.action === 'cancel' ? 'membership.canceled' : 'membership.auto_renew_changed';
-    const diff = { contactId: c.contactId, ...(i.action === 'renew' ? { autoRenew: i.autoRenew } : {}) };
+    const event = {cancel:'membership.canceled', renew:'membership.auto_renew_changed', change_card:'membership.card_changed'}[i.action];
+    const diff = { contactId: c.contactId, ...(i.action === 'renew' ? { autoRenew: i.autoRenew } : {}),
+      ...(i.action === 'change_card' ? {paymentMethodId:i.paymentMethodId} : {}) };
     const prior = (await db.query(
       `SELECT object_id=$3 AND event_type=$4 AND safe_diff=$5::jsonb AS matches FROM audit_events
        WHERE tenant_id=$1 AND request_id=$2 AND object_type='service_membership' AND actor_type='portal'`,
@@ -642,7 +652,12 @@ export function manageHubMembership(pool:Pool,token:string,i:{action:'enroll'|'r
     )).rows[0];
     if (prior?.matches) return { id: membershipId };
     if (prior) throw new HubError('CONFLICT', 'This request ID was already used.');
-    if (i.action === 'cancel') await updateMembershipState(db,c.tenantId,membershipId,'canceled');
+    if (i.action==='change_card') {
+      const changed = await db.query(`UPDATE service_memberships SET payment_method_id=$4,updated_at=now()
+        WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND state='active' AND auto_charge RETURNING id,state`,
+        [c.tenantId,c.clientId,membershipId,uuid(i.paymentMethodId)]);
+      if (!changed.rowCount) throw new HubError('CONFLICT','This membership has no active automatic payments.');
+    } else if (i.action === 'cancel') await updateMembershipState(db,c.tenantId,membershipId,'canceled');
     else {
       const result = await db.query(
         `UPDATE service_memberships SET auto_renew=$4,updated_at=now()
@@ -696,22 +711,26 @@ async function customerWaivers(db: PoolClient, c: Principal) {
   if (c.quoteScope) return [];
   return (
     await db.query(
-      `SELECT w.id,'service' kind,NULL::text waiver_kind,NULL::text project_name,NULL::text through_date,NULL::text amount_minor,NULL::text currency,w.title,w.body_snapshot body,w.status,w.require_signature,w.signer_name
+      `SELECT w.id,'service' kind,NULL::text waiver_kind,NULL::text invoice_number,NULL::text through_date,NULL::text amount_minor,
+      NULL::text currency,w.title,coalesce(w.terms_snapshot,w.body_snapshot) body,w.status,w.require_signature,w.signer_name,w.signed_at
     FROM signed_service_waivers w JOIN jobs j ON(j.tenant_id,j.id)=(w.tenant_id,w.job_id)
-    WHERE w.tenant_id=$1 AND w.client_id=$2 AND j.client_id=$2 AND w.status IN ('sent','signed') AND ${propertyScope('j.property_id')}
-    UNION ALL SELECT w.id,'lien',w.waiver_kind,p.name,w.through_date::text,w.amount_minor::text,w.currency,p.name||' — '||replace(w.waiver_kind,'_',' '),
-      NULL,w.status,true,w.signed_by_name
+    WHERE w.tenant_id=$1 AND w.client_id=$2 AND j.client_id=$2 AND (w.signer_contact_id IS NULL OR w.signer_contact_id=$3)
+      AND w.status IN ('sent','signed') AND ${propertyScope('j.property_id')}
+    UNION ALL SELECT w.id,'lien',w.waiver_kind,w.invoice_number_snapshot,w.through_date::text,w.amount_minor::text,w.currency,
+      w.project_name_snapshot||' — '||replace(w.waiver_kind,'_',' '),w.terms_snapshot,w.status,false,w.signed_by_name,w.signed_at
     FROM project_lien_waivers w JOIN commercial_projects p ON(p.tenant_id,p.id)=(w.tenant_id,w.project_id)
-    WHERE w.tenant_id=$1 AND p.client_id=$2 AND w.status IN ('sent','signed') AND ${propertyScope('p.property_id')}`,
+    JOIN project_lien_waiver_deliveries d ON(d.tenant_id,d.waiver_id)=(w.tenant_id,w.id) AND d.contact_id=$3
+    WHERE w.tenant_id=$1 AND p.client_id=$2 AND w.status='signed' AND ${propertyScope('p.property_id')}`,
       identity(c),
     )
-  ).rows.map(({ waiver_kind, project_name, through_date, amount_minor, currency, ...waiver }) => ({
-    ...waiver,
-    body:
-      waiver.kind === 'lien'
-        ? lienWaiverTerms(waiver_kind, project_name, through_date, amount_minor, currency)
-        : waiver.body,
-  }));
+  ).rows;
+}
+export function hubLienWaiverPdf(pool:Pool,token:string,id:string) {
+  return withHub(pool,token,'CC-003',false,async(db,c)=>{
+    const waiver=(await customerWaivers(db,c)).find(w=>w.id===uuid(id) && w.kind==='lien');
+    if (!waiver) throw new HubError('NOT_FOUND','Waiver unavailable.');
+    return lienWaiverPdf(waiver.waiver_kind,waiver.body,waiver.invoice_number,waiver.signer_name,waiver.signed_at);
+  });
 }
 export function signHubWaiver(
   pool: Pool,
@@ -731,15 +750,11 @@ export function signHubWaiver(
       );
       if (!doc) throw new HubError('NOT_FOUND', 'Waiver unavailable.');
       await checkPolicy(db, c, 'FIN-009', true, { current: i.id, expected: i.id, permitted: true }, i.id);
-      const q =
-        i.kind === 'service'
-          ? "UPDATE signed_service_waivers SET status='signed',signer_name=$3,signature_data=$3,signed_at=now(),channel='portal'"
-          : "UPDATE project_lien_waivers SET status='signed',signed_by_name=$3,signature_data=$3,signed_at=now(),updated_at=now()";
-      const r = await db.query(q + " WHERE tenant_id=$1 AND id=$2 AND status='sent' RETURNING id,status", [
-        c.tenantId,
-        i.id,
-        i.name.trim(),
-      ]);
+      if (i.kind !== 'service') throw new HubError('FORBIDDEN','Only service waivers accept a customer signature.');
+      const r = await db.query(`UPDATE signed_service_waivers SET status='signed',signer_name=$3,signature_data=$3,
+        signed_at=now(),channel='portal',signed_by_contact_id=$4,terms_snapshot=coalesce(terms_snapshot,body_snapshot)
+        WHERE tenant_id=$1 AND id=$2 AND status='sent' AND (signer_contact_id IS NULL OR signer_contact_id=$4)
+        RETURNING id,status`,[c.tenantId,i.id,i.name.trim(),c.contactId]);
       if (!r.rowCount) throw new HubError('CONFLICT', 'Waiver already processed.');
       return r.rows[0];
     },
@@ -879,7 +894,7 @@ async function documents(
     last_send.customer_copy->>'issuedOn' AS "issuedOn",
     CASE WHEN last_send.revision=i.revision THEN invoice_unallocated(i.tenant_id,i.id)::text
       WHEN i.state='paid' AND invoice_unallocated(i.tenant_id,i.id)=0 THEN '0' END AS "outstandingMinor",
-    (last_send.revision=i.revision) AS "currentRevision",
+    last_send.revision AS "deliveredRevision",(last_send.revision=i.revision) AS "currentRevision",
     (i.state='issued' AND last_send.revision=i.revision AND last_send.customer_copy->>'dueOn' < to_char(now() AT TIME ZONE (SELECT timezone FROM tenants WHERE id=i.tenant_id),'YYYY-MM-DD')) AS "pastDue"
     ${docId ? `,last_send.customer_copy->>'discountMinor' AS "discountMinor",last_send.customer_copy->>'taxMinor' AS "taxMinor",
     (SELECT coalesce(jsonb_agg(jsonb_build_object('description',l->>'description','quantity',l->>'quantity','totalMinor',l->>'totalMinor') ORDER BY seq),'[]')
@@ -914,7 +929,7 @@ async function documents(
       number: string;
       status: string;
       currency: string;
-      totalMinor: string | null; outstandingMinor?:string|null;
+      totalMinor: string | null; outstandingMinor?:string|null; deliveredRevision?:number; currentRevision?:boolean;
     }>(select, docId ? [...params, uuid(docId)] : params)
   ).rows;
 }
@@ -934,17 +949,22 @@ export function withHubVisibleInvoice<T>(pool:Pool,token:string,key:string,work:
  });
 }
 export function withHubInvoice<T>(pool:Pool,token:string,invoiceId:string,write:boolean,
- work:(db:PoolClient,actor:Principal,checkCollection:(partial:boolean,evidence:{progress:boolean;partialEnabled:boolean},channel?:'card'|'ach')=>Promise<void>)=>Promise<T>){
+ work:(db:PoolClient,actor:Principal,checkCollection:(partial:boolean,evidence:{progress:boolean;partialEnabled:boolean},channel?:'card'|'ach')=>Promise<void>)=>Promise<T>, expectedRevision?:number){
  return withHub(pool,token,'CC-003',false,async(db,actor)=>{
   if(actor.preview||actor.quoteScope)throw new HubError('FORBIDDEN','A verified customer session is required for payment.');
   const id=uuid(invoiceId);
+  await db.query('SELECT FROM invoices WHERE tenant_id=$1 AND id=$2 AND client_id=$3 '+(write?'FOR UPDATE':'FOR SHARE'),
+    [actor.tenantId,id,actor.clientId]);
   const row=(await documents(db,actor,'invoice',id))[0];
   if(!row)throw new HubError('NOT_FOUND','Invoice unavailable.');
+  if ((!row.currentRevision && !(row.status==='paid' && row.outstandingMinor==='0')) ||
+      (expectedRevision !== undefined && row.deliveredRevision !== expectedRevision))
+    throw new HubError('CONFLICT','This invoice changed. Ask for the updated invoice before making a payment.');
   return work(db,actor,async (partial,evidence,channel)=>{
    if(channel==='ach')await checkPolicy(db,actor,'FIN-056',true,{expected:id,current:id,permitted:row.status==='issued'},id,evidence);
    await checkPolicy(db,actor,partial?'FIN-060':'FIN-051',true,{expected:id,current:id,permitted:row.status==='issued'},id,evidence);
   });
- },write);
+ },true);
 }
 export function withHubQuoteDeposit<T>(
   pool: Pool,
@@ -1015,7 +1035,7 @@ export async function withHubQuote<T>(
       status: string;
       currency: string;
       totalMinor: string | null;
-      revision: number;
+      revision: number; actionabilityReason:string|null;
     },
     canSelectOptions: () => Promise<boolean>
   ) => Promise<T>
@@ -1038,9 +1058,11 @@ export async function withHubQuote<T>(
       const visible = (await documents(db, c, 'quote', id))[0];
       if (!visible) throw new HubError('NOT_FOUND', 'Quote unavailable');
       const row = (
-        await db.query<{ revision: number }>(
-          `SELECT revision FROM quote_deliveries WHERE tenant_id=$1 AND quote_id=$2 AND contact_id=$3
-     AND sent_at IS NOT NULL ORDER BY revision DESC,sent_at DESC,id DESC LIMIT 1`,
+        await db.query<{ revision: number; reason:string|null }>(
+          `SELECT d.revision,CASE WHEN q.revision<>d.revision THEN 'This version has been superseded. Ask for the updated quote.'
+            WHEN q.expires_on<(now() AT TIME ZONE t.timezone)::date THEN 'This quote has expired. Ask for a new quote.' END reason
+          FROM quote_deliveries d JOIN quotes q ON(q.tenant_id,q.id)=(d.tenant_id,d.quote_id) JOIN tenants t ON t.id=q.tenant_id
+          WHERE d.tenant_id=$1 AND d.quote_id=$2 AND d.contact_id=$3 AND d.sent_at IS NOT NULL ORDER BY d.revision DESC,d.sent_at DESC,d.id DESC LIMIT 1`,
           [c.tenantId, id, c.contactId]
         )
       ).rows[0];
@@ -1070,7 +1092,7 @@ export async function withHubQuote<T>(
           throw e;
         }
       };
-      return work(db, c, { ...visible, revision: row.revision }, canSelectOptions);
+      return work(db, c, { ...visible, revision: row.revision, actionabilityReason:row.reason }, canSelectOptions);
     },
     Boolean(action)
   );
@@ -1168,8 +1190,11 @@ export async function readHubPdf(
     );
   });
 }
-export async function hubOverview(pool: Pool, token: string, input: { pastOffset?: number } = {}) {
+export async function hubOverview(pool: Pool, token: string, input: { pastOffset?: number; upcomingOffset?:number } = {}) {
   const offset = input.pastOffset ?? 0;
+  const upcomingOffset = input.upcomingOffset ?? 0;
+  if (!Number.isSafeInteger(upcomingOffset) || upcomingOffset < 0 || upcomingOffset > 2147483647)
+    throw new HubError('INVALID_INPUT','Invalid upcoming offset');
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 2147483647)
     throw new HubError('INVALID_INPUT', 'Invalid history offset');
   return withHub(pool, token, 'CC-001', false, async (db, c) => {
@@ -1214,9 +1239,9 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
         appointmentsSql(
           future +
             ` AND o.local_day<=((now() AT TIME ZONE o.tzid)::date+interval '5 years')::date
-    ORDER BY o.local_day,o.starts_at NULLS LAST,o.id LIMIT 5`
+    ORDER BY o.local_day,o.starts_at NULLS LAST,o.id LIMIT 6 OFFSET $4`
         ),
-        identity(c)
+        [...identity(c),upcomingOffset]
       )
     ).rows;
     const past = (
@@ -1277,7 +1302,7 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
       properties: (await properties(db, c)).map(({ id, label, address }) => ({ id, label, address })),
       forms: await forms(db, c.tenantId),
       requests,
-      upcoming,
+      upcoming: upcoming.slice(0,5), hasMoreUpcoming:upcoming.length>5,
       past: past.slice(0, 5),
       hasMorePast: past.length > 5,
       referral,
@@ -1347,6 +1372,7 @@ export async function authorizeHubSubmission(pool: Pool, token: string) {
       current: c.sessionId,
       permitted: !!c.grantId
     });
+    return c.tenantId;
   });
 }
 export interface HubSubmission {

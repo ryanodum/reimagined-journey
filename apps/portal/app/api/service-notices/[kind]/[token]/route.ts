@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 type Params = { params: Promise<{ kind: string; token: string }> };
 async function proxy(req: NextRequest, ctx: Params) {
   const { kind, token } = await ctx.params;
-  if (!['survey', 'appointment'].includes(kind) || !/^[0-9a-f]{64}$/.test(token))
+  if (!['survey', 'appointment','reschedule'].includes(kind) || !/^[0-9a-f]{64}$/.test(token))
     return new Response(null, { status: 404 });
   let payload: string | undefined;
   if (req.method === 'POST') {
@@ -33,9 +33,10 @@ async function proxy(req: NextRequest, ctx: Params) {
     }
     payload = Buffer.concat(chunks).toString('utf8');
   }
+  const path=kind==='reschedule'?'/public/appointment-reschedule/'+token:'/public/service-notices/'+kind+'/'+token;
   const origin = process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000';
   try {
-    const upstream = await fetch(new URL('/public/service-notices/' + kind + '/' + token, origin), {
+    const upstream = await fetch(new URL(path,origin), {
       method: req.method,
       body: payload,
       headers: {
@@ -43,7 +44,7 @@ async function proxy(req: NextRequest, ctx: Params) {
         ...signedIngressHeaders(
           req.headers,
           req.method,
-          '/public/service-notices/' + kind + '/' + token
+          path
         ),
       },
       redirect: 'error',

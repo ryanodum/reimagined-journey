@@ -322,6 +322,9 @@ test('Invoice content | published bytes, Hub authorization, signed PDF note and 
       ).rows.map((r) => r.content)
     );
     assert(bytes.subarray(0, 5).equals(Buffer.from('%PDF-')));
+    const signedDownload=await hubGet('/hub/documents/invoice/'+invoice.id+'/pdf');
+    assert.equal(signedDownload.status,200);
+    assert.deepEqual(Buffer.from(await signedDownload.arrayBuffer()),bytes);
     assert(bytes.includes(Buffer.from('/invoice/' + invoice.id + '/file/' + file.id)));
     assert.equal(
       (

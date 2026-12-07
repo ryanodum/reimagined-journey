@@ -8,6 +8,7 @@ const upstream: Record<string, string> = {
   quoteLogo: '/hub/quotes',
   portrait: '/hub/appointments',
   logo: '/hub/logo',
+  lienPdf:'/hub/waivers',
   changeOrderPdf:'/hub/change-orders',
   pdf: '/hub/documents',
   document: '/hub/documents',
@@ -31,7 +32,7 @@ const upstream: Record<string, string> = {
   authorizePayment:'/hub/invoices',authorizeQuoteDeposit:'/hub/quotes',
   depositOptions:'/hub/quotes',depositCheckout:'/hub/quotes',depositRefresh:'/hub/quotes',depositSimulate:'/hub/quotes',
   financing:'/hub/financing',financingApply:'/hub/financing',financingConfirm:'/hub/financing',
-  invoiceOptions:'/hub/invoices',invoiceCheckout:'/hub/invoices',invoiceRefresh:'/hub/invoices',invoiceSimulate:'/hub/invoices',
+  invoiceOptions:'/hub/invoices',invoiceCheckout:'/hub/invoices',invoiceResume:'/hub/invoices',invoiceRelease:'/hub/invoices',invoiceRefresh:'/hub/invoices',invoiceSimulate:'/hub/invoices',
   recurring: '/hub/recurring-payments',
   recurringConsent: '/hub/recurring-payments/consent',
   bankMethods:'/hub/wallet/banks',startBank:'/hub/wallet/banks',bankScan:'/hub/wallet/banks',bankAuthorize:'/hub/wallet/banks',bankVerify:'/hub/wallet/banks',bankRevoke:'/hub/wallet/banks',bankSimulate:'/hub/wallet/banks',
@@ -40,7 +41,7 @@ const upstream: Record<string, string> = {
   walletSetup: '/hub/wallet/setup',
   walletComplete: '/hub/wallet/complete',
   walletSimulate: '/hub/wallet/simulate',
-  walletDefault: '/hub/wallet/default',
+  walletDefault: '/hub/wallet/change-default',
   walletRemove: '/hub/wallet/remove'
 };
 const fail = (status: number, message: string) =>
@@ -60,7 +61,7 @@ async function serve(req: NextRequest, route: Route) {
       'wallet','bankMethods','savedMethods',
       'recurring',
       'logo',
-      'pdf','changeOrderPdf',
+      'pdf','lienPdf','changeOrderPdf',
       'portrait',
       'quoteLogo',
       'quote',
@@ -99,7 +100,9 @@ async function serve(req: NextRequest, route: Route) {
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(key))return fail(404,'Bank setup unavailable.');
     target.pathname+='/'+key+'/'+bankActions[action];
   }
-  const invoiceActions:Record<string,string>={depositOptions:'deposit-options',depositCheckout:'deposit-checkout',depositRefresh:'deposit-refresh',depositSimulate:'deposit-simulate',savedMethods:'saved-methods',savedPayment:'pay-saved',savedStatus:'saved-status',invoiceOptions:'payment-options',invoiceCheckout:'checkout',invoiceRefresh:'refresh',invoiceSimulate:'simulate'};
+  const invoiceActions:Record<string,string>={depositOptions:'deposit-options',depositCheckout:'deposit-checkout',depositRefresh:'deposit-refresh',depositSimulate:'deposit-simulate',savedMethods:'saved-methods',savedPayment:'checkout-saved',savedStatus:'saved-status',invoiceOptions:'payment-options',invoiceCheckout:'checkout',invoiceResume:'resume',invoiceRelease:'release',invoiceRefresh:'refresh',invoiceSimulate:'simulate'};
+  if (action==='invoiceOptions' && req.nextUrl.searchParams.has('expectedRevision'))
+    target.searchParams.set('expectedRevision',req.nextUrl.searchParams.get('expectedRevision')!);
   if(Object.hasOwn(invoiceActions,action)){
     const id=req.nextUrl.searchParams.get('id')??'';
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))return fail(404,'Invoice unavailable.');
@@ -125,7 +128,7 @@ async function serve(req: NextRequest, route: Route) {
         )[action];
     }
   }
-  if (action==='changeOrderPdf') {
+  if (action==='changeOrderPdf' || action==='lienPdf') {
     const key=req.nextUrl.searchParams.get('id') ?? '';
     if (!/^[a-f0-9-]{36}$/i.test(key)) return fail(404,'Change order unavailable.');
     target.pathname+='/'+key+'/pdf';
@@ -149,8 +152,10 @@ async function serve(req: NextRequest, route: Route) {
       return fail(404, 'Team photo unavailable.');
     target.pathname += '/' + appointment + '/photos/' + asset;
   }
-  if (action === 'overview')
+  if (action === 'overview') {
+    target.searchParams.set('upcomingOffset', req.nextUrl.searchParams.get('upcomingOffset') ?? '0');
     target.searchParams.set('pastOffset', req.nextUrl.searchParams.get('pastOffset') ?? '0');
+  }
   let token = req.cookies.get(cookieName)?.value;
   if (action === 'overview' && !token) {
     const out = NextResponse.json(
@@ -227,12 +232,12 @@ async function serve(req: NextRequest, route: Route) {
   }
   if (
     result.ok &&
-    (action === 'logo' || action === 'changeOrderPdf' || action === 'pdf' || action === 'portrait' || action === 'quoteLogo')
+    (action === 'logo' || action === 'lienPdf' || action === 'changeOrderPdf' || action === 'pdf' || action === 'portrait' || action === 'quoteLogo')
   ) {
     const headers = new Headers({
       'cache-control': 'private, no-store',
       'x-content-type-options': 'nosniff',
-      'content-type': ['pdf','changeOrderPdf'].includes(action) ? 'application/pdf' : 'image/png'
+      'content-type': ['pdf','lienPdf','changeOrderPdf'].includes(action) ? 'application/pdf' : 'image/png'
     });
     if (action === 'pdf')
       headers.set('content-disposition', result.headers.get('content-disposition') ?? 'inline');
