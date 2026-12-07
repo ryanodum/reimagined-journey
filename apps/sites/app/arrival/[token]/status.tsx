@@ -15,6 +15,7 @@ type Arrival = Point & {
 };
 export function ArrivalStatus({ token }: { token: string }) {
   const [arrival, setArrival] = useState<Arrival | null>(null),
+    [issue,setIssue]=useState<'connection'|'ended'|'stale'|null>(null),
     [loading, setLoading] = useState(true);
   useEffect(() => {
     const controller = new AbortController();
@@ -26,9 +27,12 @@ export function ArrivalStatus({ token }: { token: string }) {
           signal: controller.signal,
         });
         const next = r.ok ? await r.json() : null;
-        if (!controller.signal.aborted) setArrival(next);
+        if (!controller.signal.aborted) {
+          setArrival(next?.status==='awaiting_location'?null:next);
+          setIssue(r.status===404?'ended':!r.ok?'connection':next?.status==='awaiting_location'?'stale':null);
+        }
       } catch {
-        if (!controller.signal.aborted) setArrival(null);
+        if (!controller.signal.aborted) {setArrival(null);setIssue('connection');}
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -43,7 +47,8 @@ export function ArrivalStatus({ token }: { token: string }) {
     };
   }, [token]);
   if (loading) return <p role="status">Finding your technician…</p>;
-  if (!arrival) return <p role="status">Live tracking is unavailable or the appointment has ended.</p>;
+  if (!arrival) return <p role="status">{issue==='stale'?'Waiting for a fresh technician GPS update.':
+    issue==='connection'?'Connection interrupted. Trying again shortly.':'This arrival link has ended.'}</p>;
   const start = arrival.scheduledStart ? new Date(arrival.scheduledStart) : null;
   const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   return (
@@ -61,7 +66,7 @@ export function ArrivalStatus({ token }: { token: string }) {
         <h2>{arrival.technician.displayName}</h2>
         {arrival.technician.bio && <p>{arrival.technician.bio}</p>}
       </header>
-      <p>Estimated arrival · {time(new Date(arrival.estimatedArrivalAt))}</p>
+      <p>Original dispatch estimate · {time(new Date(arrival.estimatedArrivalAt))}</p>
       {start && arrival.arrivalWindowMinutes && (
         <p>
           Scheduled arrival · {time(start)}–

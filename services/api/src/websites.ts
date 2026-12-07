@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
 import { admit } from './budget.ts';
 import { requestSource } from './source.ts';
-import { streamedUploadLimit } from './upload-limit.ts';
+import { setUploadTenant, streamedUploadLimit } from './upload-limit.ts';
 import { submission, allowPublic } from './public-forms.ts';
 export const websiteSchema = `
  type WebsiteRevision {id:ID!,siteId:ID!,subdomain:String!,revision:Int!,version:Int!,state:String!,reviewReason:String,theme:Answers,chatEnabled:Boolean,pages:[WebsitePage!]}
@@ -203,9 +203,13 @@ export async function registerWebsites(
   };
   app.get<{ Params: { host: string; slug: string } }>('/public/sites/:host/pages/:slug', async (req, rep) => {
     try {
-      return await W.withPublishedSite(pool, req.params.host, (db, t, r) =>
-        W.renderSitePage(db, t, r, req.params.slug)
-      );
+      return await W.withPublishedSite(pool, req.params.host, async (db, t, r) => {
+        const {hostname}=(await db.query(`SELECT coalesce((SELECT d.hostname FROM site_domains d
+          WHERE d.tenant_id=b.tenant_id AND d.site_id=b.id AND d.state='active' ORDER BY d.hostname LIMIT 1),
+          b.subdomain||'.'||$3) hostname FROM business_sites b WHERE b.tenant_id=$1 AND b.id=$2`,
+          [t,r.siteId,W.siteSuffix()])).rows[0];
+        return {...await W.renderSitePage(db,t,r,req.params.slug),canonicalHost:hostname};
+      });
     } catch (e) {
       return safe(rep, e);
     }
@@ -309,9 +313,11 @@ export async function registerWebsites(
         budget,
         async (req, rep) => {
           try {
-            await W.withPublishedSite(pool, req.params.host, (db, t, r) =>
-              C.chatForm(db, t, r, secret(req), req.params.formToken)
-            );
+            const tenant = await W.withPublishedSite(pool, req.params.host, async (db, t, r) => {
+              await C.chatForm(db, t, r, secret(req), req.params.formToken);
+              return t;
+            });
+            setUploadTenant(req,tenant);
           } catch (e) {
             return safe(rep, e);
           }

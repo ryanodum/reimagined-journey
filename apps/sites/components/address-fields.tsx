@@ -93,7 +93,9 @@ export function AddressFields({
   function set(key: keyof Address, value: string) {
     ++addressRevision.current;
     const next = { ...address, [key]: value };
-    if (key !== 'latitude' && key !== 'longitude' &&
+    const street = (line:string) => line.trim().toLowerCase().replace(/(?:,?\s+(?:apt\.?|apartment|suite|ste\.?|unit)\s*#?\s*[a-z0-9-]+|,?\s+#[a-z0-9-]+)$/i,'').trim();
+    const unitOnly = key==='line' && street(value)===street(address.line);
+    if (!unitOnly && key !== 'latitude' && key !== 'longitude' &&
         value.trim().toLowerCase() !== address[key].trim().toLowerCase()) {
       next.latitude = '';
       next.longitude = '';

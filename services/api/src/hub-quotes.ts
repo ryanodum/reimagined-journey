@@ -58,7 +58,7 @@ const proposal = object({
   number: text,
   label: text,
   status: text,
-  revision: count,
+  revision: count, expiresOn:{...nullableText,default:null}, actionabilityReason:nullableText,
   currency: text,
   terms: nullableText,
   clientMessage: nullableText,
@@ -167,6 +167,7 @@ export function registerHubQuotes(app: FastifyInstance, pool: Pool) {
           );
         return {
           ...(await portalQuoteProposal(db, recipient(c), doc.id)),
+          actionabilityReason: doc.actionabilityReason,
           canSelectOptions: await canSelect()
         };
       })
@@ -194,6 +195,7 @@ export function registerHubQuotes(app: FastifyInstance, pool: Pool) {
           }
           return {
             ...(await portalQuoteProposal(db, recipient(c), doc.id, req.body.selectedIds,req.body.selectedOptionId)),
+            actionabilityReason: doc.actionabilityReason,
             canSelectOptions
           };
         })

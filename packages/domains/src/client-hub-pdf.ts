@@ -54,13 +54,19 @@ export async function renderHubDocument(
 ): Promise<Buffer> {
   let snapshot: Snapshot = { lines: [] };
   if (kind === 'invoice') {
-    const result = await db.query<{ customer_copy: Snapshot }>(
-      `SELECT p.customer_copy FROM portal_invoice_presentations p JOIN invoice_deliveries d
+    const result = await db.query<{ customer_copy: Snapshot; revision:number }>(
+      `SELECT p.customer_copy,p.revision FROM portal_invoice_presentations p JOIN invoice_deliveries d
     ON (d.tenant_id,d.invoice_id,d.document_revision)=(p.tenant_id,p.invoice_id,p.revision)
     WHERE p.tenant_id=$1 AND p.invoice_id=$2 AND d.state='sent' AND (d.recipient_ref=$3 OR lower(d.recipient_ref)=$4)
     ORDER BY p.revision DESC LIMIT 1`,
       [t, doc.id, contact, email]
     );
+    const signed = (await db.query<{pdf:Buffer}>(`SELECT string_agg(c.content,''::bytea ORDER BY c.position) pdf
+      FROM invoice_signatures s JOIN invoice_media m ON(m.tenant_id,m.invoice_id,m.asset_id)=(s.tenant_id,s.invoice_id,s.asset_id)
+      JOIN field_asset_chunks c ON(c.tenant_id,c.asset_id)=(m.tenant_id,m.asset_id)
+      WHERE s.tenant_id=$1 AND s.invoice_id=$2 AND s.revision=$3 AND m.purpose='signed_pdf'`,
+      [t,doc.id,result.rows[0].revision])).rows[0];
+    if (signed?.pdf) return signed.pdf;
     snapshot = result.rows[0].customer_copy;
   } else if (kind === 'quote') {
     const result = await db.query(

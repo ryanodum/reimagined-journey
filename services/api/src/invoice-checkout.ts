@@ -1,9 +1,11 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
+import { chargeSavedInvoice } from '../../../packages/domains/src/saved-invoice.ts';
 import { HubError } from '../../../packages/domains/src/client-hub.ts';
 import {
   hubPaymentOptions,
+  resumeHubCheckout, releaseHubCheckout,
   startHubCheckout,
   refreshHubCheckout,
   loadInvoiceOrder,
@@ -31,20 +33,20 @@ function bearer(req: FastifyRequest) {
   return token;
 }
 export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool) {
-  app.get<{ Params: { invoice: string } }>(
+  app.get<{ Params: { invoice: string }; Querystring:{expectedRevision?:string} }>(
     '/hub/invoices/:invoice/payment-options',
-    { schema: { params: object({ invoice: id }) } },
-    (req) => hubPaymentOptions(pool, bearer(req), req.params.invoice)
+    { schema: { params: object({ invoice: id }),querystring:object({expectedRevision:{type:'string',pattern:'^[1-9][0-9]{0,9}$'}},[]) } },
+    (req) => hubPaymentOptions(pool, bearer(req), req.params.invoice,req.query.expectedRevision === undefined ? undefined : Number(req.query.expectedRevision))
   );
   app.post<{
     Params: { invoice: string };
-    Body: { commandId: string; amountMinor: string; tipMinor?: string; channel?: 'card'|'ach' };
+    Body: { expectedRevision?:number; commandId: string; amountMinor: string; tipMinor?: string; channel?: 'card'|'ach' };
   }>(
     '/hub/invoices/:invoice/checkout',
     {
       schema: {
         params: object({ invoice: id }),
-        body: object({ commandId: id, amountMinor: minor, tipMinor: minor, channel: {enum: ['card','ach']} }, ['commandId', 'amountMinor'])
+        body: object({ expectedRevision:{type:'integer',minimum:1}, commandId: id, amountMinor: minor, tipMinor: minor, channel: {enum: ['card','ach']} }, ['commandId', 'amountMinor'])
       }
     },
     (req) => startHubCheckout(pool, bearer(req), req.params.invoice, req.body)
@@ -67,6 +69,14 @@ export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool) {
     },
     (req) => refreshHubCheckout(pool, bearer(req), req.params.invoice, req.body.attemptId, req.body.choice)
   );
+  app.post<{Params:{invoice:string};Body:Parameters<typeof chargeSavedInvoice>[3]}>('/hub/invoices/:invoice/checkout-saved',{
+    schema:{params:object({invoice:id}),body:object({expectedRevision:{type:'integer',minimum:1},methodId:id,
+      commandId:id,consent:{const:true},amountMinor:minor,tipMinor:minor},['methodId','commandId','consent','amountMinor'])}
+  },req=>chargeSavedInvoice(pool,bearer(req),req.params.invoice,req.body));
+  for (const [path,act] of [['resume',resumeHubCheckout],['release',releaseHubCheckout]] as const)
+    app.post<{Params:{invoice:string};Body:{attemptId:string}}>('/hub/invoices/:invoice/'+path,
+      {schema:{params:object({invoice:id}),body:object({attemptId:id})}},
+      req=>act(pool,bearer(req),req.params.invoice,req.body.attemptId));
   const quoteParams=object({quote:id});
   app.get<{Params:{quote:string}}>('/hub/quotes/:quote/deposit-options',{schema:{params:quoteParams}},
     req=>quoteDepositOptions(pool,bearer(req),req.params.quote));

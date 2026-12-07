@@ -211,9 +211,9 @@ describe('Verified customer wallet over HTTP', () => {
     await submit('default', { methodId: second, commandId: randomUUID(), replaceAutopay: false });
     assert.equal((await post('remove', { methodId: first, commandId: randomUUID() })).statusCode, 409);
     const changeId = randomUUID(),
-      change = { methodId: second, commandId: changeId, replaceAutopay: true };
-    assert.deepEqual(await submit('default', change), await submit('default', change));
-    assert.equal((await post('default', { ...change, replaceAutopay: false })).statusCode, 409);
+      change = { methodId: second, sourceMethodId:first, commandId: changeId, replaceAutopay: true };
+    assert.deepEqual(await submit('change-default', change), await submit('change-default', change));
+    assert.equal((await post('change-default', { ...change, replaceAutopay: false })).statusCode, 409);
     assert.deepEqual(
       (
         await admin.query(

@@ -200,6 +200,8 @@ export function registerPartnerMarketplace(
     if(!/^[a-zA-Z0-9_-]{43}$/.test(req.params.token))return rep.code(404).send();
     const view=(await pool.query('SELECT * FROM fsm.arrival_status($1)',[hash(req.params.token)])).rows[0];
     rep.header('Cache-Control','no-store').header('Referrer-Policy','no-referrer');
+    if(!view && (await pool.query('SELECT fsm.arrival_share_open($1) AS open',[hash(req.params.token)])).rows[0].open)
+      return {status:'awaiting_location'};
     if(!view) return rep.code(404).send({error:{code:'NOT_AVAILABLE',message:'Live arrival information has expired.'}});
     const estimatedArrivalAt=new Date(view.expiresAt.getTime()-arrivalGraceMinutes*60000).toISOString();
     const route = view.destination

@@ -384,6 +384,7 @@ erDiagram
   progress_stages
   project_billing_documents
   project_jobs
+  project_lien_waiver_deliveries
   project_lien_waivers
   project_retainage_entries
   project_sov_lines
@@ -935,6 +936,9 @@ erDiagram
   contacts ||..o{ portal_change_requests : "tenant_id,client_id,contact_id"
   contacts ||..o{ portal_grants : "tenant_id,client_id,contact_id"
   contacts |o..o{ portal_sessions : "tenant_id,client_id,contact_id"
+  contacts ||..o{ project_lien_waiver_deliveries : "tenant_id,contact_id"
+  contacts |o..o{ project_lien_waivers : "tenant_id,signed_by_contact_id"
+  contacts |o..o{ project_lien_waivers : "tenant_id,signer_contact_id"
   contacts ||..o{ property_contacts : "tenant_id,client_id,contact_id"
   contacts ||..o{ provider_arrival_shares : "tenant_id,contact_id"
   contacts |o..o{ quote_acceptances : "tenant_id,contact_id"
@@ -950,6 +954,8 @@ erDiagram
   contacts ||..o{ retention_primary_contacts : "tenant_id,contact_id"
   contacts ||..o{ saved_invoice_charges : "tenant_id,client_id,contact_id"
   contacts ||..o{ service_notice_deliveries : "tenant_id,client_id,contact_id"
+  contacts |o..o{ signed_service_waivers : "tenant_id,signed_by_contact_id"
+  contacts |o..o{ signed_service_waivers : "tenant_id,signer_contact_id"
   contacts |o..o{ voip_calls : "tenant_id,contact_id"
   contacts ||..o{ wallet_changes : "tenant_id,client_id,contact_id"
   contacts ||..o{ wallet_setups : "tenant_id,client_id,contact_id"
@@ -1385,6 +1391,7 @@ erDiagram
   members ||..o{ profit_digests : "tenant_id,recipient_id"
   members ||..o{ progress_scope_history : "tenant_id,approved_by"
   members |o..o{ project_lien_waivers : "tenant_id,created_by"
+  members |o..o{ project_lien_waivers : "tenant_id,signed_by_member_id"
   members ||..o{ property_measurements : "tenant_id,measured_by"
   members ||..o{ property_research : "tenant_id,asked_by"
   members ||..o{ provider_arrival_shares : "tenant_id,member_id"
@@ -1575,6 +1582,7 @@ erDiagram
   payment_methods ||..o{ saved_invoice_charges : "tenant_id,client_id,gateway_id,method_id"
   payment_methods |o..o{ service_memberships : "tenant_id,payment_method_id"
   payment_methods ||..o{ wallet_changes : "tenant_id,method_id,client_id"
+  payment_methods |o..o{ wallet_changes : "tenant_id,source_method_id"
   payment_methods |o..o{ wallet_customers : "tenant_id,client_id,gateway_id,default_method_id"
   payment_methods ||..o{ wallet_detachments : "tenant_id,id"
   payment_methods |o..o{ wallet_setups : "tenant_id,client_id,gateway_id,method_id"
@@ -1617,6 +1625,7 @@ erDiagram
   progress_contracts ||..o{ progress_scope_history : "tenant_id,contract_id"
   progress_contracts ||..o{ progress_stages : "tenant_id,contract_id"
   progress_stages |o..o{ invoices : "tenant_id,progress_stage_id"
+  project_lien_waivers ||..o{ project_lien_waiver_deliveries : "tenant_id,waiver_id"
   project_retainage_entries |o..o{ project_billing_documents : "tenant_id,project_id,released_entry_id"
   promo_rates |o..o{ subscriptions : "promo_id"
   properties ||..o{ chemical_applications : "tenant_id,property_id"
@@ -2200,6 +2209,7 @@ erDiagram
   tenants ||..o{ progress_stages : "tenant_id"
   tenants ||..o{ project_billing_documents : "tenant_id"
   tenants ||..o{ project_jobs : "tenant_id"
+  tenants ||..o{ project_lien_waiver_deliveries : "tenant_id"
   tenants ||..o{ project_lien_waivers : "tenant_id"
   tenants ||..o{ project_retainage_entries : "tenant_id"
   tenants ||..o{ project_sov_lines : "tenant_id"

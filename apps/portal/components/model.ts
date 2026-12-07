@@ -36,7 +36,7 @@ export interface HubForm {
   services: { id: string; name: string; durationMinutes: number; quantityAllowed: boolean }[];
 }
 export interface DocumentSummary {
-  currentRevision?: boolean;
+  currentRevision?: boolean; deliveredRevision?:number;
   dueOn?: string | null;
   issuedOn?: string | null;
   outstandingMinor?: string | null;
@@ -66,7 +66,7 @@ export interface Overview {
   sharedQuoteId?: string;
   walletAvailable: boolean;
   membershipChoices?: {offers:{id:string;name:string;description:string;feeMinor:string;currency:string;renewalPeriod:string;benefitPeriod:string|null;benefits:{id:string;serviceName:string;includedQuantity:string}[]}[];methods:{id:string;name:string}[];canManage:boolean};
-  memberships?: {autoRenew:boolean;id:string;name:string;state:string;renewsOn:string;priorityBooking:boolean;currency:string;discountCategoryName:string|null;discountMode:string;discountBps:number;discountFixedMinor:string;equipmentIds:string[];benefits:{id:string;remainingQuantity:string;includedQuantity:string;serviceName:string}[]}[];
+  memberships?: {autoCharge:boolean;reminders?:{id:string;status:string;dueOn:string}[];autoRenew:boolean;id:string;name:string;state:string;renewsOn:string;priorityBooking:boolean;currency:string;discountCategoryName:string|null;discountMode:string;discountBps:number;discountFixedMinor:string;equipmentIds:string[];benefits:{id:string;remainingQuantity:string;includedQuantity:string;serviceName:string}[]}[];
   waivers?: {
     id: string;
     kind: string;
@@ -74,6 +74,7 @@ export interface Overview {
     body: string;
     status: string;
     require_signature: boolean;
+    invoice_number:string|null; through_date:string|null; amount_minor:string|null; currency:string|null; signed_at:string|null;
     signer_name: string | null;
   }[];
   changeOrders?: {id:string;title:string;number:string;scopeSummary:string;status:string;totalDeltaMinor:string;currency:string;lines:{action:string;description:string;quantity:string;unitPriceMinor:string}[]}[];
@@ -94,6 +95,7 @@ export interface Overview {
   requests: HubRequest[];
   upcoming: Appointment[];
   past: Appointment[];
+  hasMoreUpcoming?:boolean;
   hasMorePast: boolean;
   referral: null | { tenantId: string; code: string; formToken: string; message: string };
   quotes: DocumentSummary[];

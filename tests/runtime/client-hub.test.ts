@@ -631,7 +631,7 @@ describe('Passwordless Client Hub', () => {
       [tenant]
     );
     await assert.rejects(hubOverview(db, session), code('REVERIFY'));
-    assert.deepEqual(await requestHubReverification(db, session), { accepted: true });
+    assert.deepEqual(await requestHubReverification(db, session), { accepted: true, channel:'email' });
     const next = await exchangeHubLink(db, await received());
     assert(!next.preview);
     await revokeHubSession(db, next.sessionToken);

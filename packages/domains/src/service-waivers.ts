@@ -107,9 +107,9 @@ export async function sendServiceWaiver(
     const row =
       (
         await db.query(
-          `INSERT INTO signed_service_waivers(tenant_id,client_id,job_id,template_id,title,body_snapshot,require_signature,status,channel)
-      SELECT tenant_id,$2,$3,id,name,body_markdown,require_signature,'sent','portal' FROM service_waiver_templates WHERE tenant_id=$1 AND id=$4 AND active RETURNING id,status`,
-          [c.actor.tenantId, j.client_id, i.jobId, id(i.templateId)],
+          `INSERT INTO signed_service_waivers(tenant_id,client_id,job_id,template_id,title,body_snapshot,require_signature,status,channel,terms_snapshot,signer_contact_id)
+      SELECT tenant_id,$2,$3,id,name,body_markdown,require_signature,'sent','portal',body_markdown,$5 FROM service_waiver_templates WHERE tenant_id=$1 AND id=$4 AND active RETURNING id,status`,
+          [c.actor.tenantId, j.client_id, i.jobId, id(i.templateId),id(i.contactId)],
         )
       ).rows[0] ?? conflict('Choose an active template.');
     await inviteSigner(db, c, j.client_id, j.property_id, id(i.contactId));

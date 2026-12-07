@@ -87,6 +87,16 @@ async function existingSetup(
   return row;
 }
 
+// Each method must have completed setup for this particular Hub contact.
+export function contactPaymentMethod(contact: '$4' | '$5') {
+  return `((p.type='card' AND EXISTS(SELECT FROM wallet_setups s
+    WHERE (s.tenant_id,s.client_id,s.method_id,s.contact_id)=(p.tenant_id,p.client_id,p.id,${contact})))
+    OR (p.type='us_bank_account' AND EXISTS(SELECT FROM customer_bank_setups s
+    WHERE (s.tenant_id,s.client_id,s.method_id,s.contact_id)=(p.tenant_id,p.client_id,p.id,${contact}) AND s.state='verified'
+      AND EXISTS(SELECT FROM bank_authorizations b WHERE (b.tenant_id,b.client_id,b.method_id)=(p.tenant_id,p.client_id,p.id)
+        AND b.verification_state='verified' AND b.mandate_ref=p.mandate_ref))))`;
+}
+
 // A successful setup binds the card to its portal contact. Legacy staff-vaulted cards have no setup.
 function visibleCard(contactParameter: '$4' | '$5' | '$6') {
   return `(EXISTS (SELECT FROM wallet_setups s WHERE s.tenant_id=p.tenant_id AND s.method_id=p.id AND s.contact_id=${contactParameter})
@@ -98,6 +108,7 @@ export function listHubWallet(pool: Pool, token: string) {
     const methods = await db.query(
       `SELECT p.id,p.brand,p.last_four AS "lastFour",p.expiry_month AS "expiryMonth",p.expiry_year AS "expiryYear",
       COALESCE(w.default_method_id=p.id,false) AS "isDefault",
+      (SELECT count(*)::int FROM service_memberships m WHERE m.tenant_id=p.tenant_id AND m.payment_method_id=p.id AND m.auto_charge AND m.state IN ('active','paused','past_due')) +
       (SELECT count(*)::int FROM autopay_instructions a WHERE a.tenant_id=p.tenant_id AND a.payment_method_id=p.id AND a.state='active') AS "autopayCount"
       FROM payment_methods p LEFT JOIN wallet_customers w ON(w.tenant_id,w.client_id,w.gateway_id)=(p.tenant_id,p.client_id,p.gateway_id)
       WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.gateway_id=$3 AND p.type='card' AND p.disabled_at IS NULL
@@ -262,11 +273,12 @@ async function replayChange(
   methodId: string,
   commandId: string,
   operation: 'set_default' | 'remove',
-  replace: boolean
+  replace: boolean,
+  source?: string
 ) {
   const entry = (
     await db.query(
-      'SELECT method_id,contact_id,client_id,operation,replace_autopay FROM wallet_changes WHERE tenant_id=$1 AND id=$2',
+      'SELECT method_id,contact_id,client_id,operation,replace_autopay,source_method_id FROM wallet_changes WHERE tenant_id=$1 AND id=$2',
       [c.tenantId, id(commandId)]
     )
   ).rows[0];
@@ -276,18 +288,19 @@ async function replayChange(
     entry.client_id !== c.clientId ||
     entry.contact_id !== c.contactId ||
     entry.operation !== operation ||
+    entry.source_method_id !== (source ?? null) ||
     entry.replace_autopay !== replace
   )
     throw conflict('This change ID was already used.');
   return true;
 }
-async function activeMethod(db: PoolClient, c: Customer, gid: string, method: string) {
+async function activeMethod(db: PoolClient, c: Customer, gid: string, method: string, requireContact = false) {
   const card = (
     await db.query<{ id: string; provider_token: string; mandate_ref: string | null; from_wallet: boolean }>(
       `SELECT p.id,p.provider_token,p.mandate_ref,
     EXISTS(SELECT FROM wallet_setups s WHERE s.tenant_id=p.tenant_id AND s.method_id=p.id) AS from_wallet
     FROM payment_methods p WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.gateway_id=$3 AND p.id=$4
-      AND p.type='card' AND p.disabled_at IS NULL AND ${visibleCard('$5')} FOR UPDATE OF p`,
+      AND p.type='card' AND p.disabled_at IS NULL AND ${requireContact ? contactPaymentMethod('$5') : visibleCard('$5')} FOR UPDATE OF p`,
       [c.tenantId, c.clientId, gid, method, c.contactId]
     )
   ).rows[0];
@@ -314,34 +327,38 @@ async function activeMethod(db: PoolClient, c: Customer, gid: string, method: st
 export function setHubWalletDefault(
   pool: Pool,
   token: string,
-  input: { methodId: string; commandId: string; replaceAutopay: boolean }
+  input: { methodId: string; commandId: string; replaceAutopay: boolean; sourceMethodId?: string }
 ) {
   return withWalletSession(pool, token, true, async (db, c, gid) => {
     const method = id(input.methodId);
     await lockClient(db, c);
     if (typeof input.replaceAutopay !== 'boolean')
       throw new HubError('INVALID_INPUT', 'Choose whether to update automatic payments.');
-    if (await replayChange(db, c, method, input.commandId, 'set_default', input.replaceAutopay))
+    const source = input.replaceAutopay ? id(input.sourceMethodId ?? '') : undefined;
+    if (await replayChange(db, c, method, input.commandId, 'set_default', input.replaceAutopay, source))
       return { methodId: method };
-    const card = await activeMethod(db, c, gid, method);
+    const card = await activeMethod(db, c, gid, method, input.replaceAutopay);
     if (input.replaceAutopay) {
       if (!card.mandate_ref) throw conflict('This card lacks authorization for automatic payments.');
-      // The portal expressly requests moving all existing card authorizations on this gateway. ACH is separate.
+      await activeMethod(db, c, gid, source!, true);
       await db.query(
         `UPDATE autopay_instructions a SET payment_method_id=$4,consent_ref=$5
         FROM payment_methods p WHERE (p.tenant_id,p.id,p.client_id)=(a.tenant_id,a.payment_method_id,a.client_id)
-          AND a.tenant_id=$1 AND a.client_id=$2 AND p.gateway_id=$3 AND p.type='card' AND a.state='active' AND p.id<>$4 AND ${visibleCard('$6')}`,
-        [c.tenantId, c.clientId, gid, method, 'wallet:' + id(input.commandId),c.contactId]
+          AND a.tenant_id=$1 AND a.client_id=$2 AND p.gateway_id=$3 AND p.type='card' AND a.state='active' AND p.id=$6`,
+        [c.tenantId, c.clientId, gid, method, 'wallet:' + id(input.commandId),source]
       );
+      await db.query(`UPDATE service_memberships SET payment_method_id=$4,updated_at=now()
+        WHERE tenant_id=$1 AND client_id=$2 AND payment_method_id=$3 AND auto_charge AND state IN ('active','paused','past_due')`,
+        [c.tenantId,c.clientId,source,method]);
     }
     await db.query(
       'UPDATE wallet_customers SET default_method_id=$4 WHERE tenant_id=$1 AND client_id=$2 AND gateway_id=$3',
       [c.tenantId, c.clientId, gid, method]
     );
     await db.query(
-      `INSERT INTO wallet_changes(tenant_id,id,client_id,contact_id,method_id,operation,replace_autopay)
-      VALUES($1,$2,$3,$4,$5,'set_default',$6)`,
-      [c.tenantId, input.commandId, c.clientId, c.contactId, method, input.replaceAutopay]
+      `INSERT INTO wallet_changes(tenant_id,id,client_id,contact_id,method_id,operation,replace_autopay,source_method_id)
+      VALUES($1,$2,$3,$4,$5,'set_default',$6,$7)`,
+      [c.tenantId, input.commandId, c.clientId, c.contactId, method, input.replaceAutopay,source]
     );
     return { methodId: method };
   });
@@ -357,7 +374,7 @@ export function removeHubWalletMethod(
     if (await replayChange(db, c, method, input.commandId, 'remove', false)) return { removed: true };
     const card = await activeMethod(db, c, gid, method);
     const used = await db.query(
-      "SELECT FROM autopay_instructions WHERE tenant_id=$1 AND client_id=$2 AND payment_method_id=$3 AND state='active'",
+      "SELECT FROM autopay_instructions WHERE tenant_id=$1 AND client_id=$2 AND payment_method_id=$3 AND state='active' UNION ALL SELECT FROM service_memberships WHERE tenant_id=$1 AND client_id=$2 AND payment_method_id=$3 AND auto_charge AND state IN ('active','paused','past_due')",
       [c.tenantId, c.clientId, method]
     );
     if (used.rowCount)

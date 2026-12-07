@@ -68,7 +68,7 @@ export function HubMemberships({
         <article key={m.id}>
           <h3>{m.name}</h3>
           <p>
-            {m.state} &middot; Renews {m.renewsOn}
+            {m.state} &middot; {m.autoRenew && m.state !== 'canceled' ? 'Renews' : 'Ends'} {m.renewsOn}
           </p>
           {m.discountMode === 'percent' && (
             <p>
@@ -87,6 +87,9 @@ export function HubMemberships({
             <p key={b.id}>
               {b.serviceName} &middot; {b.remainingQuantity} of {b.includedQuantity} included visits remaining
             </p>
+          ))}
+          {m.reminders?.filter(r => ['pending', 'sent', 'failed'].includes(r.status)).map(r => (
+            <p key={r.id}>Service benefit due {r.dueOn}</p>
           ))}
           {m.equipmentIds.map((id) => (
             <p key={id}>{hub.equipment?.find((e) => e.id === id)?.model}</p>
@@ -112,7 +115,7 @@ export function HubMemberships({
                 />{' '}
                 Auto-renew
               </label>
-              {m.state === 'past_due' && (
+              {m.autoCharge && ['active','past_due'].includes(m.state) && !!hub.membershipChoices.methods.length && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -120,7 +123,7 @@ export function HubMemberships({
                     void run(async () => {
                       await hubApi('manageMembership', {
                         requestId: crypto.randomUUID(),
-                        action: 'retry',
+                        action: m.state === 'active' ? 'change_card' : 'retry',
                         membershipId: m.id,
                         paymentMethodId: method,
                       });
@@ -129,7 +132,7 @@ export function HubMemberships({
                   }}
                 >
                   <label>
-                    Retry with{' '}
+                    Payment card{' '}
                     <select name="method" required>
                       {hub.membershipChoices.methods.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -138,7 +141,7 @@ export function HubMemberships({
                       ))}
                     </select>
                   </label>
-                  <button>Retry payment</button>
+                  <button>{m.state === 'active' ? 'Update payment card' : 'Retry payment'}</button>
                 </form>
               )}
               <button

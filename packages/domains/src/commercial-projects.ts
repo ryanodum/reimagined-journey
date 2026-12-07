@@ -492,25 +492,20 @@ export async function signProjectLienWaiver(
   i: Command & { waiverId: string; signedByName: string; signatureData: string },
 ) {
   scope(c, true);
-  return command(
-    db,
-    c,
-    'project.sign',
-    i,
-    async () =>
-      (
-        await db.query(
-          `UPDATE project_lien_waivers SET signed_by_name=$3,
-    signature_data=$4,signed_at=now(),updated_at=now(),status='signed' WHERE tenant_id=$1 AND id=$2 AND status IN ('draft','sent') RETURNING id,status`,
-          [
-            c.actor.tenantId,
-            id(i.waiverId),
-            required(i.signedByName, 200),
-            required(i.signatureData, 128000),
-          ],
-        )
-      ).rows[0] ?? conflict('Waiver cannot be signed.'),
-  );
+  if (!(c.policy.principal.role==='owner' || c.policy.principal.role==='admin')) return bad('An authorized contractor officer must execute this waiver.');
+  return command(db,c,'project.sign',i,async () => {
+    const waiver = (await db.query(`SELECT w.waiver_kind,w.amount_minor,w.currency,w.through_date::text,p.name,i.number
+      FROM project_lien_waivers w JOIN commercial_projects p ON(p.tenant_id,p.id)=(w.tenant_id,w.project_id)
+      LEFT JOIN invoices i ON(i.tenant_id,i.id)=(w.tenant_id,w.invoice_id)
+      WHERE w.tenant_id=$1 AND w.id=$2 AND w.status IN ('draft','sent') FOR UPDATE OF w`,
+      [c.actor.tenantId,id(i.waiverId)])).rows[0] ?? conflict('Waiver cannot be signed.');
+    const terms = lienWaiverTerms(waiver.waiver_kind,waiver.name,waiver.through_date,waiver.amount_minor,waiver.currency);
+    return (await db.query(`UPDATE project_lien_waivers SET signed_by_name=$3,signature_data=$4,
+      terms_snapshot=$5,project_name_snapshot=$6,invoice_number_snapshot=$7,signed_by_member_id=$8,
+      signed_at=clock_timestamp(),updated_at=now(),status='signed' WHERE tenant_id=$1 AND id=$2 RETURNING id,status`,
+      [c.actor.tenantId,i.waiverId,required(i.signedByName,200),required(i.signatureData,128000),
+       terms,waiver.name,waiver.number,c.actor.memberId])).rows[0];
+  });
 }
 
 export async function sovWorkspace(db: Db, c: Context, i: ProjectKey) {
@@ -604,12 +599,14 @@ export async function sendLienWaiver(
     const w =
       (
         await db.query(
-          "UPDATE project_lien_waivers SET status='sent',updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status='draft' RETURNING id,project_id",
+          "SELECT id,project_id FROM project_lien_waivers WHERE tenant_id=$1 AND id=$2 AND status='signed' AND signed_by_member_id IS NOT NULL FOR SHARE",
           [c.actor.tenantId, id(i.waiverId)],
         )
-      ).rows[0] ?? conflict('Choose a draft waiver.');
+      ).rows[0] ?? conflict('Execute the waiver as a contractor officer before delivery.');
     const p = await project(db, c, w.project_id);
     await inviteSigner(db, c, p.clientId, p.propertyId, id(i.contactId));
+    await db.query('INSERT INTO project_lien_waiver_deliveries(tenant_id,waiver_id,contact_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+      [c.actor.tenantId,w.id,i.contactId]);
     return w;
   });
 }
@@ -689,32 +686,21 @@ export async function renderLienWaiverPdf(db: Db, c: Context, key: string) {
   const w =
     (
       await db.query(
-        'SELECT w.*,p.name FROM project_lien_waivers w JOIN commercial_projects p ON(p.tenant_id,p.id)=(w.tenant_id,w.project_id) WHERE w.tenant_id=$1 AND w.id=$2',
+        'SELECT w.*,w.through_date::text AS through,p.name FROM project_lien_waivers w JOIN commercial_projects p ON(p.tenant_id,p.id)=(w.tenant_id,w.project_id) WHERE w.tenant_id=$1 AND w.id=$2',
         [c.actor.tenantId, id(key)],
       )
     ).rows[0] ?? lost('Waiver unavailable.');
+  return lienWaiverPdf(w.waiver_kind,w.terms_snapshot ?? (w.status==='signed' ? 'Historical signed record. Original waiver text unavailable.' :
+    lienWaiverTerms(w.waiver_kind,w.name,w.through,w.amount_minor,w.currency)),w.invoice_number_snapshot,w.signed_by_name,w.signed_at);
+}
+export function lienWaiverPdf(kind:string, terms:string, invoice:string|null, signer:string|null, signedAt:Date|null) {
   return financePdf('Lien waiver', (doc) =>
     doc
       .fontSize(18)
-      .text(w.waiver_kind.replaceAll('_', ' ') + ' lien waiver')
-      .moveDown()
-      .fontSize(12)
-      .text(
-        lienWaiverTerms(
-          w.waiver_kind,
-          w.name,
-          w.through_date.toISOString().slice(0, 10),
-          w.amount_minor,
-          w.currency,
-        ),
-      )
-      .moveDown()
-      .text('Status ' + w.status)
-      .text(
-        w.signed_at
-          ? 'Signed by ' + w.signed_by_name + ' on ' + w.signed_at.toISOString()
-          : 'Awaiting signature',
-      ),
+      .text(kind.replaceAll('_', ' ') + ' lien waiver')
+      .moveDown().fontSize(12).text(terms)
+      .text(invoice ? 'Invoice ' + invoice : '')
+      .text(signedAt ? 'Signed by ' + signer + ' on ' + signedAt.toISOString() : 'Awaiting signature'),
   );
 }
 

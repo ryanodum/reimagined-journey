@@ -1,9 +1,11 @@
+import { publicNotice, answerAppointment, NoticeError } from '../../../packages/domains/src/service-notices.ts';
+import { setHubWalletDefault } from '../../../packages/domains/src/wallet.ts';
 import {requestSource} from './source.ts';
 import type { FastifyInstance,FastifyRequest } from 'fastify';
 import type {Pool} from 'pg';
 import * as hub from '../../../packages/domains/src/client-hub.ts';
 import {admit} from './budget.ts';
-import { streamedUploadLimit } from './upload-limit.ts';
+import { setUploadTenant, streamedUploadLimit } from './upload-limit.ts';
 import { PublicLimit } from './public-forms.ts';
 const text={type:'string',minLength:1,maxLength:1024};
 const id={type:'string',format:'uuid'};
@@ -25,6 +27,18 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
     const result=await admit(pool,'hub_mail_source',requestSource(req),1);
     if(!result.allowed)throw new PublicLimit(result.wait_seconds);
   };
+  app.post<{Params:{token:string}}>('/public/appointment-reschedule/:token',{
+    schema:{params:object({token:{type:'string',pattern:'^[a-f0-9]{64}$'}},['token'])}
+  },async(req,rep)=>{
+    await throttle(requestSource(req)); rep.header('cache-control','no-store');
+    try {
+      return await publicNotice(pool,req.params.token,'appointment',(db,t,id)=>answerAppointment(db,t,id,false,false,true));
+    } catch (error) {
+      if (!(error instanceof NoticeError)) throw error;
+      const status = ({NOT_FOUND:404, CONFLICT:409, FORBIDDEN:403, INVALID_INPUT:422} as Record<string,number>)[error.code] ?? 400;
+      return rep.code(status).send({code:error.code,error:error.message});
+    }
+  });
   app.post<{Body:{tenantId:string;email:string;returnInvoiceId?:string}}>('/hub/access/request',{
     schema:{body:object({tenantId:id,email:{...text,maxLength:320},returnInvoiceId:id},['tenantId','email'])}
   },async(req,reply)=>{
@@ -40,8 +54,8 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
     schema:{body:object({returnInvoiceId:id},[])}
   },async(req,reply)=>{
     await mailSource(req);
-    await hub.requestHubReverification(pool,bearer(req),req.body?.returnInvoiceId,browserBinding(req.headers['x-hub-browser']),
-      async (db,tenant,email)=>(await admit(db,'hub_recipient',tenant+'/'+email.trim().toLowerCase(),1)).allowed);return reply.code(202).send({accepted:true});
+    const result=await hub.requestHubReverification(pool,bearer(req),req.body?.returnInvoiceId,browserBinding(req.headers['x-hub-browser']),
+      async (db,tenant,recipient)=>(await admit(db,'hub_recipient',tenant+'/'+recipient.trim().toLowerCase(),1)).allowed);return reply.code(202).send(result);
   });
   app.post('/hub/access/logout',async(req,reply)=>{await hub.revokeHubSession(pool,bearer(req));return reply.code(204).send();});
   app.post<{ Body: Parameters<typeof hub.signHubWaiver>[2] }>(
@@ -51,7 +65,7 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
         body: object(
           {
             id,
-            kind: { enum: ['service', 'lien'] },
+            kind: { enum: ['service'] },
             name: { ...text, maxLength: 160 },
             consent: { type: 'boolean' },
           },
@@ -61,9 +75,14 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
     },
     (req) => hub.signHubWaiver(pool, bearer(req), req.body),
   );
+  app.get<{Params:{id:string}}>('/hub/waivers/:id/pdf',{schema:{params:object({id},['id'])}},
+    async(req,reply)=>reply.type('application/pdf').send(await hub.hubLienWaiverPdf(pool,bearer(req),req.params.id)));
+  app.post<{Body:Parameters<typeof setHubWalletDefault>[2]}>('/hub/wallet/change-default',{
+    schema:{body:object({methodId:id,commandId:id,replaceAutopay:{type:'boolean'},sourceMethodId:id},['methodId','commandId','replaceAutopay'])}
+  },req=>setHubWalletDefault(pool,bearer(req),req.body));
   app.get('/hub/memberships',req=>hub.listHubMemberships(pool,bearer(req)));
   app.post<{Body:Parameters<typeof hub.manageHubMembership>[2]}>('/hub/memberships/manage',{
-    schema:{body:object({action:{enum:['enroll','retry','renew','cancel']},requestId:id,membershipId:id,offerId:id,paymentMethodId:id,autoRenew:{type:'boolean'}},['action','requestId'])}
+    schema:{body:object({action:{enum:['enroll','retry','renew','cancel','change_card']},requestId:id,membershipId:id,offerId:id,paymentMethodId:id,autoRenew:{type:'boolean'}},['action','requestId'])}
   },req=>hub.manageHubMembership(pool,bearer(req),req.body));
   app.get<{Params:{id:string}}>('/hub/change-orders/:id/pdf',{schema:{params:object({id},['id'])}},async(req,reply)=>
     reply.type('application/pdf').send(await hub.hubChangeOrderPdf(pool,bearer(req),req.params.id)));
@@ -72,9 +91,9 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
     id,action:{enum:['approved','declined']},name:{...text,maxLength:160},signature:{...text,maxLength:2000},consent:{type:'boolean'},reason:{...text,maxLength:500}
   },['id','action'])}},req=>hub.answerHubChangeOrder(pool,bearer(req),req.body));
   app.get('/hub/equipment',async req=>hub.listHubEquipment(pool,bearer(req)));
-  app.get<{Querystring:{pastOffset?:string}}>('/hub/overview',{
-    schema:{querystring:object({pastOffset:{type:'string',pattern:'^(0|[1-9][0-9]{0,6})$'}},[])}
-  },async req=>hub.hubOverview(pool,bearer(req),{pastOffset:Number(req.query.pastOffset??0)}));
+  app.get<{Querystring:{pastOffset?:string;upcomingOffset?:string}}>('/hub/overview',{
+    schema:{querystring:object({upcomingOffset:{type:'string',pattern:'^(0|[1-9][0-9]{0,6})$'},pastOffset:{type:'string',pattern:'^(0|[1-9][0-9]{0,6})$'}},[])}
+  },async req=>hub.hubOverview(pool,bearer(req),{pastOffset:Number(req.query.pastOffset??0),upcomingOffset:Number(req.query.upcomingOffset??0)}));
   app.get<{Params:{kind:'quote'|'invoice'|'receipt';id:string}}>('/hub/documents/:kind/:id',{
     schema:{params:object({kind:{type:'string',enum:['quote','invoice','receipt']},id},['kind','id'])}
   },async req=>hub.hubDocument(pool,bearer(req),req.params.kind,req.params.id));
@@ -105,6 +124,6 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
         ['questionId','name','mimeType','base64'])},services:{type:'array',maxItems:100,items:object({serviceId:id,quantity:{type:'integer',minimum:1}},['serviceId','quantity'])},
       booking:object({startsAt:text,memberId:id},['startsAt'])
     },['formId','propertyId','submissionKey','version','summary','answers'])},
-    onRequest:async req=>{await hub.authorizeHubSubmission(pool,bearer(req));}
+    onRequest:async req=>{setUploadTenant(req,await hub.authorizeHubSubmission(pool,bearer(req)));}
   },async(req,reply)=>reply.code(201).send(await hub.submitHubRequest(pool,bearer(req),req.body)));
 }

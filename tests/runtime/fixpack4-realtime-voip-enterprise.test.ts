@@ -209,8 +209,17 @@ test('Fix Pack 4 enterprise workflows', async (suite) => {
         throughDate: draw.issuedOn,
         amountMinor: '27000',
       });
+      await cmd('signProjectLienWaiver','ProjectWaiverSignature',{waiverId:w.id,signedByName:'Contractor officer',signatureData:'Contractor officer'});
+      await query("UPDATE commercial_projects SET name='Renamed project' WHERE tenant_id=$1 AND id=$2",[p.id]);
       await cmd('sendLienWaiver', 'SendLienInput', { waiverId: w.id, contactId: contact });
-      await sign(w.id, 'lien');
+      const customer={authorization:'Bearer '+await hubToken()};
+      const record=(await api.inject({url:'/hub/overview',headers:customer})).json().waivers.find((x:{id:string})=>x.id===w.id);
+      assert.equal(record.signer_name,'Contractor officer');
+      assert.match(record.body,/For Shop,/);
+      assert.ok(record.invoice_number);
+      assert.equal((await api.inject({url:'/hub/waivers/'+w.id+'/pdf',headers:customer})).statusCode,200);
+      assert.notEqual((await api.inject({method:'POST',url:'/hub/waivers/sign',headers:customer,
+        payload:{id:w.id,kind:'lien',name:'Customer',consent:true}})).statusCode,200);
       for (const [kind, id] of [
         ['aia', r.id],
         ['lien', w.id],

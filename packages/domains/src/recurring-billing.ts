@@ -1,3 +1,4 @@
+import { contactPaymentMethod } from './wallet.ts';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { authorize, commercialFacts, authorizeNamed } from '../../policy/src/index.ts';
@@ -53,6 +54,19 @@ const termsSql = `SELECT j.id AS "jobId",j.title,j.currency,j.client_id AS "clie
  b.mode,b.rrule,b.anchor_date::text AS "anchorDate",b.tzid,b.fixed_amount_minor::text AS "amountMinor",
  CASE WHEN b.fixed_amount_minor IS NULL THEN (SELECT coalesce(sum(round(l.quantity*l.unit_price_minor)),0)::text FROM job_lines l WHERE l.tenant_id=j.tenant_id AND l.job_id=j.id AND l.inventory_movement_id IS NULL) END AS "lineAmountMinor"
  FROM jobs j JOIN billing_schedules b ON(b.tenant_id,b.job_id)=(j.tenant_id,j.id) AND b.stopped_at IS NULL WHERE j.tenant_id=$1 AND j.id=$2 AND j.kind='recurring' AND j.status NOT IN('closed','archived') AND b.mode IN('periodic','per_visit')`;
+// Per-visit invoices put the recurring service on line one. Apply each of its frozen tax
+// rates to the authorized base so both first charges and retries use the posted tax terms.
+export async function exceedsVisitAuthorization(db: PoolClient, tenant: string, job: string, invoice: string, total: string) {
+  const accepted = (await db.query(`SELECT r.terms FROM autopay_instructions a JOIN recurring_mandate_requests r
+    ON (r.tenant_id,r.id)=(a.tenant_id,a.request_id) WHERE a.tenant_id=$1 AND a.job_id=$2 AND r.accepted_at IS NOT NULL`,
+    [tenant,job])).rows[0]?.terms;
+  const terms = accepted ?? (await db.query(termsSql,[tenant,job])).rows[0];
+  const base = terms?.amountMinor ?? terms?.lineAmountMinor ?? '0';
+  const tax = (await db.query<{amount:string}>(`SELECT coalesce(sum(round($3::numeric*t.rate_snapshot)),0)::text AS amount
+    FROM invoice_tax_lines t JOIN invoice_lines l ON(l.tenant_id,l.id)=(t.tenant_id,t.invoice_line_id)
+    WHERE l.tenant_id=$1 AND l.invoice_id=$2 AND l.sequence=1`,[tenant,invoice,base])).rows[0];
+  return BigInt(total) > BigInt(base) + BigInt(tax.amount);
+}
 const sameTerms = (a: Record<string, unknown>, b: Record<string, unknown>) =>
   [
     'jobId',
@@ -214,9 +228,9 @@ export async function listHubMandates(pool: Pool, token: string) {
     ).rows;
     const methods = (
       await db.query(
-        `SELECT id,type,brand,last_four AS "lastFour" FROM payment_methods WHERE tenant_id=$1 AND client_id=$2 AND gateway_id=$3 AND disabled_at IS NULL AND mandate_ref IS NOT NULL
+        `SELECT id,type,brand,last_four AS "lastFour" FROM payment_methods p WHERE tenant_id=$1 AND client_id=$2 AND gateway_id=$3 AND ${contactPaymentMethod('$4')} AND disabled_at IS NULL AND mandate_ref IS NOT NULL
     AND (type='card' OR (type='us_bank_account' AND EXISTS(SELECT FROM tenants WHERE id=$1 AND country='US' AND currency='USD'))) ORDER BY consented_at DESC`,
-        [c.tenantId, c.clientId, gateway],
+        [c.tenantId, c.clientId, gateway, c.contactId],
       )
     ).rows;
     return { requests: rows, methods, consentText };
@@ -264,9 +278,9 @@ export function changeHubMandate(
     const pm = (
       await db.query(
         `SELECT p.mandate_ref FROM payment_methods p JOIN tenants t ON t.id=p.tenant_id JOIN wallet_customers w ON(w.tenant_id,w.client_id,w.gateway_id)=(p.tenant_id,p.client_id,p.gateway_id)
-  WHERE p.tenant_id=$1 AND p.id=$2 AND p.client_id=$3 AND p.gateway_id=$4 AND p.disabled_at IS NULL AND p.mandate_ref IS NOT NULL AND
+  WHERE p.tenant_id=$1 AND p.id=$2 AND p.client_id=$3 AND p.gateway_id=$4 AND ${contactPaymentMethod('$5')} AND p.disabled_at IS NULL AND p.mandate_ref IS NOT NULL AND
   (p.type='card' OR (p.type='us_bank_account' AND t.currency='USD' AND t.country='US'))`,
-        [t, method, c.clientId, gateway],
+        [t, method, c.clientId, gateway, c.contactId],
       )
     ).rows[0];
     if (!pm) throw new HubError('CONFLICT', 'Choose an authorized payment method from your wallet.');
@@ -325,7 +339,7 @@ export async function recurringBillingStatus(db: PoolClient, c: JobContext, j: s
   const cycles = (
     await db.query(
       `SELECT c.id,c.invoice_id AS "invoiceId",c.cycle_on::text AS "cycleOn",i.number,i.currency,i.total_minor::text AS "totalMinor",invoice_unallocated(c.tenant_id,c.invoice_id)::text AS "outstandingMinor",
-  r.reason AS "recoveryReason",r.resolved_at IS NULL AND r.id IS NOT NULL AS "needsRecovery",
+  coalesce(c.hold_reason,r.reason) AS "recoveryReason",((c.hold_reason IS NOT NULL AND i.state='issued') OR (r.resolved_at IS NULL AND r.id IS NOT NULL)) AS "needsRecovery",
   (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'lastFour',m.last_four,'error',a.error_code) ORDER BY a.created_at),'[]') FROM recurring_charge_dispatch d JOIN payment_attempts a ON(a.tenant_id,a.id)=(d.tenant_id,d.id) LEFT JOIN payment_methods m ON(m.tenant_id,m.id)=(a.tenant_id,a.method_id) WHERE d.tenant_id=c.tenant_id AND d.cycle_id=c.id) attempts
   FROM recurring_invoice_cycles c JOIN invoices i ON(i.tenant_id,i.id)=(c.tenant_id,c.invoice_id) LEFT JOIN recurring_payment_recoveries r ON(r.tenant_id,r.cycle_id)=(c.tenant_id,c.id)
   WHERE c.tenant_id=$1 AND c.job_id=$2 ORDER BY c.cycle_on DESC,c.created_at DESC LIMIT 100`,
@@ -392,12 +406,16 @@ export async function retryRecurringCharge(
   return financialCommand(db, c, 'recurring.collection.retry', i, async () => {
     const recovery = (
       await db.query(
-        `SELECT a.state FROM recurring_payment_recoveries r JOIN payment_attempts a ON(a.tenant_id,a.id)=(r.tenant_id,r.latest_attempt_id)
+        `SELECT a.state,c.visit_id,c.job_id,c.invoice_id,i.total_minor::text AS total FROM recurring_payment_recoveries r
+   JOIN recurring_invoice_cycles c ON(c.tenant_id,c.id)=(r.tenant_id,r.cycle_id) JOIN invoices i ON(i.tenant_id,i.id)=(c.tenant_id,c.invoice_id)
+   JOIN payment_attempts a ON(a.tenant_id,a.id)=(r.tenant_id,r.latest_attempt_id)
    WHERE r.tenant_id=$1 AND r.cycle_id=$2 AND r.resolved_at IS NULL`,
         [t, cycle],
       )
     ).rows[0];
     if (recovery?.state !== 'failed') conflict('Only a declined, unresolved invoice can be retried.');
+    if (recovery.visit_id && await exceedsVisitAuthorization(db,t,recovery.job_id,recovery.invoice_id,recovery.total))
+      conflict('The invoice exceeds the authorized amount. The customer must review and pay it in Client Hub.');
     const charge = await reserveCycle(db, t, cycle, c.actor.memberId, i.commandId);
     return { id: charge.attemptId, state: charge.state };
   });

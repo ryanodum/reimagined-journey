@@ -1,3 +1,4 @@
+import { signedIngressHeaders } from '../../../../../packages/contracts/src/ingress';
 export async function attribution(req: Request, host: string, id?: string) {
   if (!/^[a-z0-9.-]{1,253}$/.test(host) || (id && !/^[a-f0-9-]{36}$/i.test(id)))
     return new Response(null, { status: 404 });
@@ -32,14 +33,10 @@ export async function attribution(req: Request, host: string, id?: string) {
     r.releaseLock();
   }
   const originApi = new URL(process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000');
-  const result = await fetch(
-    new URL(
-      '/public/sites/' + encodeURIComponent(host) + '/visits' + (id ? '/' + id + '/receipt' : ''),
-      originApi
-    ),
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
+  const target=new URL('/public/sites/'+encodeURIComponent(host)+'/visits'+(id?'/'+id+'/receipt':''),originApi);
+  const result = await fetch(target,{
+      method:'POST',
+      headers:{'content-type':'application/json',...signedIngressHeaders(req.headers,'POST',target.pathname)},
       body: Buffer.concat(chunks),
       redirect: 'error',
       cache: 'no-store',

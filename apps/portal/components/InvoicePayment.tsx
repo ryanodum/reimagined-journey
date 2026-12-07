@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { contactLink, hubApi, errorText } from "./model";
 
-type Pending = { attemptId: string; checkoutUrl: string | null };
+type Pending = { needsSession?:boolean; state?:string; attemptId: string; checkoutUrl: string | null };
 type Method = { id: string; type: string; brand: string; lastFour: string };
 type Saved = { id: string; state: string; actionUrl: string | null };
 type SavedResult = {
@@ -11,6 +11,7 @@ type SavedResult = {
   actionUrl: string | null;
 };
 type Options = {
+  revision:number; requiresManualPayment?:boolean;
   financingPreview?: import('../../../packages/contracts/src/quote-proposal').FinancingPreview;
   currency: string;
   outstandingMinor: string;
@@ -47,12 +48,12 @@ function minor(input: string, digits: number) {
   ).toString();
 }
 export function InvoicePayment({
-  invoice,
+  invoice, expectedRevision,
   paid,
   business,
   contact,
 }: {
-  invoice: string;
+  invoice: string; expectedRevision?:number;
   paid: () => Promise<void>;
   business: string;
   contact: string | null;
@@ -86,7 +87,7 @@ export function InvoicePayment({
   const key = useRef({ body: "", id: "" }),
     lock = useRef(false);
   const call = <T,>(name: string, body?: unknown) =>
-    hubApi<T>(name + "?id=" + invoice, body);
+    hubApi<T>(name + "?id=" + invoice + (name==="invoiceOptions" && expectedRevision ? "&expectedRevision="+expectedRevision : ""), body);
   function display(o: Options) {
     setOptions(o);
     if (!o.allowCard && o.allowAch) setChannel("ach");
@@ -157,6 +158,7 @@ export function InvoicePayment({
     display(await call<Options>("invoiceOptions"));
   }
   useEffect(() => {
+    setOptions(null);
     setSaved(null);
     setOutcome(null);
     setNote("");
@@ -201,7 +203,7 @@ export function InvoicePayment({
     return () => {
       live = false;
     };
-  }, [invoice]);
+  }, [invoice, expectedRevision]);
   async function run(fn: () => Promise<void>) {
     if (lock.current) return;
     lock.current = true;
@@ -229,18 +231,19 @@ export function InvoicePayment({
     )
       throw new Error("Enter an amount up to the available balance.");
     const body = JSON.stringify({
-      invoice,
+      expectedRevision, invoice,
       amountMinor,
       tipMinor,
       channel,
       selected,
     });
+    if (expectedRevision !== undefined && expectedRevision!==options.revision) throw Error('Reopen the updated invoice before paying.');
     if (key.current.body !== body)
       key.current = { body, id: crypto.randomUUID() };
     if (selected) {
       await showSaved(
         await call<SavedResult>("savedPayment", {
-          methodId: selected,
+          expectedRevision:expectedRevision ?? options.revision, methodId: selected,
           commandId: key.current.id,
           amountMinor,
           tipMinor,
@@ -251,6 +254,7 @@ export function InvoicePayment({
     }
     const result = await call<Pending & { status: string }>("invoiceCheckout", {
       commandId: key.current.id,
+      expectedRevision:options.revision,
       channel: options?.allowCard ? channel : "ach",
       amountMinor,
       tipMinor,
@@ -261,6 +265,20 @@ export function InvoicePayment({
     }
     setPending(result);
     if (result.checkoutUrl) location.assign(result.checkoutUrl);
+  }
+  async function release(attemptId:string) {
+    const {status}=await call<{status:string}>('invoiceRelease',{attemptId});
+    if (['succeeded','declined','expired'].includes(status)) {
+      setSaved(null); setPending(null); key.current={body:'',id:''}; confirmConsent(false);
+      setNote(status==='succeeded'?'Payment received.':'Payment attempt closed.');
+      if (status==='succeeded') await paid();
+    } else setNote('The processor has not confirmed cancellation. Check payment status again.');
+    display(await call<Options>('invoiceOptions'));
+  }
+  let consentTotal = '';
+  if (options) {
+    const digits=places(options.currency);
+    try { consentTotal=options.currency+' '+units((BigInt(minor(amount,digits))+BigInt(minor(tip || '0',digits))).toString(),digits); } catch {}
   }
   const contactHref = contactLink(contact);
   function useNewMethod(method: "card" | "ach") {
@@ -296,6 +314,7 @@ export function InvoicePayment({
   }
   return (
     <div className="invoice-pay">
+      {options?.requiresManualPayment && <p role="status">This invoice exceeds your automatic payment authorization. Review the total and pay manually.</p>}
       {options?.financingPreview?.eligible && <section><h3>Estimated financing payments</h3>{options.financingPreview.plans.map(p=><p key={p.months}>{options.currency} {units(p.monthlyMinor,places(options.currency))}/month for {p.months} months at {p.aprBps/100}% APR</p>)}</section>}
       {error && (
         <p className="feedback" role="alert">
@@ -404,6 +423,7 @@ export function InvoicePayment({
       {saved ? (
         <fieldset disabled={busy} className="module">
           <legend>Saved payment</legend>
+          {saved.state!=='processing' && <button type="button" onClick={()=>run(()=>release(saved.id))}>Cancel payment attempt</button>}
           {saved.actionUrl && (
             <a href={saved.actionUrl}>Confirm with your bank</a>
           )}
@@ -425,11 +445,15 @@ export function InvoicePayment({
       ) : pending ? (
         <fieldset disabled={busy} className="module">
           <legend>
-            {pending.checkoutUrl
+            {pending.checkoutUrl || pending.needsSession
               ? "Secure checkout"
               : "Local payment simulator"}
           </legend>
-          {pending.checkoutUrl ? (
+          {pending.state!=='processing' && <button type="button" onClick={()=>run(()=>release(pending.attemptId))}>Cancel payment attempt</button>}
+          {pending.needsSession ? <button type="button" onClick={()=>run(async()=>{
+            const result=await call<Pending>('invoiceResume',{attemptId:pending.attemptId});
+            setPending(result); if (result.checkoutUrl) location.assign(result.checkoutUrl);
+          })}>Resume secure checkout</button> : pending.checkoutUrl ? (
             <a href={pending.checkoutUrl}>Resume secure checkout</a>
           ) : (
             (["approve", "decline", "delay", "cancel"] as const).map(
@@ -541,7 +565,7 @@ export function InvoicePayment({
                     onChange={(e) => confirmConsent(e.target.checked)}
                     required
                   />
-                  I authorize this payment using my selected saved method.
+                  I authorize a total payment of {consentTotal || "the amount shown"}, including tip, using my selected saved method.
                 </label>
               )}
               {options.allowAch && (

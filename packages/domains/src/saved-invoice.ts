@@ -1,3 +1,4 @@
+import { contactPaymentMethod } from './wallet.ts';
 import type { Pool, PoolClient } from 'pg';
 import { withHubInvoice, verifyBankAccess, HubError } from './client-hub.ts';
 import { readInvoiceMoney } from './financial-invoices.ts';
@@ -23,10 +24,8 @@ async function methods(db: PoolClient, t: string, client: string, contact: strin
   FROM payment_methods p JOIN wallet_customers w ON(w.tenant_id,w.client_id,w.gateway_id)=(p.tenant_id,p.client_id,p.gateway_id)
   JOIN payment_gateways g ON(g.tenant_id,g.id)=(p.tenant_id,p.gateway_id) JOIN tenants t ON t.id=g.tenant_id
   WHERE p.tenant_id=$1 AND p.client_id=$2 AND ($3::uuid IS NULL OR p.id=$3) AND p.disabled_at IS NULL AND g.enabled AND g.country=t.country
-  AND (EXISTS(SELECT FROM wallet_setups s WHERE (s.tenant_id,s.client_id,s.method_id,s.contact_id)=(p.tenant_id,p.client_id,p.id,$4))
-    OR EXISTS(SELECT FROM customer_bank_setups s WHERE (s.tenant_id,s.client_id,s.method_id,s.contact_id)=(p.tenant_id,p.client_id,p.id,$4) AND s.state='verified'))
-  AND g.provider IN('stripe','stripe_connect') AND(p.type='card' OR(g.country='US' AND g.ach_transaction_limit_minor IS NOT NULL AND p.mandate_ref IS NOT NULL
-   AND EXISTS(SELECT FROM bank_authorizations b WHERE b.tenant_id=p.tenant_id AND b.method_id=p.id AND b.client_id=p.client_id AND b.verification_state='verified' AND b.mandate_ref=p.mandate_ref)))
+  AND ${contactPaymentMethod('$4')}
+  AND g.provider IN('stripe','stripe_connect') AND(p.type='card' OR(g.country='US' AND g.ach_transaction_limit_minor IS NOT NULL))
   ORDER BY p.type,p.consented_at,p.id`,
       [t, client, id ?? null, contact]
     )
@@ -60,7 +59,7 @@ export function chargeSavedInvoice(
   pool: Pool,
   token: string,
   invoice: string,
-  i: { methodId: string; commandId: string; amountMinor: string; tipMinor?: string; consent: boolean }
+  i: { expectedRevision?:number; methodId: string; commandId: string; amountMinor: string; tipMinor?: string; consent: boolean }
 ) {
   return withHubInvoice(pool, token, invoice, true, async (db, c, authorize) => {
     if (i.consent !== true) throw new HubError('INVALID_INPUT', 'Confirm the selected invoice payment.');
@@ -100,9 +99,26 @@ export function chargeSavedInvoice(
       [c.tenantId, charge.attemptId, c.clientId, c.contactId, m.gateway_id, m.id]
     );
     return charge.attemptId;
-  }).then((id) => readSavedInvoice(pool, token, invoice, id));
+  }, i.expectedRevision).then((id) => readSavedInvoice(pool, token, invoice, id));
 }
-export function readSavedInvoice(pool: Pool, token: string, invoice: string, attempt: string) {
+export async function readSavedInvoice(pool: Pool, token: string, invoice: string, attempt: string) {
+  // Commit the dispatch marker before contacting the processor. An interrupted response
+  // can then be retried with its original key, but cannot be mistaken for an unsubmitted charge.
+  await withHubInvoice(pool,token,invoice,true,async(db,c)=>{
+    await verifyBankAccess(db,c,'FIN-053');
+    const unsubmitted = (await db.query(`SELECT s.method_id,s.gateway_id FROM saved_invoice_charges s
+      JOIN payment_attempts a ON(a.tenant_id,a.id)=(s.tenant_id,s.attempt_id)
+      WHERE s.tenant_id=$1 AND s.attempt_id=$2 AND s.contact_id=$3 AND a.invoice_id=$4
+      AND s.send_started_at IS NULL AND a.state='created' AND a.gateway_intent_ref IS NULL
+      AND a.created_at>=now()-interval '22 hours' FOR UPDATE OF s`,[c.tenantId,attempt,c.contactId,invoice])).rows[0];
+    if (!unsubmitted) return;
+    if (!(await methods(db,c.tenantId,c.clientId,c.contactId,unsubmitted.method_id)).length) {
+      await declineInvoiceCharge(db,{tenantId:c.tenantId,attemptId:attempt,gatewayId:unsubmitted.gateway_id,
+        reason:'saved_method_unavailable'});
+      return;
+    }
+    await db.query('UPDATE saved_invoice_charges SET send_started_at=now() WHERE tenant_id=$1 AND attempt_id=$2',[c.tenantId,attempt]);
+  });
   return withHubInvoice(pool, token, invoice, true, async (db, c, authorize) => {
     await verifyBankAccess(db, c, 'FIN-053');
     const s = (
@@ -125,15 +141,8 @@ export function readSavedInvoice(pool: Pool, token: string, invoice: string, att
     else {
       if (o.old) throw new HubError('CONFLICT', 'This payment requires processor reconciliation.');
       const m = (await methods(db, c.tenantId, c.clientId, c.contactId, s.method_id))[0];
-      if (!m) {
-        await declineInvoiceCharge(db, {
-          tenantId: c.tenantId,
-          attemptId: attempt,
-          gatewayId: s.gateway_id,
-          reason: 'saved_method_unavailable'
-        });
-        return { ...base, status: 'declined' };
-      }
+      if (!m || !s.send_started_at)
+        throw new HubError('CONFLICT','This payment requires processor reconciliation.');
       const channel = m.type === 'card' ? 'card' : 'ach';
       if (channel === 'ach') await verifyBankAccess(db, c, 'FIN-057', m.gateway_id);
       const inv = await readInvoiceMoney(db, c.tenantId, invoice);

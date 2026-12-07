@@ -1216,7 +1216,7 @@ export async function publicFeedback(
 ) {
   const r = (
     await db.query(
-      `SELECT s.id,s.score,s.scale_min minimum,s.scale_max maximum,j.title,t.display_name business FROM satisfaction_surveys s JOIN jobs j ON(j.tenant_id,j.id)=(s.tenant_id,s.job_id) JOIN tenants t ON t.id=s.tenant_id WHERE s.tenant_id=$1 AND s.message_id=$2 FOR UPDATE OF s`,
+      `SELECT s.id,s.score,s.feedback,s.scale_min minimum,s.scale_max maximum,j.title,t.display_name business FROM satisfaction_surveys s JOIN jobs j ON(j.tenant_id,j.id)=(s.tenant_id,s.job_id) JOIN tenants t ON t.id=s.tenant_id WHERE s.tenant_id=$1 AND s.message_id=$2 FOR UPDATE OF s`,
       [t, id]
     )
   ).rows[0];
@@ -1230,8 +1230,9 @@ export async function publicFeedback(
       (answer.feedback?.length ?? 0) > 4000
     )
       deny('INVALID_INPUT', 'Choose 0 to 10 and up to 4,000 characters of feedback.');
-    if (r.score !== null) deny('CONFLICT', 'Your survey has already been received.');
-    await db.query(
+    if (r.score !== null && (r.score !== answer.score || (r.feedback ?? '') !== (answer.feedback ?? '')))
+      deny('CONFLICT', 'Your survey has already been received.');
+    if (r.score === null) await db.query(
       'UPDATE satisfaction_surveys SET score=$3,feedback=$4,responded_at=now() WHERE tenant_id=$1 AND id=$2',
       [t, r.id, answer.score, answer.feedback ?? null]
     );
@@ -1250,7 +1251,8 @@ export async function answerAppointment(
   t: string,
   id: string,
   confirm: boolean,
-  sms = false
+  sms = false,
+  reschedule = false
 ) {
   const r = (
       await db.query(
@@ -1261,8 +1263,14 @@ export async function answerAppointment(
     cfg = await noticeSettings(db, t);
   if (!r || (!sms && cfg.suppress)) deny('NOT_FOUND', 'Appointment link unavailable.');
   const s = await appointment(db, t, r.schedule_item_id);
-  if (s.revision !== r.revision || !s.day || s.state !== 'open' || (s.starts && s.starts < new Date()))
+  if (s.client !== r.client_id || s.revision !== r.revision || !s.day || s.state !== 'open' || (s.starts && s.starts < new Date()))
     deny('CONFLICT', 'The appointment has changed.');
+  const key = 'reschedule/'+s.item+'/'+s.revision+'/'+r.contact_id;
+  if (reschedule)
+    await db.query(`INSERT INTO requests(tenant_id,client_id,property_id,origin,status,summary,answers,submission_key,submitted_contact_id)
+      VALUES($1,$2,$3,'portal','new',$4,$5,$6,$7) ON CONFLICT(tenant_id,submission_key) DO NOTHING`,
+      [t,s.client,s.property,'Reschedule requested: '+s.title+' ('+s.day+')',{scheduleItemId:s.item,revision:s.revision},key,r.contact_id]);
+  const requested = !!(await db.query('SELECT FROM requests WHERE tenant_id=$1 AND client_id=$2 AND submission_key=$3',[t,s.client,key])).rowCount;
   if (confirm)
     await db.query(
       'INSERT INTO appointment_confirmations(tenant_id,client_id,schedule_item_id,schedule_revision,item_kind,confirmed_by)VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(tenant_id,schedule_item_id,schedule_revision) DO NOTHING',
@@ -1280,7 +1288,7 @@ export async function answerAppointment(
     day: s.day,
     startsAt: s.starts?.toISOString() ?? null,
     timezone: s.zone,
-    confirmed,
+    confirmed, rescheduleRequested:requested,
   };
 }
 export async function yesReply(
