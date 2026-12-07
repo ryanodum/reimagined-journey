@@ -72,6 +72,7 @@ erDiagram
   brand_versions
   business_profiles
   business_sites
+  business_units
   calendar_feeds
   calendar_preferences
   calendar_signing_keys
@@ -92,6 +93,7 @@ erDiagram
   campaign_runs
   campaign_step_deliveries
   campaign_triggers
+  capacity_buckets
   capital_collection_cycles
   catalog_categories
   catalog_items
@@ -251,6 +253,7 @@ erDiagram
   job_imports
   job_lines
   job_mandate_history
+  job_required_skills
   job_team_members
   job_visit_earnings
   jobs
@@ -278,6 +281,7 @@ erDiagram
   media_library_reuses
   member_notification_preferences
   member_permissions
+  member_skills
   members
   membership_benefit_reminders
   membership_benefits
@@ -685,6 +689,11 @@ erDiagram
   business_sites ||..o{ site_image_assets : "tenant_id,site_id"
   business_sites ||..o{ site_releases : "tenant_id,site_id"
   business_sites ||..o{ site_visits : "tenant_id,site_id"
+  business_units ||..o{ capacity_buckets : "tenant_id,business_unit_id"
+  business_units |o..o{ invoices : "tenant_id,business_unit_id"
+  business_units |o..o{ jobs : "tenant_id,business_unit_id"
+  business_units |o..o{ members : "tenant_id,business_unit_id"
+  business_units |o..o{ quotes : "tenant_id,business_unit_id"
   call_tracking_sources |o..o{ voip_calls : "tenant_id,call_tracking_source_id"
   campaign_diagnostics ||..o{ campaign_diagnostic_mailbox : "tenant_id,id"
   campaign_drafts |o..o{ campaign_diagnostics : "tenant_id,campaign_id"
@@ -985,6 +994,7 @@ erDiagram
   identities ||..o{ support_denials : "operator_id"
   identities ||..o{ support_grants : "specialist_id"
   identities |o..o{ support_messages : "operator_id"
+  inventory_locations |o..o{ business_units : "tenant_id,default_warehouse_id"
   inventory_locations ||..o{ inventory_alerts : "tenant_id,location_id"
   inventory_locations |o..o{ inventory_movements : "tenant_id,counterparty_location_id"
   inventory_locations ||..o{ inventory_movements : "tenant_id,location_id"
@@ -1053,6 +1063,7 @@ erDiagram
   jobs ||..o{ job_change_orders : "tenant_id,job_id"
   jobs ||..o{ job_checklist_defaults : "tenant_id,job_id"
   jobs ||..o{ job_lines : "tenant_id,job_id"
+  jobs ||..o{ job_required_skills : "tenant_id,job_id"
   jobs ||..o{ job_team_members : "tenant_id,job_id"
   jobs ||..o{ job_visit_earnings : "tenant_id,job_id"
   jobs |o..o{ journal_lines : "tenant_id,job_id"
@@ -1294,6 +1305,8 @@ erDiagram
   members ||..o{ member_notification_preferences : "tenant_id,member_id"
   members ||..o{ member_permissions : "tenant_id,changed_by"
   members ||..o{ member_permissions : "tenant_id,member_id"
+  members ||..o{ member_skills : "tenant_id,member_id"
+  members |o..o{ member_skills : "tenant_id,verified_by"
   members ||..o{ message_templates : "tenant_id,updated_by"
   members ||..o{ note_mentions : "tenant_id,member_id"
   members ||..o{ notice_staff_phones : "tenant_id,member_id"
@@ -1528,6 +1541,7 @@ erDiagram
   payments ||..o{ processor_fees : "tenant_id,payment_id"
   payments ||..o{ refunds : "tenant_id,payment_id"
   payouts ||..o{ payout_components : "tenant_id,payout_id"
+  phone_numbers |o..o{ business_units : "tenant_id,phone_number_id"
   phone_numbers ||..o{ call_tracking_sources : "tenant_id,phone_number_id"
   phone_numbers ||..o{ comms_sms_queue : "tenant_id,local_number"
   phone_numbers |o..o{ communication_threads : "tenant_id,local_number_id"
@@ -1843,6 +1857,7 @@ erDiagram
   tenants ||..o{ brand_versions : "tenant_id"
   tenants ||..o{ business_profiles : "tenant_id"
   tenants ||..o{ business_sites : "tenant_id"
+  tenants ||..o{ business_units : "tenant_id"
   tenants ||..o{ calendar_feeds : "tenant_id"
   tenants ||..o{ calendar_preferences : "tenant_id"
   tenants ||..o{ calendar_signing_keys : "tenant_id"
@@ -1863,6 +1878,7 @@ erDiagram
   tenants ||..o{ campaign_runs : "tenant_id"
   tenants ||..o{ campaign_step_deliveries : "tenant_id"
   tenants ||..o{ campaign_triggers : "tenant_id"
+  tenants ||..o{ capacity_buckets : "tenant_id"
   tenants ||..o{ capital_collection_cycles : "tenant_id"
   tenants ||..o{ catalog_categories : "tenant_id"
   tenants ||..o{ catalog_items : "tenant_id"
@@ -2008,6 +2024,7 @@ erDiagram
   tenants ||..o{ job_imports : "tenant_id"
   tenants ||..o{ job_lines : "tenant_id"
   tenants ||..o{ job_mandate_history : "tenant_id"
+  tenants ||..o{ job_required_skills : "tenant_id"
   tenants ||..o{ job_team_members : "tenant_id"
   tenants ||..o{ job_visit_earnings : "tenant_id"
   tenants ||..o{ jobs : "tenant_id"
@@ -2034,6 +2051,7 @@ erDiagram
   tenants ||..o{ media_library_reuses : "tenant_id"
   tenants ||..o{ member_notification_preferences : "tenant_id"
   tenants ||..o{ member_permissions : "tenant_id"
+  tenants ||..o{ member_skills : "tenant_id"
   tenants ||..o{ members : "tenant_id"
   tenants ||..o{ membership_benefit_reminders : "tenant_id"
   tenants ||..o{ membership_benefits : "tenant_id"

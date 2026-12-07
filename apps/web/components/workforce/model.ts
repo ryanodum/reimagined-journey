@@ -115,9 +115,10 @@ export async function mutate<T = unknown>(
   name: string,
   type: string,
   input: Record<string, unknown>,
-  fields = ''
+  fields = '',
+  request = graph
 ) {
-  const result = await graph<Record<string, T>>(
+  const result = await request<Record<string, T>>(
     'mutation($i:' + type + '!){' + name + '(input:$i)' + (fields ? ' {' + fields + '}' : '') + '}',
     { i: { commandId: uid(), ...input } }
   );
