@@ -42,6 +42,19 @@ export async function renderSignedQuotePdf(
   const label = b.terminology === 'Estimate' ? 'Estimate' : 'Quote',
     color = /^#[0-9A-Fa-f]{6}$/.test(b.headerColor) ? b.headerColor : '#184c41';
   const chosen = new Set(selection.lineIds);
+  const assetIds = new Set(snapshot.sections.filter((s) => s.kind === 'gallery').flatMap((s) => s.assetIds));
+  for (const line of snapshot.lines)
+    if (line.imageId && (!signature || chosen.has(line.id))) assetIds.add(line.imageId);
+  const photos = new Map<string, Buffer>();
+  if (assetIds.size) {
+    const previews = await db.query(
+      `SELECT c.id,c.preview FROM quote_asset_content c JOIN media_assets m USING(tenant_id,id)
+      WHERE c.tenant_id=$1 AND c.id=ANY($3::uuid[]) AND c.preview IS NOT NULL AND m.scan_state='ready'
+      AND EXISTS(SELECT FROM quote_asset_links l WHERE l.tenant_id=c.tenant_id AND l.asset_id=c.id AND l.quote_id=$2)`,
+      [t, snapshot.id, [...assetIds]],
+    );
+    for (const p of previews.rows) photos.set(p.id, p.preview);
+  }
   return new Promise((resolve, reject) => {
     const pdf = new PDFDocument({
       size: 'LETTER',
@@ -82,11 +95,25 @@ export async function renderSignedQuotePdf(
       .fillColor(color)
       .text(label + ' ' + snapshot.number)
       .moveDown(0.5);
+    const photo = (id: string, w: number, h: number) => {
+      const bytes = photos.get(id);
+      if (bytes) {
+        space(h + 8);
+        const y = pdf.y;
+        pdf.image(bytes, 52, y, { fit: [w, h] });
+        pdf.y = y + h + 8;
+      }
+    };
+    if (snapshot.expiresOn) paragraph('Valid until ' + snapshot.expiresOn);
     if (snapshot.clientMessage) {
       paragraph(snapshot.clientMessage);
       pdf.moveDown();
     }
     for (const section of snapshot.sections) {
+      if (section.kind === 'gallery') {
+        if (section.title) paragraph(section.title, 14, true);
+        for (const id of section.assetIds) photo(id, 470, 190);
+      }
       if ((section.kind === 'intro' || section.kind === 'text') && (section.title || section.body)) {
         space();
         if (section.title) paragraph(section.title, 14, true);
@@ -115,6 +142,7 @@ export async function renderSignedQuotePdf(
         12,
         true
       );
+      if (line.imageId) photo(line.imageId, 110, 75);
       if (line.description && line.description !== line.name) paragraph(line.description, 10);
       const details = [
         snapshot.showQuantity ? 'Quantity ' + line.quantity : null,

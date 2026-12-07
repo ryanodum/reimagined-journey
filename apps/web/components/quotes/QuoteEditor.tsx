@@ -21,6 +21,7 @@ import './quotes.css';
 
 function initial(quote: StaffQuote) {
   return {
+    expiresOn: quote.expiresOn ?? '',
     terms: quote.terms ?? '',
     clientMessage: quote.clientMessage ?? '',
     signatureRequired: quote.signatureRequired,
@@ -45,6 +46,7 @@ function initial(quote: StaffQuote) {
 type Draft = ReturnType<typeof initial>;
 function payload(draft: Draft, quote: StaffQuote): QuoteDraftInput {
   return {
+    expiresOn: draft.expiresOn || null,
     terms: draft.terms || null,
     clientMessage: draft.clientMessage || null,
     signatureRequired: draft.signatureRequired,
@@ -72,6 +74,7 @@ export function QuoteEditor({ id }: { id: string }) {
   const [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false),
+    [previewOption,setPreviewOption]=useState(''),
     [tab, setTab] = useState('Items'),
     [sellers, setSellers] = useState<{ id: string; displayName: string }[]>([]);
   const [latest,setLatest]=useState<StaffQuote|null>(null);
@@ -141,6 +144,8 @@ export function QuoteEditor({ id }: { id: string }) {
       setBusy(false);
     }
   }
+  const previewTier = draft.options.find(o=>o.id===previewOption)?.id ?? draft.options.find(o=>o.id===quote.selectedOptionId)?.id ??
+    draft.options.find(o=>o.isRecommended)?.id ?? draft.options[0]?.id;
   let prices: ReturnType<typeof priceQuote> | undefined;
   if (priced && editable)
     try {
@@ -158,7 +163,7 @@ export function QuoteEditor({ id }: { id: string }) {
           isPreselected: !!l.preselected,
           isSelected: !l.optional || !!l.preselected
         })),
-        {...p,selectedOptionId:draft.options.find(o=>o.isRecommended)?.id ?? draft.options[0]?.id,discountOrder:quote.discountOrder}
+        {...p,selectedOptionId:previewTier,discountOrder:quote.discountOrder}
       );
     } catch {
       /* While a money field is being edited, wait for a complete amount. */
@@ -263,6 +268,7 @@ export function QuoteEditor({ id }: { id: string }) {
             ))}
           </div>
           <fieldset disabled={!editable || busy || !!latest} className="quote-edit-fields">
+            <label>Valid until<input type="date" value={draft.expiresOn} onChange={e=>update({expiresOn:e.target.value})}/></label>
             {tab === 'Items' && editable && <fieldset><legend>Proposal options</legend>
               {draft.options.map((o,i)=><div key={o.id}><label>Option name<input value={o.name} onChange={e=>update({options:draft.options.map(x=>x.id===o.id?{...x,name:e.target.value}:x)})}/></label>
                 <label>Summary<input value={o.summary ?? ''} onChange={e=>update({options:draft.options.map(x=>x.id===o.id?{...x,summary:e.target.value}:x)})}/></label>
@@ -456,9 +462,12 @@ export function QuoteEditor({ id }: { id: string }) {
               <h3>
                 {draft.sections.find((s) => s.kind === 'intro')?.title || quote.label + ' ' + quote.number}
               </h3>
+              {draft.expiresOn && <p>Valid until {draft.expiresOn}</p>}
+              {!!draft.options.length && <label>Preview proposal <select value={previewTier} onChange={e=>setPreviewOption(e.target.value)}>
+                {draft.options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}
               {draft.clientMessage && <p>{draft.clientMessage}</p>}
               <ul>
-                {draft.lines.map((l) => {
+                {draft.lines.filter(l=>!l.optionId || l.optionId===previewTier).map((l) => {
                   const linePrice =
                     prices?.lines.find((p) => p.id === l.id)?.totalMinor ??
                     (!editable ? quote.lines.find((p) => p.id === l.id)?.totalMinor : null);
@@ -483,7 +492,7 @@ export function QuoteEditor({ id }: { id: string }) {
                     {prices
                       ? money(prices.totalMinor, quote.currency)
                       : !editable
-                        ? money(quote.totalMinor, quote.currency)
+                        ? money(quote.options?.find(o=>o.id===previewTier)?.totalMinor ?? quote.totalMinor, quote.currency)
                         : '—'}
                   </b>
                 </div>

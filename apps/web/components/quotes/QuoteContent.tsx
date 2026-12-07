@@ -17,7 +17,7 @@ export type Line = QuoteLineInput & {
   name: string;
   quantity: string;
   price: string;
-  cost: string; fixedDiscount?:string;
+  catalogPhoto?:string|null; cost: string; fixedDiscount?:string;
 };
 export function toLine(
   line: {
@@ -118,9 +118,11 @@ export function QuoteItems({
   priced: boolean;
   problem: (m: string) => void;
 }) {
+  const [search,setSearch]=useState(''),[category,setCategory]=useState('');
   const [catalogMessage, setCatalogMessage] = useState('');
   const [catalog, setCatalog] = useState<CatalogItem[] | null>(null);
   const {t}=useWebLocale();
+  const matches=(catalog ?? []).filter(c=>(!category || category===c.categoryName) && (c.name+' '+(c.sku ?? '')).toLowerCase().includes(search.toLowerCase()));
   function change(i: number, patch: Partial<Line>) {
     update(lines.map((l, n) => (n === i ? { ...l, ...patch } : l)));
   }
@@ -136,6 +138,8 @@ export function QuoteItems({
         cost: item ? major(item.unitCostMinor, currency) : '0.00',
         optional: false,
         preselected: false,
+        catalogPhoto:item?.imageAssetId,
+        imageId:item?.imageAssetId ?? null,
         catalogItemId: item?.id ?? null,
         useDocumentTax: item?.taxable ?? true,
         taxBps: 0,
@@ -306,7 +310,7 @@ export function QuoteItems({
           </div>
           {l.imageId && (
             <div className="quote-tools">
-              <img className="asset-thumb" alt={'Image for ' + l.name} src={assetUrl(id, l.imageId)} />
+              <img className="asset-thumb" alt={'Image for ' + l.name} src={l.catalogPhoto===l.imageId ? '/api/pricebook/photos/'+l.imageId+'?client='+clientId : assetUrl(id, l.imageId)} />
               <button type="button" onClick={() => change(i, { imageId: null })}>
                 Remove image
               </button>
@@ -358,7 +362,7 @@ export function QuoteItems({
           onClick={async () => {
             try {
               const d = await graph<{ quoteCatalogChoices: CatalogItem[] }>(
-                'query($client:ID!){quoteCatalogChoices(clientId:$client){id name kind description taxable unitPriceMinor currency ' +
+                'query($client:ID!){quoteCatalogChoices(clientId:$client){id name kind sku categoryName imageAssetId description taxable unitPriceMinor currency ' +
                   (costs ? 'unitCostMinor' : '') +
                   '}}',
                 { client: clientId }
@@ -374,26 +378,16 @@ export function QuoteItems({
       </div>
       {catalog && (
         <>
-          <label>
-            Pricebook item
-            <select
-              defaultValue=""
-              onChange={(e) => {
-                const item = catalog.find((c) => c.id === e.target.value);
-                if (item) {
-                  add(item);
-                  setCatalog(null);
-                }
-              }}
-            >
-              <option value="">Select an item</option>
-              {catalog.map((c) => (
-                <option value={c.id} key={c.id}>
-                  {c.name} · {c.kind}
-                </option>
-              ))}
-            </select>
-          </label>
+          <label>Search pricebook<input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+          <label>Category<select value={category} onChange={e=>setCategory(e.target.value)}>
+            <option value="">All categories</option>{Array.from(new Set(catalog.map(c=>c.categoryName).filter(Boolean))).map(c=><option key={c} value={c!}>{c}</option>)}
+          </select></label>
+          <label>Pricebook item<select value="" onChange={e=>{const item=catalog.find(c=>c.id===e.target.value);if(item){add(item);setCatalog(null);}}}>
+            <option value="">Select an item</option>{matches.map(c=><option key={c.id} value={c.id}>{c.name} · {c.kind}</option>)}</select></label>
+          {matches.filter(c=>c.imageAssetId).map(c=>
+            <button key={c.id} type="button" onClick={()=>{add(c);setCatalog(null);}}>
+              {c.imageAssetId && <img alt="" width="44" src={'/api/pricebook/photos/'+c.imageAssetId+'?client='+clientId}/>} {c.name} · {c.categoryName ?? c.kind}
+            </button>)}
           {!catalog.length && <Link href="/pricebook">Create a pricebook item</Link>}
         </>
       )}

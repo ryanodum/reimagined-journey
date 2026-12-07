@@ -36,6 +36,7 @@ export interface CatalogItem {
 export interface SaveItem {
   commandId: string;
   id?: string;
+  imageAssetId?: string|null;
   expectedRevision?: number;
   categoryId?: string | null;
   taxable?: boolean;
@@ -63,7 +64,7 @@ export async function pricingAdmin(db: PoolClient, a: TeamActor, write: boolean)
   );
   if (!q.rowCount) throw new QuotePricingError('FORBIDDEN', 'Active administrator access is required.');
 }
-const selectItems = `SELECT i.id,i.revision,i.category_id AS "categoryId",i.taxable,i.kind,i.sku,i.name,i.description,i.currency,i.unit_price_minor::text AS "unitPriceMinor",
+const selectItems = `SELECT i.id,i.revision,i.category_id AS "categoryId",(SELECT name FROM catalog_categories c WHERE c.tenant_id=i.tenant_id AND c.id=i.category_id) AS "categoryName",i.taxable,i.kind,i.sku,i.name,i.description,i.currency,i.unit_price_minor::text AS "unitPriceMinor",
   i.unit_cost_minor::text AS "unitCostMinor",round(10000*i.markup_rate)::integer AS "markupBps",i.image_asset_id AS "imageAssetId",
   coalesce((SELECT jsonb_agg(jsonb_build_object('itemId',p.id,'name',p.name,'kind',p.kind,'quantity',a.quantity::text,
       'unitCostMinor',p.unit_cost_minor::text,'markupBps',round(10000*a.markup_rate)::integer) ORDER BY p.name,p.id)
@@ -121,6 +122,10 @@ async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, im
   if (old && (old.revision !== i.expectedRevision || old.kind !== i.kind))
     throw new QuotePricingError('CONFLICT', 'This item has changed. Reload it before saving.');
   if (!old && i.expectedRevision !== undefined) bad('A new item has no expected revision.');
+  if (i.imageAssetId && old?.imageAssetId!==i.imageAssetId && !(await db.query(`SELECT FROM media_assets m
+    JOIN quote_asset_content c USING(tenant_id,id) WHERE m.tenant_id=$1 AND m.id=$2 AND m.scan_state='ready'
+    AND m.storage_key LIKE 'catalog/%' AND c.preview IS NOT NULL`,[a.tenantId,quoteUuid(i.imageAssetId)])).rowCount)
+    bad('Choose an uploaded pricebook photo.');
   const id = old?.id ?? randomUUID(),
     markup = i.markupBps == null ? null : Number(bps(i.markupBps, 10000000));
   let unitCostMinor: string,
@@ -185,7 +190,7 @@ async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, im
     unitCostMinor,
     unitPriceMinor,
     markup,
-    image ?? old?.imageAssetId ?? null,
+    i.imageAssetId === undefined ? image ?? old?.imageAssetId ?? null : i.imageAssetId,
     categoryId,
     i.taxable ?? old?.taxable ?? true
   ];

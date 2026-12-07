@@ -1,3 +1,4 @@
+import { processReplenishment } from './replenishment.ts';
 import { processMemberships } from './memberships.ts';
 import { drainMembershipRenewals } from '../../../packages/domains/src/service-extensions.ts';
 import { batchReady } from './readiness.ts';
@@ -185,6 +186,7 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
     }
     const integrationsReady = await batchReady(pool, tenantId, 'integrations');
     for (const [name, processTenant] of [
+      ['Inventory replenishment',processReplenishment],
       ['Membership renewals',drainMembershipRenewals],
       ['Membership billing and benefits',processMemberships],
       ['Report scheduling',drainReportSchedule],
@@ -202,7 +204,7 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
       ['Appointment notifications', drainServiceNotices],
     ] as const) {
       // Central cleanup has its own narrow database privilege and expiry index.
-      if (!integrationsReady && processTenant !== pruneCentralExports) continue;
+      if (!integrationsReady && processTenant !== pruneCentralExports && processTenant !== processReplenishment) continue;
       const key=tenantId+'/'+name,previous=subsystemRetries.get(key);
       if(previous&&previous.after>Date.now())continue;
       try { await processTenant(pool, tenantId); subsystemRetries.delete(key); }

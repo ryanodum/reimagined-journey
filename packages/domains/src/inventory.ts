@@ -1,3 +1,5 @@
+import { sendHubNotification } from './client-hub-mail.ts';
+import { renderPurchaseOrderPdf } from './order-pdf.ts';
 import type { PoolClient } from 'pg';
 import {
   access,
@@ -19,7 +21,7 @@ type Context = WorkContext;
 type Command = { commandId: string };
 type StockKey = { locationId: string; catalogItemId: string };
 type Movement = Command & StockKey & { quantity: string; notes?: string };
-type JobMaterial = Movement & { jobId: string; visitId?: string };
+type JobMaterial = Movement & { jobId: string; visitId?: string; billToJob?: boolean };
 type Filter = { locationId?: string; lowStockOnly?: boolean };
 const fieldRole = (c: Context) =>
   ['field_crew', 'crew_lead', 'senior_field_crew'].includes(c.policy.principal.role ?? '');
@@ -214,7 +216,7 @@ export async function saveInventoryLocation(
       ).rows[0] ?? lost('Location unavailable.'),
   );
 }
-const levelFields = `s.id,s.location_id "locationId",l.name "locationName",s.catalog_item_id "catalogItemId",item.name "itemName",
+const levelFields = `s.id,s.location_id "locationId",l.name "locationName",s.catalog_item_id "catalogItemId",item.name "itemName",item.sku,
  s.quantity_on_hand::text "quantityOnHand",s.quantity_allocated::text "quantityAllocated",s.reorder_point::text "reorderPoint",s.reorder_quantity::text "reorderQuantity"`;
 async function filter(db: Db, c: Context, i?: Filter) {
   if (i?.locationId) await location(db, c, i.locationId, 'read');
@@ -284,6 +286,7 @@ type Posting = Command &
     orderId?: string;
     unitCostMinor?: string;
     counterparty?: string;
+    billToJob?: boolean;
   };
 async function post(db: Db, c: Context, i: Posting, kind: string, delta: string) {
   const t = c.actor.tenantId,
@@ -295,9 +298,9 @@ async function post(db: Db, c: Context, i: Posting, kind: string, delta: string)
     [t, key, allocation ? '0' : delta, allocation ? delta : '0'],
   );
   if (!r.rowCount) return conflict('Insufficient available stock or allocation.');
-  await db.query(
+  const movement = await db.query(
     `INSERT INTO inventory_movements(tenant_id,location_id,counterparty_location_id,catalog_item_id,kind,quantity_delta,unit_cost_minor,job_id,visit_id,purchase_order_id,notes,created_by)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
     [
       t,
       i.locationId,
@@ -313,6 +316,18 @@ async function post(db: Db, c: Context, i: Posting, kind: string, delta: string)
       c.actor.memberId,
     ],
   );
+  if (kind === 'deduct' && i.jobId && (i.billToJob ?? true)) {
+    await db.query('UPDATE jobs SET version=version+1 WHERE tenant_id=$1 AND id=$2', [t, i.jobId]);
+    await db.query(
+      `INSERT INTO job_lines(tenant_id,job_id,position,description,catalog_item_id,quantity,
+      unit_price_minor,unit_cost_minor,tax_code,inventory_movement_id,inventory_visit_id)
+      SELECT $1,$2,coalesce((SELECT max(position)+1 FROM job_lines WHERE tenant_id=$1 AND job_id=$2),0),
+        name,id,-($4::numeric),unit_price_minor,coalesce(unit_cost_minor,0),
+        CASE WHEN taxable THEN 'taxable' ELSE 'exempt' END,$5,$6
+      FROM catalog_items WHERE tenant_id=$1 AND id=$3`,
+      [t, i.jobId, i.catalogItemId, delta, movement.rows[0].id, i.visitId ?? null],
+    );
+  }
   await evaluateAlert(db, t, key, i.commandId);
   return { id: key };
 }
@@ -447,14 +462,14 @@ export async function acknowledgeInventoryAlert(db: Db, c: Context, i: Command &
       ).rows[0] ?? conflict('Alert is no longer open.'),
   );
 }
-export async function listInternalPurchaseOrders(db: Db, c: Context) {
+export async function listInternalPurchaseOrders(db: Db, c: Context, orderId?: string) {
   scope(c, 'read', true);
   return (
     await db.query(
-      `SELECT p.id,p.number,p.status,p.vendor_id "vendorId",p.destination_location_id "destinationLocationId",p.notes,p.expected_on::text "expectedOn",p.job_id "jobId",v.name "vendorName",l.name "locationName",
+      `SELECT p.id,p.number,p.currency,p.sent_at "sentAt",p.delivery_ref "deliveryRef",p.status,p.vendor_id "vendorId",p.destination_location_id "destinationLocationId",p.notes,p.expected_on::text "expectedOn",p.job_id "jobId",v.name "vendorName",l.name "locationName",
  (SELECT jsonb_agg(jsonb_build_object('id',b.id,'catalogItemId',b.catalog_item_id,'name',b.description,'quantity',b.quantity::text,'receivedQuantity',b.received_quantity::text,'unitCostMinor',b.unit_cost_minor::text) ORDER BY b.id) FROM purchase_order_lines b WHERE (b.tenant_id,b.order_id)=(p.tenant_id,p.id)) lines
- FROM purchase_orders p JOIN vendors v ON(v.tenant_id,v.id)=(p.tenant_id,p.vendor_id) JOIN inventory_locations l ON(l.tenant_id,l.id)=(p.tenant_id,p.destination_location_id) WHERE p.tenant_id=$1 ORDER BY p.number DESC`,
-      [c.actor.tenantId],
+ FROM purchase_orders p JOIN vendors v ON(v.tenant_id,v.id)=(p.tenant_id,p.vendor_id) JOIN inventory_locations l ON(l.tenant_id,l.id)=(p.tenant_id,p.destination_location_id) WHERE p.tenant_id=$1 AND ($2::uuid IS NULL OR p.id=$2) ORDER BY p.number DESC`,
+      [c.actor.tenantId, orderId ?? null],
     )
   ).rows;
 }
@@ -534,7 +549,46 @@ async function transition(db: Db, c: Context, i: OrderAction, status: 'sent' | '
       ).rows[0] ?? conflict('Order cannot change from its current status.'),
   );
 }
-export const sendInternalPurchaseOrder = (db: Db, c: Context, i: OrderAction) => transition(db, c, i, 'sent');
+export async function purchaseOrderPdf(db: Db, c: Context, id: string) {
+  const [order] = await listInternalPurchaseOrders(db, c, id);
+  if (!order) return lost('Purchase order unavailable.');
+  return renderPurchaseOrderPdf(order as Parameters<typeof renderPurchaseOrderPdf>[0]);
+}
+export async function sendInternalPurchaseOrder(db: Db, c: Context, i: OrderAction) {
+  scope(c, 'edit', true);
+  return command(db, c, 'inventory.order.sent', i, async () => {
+    const t = c.actor.tenantId;
+    const vendor = (
+      await db.query(
+        `SELECT v.email,p.number FROM purchase_orders p JOIN vendors v ON(v.tenant_id,v.id)=(p.tenant_id,p.vendor_id)
+      WHERE p.tenant_id=$1 AND p.id=$2 AND p.status='draft' FOR UPDATE OF p`,
+        [t, id(i.orderId)],
+      )
+    ).rows[0];
+    if (!vendor) return conflict('Only draft orders can be sent.');
+    const pdf = await purchaseOrderPdf(db, c, i.orderId);
+    if (vendor.email)
+      await sendHubNotification(
+        db,
+        t,
+        null,
+        {
+          recipient: vendor.email,
+          subject: 'Purchase order ' + vendor.number,
+          body: 'Please supply the items on the attached purchase order.',
+          attachments: [{ filename: vendor.number + '.pdf', content: pdf.toString('base64') }],
+        },
+        i.commandId,
+      );
+    return (
+      await db.query(
+        `UPDATE purchase_orders SET status='sent',sent_at=now(),delivery_ref=$3
+      WHERE tenant_id=$1 AND id=$2 RETURNING id,status`,
+        [t, i.orderId, vendor.email ? i.commandId : null],
+      )
+    ).rows[0];
+  });
+}
 export const cancelInternalPurchaseOrder = (db: Db, c: Context, i: OrderAction) =>
   transition(db, c, i, 'canceled');
 export async function receiveInternalPurchaseOrder(

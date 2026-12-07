@@ -9,7 +9,7 @@ interface View {
   contacts: { id: string; name: string }[];
   records: { id: string; state: string; revision: number; scopeMessage: string | null; signed: boolean }[];
 }
-export function JobAgreements({ jobId, kind }: { jobId: string; kind: 'service_contract' | 'change_order' }) {
+export function JobAgreements({ jobId, kind,collapsible=false }: { collapsible?:boolean;jobId: string; kind: 'service_contract' | 'change_order' }) {
   const [v, set] = useState<View | null>(null),
     [err, error] = useState(''),
     [busy, setBusy] = useState(false),
@@ -65,7 +65,8 @@ export function JobAgreements({ jobId, kind }: { jobId: string; kind: 'service_c
       'Envelope draft queued. Refresh to see its status.',
     );
   }
-  return (
+  if (collapsible && !v) return null;
+  const content=(
     <section>
       <Link href={'/jobs/' + jobId}>← Job</Link>
       <h1>{change ? 'Change orders' : 'Service agreements'}</h1>
@@ -159,4 +160,5 @@ export function JobAgreements({ jobId, kind }: { jobId: string; kind: 'service_c
       )}
     </section>
   );
+  return collapsible ? <details><summary>DocuSign envelopes</summary>{content}</details> : content;
 }

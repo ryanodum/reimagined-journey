@@ -1,3 +1,4 @@
+import { hubLink, sendCustomerNotice } from '../../../packages/domains/src/customer-plan-notices.ts';
 import type { Pool } from 'pg';
 import { recurringTransaction as tx } from '../../../packages/domains/src/recurring-transaction.ts';
 import {
@@ -5,8 +6,20 @@ import {
   collectMembershipCycle,
   generateDueMembershipBenefitReminders,
 } from '../../../packages/domains/src/memberships.ts';
+const messages: Record<string, string> = {
+  'membership.enrolled': 'Membership enrollment confirmed',
+  'membership.renewed': 'Your membership has renewed',
+  'membership.payment_failed': 'Update your membership payment method',
+};
+
 export async function processMemberships(pool: Pool, t: string) {
   await tx(pool, t, async (db) => {
+    await db.query(
+      `UPDATE service_memberships m SET state='expired',updated_at=now() FROM tenants n
+      WHERE n.id=m.tenant_id AND n.id=$1 AND m.state='active' AND NOT m.auto_renew
+      AND m.renews_on<=(now() AT TIME ZONE n.timezone)::date`,
+      [t],
+    );
     await generateDueMembershipBenefitReminders(db, t);
     const due = (
       await db.query(
@@ -45,5 +58,67 @@ export async function processMemberships(pool: Pool, t: string) {
       );
     }
     await db.query('RELEASE collect_cycle');
+  });
+  await tx(pool, t, async (db) => {
+    const events = (
+      await db.query(
+        `SELECT q.event_id,q.topic,m.id,m.client_id,o.name
+      FROM membership_notice_queue q JOIN service_memberships m ON (m.tenant_id,m.id)=(q.tenant_id,q.membership_id)
+      JOIN membership_offers o ON (o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
+      WHERE q.tenant_id=$1 AND q.status='pending' ORDER BY q.event_id LIMIT 32 FOR UPDATE OF q SKIP LOCKED`,
+        [t],
+      )
+    ).rows;
+    for (const e of events) {
+      const subject = messages[e.topic];
+      const sent = await sendCustomerNotice(
+        db,
+        t,
+        e.client_id,
+        e.event_id,
+        subject,
+        subject + ' — ' + e.name + '. ' + hubLink(t, 'memberships'),
+        e.topic === 'membership.payment_failed' ? 'invoice_followup' : 'general',
+      );
+      await db.query('UPDATE membership_notice_queue SET status=$3 WHERE tenant_id=$1 AND event_id=$2', [
+        t,
+        e.event_id,
+        sent ? 'sent' : 'skipped',
+      ]);
+    }
+    const reminders = (
+      await db.query(
+        `SELECT r.id,m.client_id,o.name,k.name service,
+      m.state='active' AND r.period_start=coalesce(fsm.benefit_period_start(m.starts_on,o.benefit_period,
+        (now() AT TIME ZONE n.timezone)::date),(SELECT max(renewal_date) FROM membership_renewal_events e
+        WHERE e.tenant_id=m.tenant_id AND e.membership_id=m.id AND e.next_renewal_date=m.renews_on),m.starts_on) current
+      FROM membership_benefit_reminders r JOIN service_memberships m ON(m.tenant_id,m.id)=(r.tenant_id,r.membership_id)
+      JOIN tenants n ON n.id=m.tenant_id JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
+      JOIN membership_benefits b ON(b.tenant_id,b.id)=(r.tenant_id,r.benefit_id)
+      JOIN services s ON(s.tenant_id,s.id)=(b.tenant_id,b.service_id)
+      JOIN catalog_items k ON(k.tenant_id,k.id)=(s.tenant_id,s.catalog_item_id)
+      WHERE r.tenant_id=$1 AND r.status='pending' AND m.state NOT IN ('paused','past_due') AND r.due_on<=(now() AT TIME ZONE n.timezone)::date
+      ORDER BY r.due_on,r.id LIMIT 32 FOR UPDATE OF r SKIP LOCKED`,
+        [t],
+      )
+    ).rows;
+    for (const r of reminders) {
+      const sent =
+        r.current &&
+        (await sendCustomerNotice(
+          db,
+          t,
+          r.client_id,
+          r.id,
+          'Your included service is due',
+          r.name + ' includes ' + r.service + '. Visit your Client Hub to book. ' + hubLink(t, 'memberships'),
+          'reminder',
+        ));
+      await db.query(
+        `UPDATE membership_benefit_reminders SET status=$3,sent_at=CASE WHEN $3='sent' THEN now() END
+        WHERE tenant_id=$1 AND id=$2`,
+        [t, r.id, sent ? 'sent' : 'skipped'],
+      );
+    }
   });
 }

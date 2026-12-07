@@ -40,10 +40,11 @@ const body = {
     }),
     shape({
       kind: { const: 'deduct_stock' },
+      billToJob: { type: 'boolean' },
       locationId: id,
       catalogItemId: id,
       quantity: { type: 'string', pattern: '^[0-9]{1,12}([.][0-9]{1,4})?$' },
-    }),
+    }, ['kind','locationId','catalogItemId','quantity']),
     shape({ kind: { const: 'complete_visit' }, acceptWarnings: { type: 'boolean' } }),
   ],
 };

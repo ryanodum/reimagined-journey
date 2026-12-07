@@ -5,7 +5,7 @@ export interface Envelope {
   tenantId: string;
   id: string;
   channel: Channel;
-  callbackKind?: 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' | 'service-notices' | 'invoice-notices';
+  callbackKind?: 'transactional' | 'quotes' | 'recurring' | 'retention' | 'automations' | 'books' | 'service-notices' | 'invoice-notices';
   recipient: string;
   subject: string;
   body: string;
@@ -78,6 +78,11 @@ export async function simulatedMessagingFailure(db:PoolClient,m:Pick<Envelope,'t
 }
 export class SandboxQuoteMessenger implements QuoteMessenger {
   async send(db: PoolClient, m: Envelope): Promise<DeliveryResult> {
+    if (m.callbackKind === 'transactional') {
+      await db.query('INSERT INTO transactional_sms_mailbox(tenant_id,id,recipient,body) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+        [m.tenantId,m.id,m.recipient,m.body]);
+      return { state:'sent', providerRef:'sim-'+m.id };
+    }
     const failure=await simulatedMessagingFailure(db,m);
     if(failure)return failure;
     if(m.callbackKind==='invoice-notices'){
@@ -147,8 +152,8 @@ export class ProductionQuoteMessenger implements QuoteMessenger {
           From: a.smsFrom!,
           To: m.recipient,
           Body: m.body,
-          StatusCallback: new URL('/webhooks/' + (m.callbackKind ?? 'quotes') + '/twilio/' + m.tenantId + '/' + m.id, quoteWebhookOrigin())
-            .href
+          ...(m.callbackKind==='transactional' ? {} : {StatusCallback: new URL('/webhooks/' + (m.callbackKind ?? 'quotes') + '/twilio/' + m.tenantId + '/' + m.id, quoteWebhookOrigin())
+            .href})
         }).toString();
     const headers: Record<string, string> = email
       ? {

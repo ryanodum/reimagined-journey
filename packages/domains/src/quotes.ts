@@ -142,9 +142,9 @@ export async function reopenQuote(db: PoolClient, ctx: QuoteContext, input: Quot
     t = ctx.actor.tenantId;
   requireFeature(a, 'FIN-012');
   await crmMutation(db, ctx.actor, 'quote.reopened', input, 'quote', input.quoteId, async () => {
-    await version(db, t, input, ['archived']);
+    await version(db, t, input, ['archived','awaiting_response']);
     await db.query(
-      "UPDATE quotes SET status='draft',loss_reason=NULL,revision=revision+1,approved_at=NULL WHERE tenant_id=$1 AND id=$2",
+      "UPDATE quotes SET status=CASE WHEN status='awaiting_response' THEN 'changes_requested' ELSE 'draft' END,loss_reason=NULL,revision=revision+1,approved_at=NULL WHERE tenant_id=$1 AND id=$2",
       [t, input.quoteId],
     );
     return { id: input.quoteId };

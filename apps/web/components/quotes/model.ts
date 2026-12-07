@@ -11,7 +11,7 @@ export const reviewFields = 'id author rating text publishedAt';
 export const brandFields =
   'businessName publicContact logoAssetId headerColor layout footer standardTerms terminology';
 const displayFields =
-  'selectedOptionId memberDiscountName memberDiscountMinor options{id position name summary isRecommended subtotalMinor discountMinor taxMinor totalMinor depositMinor} financingPreview{eligible minMinor maxMinor plans{months aprBps monthlyMinor}} id number status revision currency label terms clientMessage signatureRequired installmentTerms{label kind amountMinor basisPoints dueOn} depositAllowCard depositAllowAch depositMode depositAmountMinor depositBps globalDiscountBps globalDiscountFixedMinor discountOrder showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
+  'selectedOptionId memberDiscountName memberDiscountMinor options{id position name summary isRecommended subtotalMinor discountMinor taxMinor totalMinor depositMinor} financingPreview{eligible minMinor maxMinor plans{months aprBps monthlyMinor}} id number status revision currency label expiresOn terms clientMessage signatureRequired installmentTerms{label kind amountMinor basisPoints dueOn} depositAllowCard depositAllowAch depositMode depositAmountMinor depositBps globalDiscountBps globalDiscountFixedMinor discountOrder showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
 const lineFields =
   'id optionId sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps discountFixedMinor';
 export const publicFields = `${displayFields} brand{${brandFields}} sections{${sectionFields}} reviews{${reviewFields}} lines{${lineFields}}`;
@@ -20,6 +20,7 @@ export const staffFields = (
 ) => `${displayFields} ${cost ? 'options{id costMinor marginMinor marginBps markupBps}' : ''} clientId clientName propertyId salespersonId canEditPrices canEditCosts documentRateUnits availableFeatures changeRequests{revision details createdAt} ${cost ? 'marginMinor marginBps' : ''}
  brand{${brandFields}} sections{${sectionFields}} reviews{${reviewFields}} lines{${lineFields} catalogItemId ${cost ? 'unitCostMinor markupRate' : ''}}`;
 export type CatalogItem = {
+  imageAssetId?:string|null;categoryName?:string|null;sku?:string|null;
   taxable: boolean;
   id: string;
   name: string;

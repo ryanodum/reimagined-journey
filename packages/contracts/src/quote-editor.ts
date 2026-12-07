@@ -11,7 +11,7 @@ export interface QuoteLineInput {
 export interface QuoteDraftInput {
   options?: import('./quote-proposal.ts').QuoteOption[];
   installmentTerms?:QuoteInstallment[];depositAllowCard?:boolean;depositAllowAch?:boolean;
-  terms?:string|null;clientMessage?:string|null;signatureRequired?:boolean;depositMode?:DepositMode;depositAmountMinor?:string|null;depositBps?:number|null;
+  expiresOn?:string|null;terms?:string|null;clientMessage?:string|null;signatureRequired?:boolean;depositMode?:DepositMode;depositAmountMinor?:string|null;depositBps?:number|null;
   showQuantity?:boolean;showUnitPrice?:boolean;showLineTotal?:boolean;showTotal?:boolean;salespersonId?:string|null;globalDiscountBps?:number;globalDiscountFixedMinor?:string|null;
   lines?:QuoteLineInput[];sections?:(Partial<Omit<QuoteSection,'kind'>> & Pick<QuoteSection,'kind'>)[];reviewIds?:string[]
 }

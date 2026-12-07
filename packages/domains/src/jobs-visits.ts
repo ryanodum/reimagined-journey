@@ -175,11 +175,19 @@ export async function completeJobVisit(db: PoolClient, initial: JobContext, inpu
       conflict(
         'Required checklist answers are missing. Review the checklist or acknowledge completion with missing answers.',
       );
+    if (row.kind !== 'one_off') {
+      await db.query(
+        `UPDATE job_lines SET inventory_visit_id=$3 WHERE tenant_id=$1 AND job_id=$2
+        AND inventory_movement_id IS NOT NULL AND inventory_visit_id IS NULL`,
+        [t, row.job_id, visitId],
+      );
+    }
     const amounts = (
       await db.query<{ totalMinor: string; costMinor: string }>(
         `SELECT coalesce(sum(gross-discount),0)::text AS "totalMinor",coalesce(sum(cost),0)::text AS "costMinor"
-          FROM fsm.job_pricing_lines($1,$2)`,
-        [t,row.job_id],
+          FROM fsm.job_pricing_lines($1,$2) p JOIN job_lines l ON l.tenant_id=$1 AND l.id=p.id
+          WHERE $4 OR l.inventory_movement_id IS NULL OR l.inventory_visit_id=$3`,
+        [t, row.job_id, visitId, row.kind === 'one_off'],
       )
     ).rows[0];
     const billing = (

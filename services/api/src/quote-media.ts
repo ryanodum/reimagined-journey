@@ -1,3 +1,5 @@
+import { purchaseOrderPdf } from '../../../packages/domains/src/inventory.ts';
+import { staffChangeOrderPdf } from '../../../packages/domains/src/change-orders.ts';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,7 +12,7 @@ import {
   readQuoteAsset,
   storeQuoteAsset,
   quoteMediaLimits,
-  MediaError
+  MediaError,
 } from '../../../packages/domains/src/quote-media.ts';
 import type { QuoteMediaKind } from '../../../packages/domains/src/quote-media.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
@@ -20,7 +22,7 @@ const uuid = { type: 'string', format: 'uuid' };
 import { authorizeQuoteMedia as allowed } from '../../../packages/domains/src/quote-media-access.ts';
 export function replyWithAsset(
   reply: FastifyReply,
-  asset: { bytes: Buffer; mimeType: string; name: string } | null
+  asset: { bytes: Buffer; mimeType: string; name: string } | null,
 ) {
   if (!asset) throw new MediaError(404, 'File unavailable.');
   return reply
@@ -31,19 +33,34 @@ export function replyWithAsset(
       'Content-Disposition',
       (asset.mimeType.startsWith('image/') ? 'inline' : 'attachment') +
         "; filename*=UTF-8''" +
-        encodeURIComponent(asset.name).replace(/'/g, '%27')
+        encodeURIComponent(asset.name).replace(/'/g, '%27'),
     )
     .send(asset.bytes);
 }
 export function registerQuoteMedia(
   app: FastifyInstance,
-  session: (req: FastifyRequest) => Promise<ApiContext>
+  session: (req: FastifyRequest) => Promise<ApiContext>,
 ) {
   app.register(async (api) => {
     api.addContentTypeParser(
       ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'],
-      (_req, stream, done) => done(null, stream)
+      (_req, stream, done) => done(null, stream),
     );
+    for (const [kind, render] of [
+      ['purchase-orders', purchaseOrderPdf],
+      ['change-orders', staffChangeOrderPdf],
+    ] as const)
+      api.get<{ Params: { id: string } }>(
+        '/v1/' + kind + '/:id/pdf',
+        { schema: { params: { type: 'object', properties: { id: uuid }, required: ['id'] } } },
+        async (req, reply) => {
+          const ctx = await session(req);
+          const pdf = await withStaffContext(ctx, false, (db, policy) =>
+            render(db, { actor: ctx.actor, policy }, req.params.id),
+          );
+          return reply.type('application/pdf').header('cache-control', 'private, no-store').send(pdf);
+        },
+      );
     api.get<{ Params: { quoteId: string; assetId: string } }>(
       '/v1/quotes/:quoteId/media/:assetId',
       {
@@ -51,9 +68,9 @@ export function registerQuoteMedia(
           params: {
             type: 'object',
             required: ['quoteId', 'assetId'],
-            properties: { quoteId: uuid, assetId: uuid }
-          }
-        }
+            properties: { quoteId: uuid, assetId: uuid },
+          },
+        },
       },
       async (req, reply) => {
         const ctx = await session(req);
@@ -62,14 +79,18 @@ export function registerQuoteMedia(
           return readQuoteAsset(db, ctx.actor.tenantId, req.params.quoteId, req.params.assetId);
         });
         return replyWithAsset(reply, asset);
-      }
+      },
     );
     api.get<{ Params: { jobId: string; lineId: string } }>(
       '/v1/jobs/:jobId/lines/:lineId/image',
       {
         schema: {
-          params: { type: 'object', required: ['jobId', 'lineId'], properties: { jobId: uuid, lineId: uuid } }
-        }
+          params: {
+            type: 'object',
+            required: ['jobId', 'lineId'],
+            properties: { jobId: uuid, lineId: uuid },
+          },
+        },
       },
       async (req, reply) => {
         const ctx = await session(req);
@@ -92,7 +113,7 @@ export function registerQuoteMedia(
            JOIN job_lines jl ON(jl.tenant_id,jl.job_id)=(j.tenant_id,j.id)
            JOIN quote_lines ql ON (ql.tenant_id,ql.quote_id,ql.id)=(j.tenant_id,j.quote_id,jl.source_quote_line_id)
            WHERE j.tenant_id=$1 AND j.id=$2 AND jl.id=$3 AND ql.image_asset_id IS NOT NULL`,
-              [tenant, jobId, lineId, ctx.actor.memberId]
+              [tenant, jobId, lineId, ctx.actor.memberId],
             )
           ).rows[0];
           if (!row) return null;
@@ -107,15 +128,15 @@ export function registerQuoteMedia(
                 tenantId: tenant,
                 ownerId: row.owner_id ?? undefined,
                 memberIds: row.members,
-                crewIds: row.crews
-              }
-            }
+                crewIds: row.crews,
+              },
+            },
           );
           if (!access.allowed) throw new MediaError(403, 'Access to this job is restricted.');
           return readQuoteAsset(db, tenant, row.quote_id, row.image_asset_id);
         });
         return replyWithAsset(reply, asset);
-      }
+      },
     );
     api.post<{ Params: { quoteId: string; kind: QuoteMediaKind }; Body: Readable }>(
       '/v1/quotes/:quoteId/media/:kind',
@@ -125,15 +146,15 @@ export function registerQuoteMedia(
           params: {
             type: 'object',
             required: ['quoteId', 'kind'],
-            properties: { quoteId: uuid, kind: { type: 'string', enum: Object.keys(quoteMediaLimits) } }
+            properties: { quoteId: uuid, kind: { type: 'string', enum: Object.keys(quoteMediaLimits) } },
           },
           headers: {
             type: 'object',
             required: ['idempotency-key', 'x-file-name'],
-            properties: { 'idempotency-key': uuid, 'x-file-name': { type: 'string', maxLength: 1200 } }
-          }
+            properties: { 'idempotency-key': uuid, 'x-file-name': { type: 'string', maxLength: 1200 } },
+          },
         },
-        preParsing: streamedUploadLimit(8_000_000, 2)
+        preParsing: streamedUploadLimit(8_000_000, 2),
       },
       async (req, reply) => {
         const { quoteId, kind } = req.params,
@@ -184,14 +205,14 @@ export function registerQuoteMedia(
               path,
               name,
               hash: digest,
-              inspection
+              inspection,
             });
           });
           return reply.code(201).send(asset);
         } finally {
           await rm(dir, { recursive: true, force: true });
         }
-      }
+      },
     );
   });
 }

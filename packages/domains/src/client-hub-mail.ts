@@ -56,7 +56,7 @@ export async function sendHubMail(
   };
   return sendHubNotification(db, t, contact, mail);
 }
-export async function sendHubNotification(db: PoolClient, t: string, contact: string, mail: Mail, deliveryId?:string) {
+export async function sendHubNotification(db: PoolClient, t: string, contact: string | null, mail: Mail, deliveryId?:string) {
   const production = process.env.FSM_HUB_MAIL_MODE === 'production';
   if (process.env.NODE_ENV === 'production' && !production)
     throw new Error('Production portal requires a production mail transport');

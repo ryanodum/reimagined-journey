@@ -66,7 +66,7 @@ export type FieldCommandBody =
       answers: { questionId: string; value: unknown }[];
     }
   | { kind: 'timer_event'; timerId: string; action: 'start' | 'stop'; instant: string }
-  | { kind: 'deduct_stock'; locationId: string; catalogItemId: string; quantity: string }
+  | { kind: 'deduct_stock'; billToJob?: boolean; locationId: string; catalogItemId: string; quantity: string }
   | { kind: 'complete_visit'; acceptWarnings: boolean };
 export interface FieldCommand {
   operationId: string;

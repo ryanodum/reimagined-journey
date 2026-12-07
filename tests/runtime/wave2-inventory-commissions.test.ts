@@ -158,7 +158,7 @@ test('Wave 2 stock, payroll commissions and token-scoped arrival', async (suite)
         reorderQuantity: '7',
       });
       await cmd('allocateJobMaterial', 'JobMaterialInput', material, 'id', tech.token);
-      await cmd('deductJobMaterial', 'JobMaterialInput', material, 'id', tech.token);
+      await cmd('deductJobMaterial', 'JobMaterialInput', { ...material, billToJob: false }, 'id', tech.token);
       const stock = await graph(
         '{listStockLevels{locationId quantityOnHand quantityAllocated} listInventoryAlerts{id status}}',
         {},

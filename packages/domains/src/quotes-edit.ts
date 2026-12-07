@@ -1,3 +1,4 @@
+import { date } from './jobs-access.ts';
 import { randomUUID } from 'node:crypto';
 import { computeActiveMemberDiscount } from './membership-discounts.ts';
 import type { PoolClient } from 'pg';
@@ -369,7 +370,7 @@ export async function applyDraft(
   const globalDiscountAmount = minor(input.globalDiscountFixedMinor ?? quote.globalDiscountFixedMinor ?? '0');
   if (globalDiscountRate > 0 && globalDiscountAmount > 0n) invalid('Choose a percentage or fixed quote discount.');
   await db.query(
-    `UPDATE quotes SET terms=$3,client_message=$4,signature_required=$5,deposit_mode=$6,deposit_amount_minor=$7,deposit_bps=$8,show_quantity=$9,show_unit_price=$10,show_line_total=$11,show_total=$12,salesperson_id=$13,global_discount_bps=$14,installment_terms=$15::jsonb,deposit_allow_card=$16,deposit_allow_ach=$17,discount_fixed_minor=$18,member_discount=$19 WHERE tenant_id=$1 AND id=$2`,
+    `UPDATE quotes SET terms=$3,client_message=$4,signature_required=$5,deposit_mode=$6,deposit_amount_minor=$7,deposit_bps=$8,show_quantity=$9,show_unit_price=$10,show_line_total=$11,show_total=$12,salesperson_id=$13,global_discount_bps=$14,installment_terms=$15::jsonb,deposit_allow_card=$16,deposit_allow_ach=$17,discount_fixed_minor=$18,member_discount=$19,expires_on=$20 WHERE tenant_id=$1 AND id=$2`,
     [
       t,
       q,
@@ -388,6 +389,7 @@ export async function applyDraft(
       JSON.stringify(input.installmentTerms ?? quote.installmentTerms ?? []),
       input.depositAllowCard ?? quote.depositAllowCard ?? true, input.depositAllowAch ?? quote.depositAllowAch ?? false,
       globalDiscountAmount.toString(), JSON.stringify(rules),
+      input.expiresOn === undefined ? quote.expiresOn : input.expiresOn === null ? null : date(input.expiresOn),
     ],
   );
 }

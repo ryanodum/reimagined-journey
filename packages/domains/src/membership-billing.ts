@@ -172,7 +172,9 @@ export async function recoverPastDueMembership(
   i: { membershipId: string; paymentMethodId: string },
 ) {
   membershipAccess(c, 'edit');
-  const t = c.actor.tenantId;
+  return retryMembershipPayment(db,c.actor.tenantId,i);
+}
+export async function retryMembershipPayment(db: PoolClient,t: string,i:{membershipId:string;paymentMethodId:string}) {
   await financeTenant(db, t);
   const failed = (
     await db.query(
