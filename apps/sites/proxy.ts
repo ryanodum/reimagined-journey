@@ -21,10 +21,12 @@ export function proxy(request: NextRequest) {
     const prefix='/site/'+host;
     if (path===prefix || path.startsWith(prefix+'/')) {
       u.pathname=path.slice(prefix.length) || '/';
+      const proto = request.headers.get('x-forwarded-proto')?.split(',')[0].trim();
+      if (proto === 'https' || proto === 'http') u.protocol = proto + ':';
       u.host=request.headers.get('host')!;
       return NextResponse.redirect(u,308);
     }
-    return NextResponse.next(forwarded);
+    return new NextResponse(null, {status: 404});
   }
   u.pathname = '/site/' + host + path;
   return NextResponse.rewrite(u, forwarded);

@@ -50,6 +50,7 @@ export type Job = Summary & {
   lines: JobLine[];
   canEdit: boolean;
   canPrice: boolean;
+  canCreateInvoice: boolean;
   canCost: boolean;
   canReadMargin:boolean;
   pattern: {
@@ -77,7 +78,7 @@ export const summary =
   'id number title kind status version clientName clientId propertyId address startsOn endsOn currency quoteId requestId';
 export const detail =
   summary +
-  ' globalDiscountBps globalDiscountFixedMinor instructions jobType memberIds arrivalWindowMinutes tzid canEdit canPrice canCost canReadMargin lines{id description quantity unitPriceMinor unitCostMinor discountBps discountFixedMinor sourceQuoteLineId imageId} visits{id scheduleItemId version state day startsAt tzid durationMinutes memberIds instructions instructionOverride} pattern{rrule startsOn endsOn through localTime durationMinutes tzid fillError retryAt} billing{mode fixedAmountMinor anchorDate nextBillAt rrule tzid autocollect}';
+  ' globalDiscountBps globalDiscountFixedMinor instructions jobType memberIds arrivalWindowMinutes tzid canEdit canPrice canCreateInvoice canCost canReadMargin lines{id description quantity unitPriceMinor unitCostMinor discountBps discountFixedMinor sourceQuoteLineId imageId} visits{id scheduleItemId version state day startsAt tzid durationMinutes memberIds instructions instructionOverride} pattern{rrule startsOn endsOn through localTime durationMinutes tzid fillError retryAt} billing{mode fixedAmountMinor anchorDate nextBillAt rrule tzid autocollect}';
 export const queueOptions = [
   'all',
   'active',

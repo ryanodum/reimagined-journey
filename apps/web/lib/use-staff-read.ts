@@ -6,24 +6,28 @@ export function useStaffRead<T>(
   query: string,
   variables: Record<string, unknown>,
   revision: number,
-  enabled = true
+  enabled = true,
+  retainFor?: string,
+  delayMs = 0
 ) {
   const serialized = JSON.stringify(variables);
   const key = JSON.stringify([query, serialized, revision]);
-  const [state, setState] = useState<{ key: string; data?: T; error?: string }>();
+  const [state, setState] = useState<{ key: string; retainFor?: string; data?: T; error?: string }>();
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    graph<{ result: T }>(query, JSON.parse(serialized), controller.signal)
+    const fetchResult = () => graph<{ result: T }>(query, JSON.parse(serialized), controller.signal)
       .then(({ result }) => {
-        if (!controller.signal.aborted) setState({ key, data: result });
+        if (!controller.signal.aborted) setState({ key, retainFor, data: result });
       })
       .catch((e) => {
         if (!controller.signal.aborted) setState({ key, error: message(e) });
       });
-    return () => controller.abort();
-  }, [query, serialized, key, enabled]);
-  return enabled && state?.key === key ? state : undefined;
+    const timer = delayMs ? setTimeout(fetchResult, delayMs) : undefined;
+    if (!delayMs) void fetchResult();
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query, serialized, key, enabled, retainFor, delayMs]);
+  return enabled && (state?.key === key || (retainFor && state?.retainFor === retainFor)) ? state : undefined;
 }
 
 export function useSearchValue(input: string) {

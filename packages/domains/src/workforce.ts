@@ -326,12 +326,17 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
           i.bootId?.toLowerCase() === old.start_boot_id &&
           old.start_monotonic_ms != null &&
           Number.isSafeInteger(i.monotonicMs);
-        const duration = sameBoot
-          ? i.monotonicMs! - Number(old.start_monotonic_ms)
-          : Date.parse(at) - old.started_at.getTime();
-        if (duration <= 0 || duration > 86_400_000)
+        const wall = Date.parse(at) - old.started_at.getTime();
+        const elapsed = sameBoot ? i.monotonicMs! - Number(old.start_monotonic_ms) : 0;
+        const valid = (ms: number) => ms > 0 && ms <= 86_400_000;
+        const tolerance = Math.min(60_000, Math.max(1000, wall * 0.02));
+        const duration = valid(elapsed) && (!valid(wall) || Math.abs(wall - elapsed) <= tolerance)
+          ? elapsed : wall;
+        if (!valid(duration))
           return conflict('Check the device clock. End time must follow start and the shift cannot exceed 24 hours. Contact payroll to correct the entry.');
-        if (sameBoot) at = new Date(old.started_at.getTime() + duration).toISOString();
+        at = new Date(old.started_at.getTime() + duration).toISOString();
+        const withinLimit = await db.query("SELECT $1::timestamptz <= clock_timestamp() + interval '5 minutes' AS ok", [at]);
+        if (!withinLimit.rows[0].ok) return conflict('End time is more than five minutes ahead.');
         if (source === 'offline_timer') old.source = source;
       }
       return stop(db, c, old, at);
@@ -343,10 +348,11 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
     const cat = await category(db, c, i.category ?? (i.visitId || i.assessmentId ? 'visit' : 'general'), m),
       currency = (await config(db, t)).currency;
     if (cat.code === 'visit' && !i.visitId && !i.assessmentId) return bad('Select an assigned visit for this timer.');
+    const haveClock = source === 'offline_timer' && i.bootId && Number.isSafeInteger(i.monotonicMs);
     const e = (
       await db.query<Entry>(
-        `INSERT INTO time_entries(tenant_id,id,member_id,job_id,schedule_item_id,category_id,label_snapshot,is_payable,source,started_at,currency,note)
-   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+        `INSERT INTO time_entries(tenant_id,id,member_id,job_id,schedule_item_id,category_id,label_snapshot,is_payable,source,started_at,currency,note,start_monotonic_ms,start_boot_id)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
         [
           t,
           key,
@@ -360,14 +366,11 @@ async function timer(db: PoolClient, c: WorkContext, i: TimerInput, source: Time
           at,
           currency,
           note(i.note, 2000),
+          haveClock ? i.monotonicMs : null,
+          haveClock ? i.bootId : null,
         ]
       )
     ).rows[0];
-    if (source === 'offline_timer' && i.bootId && Number.isSafeInteger(i.monotonicMs))
-      await db.query(
-        'UPDATE time_entries SET start_monotonic_ms=$3,start_boot_id=$4 WHERE tenant_id=$1 AND id=$2',
-        [t, key, i.monotonicMs, i.bootId],
-      );
     if (cat.code === 'break' && i.breakMinutes != null) {
       if (!Number.isInteger(i.breakMinutes) || i.breakMinutes < 1 || i.breakMinutes > 1440)
         return bad('Break reminder must be within 1–1440 minutes.');

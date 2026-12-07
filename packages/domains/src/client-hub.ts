@@ -964,7 +964,7 @@ export function withHubInvoice<T>(pool:Pool,token:string,invoiceId:string,write:
    if(channel==='ach')await checkPolicy(db,actor,'FIN-056',true,{expected:id,current:id,permitted:row.status==='issued'},id,evidence);
    await checkPolicy(db,actor,partial?'FIN-060':'FIN-051',true,{expected:id,current:id,permitted:row.status==='issued'},id,evidence);
   });
- },true);
+ },write);
 }
 export function withHubQuoteDeposit<T>(
   pool: Pool,

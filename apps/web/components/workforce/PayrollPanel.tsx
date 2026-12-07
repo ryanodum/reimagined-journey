@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
+import { useWebLocale } from '../WebLocale';
 import { Alert } from '../ui';
 import { amount, mutate, num, today, val, type Home, type Action, type Summary } from './model';
 export default function PayrollPanel({
@@ -12,6 +13,7 @@ export default function PayrollPanel({
   action: Action;
   revision: number;
 }) {
+  const { t } = useWebLocale();
   const [period, setPeriod] = useState(home.periods[0]?.id ?? ''),
     [summary, setSummary] = useState<Summary>(),
     [error, setError] = useState(''),
@@ -83,7 +85,7 @@ export default function PayrollPanel({
                 {summary.extras.map((e) => (
                   <li key={e.memberId + e.kind}>
                     {home.members.find((m) => m.id === e.memberId)?.name} ·{' '}
-                    {e.kind === 'commission' ? 'Commission' : e.kind === 'invoice_tip' ? 'Tip' : 'Reimbursement'} ·{' '}
+                    {e.kind === 'commission' ? 'Commission' : e.kind === 'invoice_tip' ? 'Tip' : e.kind === 'tip_adjustment' ? t('Tip adjustment') : 'Reimbursement'} ·{' '}
                     {amount(e.amountMinor, home.currency)}
                   </li>
                 ))}

@@ -395,7 +395,7 @@ export function InventoryPanel() {
               </section>
               <section>
                 <h2>{t("Purchase orders")}</h2>
-                <form
+                {card && <form
                   onSubmit={submit('createInternalPurchaseOrder', 'InternalOrderInput', (f) => ({
                     vendorId: value(f, 'vendorId'),
                     destinationLocationId: value(f, 'destinationLocationId'),
@@ -404,7 +404,7 @@ export function InventoryPanel() {
                     lines: lineIds.map((key) => ({
                       catalogItemId: value(f, 'item-' + key),
                       quantity: value(f, 'qty-' + key),
-                      unitCostMinor: minor(value(f, 'cost-' + key), card!.currency),
+                      unitCostMinor: minor(value(f, 'cost-' + key), card.currency),
                     })),
                   }))}
                 >
@@ -444,7 +444,7 @@ export function InventoryPanel() {
                     {t("Add line")}
                   </button>
                   <button>{t("Create order")}</button>
-                </form>
+                </form>}
                 {data.listInternalPurchaseOrders?.map((p) => (
                   <article key={p.id}>
                     <h3>{p.number}</h3>

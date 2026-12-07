@@ -143,6 +143,7 @@ export function ReplenishmentPanel() {
           {edit && ['draft', 'approved'].includes(r.status) && (
             <OperationForm
               name="cancelReplenishmentRun"
+              confirmRecord={r.runNumber}
               type="ReplenishmentRunAction"
               input={() => ({ runId: r.id })}
               after={refresh}

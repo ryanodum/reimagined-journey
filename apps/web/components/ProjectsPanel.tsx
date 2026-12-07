@@ -130,12 +130,14 @@ type Details = {
     amountMinor: string;
     status: string;
     signedByName: string | null;
+    signedByMemberId: string | null;
+    deliveries: {contactId:string; name:string; deliveredAt:string}[];
   }[];
 };
 const detail = `query($i:CommercialProjectKey!){sovWorkspace(input:$i) projectWipReport(input:$i){${Object.keys(wipFields).join(' ')} percentCompleteBps}
  listProjectRetainage(input:$i){id number sourceInvoiceId heldMinor}
  listProjectInvoices(input:$i){id number totalMinor isRelease hasSov}
- listProjectLienWaivers(input:$i){id waiverKind throughDate amountMinor status signedByName}}`;
+ listProjectLienWaivers(input:$i){id waiverKind throughDate amountMinor status signedByName signedByMemberId deliveries{contactId name deliveredAt}}}`;
 function ProjectDetails({
   project: p,
   refreshDirectory,
@@ -412,11 +414,12 @@ function ProjectDetails({
               <label>{t('Officer name')} <input name="officer" required maxLength={200}/></label>
               <label><input type="checkbox" required/> {t('I am authorized to sign and execute this lien waiver.')}</label>
             </OperationForm>}
-            {w.status === 'draft' && (
+            {w.deliveries.map(d => <p key={d.contactId}>{t('Delivered to')} {d.name} · {new Date(d.deliveredAt).toLocaleDateString()}</p>)}
+            {w.status === 'signed' && w.signedByMemberId && (
               <OperationForm
                 name="sendLienWaiver"
                 type="SendLienInput"
-                label={t('Send for signature')}
+                label={t('Deliver executed waiver')}
                 after={refresh}
                 input={(f) => ({ waiverId: w.id, contactId: val(f, 'contact') })}
               >

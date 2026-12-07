@@ -15,7 +15,7 @@ export function confirmsVisitChange(words: string, action: string) {
   const normalized = words.trim().toLowerCase().replace(/[.!]+$/, '').replace(/[,]/g,'').replace(/\s+/g,' ');
   if (['yes','yes please','confirm','i confirm','confirmed'].includes(normalized)) return true;
   return new RegExp('^(?:yes )?(?:please |i confirm (?:the )?)?' + (action === 'cancel' ? 'cancel(?:lation)?' : 'reschedul(?:e|ing)') +
-    '(?: (?:it|(?:my|the) (?:visit|appointment)))?(?: please)?$').test(normalized);
+    '(?: (?:it|(?:my|the) (?:visit|appointment)))?' + (action === 'reschedule' ? '(?: to that time)?' : '') + '(?: please)?$').test(normalized);
 }
 export async function issueCallerChallenge(db: PoolClient, t: string, c: Binding) {
   await agentPolicy(db, t, c.id, 'AP-075', c.state);

@@ -77,6 +77,7 @@ export function RecordPicker({
         {t('Search')} · {label}
         <input
           type="search"
+          onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);

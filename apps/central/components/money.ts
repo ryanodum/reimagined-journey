@@ -1,4 +1,5 @@
 export function formatMinor(value: string, currency: string) {
+  if (!/^[+-]?\d+$/.test(value)) return '—';
   const format = new Intl.NumberFormat(undefined, { style: 'currency', currency });
   const places = format.resolvedOptions().maximumFractionDigits ?? 0;
   const digits = BigInt(value).toString();

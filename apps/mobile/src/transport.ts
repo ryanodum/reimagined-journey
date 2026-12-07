@@ -15,20 +15,26 @@ let clearing: Promise<void> | undefined;
 let sessionVersion = 0;
 let deadline = 0;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
-function armExpiry(expiresAt: string) {
+const monotonicNow = () => globalThis.performance?.now() ?? Date.now();
+type SessionTiming = { expiresAt: string; localExpiresAt?: number; monotonicDeadline?: number };
+function localExpiry(saved: SessionTiming) {
+  // Older cached sessions contain only the absolute server expiry.
+  return saved.localExpiresAt ?? Date.parse(saved.expiresAt);
+}
+function armExpiry(saved: SessionTiming) {
   clearTimeout(expiryTimer);
-  deadline = Date.parse(expiresAt) || Date.now();
+  deadline = saved.monotonicDeadline ?? monotonicNow() + (localExpiry(saved) - Date.now());
   const tick = () => {
-    if (deadline <= Date.now()) void expireSession().catch(() => {});
+    if (deadline <= monotonicNow()) void expireSession().catch(() => {});
     else {
-      expiryTimer = setTimeout(tick, Math.min(2147483647, deadline - Date.now()));
+      expiryTimer = setTimeout(tick, Math.min(2147483647, deadline - monotonicNow()));
       (expiryTimer as unknown as { unref?: () => void }).unref?.();
     }
   };
   tick();
 }
 export function enforceSessionExpiry() {
-  if (deadline && deadline <= Date.now()) {
+  if (deadline && deadline <= monotonicNow()) {
     void expireSession().catch(() => {});
     return true;
   }
@@ -98,7 +104,7 @@ export async function request<T>(
   const abort = () => controller.abort();
   if (signal?.aborted) abort();
   signal?.addEventListener('abort', abort);
-  const timeout = setTimeout(abort, 25000);
+  const timeout = setTimeout(abort, path.split('?')[0] === '/v1/field/snapshot' ? 60000 : 25000);
   try {
     const response = await fetch(url(path), {
       signal: controller.signal,
@@ -125,6 +131,13 @@ export async function request<T>(
           output.error?.code ?? String(response.status),
         ),
       );
+    }
+    if (typeof output.expiresAt === 'string' && (login || path === '/v1/session/switch-location' || path === '/v1/field/session-expiry')) {
+      const wall = Date.now();
+      const server = Date.parse(output.serverNow ?? response.headers.get('date') ?? '');
+      const ttl = Date.parse(output.expiresAt) - (Number.isFinite(server) ? server : wall);
+      output.localExpiresAt = wall + (Number.isFinite(ttl) ? ttl : 0);
+      output.monotonicDeadline = monotonicNow() + (Number.isFinite(ttl) ? ttl : 0);
     }
     return output as T;
   } finally {
@@ -247,7 +260,7 @@ async function bindOwner(record: Viewer, confirmed = false) {
       JSON.stringify({ tenantId: record.tenantId, memberId: record.memberId }),
     );
 }
-async function remembered(){const raw=web?sessionStorage.getItem(key+'.viewer'):await SecureStore.getItemAsync(key+'.viewer');if(!raw)return null;const value=JSON.parse(raw) as {expiresAt:string;viewer:Viewer};return Date.parse(value.expiresAt)>Date.now()?value.viewer:null;}
+async function remembered(){const raw=web?sessionStorage.getItem(key+'.viewer'):await SecureStore.getItemAsync(key+'.viewer');if(!raw)return null;const value=JSON.parse(raw) as {expiresAt:string;viewer:Viewer};return localExpiry(value)>Date.now()?value.viewer:null;}
 export async function restore() {
   await finishPendingWipe();
   const cached = web
@@ -255,11 +268,11 @@ export async function restore() {
     : await SecureStore.getItemAsync(key + '.viewer');
   if (cached) {
     const saved = JSON.parse(cached);
-    if (!(Date.parse(saved.expiresAt) > Date.now())) {
+    if (!(localExpiry(saved) > Date.now())) {
       await expireSession();
       return null;
     }
-    armExpiry(saved.expiresAt);
+    armExpiry(saved);
   }
   try {
     if (web && localStorage.getItem(key + '.signed-out')) {
@@ -286,11 +299,11 @@ export async function restore() {
     const changed =
       !previous || previous.memberId !== record.memberId || previous.tenantId !== record.tenantId;
     if (changed) {
-      const { expiresAt } = await request<{ expiresAt: string }>('/v1/field/session-expiry', 'GET');
+      const timing = await request<SessionTiming>('/v1/field/session-expiry', 'GET');
       await bindOwner(record);
-      armExpiry(expiresAt);
+      armExpiry(timing);
       if (enforceSessionExpiry()) return null;
-      const saved = JSON.stringify({ viewer: record, expiresAt });
+      const saved = JSON.stringify({ viewer: record, expiresAt: timing.expiresAt, localExpiresAt: localExpiry(timing) });
       if (web) sessionStorage.setItem(key + '.viewer', saved);
       else
         await SecureStore.setItemAsync(key + '.viewer', saved, {
@@ -312,7 +325,7 @@ export async function backgroundViewer() {
   const raw = await SecureStore.getItemAsync(key + '.viewer');
   if (!raw) return { state: 'missing' as const };
   const saved = JSON.parse(raw) as { expiresAt: string; viewer: Viewer };
-  if (!(Date.parse(saved.expiresAt) > Date.now())) return { state: 'expired' as const };
+  if (!(localExpiry(saved) > Date.now())) return { state: 'expired' as const };
   bearer = (await SecureStore.getItemAsync(key)) ?? undefined;
   if (!bearer) return { state: 'expired' as const };
   return { state: 'active' as const, viewer: saved.viewer };
@@ -389,7 +402,7 @@ export function describe(e: unknown) {
 }
 
 async function installSession(
-  data: { accessToken?: string; expiresAt: string; viewer?: Viewer },
+  data: SessionTiming & { accessToken?: string; viewer?: Viewer },
   confirmed = false,
 ) {
   sessionVersion++;
@@ -411,7 +424,7 @@ async function installSession(
   await bindOwner(record, confirmed);
   reauthRequired = false;
   sessionVersion++;
-  const saved = JSON.stringify({ viewer: record, expiresAt: data.expiresAt });
+  const saved = JSON.stringify({ viewer: record, expiresAt: data.expiresAt, localExpiresAt: localExpiry(data) });
   if (web) {
     sessionStorage.setItem(key + '.viewer', saved);
     localStorage.removeItem(key + '.expired');
@@ -423,7 +436,7 @@ async function installSession(
       keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
     });
   }
-  armExpiry(data.expiresAt);
+  armExpiry(data);
   if (enforceSessionExpiry()) throw new SignInRequired(t('Your session has expired. Sign in again.'));
   return record;
 }

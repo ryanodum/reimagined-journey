@@ -232,6 +232,11 @@ export async function getJob(db: PoolClient, ctx: JobContext, id: string) {
     memberIds: team,
     canEdit: edit,
     canPrice: fields.price,
+    canCreateInvoice: fields.price && authorize({
+      ...ctx.policy,
+      evidence: { ...ctx.policy.evidence, payment: {transitionAllowed:true, postedImmutable:true},
+        transition: {expected:'available', current:'available', permitted:true} },
+    }, {featureId:'FIN-028', operation:'write', surface:'api', target}).allowed,
     canCost: fields.cost,
     canReadMargin: authorize(ctx.policy,{featureId:'OPS101',operation:'read',surface:'api',target}).allowed,
   };

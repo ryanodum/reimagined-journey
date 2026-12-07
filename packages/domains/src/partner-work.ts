@@ -185,7 +185,12 @@ export async function enqueue(
 }
 function money(v: string) {
   const amount = BigInt(v);
-  return amount / 100n + '.' + String(amount % 100n).padStart(2, '0');
+  const magnitude = amount < 0n ? -amount : amount;
+  return (amount < 0n ? '-' : '') + magnitude / 100n + '.' + String(magnitude % 100n).padStart(2, '0');
+}
+export function payrollTips(extras: {kind: string; amount: string}[]) {
+  const tips = extras.filter(row => row.kind === 'invoice_tip' || row.kind === 'tip_adjustment');
+  return money(tips.reduce((sum, row) => sum + BigInt(row.amount), 0n).toString());
 }
 async function payroll(db: PoolClient, c: WorkContext, x: Installed, i: Wire): Promise<PayrollInput> {
   const t = c.actor.tenantId,
@@ -232,12 +237,7 @@ async function payroll(db: PoolClient, c: WorkContext, x: Installed, i: Wire): P
         .filter((v) => v.kind === 'expense_reimbursement')
         .map((v) => ({ id: v.source_id, amount: money(v.amount) })),
       commissions: money(e.filter(v=>v.kind==='commission').reduce((n,v)=>n+BigInt(v.amount),0n).toString()),
-      tips: money(
-        e
-          .filter((v) => v.kind === 'invoice_tip')
-          .reduce((n, v) => n + BigInt(v.amount), 0n)
-          .toString(),
-      ),
+      tips: payrollTips(e),
     });
   }
   if (!employees.length) return bad('The selected period has no approved payable entries.');

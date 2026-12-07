@@ -145,14 +145,8 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
                   order {o.number}.
                 </label>
                 <button>Approve on site</button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void save('declineJobChangeOrder', 'ChangeOrderActionInput', { changeOrderId: o.id })
-                  }
-                >
-                  Customer declined
-                </button>
+                <ConfirmButton label="Customer declined" record={o.number + ' · ' + o.title}
+                  onConfirm={() => void save('declineJobChangeOrder', 'ChangeOrderActionInput', { changeOrderId: o.id })} />
               </form>
             )}
             {['draft', 'sent'].includes(o.status) && (

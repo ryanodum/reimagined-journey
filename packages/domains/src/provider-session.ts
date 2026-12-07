@@ -1,9 +1,8 @@
-import { Pool, type PoolClient } from 'pg';
+import type { PoolClient } from 'pg';
 import { partnerCredentialContext } from './partner-credential-context.ts';
 
-/** For top-level operations only. Finish the caller's authorization transaction before
- * opening an isolated session. Destroying this session releases the provider lease and
- * all session settings even if an HTTP request or database statement fails. */
+// The caller already owns a pool checkout. Commit its authorization transaction
+// before provider I/O, then restore that transaction's scope for the outer caller.
 export async function providerSession<T>(
   caller: PoolClient,
   tenant: string,
@@ -12,35 +11,35 @@ export async function providerSession<T>(
   pool = partnerCredentialContext.getStore(),
 ) {
   if (!pool) throw new Error('Provider operation needs a database pool.');
-  const scope = (
-    await caller.query(
-      "SELECT current_user AS role,fsm.tenant_id() AS tenant,current_setting('fsm.audit_session',true) AS audit",
-    )
-  ).rows[0];
+  const scopeSql =
+    "SELECT current_setting('role') AS role, current_setting('fsm.tenant_id',true) AS tenant, current_setting('fsm.audit_session',true) AS audit";
+  const setScope = (scope: { role: string; tenant: string | null; audit: string | null }, local: boolean) =>
+    caller.query(
+      "SELECT set_config('role',$1,$4),set_config('fsm.tenant_id',$2,$4),set_config('fsm.audit_session',$3,$4)",
+      [scope.role, scope.tenant ?? '', scope.audit ?? '', local],
+    );
+  const scope = (await caller.query(scopeSql)).rows[0];
   if (scope.tenant !== tenant) throw new Error('Provider workspace changed.');
   await caller.query('COMMIT');
-  // An independent connection also works when the caller occupies the last slot in its pool.
-  const dedicated = new Pool({ ...pool.options, password: pool.options.password, max: 1 });
+  const baseline = (await caller.query(scopeSql)).rows[0];
+  let locked = false;
   try {
-    const db = await dedicated.connect();
-    db.on('error', () => console.error('Provider database connection lost.'));
-    try {
-      await db.query(
-        "SELECT set_config('role',$1,false),set_config('fsm.tenant_id',$2,false),set_config('fsm.audit_session',$3,false)",
-        [scope.role, tenant, scope.audit ?? ''],
-      );
-      await db.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [lease]);
-      return await work(db);
-    } finally {
-      db.release(true);
-    }
+    await setScope(scope, false);
+    await caller.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [lease]);
+    locked = true;
+    return await work(caller);
   } finally {
-    await dedicated.end();
-    await caller.query('BEGIN');
-    await caller.query(
-      "SELECT set_config('role',$1,true),set_config('fsm.tenant_id',$2,true),set_config('fsm.audit_session',$3,true)",
-      [scope.role, tenant, scope.audit ?? ''],
-    );
+    try {
+      if (caller.getTransactionStatus() !== 'I') await caller.query('ROLLBACK');
+      if (locked) await caller.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [lease]);
+      await setScope(baseline, false);
+      await caller.query('BEGIN');
+      await setScope(scope, true);
+    } catch (error) {
+      // A connection whose role or lease could not be reset cannot be reused.
+      await caller.end().catch(() => {});
+      throw error;
+    }
   }
 }
 

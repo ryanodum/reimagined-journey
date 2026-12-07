@@ -209,9 +209,9 @@ export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; 
                 await mutate('recordFinancialDeposit', 'FinancialDeposit', {
                   clientId: job.clientId,
                   jobId: key,
-                  currency: h.currency,
+                  currency: job.currency,
                   receivedOn: val(f, 'received'),
-                  amountMinor: minor(val(f, 'amount'), h.currency),
+                  amountMinor: minor(val(f, 'amount'), job.currency),
                   method: val(f, 'method'),
                   reference: val(f, 'reference'),
                 });
@@ -225,7 +225,7 @@ export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; 
           <div className="wf-fields">
             <label>
               {t('Amount (')}
-              {h.currency})<input name="amount" required type="number" step="any" min=".01" />
+              {job.currency})<input name="amount" required type="number" step="any" min=".01" />
             </label>
             <label>
               {t('Received on')}
@@ -260,7 +260,7 @@ export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; 
                   jobId: key,
                   issuedOn: val(f, 'issued'),
                   depositCreditId: val(f, 'credit') || undefined,
-                  stages: decode(rows, h.currency),
+                  stages: decode(rows, job.currency),
                 }),
               t('Progress schedule created.')
             );
@@ -284,7 +284,7 @@ export default function ProgressBilling({ h, run, revision }: { h: BillingMeta; 
               </select>
             </label>
           </div>
-          <Stages rows={rows} set={setRows} currency={h.currency} />
+          <Stages rows={rows} set={setRows} currency={job.currency} />
           <button>{t('Create schedule')}</button>
         </form>
       )}

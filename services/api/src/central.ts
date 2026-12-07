@@ -127,7 +127,7 @@ export function registerCentralRoutes(
     const issued=await switchLocationSession(identityPool,c.actor,target.id);
     const result=await protectOwnerLogin(c.appPool,identityPool,issued,String(req.headers['x-fieldwork-device-trust']??''));
     if('verificationRequired' in result)return reply.code(202).send({...result,tenantId:target.id});
-    return {...result,viewer:{tenantId:target.id,memberId:target.member_id,roleKey:target.role}};
+    return {...result,serverNow:new Date().toISOString(),viewer:{tenantId:target.id,memberId:target.member_id,roleKey:target.role}};
   });
   app.post<{Body:{destinationId:string;originMemberId:string;permission:PermissionInput}}>('/v1/franchise/member-permission',{schema:{body:{type:'object',additionalProperties:false,required:['destinationId','originMemberId','permission'],properties:{destinationId:{type:'string',format:'uuid'},originMemberId:{type:'string',format:'uuid'},permission:{type:'object',additionalProperties:false,required:['requestId','memberId','capability','action','effect'],properties:{requestId:{type:'string',format:'uuid'},memberId:{type:'string',format:'uuid'},capability:{type:'string'},action:{type:'string'},effect:{enum:['allow','deny','inherit']},scope:{enum:['own','assigned','crew','all',null]}}}}}}},async(req,reply)=>{
     const original=await session(req),{destinationId,originMemberId,permission}=req.body;

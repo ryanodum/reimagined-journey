@@ -584,7 +584,7 @@ describe('production controls through the runtime roles and HTTP API', () => {
         .methods;
     assert.deepEqual(await list(b), []);
     assert.equal(
-      (await post(url + '/default', { methodId: method, commandId: id(), replaceAutopay: true }, b))
+      (await post(url + '/default', { methodId: method, sourceMethodId: method, commandId: id(), replaceAutopay: true }, b))
         .statusCode,
       404
     );

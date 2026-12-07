@@ -48,7 +48,7 @@ export async function setFieldPush(
     `INSERT INTO field_push_subscriptions(tenant_id,device_id,member_id,session_id,mode,token,enabled)
     VALUES($1,$2,$3,$4,$5,$6,true) ON CONFLICT(tenant_id,device_id) DO UPDATE SET member_id=excluded.member_id,
     session_id=excluded.session_id,mode=excluded.mode,token=excluded.token,enabled=true,revision=field_push_subscriptions.revision+1
-    WHERE NOT field_push_subscriptions.enabled OR (field_push_subscriptions.session_id,field_push_subscriptions.token,
+    WHERE NOT field_push_subscriptions.enabled OR field_push_subscriptions.member_id <> excluded.member_id OR (field_push_subscriptions.session_id,field_push_subscriptions.token,
     field_push_subscriptions.mode) IS DISTINCT FROM (excluded.session_id,excluded.token,excluded.mode)`,
     [tenantId, i.deviceId, memberId, sessionId, mode, token]
   );

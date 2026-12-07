@@ -39,7 +39,8 @@ export const enterpriseOpsSchema = `
   type CommercialBillingReceipt {id:ID!, number:String!, totalMinor:String!, retainageEntryId:ID}
   type CommercialInvoice {id:ID!, number:String!, totalMinor:String!, isRelease:Boolean!,hasSov:Boolean!}
   type CommercialRetainage {id:ID!, sourceInvoiceId:ID!, number:String!, retainedMinor:String!, releasedMinor:String!, heldMinor:String!, status:String!}
-  type CommercialLienWaiver {id:ID!, projectId:ID!, invoiceId:ID, waiverKind:String!, throughDate:String!, amountMinor:String!,
+  type LienDelivery {contactId:ID!, name:String!, deliveredAt:String!}
+  type CommercialLienWaiver {signedByMemberId:ID, deliveries:[LienDelivery!]!, id:ID!, projectId:ID!, invoiceId:ID, waiverKind:String!, throughDate:String!, amountMinor:String!,
     currency:String!, status:String!, signedByName:String, signedAt:String, signatureData:String}
   input SovLineInput {commandId:ID!,projectId:ID!,id:ID,position:Int!,code:String!,description:String!,scheduled:String!,percentBps:Int!,stored:String!}
   input DeleteSovInput {commandId:ID!,projectId:ID!,id:ID!}

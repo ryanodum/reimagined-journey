@@ -124,7 +124,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   if (Number(req.headers['content-length'] ?? 0) > max)
     return fail(res, 413, 'Request exceeds the upload limit.');
   const deadline = AbortSignal.timeout(
-    expenseFile || fieldAsset || fieldRead || libraryRead ? 300000 : media ? 120000 : 25000,
+    expenseFile || fieldAsset || fieldRead || libraryRead ? 300000 : media ? 120000 : path === '/v1/field/snapshot' ? 60000 : 25000,
   );
   const disconnected = new AbortController();
   const cancel = () => {
@@ -158,6 +158,8 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   }
   try {
     const upstream = await fetch(forward.href, options);
+    const upstreamDate = upstream.headers.get('date');
+    if (upstreamDate) res.setHeader('date', upstreamDate);
     const wait = upstream.headers.get('retry-after');
     if (wait) res.setHeader('retry-after', wait);
     res.setHeader('cache-control', 'private, no-store');
@@ -175,6 +177,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
       const data = (await upstream.json()) as {
         accessToken: string;
         expiresAt: string;
+        serverNow?: string;
         deviceProof?: string;
         viewer?: { memberId: string; tenantId: string; roleKey: string };
       };
@@ -185,7 +188,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
           : []),
       ]);
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ expiresAt: data.expiresAt, viewer: data.viewer }));
+      res.end(JSON.stringify({ expiresAt: data.expiresAt, serverNow: data.serverNow ?? upstream.headers.get('date') ?? new Date().toISOString(), viewer: data.viewer }));
       return;
     }
     if (path === '/v1/session/logout' || (bearer && upstream.status === 401))

@@ -666,30 +666,48 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
           const mappedAlready = await mapObject(db, c, item.kind, item.local);
           if (mappedAlready && BigInt(mappedAlready.sequence) > BigInt(item.sequence))
             return { remote: mappedAlready.id, warnings: ['Superseded by a later local revision.'] };
-          const prerequisite = async (kind: 'customer' | 'invoice', id: string): Promise<string> => {
-            source(p, kind, id);
-            const prev = await mapObject(db, c, kind, id);
-            if (prev) return prev.id;
-            if (kind === 'invoice' && c.provider === 'xero') {
-              const eligible = (
-                await db.query(
-                  "SELECT FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='invoice' AND local_id=$3",
-                  [tenant, c.id, id],
-                )
-              ).rowCount;
-              if (!eligible)
-                throw new BookError('manual', 'Historical Xero invoices require a manual payment match.');
-            }
-            const children = await buildDocs(db, c, { ...item, kind, local: id }, prerequisite),
-              doc = children.docs[0];
-            if (!doc) throw new BookError('validation', 'Missing accounting dependency.');
-            const ack = await rail.send(db, auth, doc, c.config, 'd-' + id);
-            await mapped(db, c, kind, id, ack, '0', doc);
-            return ack.id;
-          };
-          const { docs, warnings } = await buildDocs(db, c, item, prerequisite);
+          // Build the complete dependency tree in one MVCC snapshot. References to
+          // missing provider records are resolved after the read transaction ends.
+          const dependencies = new Map<string, BookObject>();
+          const { docs, warnings } = await sessionTransaction(db, async () => {
+            const readDependency = async (kind: 'customer' | 'invoice', id: string): Promise<string> => {
+              source(p, kind, id);
+              const key = kind + '/' + id;
+              if (dependencies.has(key)) return key;
+              const prev = await mapObject(db, c, kind, id);
+              if (prev) return prev.id;
+              if (kind === 'invoice' && c.provider === 'xero') {
+                const eligible = (
+                  await db.query(
+                    "SELECT FROM accounting_sync_items WHERE tenant_id=$1 AND connection_id=$2 AND entity_type='invoice' AND local_id=$3",
+                    [tenant, c.id, id],
+                  )
+                ).rowCount;
+                if (!eligible)
+                  throw new BookError('manual', 'Historical Xero invoices require a manual payment match.');
+              }
+              const children = await buildDocs(db, c, { ...item, kind, local: id }, readDependency),
+                doc = children.docs[0];
+              if (!doc) throw new BookError('validation', 'Missing accounting dependency.');
+              dependencies.set(key, doc);
+              return key;
+            };
+            return buildDocs(db, c, item, readDependency);
+          }, true);
+          const remoteIds = new Map<string, string>();
+          function resolveReferences(doc: BookObject) {
+            if (doc.customer) doc.customer = remoteIds.get(doc.customer) ?? doc.customer;
+            if (doc.invoice) doc.invoice = remoteIds.get(doc.invoice) ?? doc.invoice;
+          }
+          for (const [key, doc] of dependencies) {
+            resolveReferences(doc);
+            const ack = await rail.send(db, auth, doc, c.config, 'd-' + doc.id);
+            await mapped(db, c, doc.kind, doc.id, ack, '0', doc);
+            remoteIds.set(key, ack.id);
+          }
           let remote: string | null = null;
           for (const doc of docs) {
+            resolveReferences(doc);
             const prev = await mapObject(db, c, doc.kind, doc.id),
               key = createHash('sha256')
                 .update(item.id + '/' + doc.kind + '/' + doc.id)

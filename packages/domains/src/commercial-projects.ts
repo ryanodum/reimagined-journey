@@ -709,8 +709,11 @@ export async function listProjectLienWaivers(db: Db, c: Context, i: ProjectKey) 
   return (
     await db.query(
       `SELECT id,project_id "projectId",invoice_id "invoiceId",waiver_kind "waiverKind",through_date::text "throughDate",
-    amount_minor::text "amountMinor",currency,status,signed_by_name "signedByName",signed_at::text "signedAt",signature_data "signatureData"
-    FROM project_lien_waivers WHERE tenant_id=$1 AND project_id=$2 ORDER BY created_at DESC,id`,
+    amount_minor::text "amountMinor",currency,status,signed_by_name "signedByName",signed_at::text "signedAt",signature_data "signatureData",
+    signed_by_member_id "signedByMemberId", ARRAY(SELECT json_build_object('contactId',d.contact_id,'name',c.display_name,'deliveredAt',d.delivered_at)
+      FROM project_lien_waiver_deliveries d JOIN contacts c ON (c.tenant_id,c.id)=(d.tenant_id,d.contact_id)
+      WHERE (d.tenant_id,d.waiver_id)=(w.tenant_id,w.id) ORDER BY d.delivered_at,d.contact_id) deliveries
+    FROM project_lien_waivers w WHERE tenant_id=$1 AND project_id=$2 ORDER BY created_at DESC,id`,
       [c.actor.tenantId, id(i.projectId)],
     )
   ).rows;

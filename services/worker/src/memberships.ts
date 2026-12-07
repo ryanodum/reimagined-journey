@@ -15,13 +15,20 @@ const messages: Record<string, string> = {
 
 async function deliverItem(
   db: PoolClient,
+  attempts: number,
   deliver: () => ReturnType<typeof sendCustomerNotice>,
   finish: (status: 'sent' | 'skipped' | 'failed' | 'pending') => Promise<unknown>,
 ) {
   await db.query('SAVEPOINT membership_notice');
   try {
+    if (attempts >= 5) {
+      await finish('failed');
+      return;
+    }
     const result = await deliver();
-    await finish(result.delivered ? 'sent' : result.reason === 'retryable' ? 'pending' : result.reason === 'no_eligible_contact' ? 'skipped' : 'failed');
+    if (result.delivered) await finish('sent');
+    else if (result.reason === 'retryable' && attempts + 1 < 5) await finish('pending');
+    else await finish(result.reason === 'no_eligible_contact' ? 'skipped' : 'failed');
   } catch {
     await db.query('ROLLBACK TO membership_notice');
     await finish('failed');
@@ -96,7 +103,7 @@ export async function processMemberships(pool: Pool, t: string) {
     const worked = await tx(pool, t, async (db) => {
       const e = (
         await db.query(
-          `SELECT q.event_id,q.topic,m.id,m.client_id,o.name
+          `SELECT q.attempts,q.event_id,q.topic,m.id,m.client_id,o.name
         FROM membership_notice_queue q JOIN service_memberships m ON (m.tenant_id,m.id)=(q.tenant_id,q.membership_id)
         JOIN membership_offers o ON (o.tenant_id,o.id)=(m.tenant_id,m.offer_id)
         WHERE q.tenant_id=$1 AND q.status='pending' AND q.next_at<=now() ORDER BY q.event_id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`,
@@ -104,9 +111,9 @@ export async function processMemberships(pool: Pool, t: string) {
         )
       ).rows[0];
       if (!e) return false;
-        const subject = messages[e.topic];
+      const subject = messages[e.topic];
       await deliverItem(
-        db,
+        db, e.attempts,
         () =>
           sendCustomerNotice(
             db,
@@ -132,7 +139,7 @@ export async function processMemberships(pool: Pool, t: string) {
     const worked = await tx(pool, t, async (db) => {
       const r = (
         await db.query(
-          `SELECT r.id,m.client_id,o.name,k.name service,
+          `SELECT r.attempts,r.id,m.client_id,o.name,k.name service,
         m.state='active' AND r.period_start=coalesce(fsm.benefit_period_start(m.starts_on,o.benefit_period,
           (now() AT TIME ZONE n.timezone)::date),(SELECT max(renewal_date) FROM membership_renewal_events e
           WHERE e.tenant_id=m.tenant_id AND e.membership_id=m.id AND e.next_renewal_date=m.renews_on),m.starts_on) current
@@ -148,7 +155,7 @@ export async function processMemberships(pool: Pool, t: string) {
       ).rows[0];
       if (!r) return false;
       await deliverItem(
-        db,
+        db, r.attempts,
         async () =>
           r.current
             ? sendCustomerNotice(

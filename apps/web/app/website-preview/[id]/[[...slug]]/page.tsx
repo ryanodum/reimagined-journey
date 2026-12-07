@@ -41,6 +41,7 @@ export default function Preview({ params }: { params: Promise<{ id: string; slug
       preview={id}
       prefix={'/website-preview/' + id}
       data={{
+        canonicalHost: r.subdomain,
         revision: r.revision,
         theme: r.theme,
         slug: p.slug,

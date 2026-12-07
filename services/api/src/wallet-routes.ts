@@ -15,11 +15,11 @@ function bearer(req: FastifyRequest) {
   return token;
 }
 const uuid = { type: 'string', format: 'uuid' };
-const body = (props: Record<string, unknown>) => ({
+const body = (props: Record<string, unknown>, required = Object.keys(props)) => ({
   type: 'object',
   additionalProperties: false,
   properties: props,
-  required: Object.keys(props)
+  required
 });
 export function registerWalletRoutes(app: FastifyInstance, pool: Pool) {
   app.get('/hub/wallet', (req) => listHubWallet(pool, bearer(req)));
@@ -35,7 +35,7 @@ export function registerWalletRoutes(app: FastifyInstance, pool: Pool) {
   );
   app.post<{ Body: Parameters<typeof setHubWalletDefault>[2] }>(
     '/hub/wallet/default',
-    { schema: { body: body({ commandId: uuid, methodId: uuid, replaceAutopay: { type: 'boolean' } }) } },
+    { schema: { body: body({ commandId: uuid, methodId: uuid, sourceMethodId: uuid, replaceAutopay: { type: 'boolean' } }, ['commandId','methodId','replaceAutopay']) } },
     (req) => setHubWalletDefault(pool, bearer(req), req.body)
   );
   app.post<{ Body: Parameters<typeof removeHubWalletMethod>[2] }>(

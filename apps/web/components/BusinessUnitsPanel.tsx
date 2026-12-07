@@ -41,6 +41,20 @@ const query = `query($i:DivisionalPnlFilter!){listBusinessUnits{id name code div
   divisionalPnlReport(input:$i){businessUnitId name currency invoicedRevenueMinor collectedRevenueMinor materialCostMinor laborCostMinor expensesMinor
   grossProfitMinor grossMarginPct quoteConversionPct averageTicketMinor goalAttainmentPct}}`;
 const pct = (n: number | null) => (n === null ? '—' : n + '%');
+export function businessUnitInput(f: FormData, edit?: Pick<Unit, 'id' | 'active'>) {
+  return {
+    name: val(f, 'name'),
+    code: val(f, 'code'),
+    divisionKind: val(f, 'divisionKind'),
+    glClassCode: val(f, 'glClassCode'),
+    currency: val(f, 'currency'),
+    monthlyRevenueGoalMinor: minor(val(f, 'goal'), val(f, 'currency')),
+    id: edit?.id,
+    active: edit?.active ?? true,
+    phoneNumberId: val(f, 'phoneNumberId') || null,
+    defaultWarehouseId: val(f, 'defaultWarehouseId') || null,
+  };
+}
 export function BusinessUnitsPanel() {
   const { card } = useOffice();
   return card ? <BusinessUnitWorkspace timezone={card.timezone} currency={card.currency}/> : null;
@@ -183,14 +197,7 @@ function BusinessUnitWorkspace({ timezone, currency }: { timezone:string; curren
               e.preventDefault();
               const f = new FormData(e.currentTarget);
               try {
-              void save('saveBusinessUnit', 'BusinessUnitInput', {
-                ...Object.fromEntries(f),
-                monthlyRevenueGoalMinor: minor(val(f, 'goal'), val(f, 'currency')),
-                id: edit?.id,
-                active: edit?.active ?? true,
-                phoneNumberId: val(f, 'phoneNumberId') || null,
-                defaultWarehouseId: val(f, 'defaultWarehouseId') || null,
-              });
+                void save('saveBusinessUnit', 'BusinessUnitInput', businessUnitInput(f, edit));
               } catch (e) { setError(message(e)); }
             }}
           >

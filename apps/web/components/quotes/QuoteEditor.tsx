@@ -107,7 +107,8 @@ export function QuoteEditor({ id }: { id: string }) {
     benefitsQuery,
     { id, lines: draft?.lines.map(({ id, catalogItemId }) => ({ id, catalogItemId })) },
     quote?.revision ?? 0,
-    priced && editable
+    priced && editable,
+    JSON.stringify([id, quote?.revision])
   );
   const previewTier =
     draft && quote
@@ -152,7 +153,9 @@ export function QuoteEditor({ id }: { id: string }) {
     financingQuery,
     { id, amount },
     quote?.revision ?? 0,
-    amount != null && quote?.currency === 'USD'
+    amount != null && quote?.currency === 'USD',
+    undefined,
+    250
   );
   if (!quote || !draft)
     return (

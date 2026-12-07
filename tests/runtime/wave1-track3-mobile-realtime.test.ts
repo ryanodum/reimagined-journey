@@ -383,9 +383,14 @@ test('realtime banner retains unread count through reconnect, uses backoff, and 
     Events,
     { dispatchEvent() {} },
     (run: () => Promise<void>, delay: number) => {
-      timers.push({ run, delay });
+      const timer = { run, delay };
+      timers.push(timer);
+      return timer;
     },
-    () => {},
+    (timer: (typeof timers)[number]) => {
+      const index = timers.indexOf(timer);
+      if (index >= 0) timers.splice(index, 1);
+    },
   );
   const unread: number[] = [];
   exports.LiveCommsBanner({ onUnread: (n: number) => unread.push(n) });

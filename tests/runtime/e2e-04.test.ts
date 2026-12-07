@@ -316,7 +316,7 @@ test('E2E-04 | Independent visits and monthly invoices, customer mandate, declin
     );
     assert(await drainInvoiceCallback(worker, t, origin));
     const replacement = await wallet('mastercard');
-    await rest('/hub/wallet/default', { methodId: replacement, commandId: id(), replaceAutopay: true }, hub);
+    await rest('/hub/wallet/default', { methodId: replacement, sourceMethodId: card, commandId: id(), replaceAutopay: true }, hub);
     await admin.query(
       "UPDATE invoice_sim_outcomes SET outcome='delay',settles_at=now()+interval '1 hour' WHERE tenant_id=$1 AND gateway_id=$2",
       [t, gateway],

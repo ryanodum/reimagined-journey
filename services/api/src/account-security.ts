@@ -135,7 +135,7 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
     }catch(e){if(issued)await revokeSession(identity,issued).catch(()=>{});return ownerFailure(r,e);}
   });
   app.post<{Body:{handle:string;code:string;remember?:boolean}}>('/v1/security/confirm-login',async(req,r)=>{
-    try {const result=await sec.confirmLogin(publicPool,req.body);if('denied' in result)return r.code(403).send({error:{message:'Expired or invalid verification code.'}});return r.header('cache-control','no-store').send(result);}catch(e){return ownerFailure(r,e);}
+    try {const result=await sec.confirmLogin(publicPool,req.body);if('denied' in result)return r.code(403).send({error:{message:'Expired or invalid verification code.'}});return r.header('cache-control','no-store').send({...result,serverNow:new Date().toISOString()});}catch(e){return ownerFailure(r,e);}
   });
   app.post<{Body:{handle:string;code:string}}>('/v1/security/confirm-recovered-phone',async(req,r)=>{
     try {const result=await sec.confirmRecoveredPhone(publicPool,req.body);if('denied' in result)return ownerFailure(r,new IdentityError());return r.header('cache-control','no-store').send(result);}catch(e){return ownerFailure(r,e);}

@@ -1,3 +1,5 @@
+import { admit } from './budget.ts';
+import { requestSource } from './source.ts';
 import { withRenderedFieldPhotos } from '../../../packages/domains/src/field-records-markup.ts';
 import { fieldNoteLimit } from '../../../packages/contracts/src/field-offline.ts';
 import { randomBytes, createHash } from 'node:crypto';
@@ -175,6 +177,12 @@ export function registerArrivalReports(
     },
     async (req, rep) =>
       result(rep, async () => {
+        for (const [kind, subject] of [
+          ['arrival_source', requestSource(req)], ['arrival_share', req.params.tenant + '/' + req.params.share],
+        ] as const) {
+          const budget = await admit(pool, kind, subject, 1);
+          if (!budget.allowed) return rep.header('retry-after', budget.wait_seconds).code(429).send();
+        }
         const key = String(req.headers.authorization ?? '').match(/^Arrival ([a-f0-9]{64})$/)?.[1];
         if (!key) return rep.code(403).send();
         const db = await pool.connect();
@@ -218,7 +226,7 @@ export function registerFieldSync(
   app.get('/v1/field/session-expiry', async (req, rep) =>
     result(rep, async () => {
       const ctx = await session(req);
-      return withStaffContext(ctx, false, async (_db, policy) => ({ expiresAt: policy.principal.expiresAt }));
+      return withStaffContext(ctx, false, async (_db, policy) => ({ expiresAt: policy.principal.expiresAt, serverNow: new Date().toISOString() }));
     }),
   );
   app.post<{ Body: SnapshotRequest; Querystring: { contentHash?: string } }>(
@@ -230,7 +238,7 @@ export function registerFieldSync(
             installKey: id,
             platform: { enum: ['web', 'ios', 'android'] },
             locale: { type: 'string', maxLength: 35, minLength: 2 },
-            recoveryVisitIds: { type: 'array', items: id, uniqueItems: true },
+            recoveryVisitIds: { type: 'array', maxItems: 200, items: id, uniqueItems: true },
           },
           ['installKey', 'platform', 'locale'],
         ),

@@ -291,6 +291,8 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     }
   }
   app.setErrorHandler((err, request, reply) => {
+    if ((err as {extensions?:{code?:string}}).extensions?.code === 'SESSION_EXPIRED')
+      return failure(reply,401,'SESSION_EXPIRED','Your session has expired. Sign in again.');
     if ((err as {code?:string}).code === 'QU001') return failure(reply,413,'STORAGE_QUOTA_EXCEEDED','Storage quota exceeded.');
     if (err instanceof WorkspaceChanged) return failure(reply,409,'WORKSPACE_CHANGED',err.message);
     if(err instanceof WorkError || err instanceof CrmError)return failure(reply,{INVALID_INPUT:400,NOT_FOUND:404,FORBIDDEN:403,CONFLICT:409}[err.code],err.code,err.message);
@@ -401,7 +403,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     try {session=await protectOwnerLogin(publicPool, identityPool, issued, String(request.headers['x-fieldwork-device-trust'] ?? ''));}
     catch(e){await revokeSession(identityPool,issued.accessToken).catch(()=>{});return ownerFailure(reply,e);}
     if ('verificationRequired' in session) reply.code(202);
-    return session;
+    return 'verificationRequired' in session ? session : {...session, serverNow: new Date().toISOString()};
   });
   app.get('/v1/me',async request => authenticate(identityPool,bearer(request)));
   app.post('/v1/session/logout',async (request,reply) => {

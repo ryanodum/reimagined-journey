@@ -110,7 +110,7 @@ export default function JobOverview({ job }: { job: Job }) {
             {invoices.error && <p role="alert">{invoices.error}</p>}
             {invoices.data?.items.length === 0 && <p>{t('No invoices yet.')}</p>}
             <ul>{invoices.data?.items.map(i => <li key={i.id}><Link href={'/billing?invoice=' + i.id}>
-              {i.number}</Link> · {money(i.totalMinor, i.currency)}</li>)}</ul>
+              {i.number}</Link> · {money(i.totalMinor, i.currency)} · {t(titleCase(i.state))}</li>)}</ul>
             <BillingPager page={invoices} label={t('Invoices')} />
           </section>}
           {job.instructions && (

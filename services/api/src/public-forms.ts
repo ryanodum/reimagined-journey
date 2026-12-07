@@ -12,7 +12,7 @@ import type { SlotInput } from '../../../packages/domains/src/booking.ts';
 import { currentReferralForm } from '../../../packages/domains/src/referrals.ts';
 import { readBrandLogo } from '../../../packages/domains/src/brand-logo.ts';
 import { registerPublicAddresses } from './public-addresses.ts';
-import { streamedUploadLimit } from './upload-limit.ts';
+import { setUploadTenant, streamedUploadLimit } from './upload-limit.ts';
 import { admit } from './budget.ts';
 
 const string={type:'string',maxLength:1024};
@@ -140,7 +140,7 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
   app.post<{Params:Token;Body:SubmissionInput}>('/public/forms/:token/requests',{
     bodyLimit:140000000,schema:{params,body:submission},
     preParsing:streamedUploadLimit(),
-    onRequest:async req=>{await checkForm(req.params.token,requestSource(req));}
+    onRequest:async req=>{setUploadTenant(req, await checkForm(req.params.token,requestSource(req)));}
   },async(req,reply)=>{
     await published(req.params.token,req.body.booking?'OPS028':'OPS024',Object.keys(req.body),async()=>undefined);
     const result=await submitIntake(pool,req.params.token,req.body,async form=>{

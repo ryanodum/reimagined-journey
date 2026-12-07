@@ -133,7 +133,7 @@ function parseCards(text: string): Row[] {
   let card: Row | undefined,
     extended: Row | undefined,
     methods: { kind: string; value: string }[] = [],
-    props: object[] = [],
+    props: Record<string, unknown>[] = [],
     version = '';
   for (const line of unfolded) {
     if (!line) continue;
@@ -171,7 +171,22 @@ function parseCards(text: string): Row[] {
         }
         const originals:Record<string,unknown>[]=JSON.parse(extended.properties || '[]');
         card.contacts=JSON.stringify(contacts);
-        card.properties=JSON.stringify(props.map((p,index)=>({...originals[index],...p})));
+        const addressKey = (p: Record<string, unknown>) => JSON.stringify(
+          ['addressLine', 'city', 'region', 'postalCode', 'countryCode'].map(
+            key => String(p[key] ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+          )
+        );
+        const byAddress = new Map<string, Record<string, unknown> | null>();
+        for (const original of originals) {
+          const key = addressKey(original);
+          byAddress.set(key, byAddress.has(key) ? null : original);
+        }
+        card.properties = JSON.stringify(props.map(property => {
+          const key = addressKey(property);
+          const original = byAddress.get(key);
+          byAddress.delete(key);
+          return { ...original, ...property };
+        }));
       }
       rows.push({ ...extended, ...card });
       if (rows.length > 5000) invalid('Import supports at most 5,000 cards.');

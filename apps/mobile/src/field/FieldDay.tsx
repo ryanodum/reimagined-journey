@@ -44,9 +44,6 @@ import { Button, Check, Heading, Input, Loading, Notice, colors, s } from '../ui
 import { describe, request, type Viewer } from '../transport';
 import { money } from '../quotes';
 
-// performance.now() shares one monotonic epoch within this runtime. Across a
-// process restart the new epoch forces a wall-clock fallback.
-let clockEpoch: string | undefined;
 function clockEvidence() {
   const native =
     Platform.OS !== 'web' &&
@@ -54,9 +51,7 @@ function clockEvidence() {
       'FieldVehicle',
     );
   const evidence = native && native.clockEvidence?.();
-  if (evidence) return evidence;
-  if (typeof performance === 'undefined' || typeof performance.now !== 'function') return {};
-  return { monotonicMs: Math.floor(performance.now()), bootId: (clockEpoch ??= randomUUID()) };
+  return evidence || {};
 }
 type Cache = Awaited<ReturnType<typeof fieldStorage>>;
 async function refreshDay(cache: Cache, previous?: ValidatedFieldDay) {

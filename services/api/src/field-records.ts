@@ -229,6 +229,7 @@ export function registerFieldRecordRoutes(
           : error instanceof GraphQLError
             ? error.extensions.code
             : undefined;
+      if (code === 'SESSION_EXPIRED') return reply.code(401).send({error:{code,message:'Your session has expired. Sign in again.'}});
       if (
         typeof code === 'string' &&
         ['INVALID_INPUT', 'FORBIDDEN', 'NOT_FOUND', 'CONFLICT'].includes(code)

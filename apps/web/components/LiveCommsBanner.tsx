@@ -17,7 +17,7 @@ export function LiveCommsBanner({ onUnread }: { onUnread: (n: number) => void })
       retry: ReturnType<typeof setTimeout>,
       attempts = 0,
       closed = false;
-    const probe = new AbortController();
+    let probe: AbortController | undefined;
     function connect() {
       events = new EventSource('/api/events/stream');
       events.onopen = () => {
@@ -40,13 +40,16 @@ export function LiveCommsBanner({ onUnread }: { onUnread: (n: number) => void })
         setReconnecting(true);
         const delay = Math.min(30000, 1000 * 2 ** Math.min(attempts++, 5)) * (0.75 + Math.random() / 2);
         retry = setTimeout(async () => {
+          probe = new AbortController();
+          const timeout = setTimeout(() => probe?.abort(), 15000);
           const status = await fetch('/api/events/stream', {
             method: 'HEAD',
             cache: 'no-store',
-            signal: AbortSignal.any([probe.signal, AbortSignal.timeout(15000)]),
+            signal: probe.signal,
           })
             .then((r) => r.status)
-            .catch(() => 0);
+            .catch(() => 0)
+            .finally(() => clearTimeout(timeout));
           if (closed) return;
           if (status === 401 || status === 403) {
             setReconnecting(false);
@@ -61,7 +64,7 @@ export function LiveCommsBanner({ onUnread }: { onUnread: (n: number) => void })
     return () => {
       closed = true;
       clearTimeout(retry);
-      probe.abort();
+      probe?.abort();
       events.close();
       closePhone();
     };

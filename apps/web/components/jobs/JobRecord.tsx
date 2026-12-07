@@ -626,7 +626,7 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
                   {t('Schedule work')}
                 </Link>
               )}
-              {job.canPrice && <Link className="fw-button" href={'/billing?new=job&job=' + job.id}>{t('Create invoice')}</Link>}
+              {job.canCreateInvoice && <Link className="fw-button" href={'/billing?new=job&job=' + job.id}>{t('Create invoice')}</Link>}
               <Link className="fw-button" href={'/jobs/' + job.id + '/billing'}>
                 {t('Review billing')}
               </Link>

@@ -462,7 +462,7 @@ export class FieldDayStore {
       await this.sql.all<{
         visit_id: string;
       }>(`SELECT visit_id FROM field_ops WHERE status NOT IN ('done','superseded')
-      UNION SELECT visit_id FROM visit_drafts UNION SELECT visit_id FROM checklist_drafts`)
+      UNION SELECT visit_id FROM visit_drafts UNION SELECT visit_id FROM checklist_drafts ORDER BY visit_id LIMIT 200`)
     ).map((r) => r.visit_id);
   }
   async earlierWork(visitId: string) {

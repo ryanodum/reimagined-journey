@@ -175,7 +175,7 @@ function ScoreCall({ refresh }: { refresh: () => Promise<void> }) {
           <option value="">{t('Choose a call…')}</option>
           {choices.map((c) => (
             <option key={c.id} value={c.id}>
-              {new Date(c.started_at).toLocaleString()} · {c.from_e164} · {c.clientName}
+              {new Date(c.started_at).toLocaleString()} · {c.from_e164}{c.clientName && ' · ' + c.clientName}
             </option>
           ))}
         </select>

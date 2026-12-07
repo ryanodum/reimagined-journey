@@ -46,7 +46,7 @@ type ServiceJobLine {id:ID!,description:String!,quantity:String!,discountBps:Int
 type ServiceJobVisit {id:ID!,scheduleItemId:ID!,version:Int!,state:String!,day:String,startsAt:String,endsAt:String,tzid:String!,durationMinutes:Int!,memberIds:[ID!]!,instructions:String!,instructionOverride:String,roundId:ID,oneOffSlot:Int}
 type ServiceJobPattern {id:ID!,rrule:String!,tzid:String!,startsOn:String!,endsOn:String,localTime:String,durationMinutes:Int!,through:String,fillError:String,retryAt:String}
 type ServiceJobBilling {id:ID!,mode:String!,rrule:String,fixedAmountMinor:String,anchorDate:String!,nextBillAt:String,tzid:String!,autocollect:Boolean!}
-type ServiceJob {${base},globalDiscountBps:Int,globalDiscountFixedMinor:String,instructions:String!,jobType:String!,tzid:String!,arrivalWindowMinutes:Int,memberIds:[ID!]!,visits:[ServiceJobVisit!]!,lines:[ServiceJobLine!]!,pattern:ServiceJobPattern,billing:ServiceJobBilling,canPrice:Boolean!,canCost:Boolean!,canReadMargin:Boolean!,canEdit:Boolean!}
+type ServiceJob {${base},globalDiscountBps:Int,globalDiscountFixedMinor:String,instructions:String!,jobType:String!,tzid:String!,arrivalWindowMinutes:Int,memberIds:[ID!]!,visits:[ServiceJobVisit!]!,lines:[ServiceJobLine!]!,pattern:ServiceJobPattern,billing:ServiceJobBilling,canPrice:Boolean!,canCreateInvoice:Boolean!,canCost:Boolean!,canReadMargin:Boolean!,canEdit:Boolean!}
 type ServiceRound {id:ID!,visitIds:[ID!]!}
 type CompletedJobVisit {visitId:ID!,jobId:ID!,version:Int!,completedAt:String!}
 type JobImportResult {id:ID!,count:Int!}

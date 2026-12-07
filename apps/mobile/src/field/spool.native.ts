@@ -126,15 +126,18 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
         }
         if (bytesToHex(verify.digest()) !== hash) throw new Error(t("Photo integrity check failed."));
         let idle: ReturnType<typeof setTimeout>;
+        let settled = false;
         let interrupted!: () => void;
         const cancelled = new Promise<never>((_, reject) => {
           interrupted = () => reject(new Error(t('Connection interrupted.')));
         });
         const abort = () => {
+          if (settled) return;
           interrupted();
           void task.cancelAsync().catch(() => {});
         };
         const progress = () => {
+          if (settled) return;
           clearTimeout(idle);
           idle = setTimeout(abort, 25000);
         };
@@ -157,6 +160,7 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
           if (!result) throw new Error(t('Connection interrupted.'));
           return new Response(result.body, { status: result.status, headers: result.headers });
         } finally {
+          settled = true;
           clearTimeout(idle!);
           signal?.removeEventListener('abort', abort);
         }

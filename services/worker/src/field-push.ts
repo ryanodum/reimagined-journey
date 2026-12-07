@@ -120,7 +120,7 @@ export async function drainFieldPush(pool: Pool, t: string) {
       JOIN field_push_subscriptions s ON (s.tenant_id,s.device_id)=(p.tenant_id,p.device_id) JOIN field_devices d ON(d.tenant_id,d.id)=(s.tenant_id,s.device_id)
       JOIN access_sessions a ON(a.tenant_id,a.id)=(s.tenant_id,s.session_id)
       WHERE p.tenant_id=$1 AND p.state IN('queued','ticket') AND p.next_attempt<=now()
-      ORDER BY p.next_attempt,p.mention_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED`,
+      ORDER BY p.next_attempt,p.mention_id LIMIT 1 FOR UPDATE OF p,s SKIP LOCKED`,
         [t]
       )
     ).rows[0];
