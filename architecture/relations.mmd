@@ -314,6 +314,7 @@ erDiagram
   oauth_tokens
   ocr_documents
   ocr_submissions
+  offline_payment_reversals
   onboarding_sessions
   opportunity_tasks
   outbox_events
@@ -1127,6 +1128,7 @@ erDiagram
   journal_entries |o..o{ journal_entries : "tenant_id,reversal_of"
   journal_entries |o..o{ journal_entries : "tenant_id,writeoff_parent_id"
   journal_entries ||..o{ journal_lines : "tenant_id,entry_id"
+  journal_entries ||..o{ offline_payment_reversals : "tenant_id,entry_id"
   journal_entries ||..o{ payment_allocations : "tenant_id,entry_id"
   journal_entries |o..o{ payment_disputes : "tenant_id,entry_id"
   journal_entries ||..o{ payments : "tenant_id,posted_entry_id"
@@ -1565,6 +1567,7 @@ erDiagram
   payments |o..o{ consumer_financing : "tenant_id,payment_id"
   payments ||..o{ financial_receipt_files : "tenant_id,payment_id"
   payments |o..o{ membership_billing_cycles : "tenant_id,payment_id"
+  payments ||..o{ offline_payment_reversals : "tenant_id,payment_id"
   payments ||..o{ payment_allocations : "tenant_id,payment_id,client_id,currency"
   payments ||..o{ payment_disputes : "tenant_id,payment_id"
   payments ||..o{ payment_receipts : "tenant_id,payment_id"
@@ -2120,6 +2123,7 @@ erDiagram
   tenants ||..o{ oauth_tokens : "tenant_id"
   tenants ||..o{ ocr_documents : "tenant_id"
   tenants ||..o{ ocr_submissions : "tenant_id"
+  tenants ||..o{ offline_payment_reversals : "tenant_id"
   tenants ||..o{ onboarding_sessions : "tenant_id"
   tenants ||..o{ opportunity_tasks : "tenant_id"
   tenants ||..o{ outbox_events : "tenant_id"

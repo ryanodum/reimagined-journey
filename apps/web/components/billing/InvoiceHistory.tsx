@@ -3,6 +3,7 @@ import { useWebLocale } from '../WebLocale';
 import { useEffect, useState } from 'react';
 import { graph, message } from '../../lib/staff';
 import { Alert } from '../ui';
+import { PaymentResolution } from './PaymentResolution';
 import { PaymentReceipts } from './PaymentReceipts';
 import { val, type Invoice, type Run } from './model';
 import { useBillingMutation } from './commands';
@@ -18,12 +19,14 @@ export default function InvoiceHistory({
   invoice,
   today,
   run,
-  refresh
+  refresh,
+  onPaymentChanged
 }: {
   invoice: Invoice;
   today: string;
   run: Run;
   refresh: number;
+  onPaymentChanged: () => void;
 }) {
   const mutate = useBillingMutation();
   const { t, systemValue } = useWebLocale();
@@ -72,6 +75,7 @@ export default function InvoiceHistory({
           </li>
         ))}
       </ul>
+      <PaymentResolution invoiceId={invoice.id} revision={refresh} changed={onPaymentChanged}/>
       <PaymentReceipts invoice={invoice.id} refresh={refresh} />
       {!!actions.length && (
         <form

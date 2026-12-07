@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import './operations.css';
 import { graph, message } from '../lib/staff';
 import { money } from './quotes/model';
 import { Alert, Feedback } from './ui';
@@ -12,11 +13,11 @@ type Profile = {
   isDefault: boolean;
   rates: { id: string; name: string; rate: string }[];
 };
-type Rate = { id: string; name: string; percent: string; effectiveOn: string };
-type Catalog = { profiles: Profile[]; rates: Rate[] };
+type Rate = { id: string; name: string; percent: string; effectiveOn: string; retiredOn: string|null; successorId: string|null; retired:boolean };
+type Catalog = { profiles: Profile[]; rates: Rate[]; rateHistory: Rate[] };
 type Subject = { kind: string; recordId: string; version?: number };
 function useCatalog() {
-  const [catalog, setCatalog] = useState<Catalog>({ profiles: [], rates: [] }),
+  const [catalog, setCatalog] = useState<Catalog>({ profiles: [], rates: [], rateHistory: [] }),
     [error, setError] = useState(''),
     [loading, setLoading] = useState(true);
   const load = useCallback(async () => {
@@ -169,6 +170,27 @@ export function TaxSettings({ subject, onSaved }: { subject?: Subject; onSaved?:
             ))}
           </tbody>
         </table>
+      </section>
+      <section className="wf-card"><h2>Tax rate history</h2>
+        {catalog.rateHistory.map(r=><article key={r.id}>
+          <h3>{r.name} ({Number(r.percent)}%)</h3>
+          <p>Effective {r.effectiveOn} {r.retiredOn && <span className="ops-pill" data-tone="neutral">
+            {r.retired ? (r.successorId ? 'Superseded' : 'Retired') : (r.successorId ? 'Superseded from' : 'Retires on')} {r.retiredOn}
+          </span>}</p>
+          {!r.retiredOn && <details><summary>Change rate</summary>
+            <form onSubmit={e=>submit(e,'replaceTaxRate','ReplaceTaxRateInput',f=>({
+              rateId:r.id,percent:str(f,'percent'),effectiveOn:str(f,'effectiveOn')
+            }))}>
+              <label>Successor rate (%)<input type="number" name="percent" min="0" max="100" step="0.00001" required/></label>
+              <label>Replacement effective date<input type="date" name="effectiveOn" min={r.effectiveOn} required/></label>
+              <button disabled={busy}>Replace tax rate</button>
+            </form>
+            <form onSubmit={e=>submit(e,'retireTaxRate','RetireTaxRateInput',f=>({rateId:r.id,effectiveOn:str(f,'effectiveOn')}))}>
+              <label>Retirement effective date<input type="date" name="effectiveOn" min={r.effectiveOn} required/></label>
+              <button disabled={busy}>Retire tax rate</button>
+            </form>
+          </details>}
+        </article>)}
       </section>
       <form
         className="wf-card"

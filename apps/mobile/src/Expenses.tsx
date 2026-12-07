@@ -11,7 +11,7 @@ import {
 import { t } from './locale';
 import { photo } from './field/photo';
 import type { PhotoSource } from './field/spool.types';
-import { request, url, fieldUploadHeaders, describe } from './transport';
+import { request, url, fieldUploadHeaders, describe, sessionGeneration, checkResponseSession } from './transport';
 import { commandId } from './upload';
 import { Button, Heading, Input, Notice, Check, s } from './ui';
 function money(minor: string | null) {
@@ -86,6 +86,7 @@ export function Expenses({ jobId }: { jobId?: string }) {
   }
   async function upload() {
     if (!images.length) return;
+    const version = sessionGeneration();
     const files = images.map((f) => ({
       name: f.name,
       mime: f.mimeType,
@@ -105,6 +106,7 @@ export function Expenses({ jobId }: { jobId?: string }) {
         Platform.OS === 'web'
           ? await fetch(path, { method: 'POST', headers, body: f.file, credentials: 'same-origin' })
           : await nativeFetch(path, { method: 'POST', headers, body: new NativeFile(f.uri) });
+      await checkResponseSession(version, res.status);
       if (!res.ok) throw Error((await res.json()).error?.message ?? t('Receipt upload failed.'));
     }
     await request('/v1/expenses/uploads/' + batchId + '/submit', 'POST', {});

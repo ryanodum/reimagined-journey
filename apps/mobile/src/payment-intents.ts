@@ -33,6 +33,10 @@ export function paymentIntents(viewer: StorageOwner) {
   return result.then(p => p.store);
 }
 
+export async function pendingPaymentCount(viewer: StorageOwner) {
+  return (await paymentIntents(viewer)).pendingCount();
+}
+
 export async function erasePaymentIntents(viewer?: StorageOwner) {
   if (viewer) {
     const scope=viewer.tenantId+'.'+viewer.memberId;

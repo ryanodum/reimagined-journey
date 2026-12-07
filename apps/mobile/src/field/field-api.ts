@@ -1,6 +1,6 @@
 import {t,currentLanguage} from '../locale';
 import { Platform } from 'react-native';
-import { request, url, fieldUploadHeaders } from '../transport';
+import { request, url, fieldUploadHeaders, sessionGeneration, checkResponseSession } from '../transport';
 import type { FieldAck, UnchangedFieldDay, ValidatedFieldDay } from '../../../../packages/contracts/src/field-offline';
 import {
   SyncIssue,
@@ -29,6 +29,7 @@ export function transport(spool: DeviceSpool): OfflineTransport {
   return {
     send: (cmd) => request<FieldAck>('/v1/field/sync', 'POST', cmd),
     upload: async (v, p, file, id) => {
+      const version = sessionGeneration();
       const headers: Record<string, string> = {
         ...fieldUploadHeaders(),
         'Content-Type': 'application/octet-stream',
@@ -40,8 +41,9 @@ export function transport(spool: DeviceSpool): OfflineTransport {
           url('/v1/field/sync/visit/' + v + '/assets?purpose=' + p),
           headers,
           file.hash
-        ),
-        data = (await res.json()) as { id: string; error?: { code: string; message: string } };
+        );
+      await checkResponseSession(version,res.status);
+      const data = (await res.json()) as { id: string; error?: { code: string; message: string } };
       if (!res.ok)
         throw new SyncIssue(
           data.error?.code ?? String(res.status),

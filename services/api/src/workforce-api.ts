@@ -56,6 +56,7 @@ import { exportQboPayroll } from '../../../packages/domains/src/workforce-qbo.ts
 export const workforceSchema = `
  type WorkforceEntryResult{id:ID!,startedAt:String!,endedAt:String,version:Int!}
  type WorkPeriod{id:ID!,start:String!,end:String!,cadence:String!,status:String!}
+ enum ProfitWindow{rolling_30d lifetime}
  type WorkMargin{jobId:ID!,asOf:String!,revenueMinor:String!,materialMinor:String!,laborMinor:String!,expensesMinor:String!,costMinor:String!,profitMinor:String!,marginBps:Float,thresholdBps:Int,thresholdId:ID,below:Boolean!}
  input WorkCrewClockInput{commandId:ID!,deviceId:ID!,visitId:ID,memberIds:[ID!]!,action:String!}
  input CrewClockSetting{commandId:ID!,enabled:Boolean!}
@@ -79,7 +80,7 @@ export const workforceSchema = `
  input WorkThresholdInput{commandId:ID!,scope:String!,jobId:ID,jobType:String,marginBps:Int}
  input WorkDigestInput{commandId:ID!,asOf:String!}
  input WorkQboExport{commandId:ID!,periodId:ID!,connectionId:ID!}
- extend type Query{workCrewClockChoices(deviceId:ID!,visitId:ID):Answers!,workLocationSettings(deviceId:ID!):Answers!,workActionWaypoints(memberId:ID!,start:String!,end:String!):Answers!,workforceHome:Answers!,workPhoneClockOptions(day:String!):Answers!,workforceWeek(start:String!):Answers!,workforceTime(memberId:ID!,start:String!,end:String!):Answers!,workforcePayroll(periodId:ID!):Answers!,workforceJobMargin(jobId:ID!,asOf:String!):WorkMargin!}
+ extend type Query{workCrewClockChoices(deviceId:ID!,visitId:ID):Answers!,workLocationSettings(deviceId:ID!):Answers!,workActionWaypoints(memberId:ID!,start:String!,end:String!):Answers!,workforceHome:Answers!,workPhoneClockOptions(day:String!):Answers!,workforceWeek(start:String!):Answers!,workforceTime(memberId:ID!,start:String!,end:String!):Answers!,workforcePayroll(periodId:ID!):Answers!,workforceJobMargin(jobId:ID!,asOf:String!,window:ProfitWindow,invoiced:Boolean):WorkMargin!}
  extend type Mutation{workCrewClock(input:WorkCrewClockInput!):Answers!,configureWorkCrewClock(input:CrewClockSetting!):Answers!,configureWorkLocation(input:WorkLocationConfig!):Answers!,setWorkLocationPermission(input:WorkPermissionInput!):Answers!,recordWorkLocation(input:WorkLocationEvent!):Answers!,
  workTimer(input:WorkTimerInput!):WorkforceEntryResult!,saveManualTime(input:WorkManualInput!):WorkforceEntryResult!,deleteManualTime(input:WorkDeleteInput!):Answers!,
  setWorkforceLaborRate(input:WorkRateInput!):Answers!,configureWorkCategory(input:WorkCategoryInput!):Answers!,
@@ -170,7 +171,7 @@ async function home(db: PoolClient, c: WorkContext) {
       jobs.push({
         id: r.row.id,
         title: r.row.title,
-        jobType: r.row.job_type,
+        jobType: r.row.job_type, kind:r.row.kind,
         memberIds: r.row.active_workers,
         canCost: can(() => access(r.ctx, 'OPS101', r.target, 'read')),
       });

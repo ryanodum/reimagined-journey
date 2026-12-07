@@ -27,6 +27,7 @@ test('native receipt reservation survives reopen, serializes competing forms and
     const i = {invoiceId:randomUUID(), method:'cash' as const, amountMinor:'3500', receivedOn:'2026-12-06',reference:'Cash desk 35'};
     const [first, other] = await Promise.all([store.begin(i,null), store.begin(i,null)]);
     assert.equal(first.created,true);
+    assert.equal(await store.pendingCount(),1);
     assert.deepEqual(other,{created:false,slot:first.slot});
     db.close(); connections.delete(db);
     const reopened = partition('first').store;
@@ -36,6 +37,7 @@ test('native receipt reservation survives reopen, serializes competing forms and
     assert.notEqual(anotherInvoice.slot.commandId,first.slot.commandId);
     const done = await reopened.finish(i.invoiceId,first.slot.commandId);
     assert.deepEqual(done,{commandId:first.slot.commandId,input:null});
+    assert.equal(await reopened.pendingCount(),1);
     assert.deepEqual(await reopened.begin(i,null),{slot:done,created:false});
     const repeat = await reopened.begin(i,first.slot.commandId);
     assert.equal(repeat.created,true);

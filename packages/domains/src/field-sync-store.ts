@@ -241,6 +241,13 @@ export class FieldDayStore {
     });
     await this.cleanup();
   }
+  unsyncedCount() {
+    return this.serialize(async () => (await this.sql.all<{ count: number }>(
+      `SELECT (SELECT count(*) FROM field_ops WHERE status NOT IN ('done','superseded'))
+        + (SELECT count(*) FROM visit_drafts d WHERE body<>'' OR EXISTS
+          (SELECT 1 FROM draft_files f WHERE f.visit_id=d.visit_id)) AS count`
+    ))[0].count);
+  }
   async signOut() {
     this.signedOut = true;
     // Serialize with already-running writes. Stale snapshot responses and sync
@@ -742,6 +749,10 @@ export class FieldDayStore {
           await this.releaseOperationPhotos(op.id);
         });
       } catch (e) {
+        if (e instanceof Error && 'code' in e && ['401','UNAUTHENTICATED'].includes(String(e.code))) {
+          await this.tx(() => this.sql.run("UPDATE field_ops SET status='retry',next_attempt=0 WHERE id=?", op.id));
+          throw e;
+        }
         const conflict =
           e instanceof SyncIssue &&
           ['CONFLICT', 'FORBIDDEN', 'NOT_FOUND', 'INVALID_INPUT', 'INVALID_REQUEST', '400', '422'].includes(e.code.toUpperCase());

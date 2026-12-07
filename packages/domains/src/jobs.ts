@@ -1,3 +1,4 @@
+import { snapshotCatalogItem } from './pricebook.ts';
 import { signedMinor, bps as discountBps } from './quote-pricing.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -231,6 +232,7 @@ export async function getJob(db: PoolClient, ctx: JobContext, id: string) {
     canEdit: edit,
     canPrice: fields.price,
     canCost: fields.cost,
+    canReadMargin: authorize(ctx.policy,{featureId:'OPS101',operation:'read',surface:'api',target}).allowed,
   };
 }
 async function assertProperty(db: PoolClient, t: string, c: string, p: string) {
@@ -305,7 +307,10 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
   ).rows;
   const map = new Map(old.map((l) => [l.id, l])),
     seen = new Set<string>();
-  const prepared = lines.map((l) => {
+  const currency = lines.some(l=>l.catalogItemId && !l.id)
+    ? (await db.query('SELECT currency FROM jobs WHERE tenant_id=$1 AND id=$2',[t,j])).rows[0].currency : '';
+  const prepared = [];
+  for (const l of lines) {
     const previous = l.id ? map.get(uuid(l.id)) : undefined;
     if (l.id && !previous) invalid('Choose an existing line on this job.');
     const id = previous?.id ?? randomUUID();
@@ -313,8 +318,9 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
     seen.add(id);
     if (((l.unitPriceMinor != null || l.discountBps!=null || l.discountFixedMinor!=null) && !fields.price) || (l.unitCostMinor != null && !fields.cost)) forbidden();
     if (l.unitCostMinor != null) permit(ctx, target, 'FIN-020');
-    const price = l.unitPriceMinor ?? previous?.price ?? '0',
-      cost = l.unitCostMinor ?? previous?.cost ?? '0',
+    const item = !previous && l.catalogItemId ? await snapshotCatalogItem(db,t,l.catalogItemId,currency) : null;
+    const price = l.unitPriceMinor ?? previous?.price ?? item?.unitPriceMinor ?? '0',
+      cost = l.unitCostMinor ?? previous?.cost ?? item?.unitCostMinor ?? '0',
       qty = l.quantity ?? previous?.quantity ?? '1';
     signedMinor(price);
     minor(cost);
@@ -322,8 +328,8 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
     const rate=Number(discountBps(l.discountBps ?? previous?.bps ?? 0));
     const fixed=minor(l.discountFixedMinor ?? previous?.fixed ?? '0');
     if ((rate && fixed>0n) || (BigInt(price)<=0n && (rate>0||fixed>0n)) || (fixed>0n && fixed>(BigInt(price)*quantity+500000n)/1000000n)) invalid('Choose one discount on a positive-price job line.');
-    return {id,catalogItemId:l.catalogItemId===undefined?previous?.catalog_item_id:l.catalogItemId?uuid(l.catalogItemId):null,description:str(l.description,10000),qty,price,cost,rate,fixed:fixed.toString(),existed:!!previous};
-  });
+    prepared.push({id,taxCode:item ? (item.taxable ? 'taxable' : 'exempt') : null,catalogItemId:l.catalogItemId===undefined?previous?.catalog_item_id:l.catalogItemId?uuid(l.catalogItemId):null,description:str(l.description,10000),qty,price,cost,rate,fixed:fixed.toString(),existed:!!previous});
+  }
   // Stable IDs preserve document provenance and media links when a line is reordered.
   await db.query('DELETE FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND NOT(id=ANY($3::uuid[]))', [
     t,
@@ -342,8 +348,8 @@ async function setLines(db: PoolClient, ctx: JobContext, j: string, lines: LineI
       );
     else
       await db.query(
-        'INSERT INTO job_lines(tenant_id,job_id,id,position,description,quantity,unit_price_minor,unit_cost_minor,quote_line_discount_bps,discount_fixed_minor,catalog_item_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
-        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost,l.rate,l.fixed,l.catalogItemId],
+        'INSERT INTO job_lines(tenant_id,job_id,id,position,description,quantity,unit_price_minor,unit_cost_minor,quote_line_discount_bps,discount_fixed_minor,catalog_item_id,tax_code) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+        [t, j, l.id, pos, l.description, l.qty, l.price, l.cost,l.rate,l.fixed,l.catalogItemId,l.taxCode],
       );
   }
 }

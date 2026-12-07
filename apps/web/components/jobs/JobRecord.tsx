@@ -10,6 +10,7 @@ import { RecordCustomFields } from '../RecordCustomFields';
 import { major, minor } from '../quotes/model';
 import { readJob, writeJob, localDate, cadence, today, type Job } from './model';
 import { ChangeOrdersPanel } from './ChangeOrdersPanel';
+import { JobProfitability } from '../workforce/CostPanel';
 import JobOverview from './JobOverview';
 import './jobs.css';
 
@@ -541,18 +542,6 @@ function Basics({ job, save }: { job: Job; save: Save }) {
     </>
   );
 }
-function MarginFlag({id,revision}:{id:string;revision:number}){
-  const { t, locale } = useWebLocale();
-  const [flag,setFlag]=useState<{marginBps:number;thresholdBps:number}|null>(null);
-  useEffect(()=>{let live=true;setFlag(null);
-    graph<{jobProfitFlag:{marginBps:number;thresholdBps:number}|null}>('query($id:ID!){jobProfitFlag(jobId:$id){marginBps thresholdBps}}',{id})
-      .then(d=>{if(live)setFlag(d.jobProfitFlag)}).catch(()=>{});
-    return()=>{live=false}
-  },[id,revision]);
-  if (!flag) return null;
-  const percent = new Intl.NumberFormat(locale, { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return <p className="panel">{t('Below profit threshold')} · {t('Margin')} {percent.format(flag.marginBps / 10000)} · {t('Threshold')} {percent.format(flag.thresholdBps / 10000)}</p>;
-}
 export function JobRecord({ id, section = 'details' }: { id: string; section?: string }) {
   const { t, locale } = useWebLocale();
   const [job, setJob] = useState<Job | null>(null),
@@ -640,7 +629,10 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
               </Link>
             </div>
           </header>
-          {job.kind==='one_off' && job.canCost && <MarginFlag id={job.id} revision={job.version}/>}
+          {section==='details' && job.canReadMargin && <section className="job-card"><h2>{t('Job profitability')}</h2>
+            <JobProfitability key={job.id} jobId={job.id} recurring={job.kind==='recurring'} currency={job.currency}
+              date={today()} revision={job.version} invoiced/>
+          </section>}
           <nav aria-label={t('Job sections')} className="job-nav">
             {['details', 'visits', 'schedule', 'billing'].map((s) => (
               <Link

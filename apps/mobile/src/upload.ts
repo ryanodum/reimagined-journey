@@ -4,9 +4,10 @@ import { File } from 'expo-file-system';
 import { fetch as nativeFetch } from 'expo/fetch';
 import { Platform } from 'react-native';
 import * as Crypto from 'expo-crypto';
-import type { MediaKind } from './transport';
+import { checkResponseSession, sessionGeneration, type MediaKind } from './transport';
 export const commandId = () => Crypto.randomUUID();
 export async function pickAndSend(url: string, kind: MediaKind | 'message', bearer?: string) {
+  const version = sessionGeneration();
   const selected = await DocumentPicker.getDocumentAsync({
     type: kind === 'attachment' ? '*/*' : 'image/*',
     multiple: false,
@@ -23,10 +24,12 @@ export async function pickAndSend(url: string, kind: MediaKind | 'message', bear
     'Idempotency-Key': commandId(),
   };
   if (bearer) headers.authorization = 'Bearer ' + bearer;
+  await checkResponseSession(version, 0);
   const res =
     Platform.OS === 'web' && asset.file
       ? await fetch(url, { method: 'POST', headers, body: asset.file, credentials: 'same-origin' })
       : await nativeFetch(url, { method: 'POST', headers, body: new File(asset.uri) });
+  await checkResponseSession(version, res.status);
   const result = (await res.json()) as { assetId?: string; error?: { message?: string } };
   if (!res.ok || !result.assetId) throw new Error(result.error?.message ?? t("Upload failed. Try again."));
   return result.assetId;

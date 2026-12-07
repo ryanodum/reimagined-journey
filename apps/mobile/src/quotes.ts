@@ -17,9 +17,9 @@ export type Review = { id: string; author: string; rating: number; text: string 
 export const summary =
   'id number status revision clientId propertyId salespersonId currency clientName createdAt';
 const publicFields =
-  'label terms clientMessage signatureRequired installmentTerms{label kind amountMinor basisPoints dueOn} depositAllowCard depositAllowAch depositMode depositAmountMinor depositBps globalDiscountBps globalDiscountFixedMinor discountOrder brand{businessName publicContact logoAssetId headerColor layout footer standardTerms terminology} showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
+  'selectedOptionId options{id position name summary isRecommended subtotalMinor discountMinor taxMinor totalMinor depositMinor} label terms clientMessage signatureRequired installmentTerms{label kind amountMinor basisPoints dueOn} depositAllowCard depositAllowAch depositMode depositAmountMinor depositBps globalDiscountBps globalDiscountFixedMinor discountOrder brand{businessName publicContact logoAssetId headerColor layout footer standardTerms terminology} showQuantity showUnitPrice showLineTotal showTotal totalMinor depositMinor';
 const lineFields =
-  'id sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps discountFixedMinor';
+  'id optionId sectionId name description quantity unitPriceMinor totalMinor optional preselected selected imageId taxBps useDocumentTax discountBps discountFixedMinor';
 const sections =
   'sections{id kind title body headerImageId assetIds} reviews{id author rating text publishedAt}';
 const staffFields =
@@ -107,11 +107,11 @@ export async function reviewChoices(id: string) {
     )
   ).quoteReviewChoices;
 }
-export async function preview(id: string, selectedIds: string[]) {
+export async function preview(id: string, selectedIds: string[], selectedOptionId: string | null) {
   return (
     await graph<{ previewQuote: PublicQuote }>(
-      `query Preview($id:ID!,$selected:[ID!]){previewQuote(id:$id,selectedIds:$selected){id number revision status currency ${publicFields} ${sections} lines{${lineFields}}}}`,
-      { id, selected: selectedIds }
+      `query Preview($id:ID!,$selected:[ID!],$tier:ID){previewQuote(id:$id,selectedIds:$selected,selectedOptionId:$tier){id number revision status currency ${publicFields} ${sections} lines{${lineFields}}}}`,
+      { id, selected: selectedIds, tier: selectedOptionId }
     )
   ).previewQuote;
 }
@@ -124,6 +124,7 @@ export type Signature = {
 export async function sign(
   q: StaffQuote,
   selectedIds: string[],
+  selectedOptionId: string | null,
   signature: Signature | null,
   requestId: string
 ) {
@@ -135,7 +136,7 @@ export async function sign(
           requestId,
           quoteId: q.id,
           expectedRevision: q.revision,
-          selectedIds,
+          selectedIds, selectedOptionId,
           consent: true,
           signature,
         },

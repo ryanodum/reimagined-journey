@@ -174,8 +174,8 @@ test('web and native sign-out erase the session before an unavailable revoke res
         './upload':'export const pickAndSend=()=>{}',
         './vehicle/driver':'export const clearVehicle=async()=>erased.push("vehicle")',
         './field/location-driver':'export const forgetLocation=async()=>erased.push("location")',
-        './field/local':'export const eraseFieldStorage=async v=>erased.push("field:"+v.memberId)',
-        './payment-intents':'export const erasePaymentIntents=async v=>erased.push("receipts:"+v.memberId)'
+        './field/local':'export const fieldStorage=async()=>({store:{unsyncedCount:async()=>0}});export const eraseFieldStorage=async v=>erased.push("field:"+v.memberId)',
+        './payment-intents':'export const pendingPaymentCount=async()=>0;export const erasePaymentIntents=async v=>erased.push("receipts:"+v.memberId)'
       };
       registerHooks({resolve(s,c,next){return Object.hasOwn(modules,s)?
         {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(modules[s])}:next(s,c);}});

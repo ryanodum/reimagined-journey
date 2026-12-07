@@ -3,6 +3,7 @@ import { useWorkspaceGraph } from './WorkspaceActor';
 import { useFinancialRefresh } from './billing/FinancialRefresh';
 import { useRef,useState } from 'react';
 import { formatMinor } from '../lib/format-minor';
+import {major} from './quotes/model';
 import { message } from '../lib/staff';
 
 export interface SettlementReceipt {
@@ -16,7 +17,10 @@ export interface SettlementReceipt {
   allocations: string[];
   allocationDetails?:{id:string;number:string;availableMinor:string}[];
   credits: string[];
+  creditDetails?:{id:string;availableMinor:string}[];
+  refundableTotal?:string;
   processor: boolean;
+  availableTip?: string;
 }
 export interface Dispute {
   id: string;
@@ -61,6 +65,8 @@ export function RefundControl({
     [error, setError] = useState(''),
     [result, show] = useState(''),
     [busy, setBusy] = useState(false);
+  const available=receipt.allocationDetails?.find(a=>'allocation/'+a.id===chosen)?.availableMinor ??
+    receipt.creditDetails?.find(c=>'credit/'+c.id===chosen)?.availableMinor ?? (sources.length ? undefined : '0');
   if (!receipt.processor) return null;
   return (
     <details>
@@ -114,6 +120,15 @@ export function RefundControl({
             </select>
           </label>
         )}
+        {available!==undefined && receipt.availableTip!==undefined && <button type="button" className="secondary"
+          onClick={()=>{
+            const tip=BigInt(receipt.availableTip ?? '0');
+            const room=receipt.refundableTotal ? BigInt(receipt.refundableTotal)-BigInt(available) : tip;
+            setPrincipal(major(available,receipt.currency));
+            setTip(major((room < tip ? room : tip).toString(),receipt.currency));
+          }}>
+          Use full remaining amount
+        </button>}
         <label>
           Principal amount ({receipt.currency})
           <input

@@ -52,13 +52,14 @@ export async function taxCatalog(db: PoolClient, c: JobContext) {
   ).rows;
   const rates = (
     await db.query(
-      `SELECT r.id,r.name,r.jurisdiction,(r.rate*100)::text AS percent,r.effective_on::text AS "effectiveOn",r.retired_on::text AS "retiredOn",r.superseded_by_rate_id AS "successorId"
+      `SELECT r.id,r.name,r.jurisdiction,(r.rate*100)::text AS percent,r.effective_on::text AS "effectiveOn",r.retired_on::text AS "retiredOn",r.superseded_by_rate_id AS "successorId",
+      coalesce(r.retired_on <= (now() AT TIME ZONE t.timezone)::date,false) AS retired
     FROM tax_rates r JOIN tenants t ON t.id=r.tenant_id WHERE r.tenant_id=$1
-    AND (r.retired_on IS NULL OR r.retired_on>(now() AT TIME ZONE t.timezone)::date) ORDER BY r.name,r.effective_on,r.id`,
+    ORDER BY r.name,r.effective_on,r.id`,
       [t],
     )
   ).rows;
-  return { profiles, rates };
+  return { profiles, rates: rates.filter(r=>!r.retired), rateHistory:rates };
 }
 interface Group {
   commandId: string;

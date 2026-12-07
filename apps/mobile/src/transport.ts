@@ -21,13 +21,34 @@ export function url(path: string) {
   return base + path;
 }
 class SignInRequired extends Error {readonly code='UNAUTHENTICATED';}
+let reauthRequired = false;
+const expirationListeners = new Set<() => void>();
+export function onSessionExpired(listener: () => void) {
+  expirationListeners.add(listener);
+  if (reauthRequired) listener();
+  return () => { expirationListeners.delete(listener); };
+}
+export function sessionGeneration() { return sessionVersion; }
+export async function expireSession(version=sessionVersion) {
+  if (version!==sessionVersion) return;
+  sessionVersion++;
+  bearer = undefined;
+  reauthRequired = true;
+  for (const listener of expirationListeners) listener();
+  if (web) localStorage.setItem(key+'.expired','1');
+  else await SecureStore.deleteItemAsync(key);
+}
+export async function checkResponseSession(version:number,status:number) {
+  if (status===401) await expireSession(version);
+  if (version!==sessionVersion) throw new SignInRequired(t('Your session has expired. Sign in again.'));
+}
 export async function request<T>(path: string, method: string, body?: unknown): Promise<T> {
-  const version = sessionVersion;
   const login = path === '/v1/session/login' || path === '/v1/security/confirm-login';
   if (login) {
     await finishPendingWipe();
     if (revoke) await revoke;
   }
+  const version = sessionVersion;
   if (web && !login && localStorage.getItem(key+'.signed-out')) throw new SignInRequired(t('Your session has expired. Sign in again.'));
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
@@ -39,13 +60,9 @@ export async function request<T>(path: string, method: string, body?: unknown): 
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: web ? 'same-origin' : 'omit',
   });
-  if (version !== sessionVersion) throw new SignInRequired(t('Your session has expired. Sign in again.'));
+  await checkResponseSession(version, login ? 0 : response.status);
   const output = response.status === 204 ? {} : await response.json();
   if (!response.ok) {
-    if (response.status === 401 && !path.endsWith('/login')) {
-      await clear();
-      throw new SignInRequired(t('Your session has expired. Sign in again.'));
-    }
     throw new SyncIssue(output.error?.code??String(response.status),translateError(output.error?.message??"The server could not complete this request.",output.error?.code??String(response.status)));
   }
   return output as T;
@@ -57,6 +74,14 @@ function clear() {
 export function onBrowserSignout(hideCustomerData: () => void, report: (error:unknown) => void) {
   if (!web) return;
   const listener=(event: StorageEvent)=>{
+    if (event.key===key+'.expired' && event.newValue==='1') {
+      void expireSession().catch(report);
+    }
+    if (event.key===key+'.owner' && event.oldValue && event.newValue && event.oldValue!==event.newValue) {
+      sessionVersion++;
+      sessionStorage.removeItem(key+'.viewer');
+      hideCustomerData();
+    }
     if (event.key===key+'.signed-out' && event.newValue==='1') {
       hideCustomerData();
       void clear().catch(report);
@@ -79,7 +104,7 @@ async function clearLocal() {
   if (web) localStorage.setItem(key+'.signed-out','1');
   const raw = web ? sessionStorage.getItem(key+'.viewer') : await SecureStore.getItemAsync(key+'.viewer');
   const pending=await pendingViewer();
-  const viewer: StorageOwner | undefined = raw ? JSON.parse(raw).viewer : pending ? JSON.parse(pending) : undefined;
+  const viewer: StorageOwner | undefined = raw ? JSON.parse(raw).viewer : pending ? JSON.parse(pending) : await previousOwner() ?? undefined;
   if (viewer) {
     const scope=JSON.stringify({tenantId:viewer.tenantId,memberId:viewer.memberId});
     if (web) localStorage.setItem(wipeKey,scope);
@@ -91,12 +116,17 @@ async function clearLocal() {
   } else {
     await Promise.all([SecureStore.deleteItemAsync(key),SecureStore.deleteItemAsync(key+'.viewer')]);
   }
+  await eraseCustomerData(viewer);
+  if (web) {localStorage.removeItem(wipeKey);localStorage.removeItem(key+'.owner');localStorage.removeItem(key+'.expired');}
+  else await SecureStore.deleteItemAsync(wipeKey);
+}
+async function eraseCustomerData(viewer?: StorageOwner) {
   const {eraseFieldStorage}=await import('./field/local');
   const {erasePaymentIntents}=await import('./payment-intents');
   const {clearVehicle}=await import('./vehicle/driver');
   const {forgetLocation}=await import('./field/location-driver');
   await Promise.all([eraseFieldStorage(viewer),erasePaymentIntents(viewer),clearVehicle(),forgetLocation()]);
-  if (web) localStorage.removeItem(wipeKey); else await SecureStore.deleteItemAsync(wipeKey);
+
 }
 export interface Viewer {
   memberId: string;
@@ -110,6 +140,23 @@ async function loadViewer(){
  const language=await request<{locale:'en'|'es'|null}>('/v1/session/invited-language','GET');
  return {...viewer,invitedLanguage:language.locale};
 }
+async function previousOwner(): Promise<StorageOwner | null> {
+  const owner = web && localStorage.getItem(key+'.owner');
+  if (owner) return JSON.parse(owner);
+  const raw = web ? sessionStorage.getItem(key+'.viewer') : await SecureStore.getItemAsync(key+'.viewer');
+  return raw ? JSON.parse(raw).viewer : null;
+}
+async function bindOwner(record: Viewer) {
+  const old = await previousOwner();
+  if (old && (old.tenantId !== record.tenantId || old.memberId !== record.memberId)) {
+    const pending=JSON.stringify({tenantId:old.tenantId,memberId:old.memberId});
+    if (web) localStorage.setItem(wipeKey,pending);
+    else await SecureStore.setItemAsync(wipeKey,pending,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+    await eraseCustomerData(old);
+    if (web) localStorage.removeItem(wipeKey); else await SecureStore.deleteItemAsync(wipeKey);
+  }
+  if (web) localStorage.setItem(key+'.owner', JSON.stringify({tenantId:record.tenantId,memberId:record.memberId}));
+}
 async function remembered(){const raw=web?sessionStorage.getItem(key+'.viewer'):await SecureStore.getItemAsync(key+'.viewer');if(!raw)return null;const value=JSON.parse(raw) as {expiresAt:string;viewer:Viewer};return Date.parse(value.expiresAt)>Date.now()?value.viewer:null;}
 export async function restore(){
  await finishPendingWipe();
@@ -117,9 +164,12 @@ export async function restore(){
    if(localStorage.getItem(key+'.revoke')&&navigator.onLine)queueRevoke({});
    return null;
  }
- if(web&&!(await request<{authenticated:boolean}>('/session','GET')).authenticated){await clear();return null;}
- if(!web){bearer=(await SecureStore.getItemAsync(key))??undefined;if(!bearer)return null;}
- return await loadViewer();
+ if(web && localStorage.getItem(key+'.expired')) {await expireSession();return null;}
+ if(web&&!(await request<{authenticated:boolean}>('/session','GET')).authenticated){if(await previousOwner()) await expireSession();return null;}
+ if(!web){bearer=(await SecureStore.getItemAsync(key))??undefined;if(!bearer){if(await previousOwner()) await expireSession();return null;}}
+ const record=await loadViewer();
+ await bindOwner(record);
+ return record;
  }catch(e){if(e instanceof SignInRequired)return null;if(e instanceof TypeError){const saved=await remembered();if(saved)return saved;}throw e;}
 }
 export function fieldUploadHeaders(){return !web&&bearer?{authorization:'Bearer '+bearer}:{} as Record<string,string>;}
@@ -144,7 +194,18 @@ function queueRevoke(headers: Record<string,string>) {
       if(web && (response.ok || response.status===401))localStorage.removeItem(key+'.revoke');
     }).catch(()=>{}).finally(()=>{clearTimeout(timeout);revoke=undefined;});
 }
-export async function logout() {
+export class UnsyncedWork extends Error {
+  readonly count: number;
+  constructor(count: number) { super(`Discard ${count} unsynced field actions or drafts?`); this.count = count; }
+}
+export async function logout(confirmDiscardUnsynced = false) {
+  const owner = await previousOwner();
+  if (owner && !confirmDiscardUnsynced) {
+    const {fieldStorage} = await import('./field/local');
+    const {pendingPaymentCount} = await import('./payment-intents');
+    const count = await (await fieldStorage(owner)).store.unsyncedCount() + await pendingPaymentCount(owner);
+    if (count) throw new UnsyncedWork(count);
+  }
   const headers: Record<string,string> = {};
   if (!web && bearer) headers.authorization='Bearer '+bearer;
   if (web) localStorage.setItem(key+'.revoke','1');
@@ -180,27 +241,30 @@ export function describe(e: unknown) {
 }
 
 async function installSession(data:{accessToken?:string;expiresAt:string;viewer?:Viewer}){
+  sessionVersion++;
   if (!web) {
     if (!data.accessToken) throw new Error(t("Missing session credential."));
-    await SecureStore.setItemAsync(key, data.accessToken, {
-      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-    });
+    // Disconnect the old credential before switching the cached viewer on disk.
+    await SecureStore.deleteItemAsync(key);
     bearer = data.accessToken;
   }
   if(web){localStorage.removeItem(key+'.signed-out');localStorage.removeItem(key+'.revoke');}
   const record=data.viewer??await loadViewer();
+  await bindOwner(record);
+  reauthRequired = false;
+  sessionVersion++;
   const saved=JSON.stringify({viewer:record,expiresAt:data.expiresAt});
-  if(web)sessionStorage.setItem(key+'.viewer',saved);else await SecureStore.setItemAsync(key+'.viewer',saved,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+  if(web) {
+    sessionStorage.setItem(key+'.viewer',saved);
+    localStorage.removeItem(key+'.expired');
+  } else {
+    await SecureStore.setItemAsync(key+'.viewer',saved,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+    await SecureStore.setItemAsync(key,data.accessToken!,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+  }
   return record;
 }
 export async function switchLocation(tenantId:string){
   const data=await request<{accessToken?:string;expiresAt:string;viewer:Viewer;verificationRequired?:boolean;handle?:string;maskedPhone?:string}>('/v1/session/switch-location','POST',{tenantId});
   if(data.verificationRequired&&data.handle)throw new SmsSignIn(data.handle,data.maskedPhone??'');
-  const {forgetLocation}=await import('./field/location-driver');
-  const {clearVehicle}=await import('./vehicle/driver');
-  const {eraseFieldStorage}=await import('./field/local');
-  const {erasePaymentIntents}=await import('./payment-intents');
-  const previous=await remembered();
-  await Promise.all([forgetLocation(),clearVehicle(),eraseFieldStorage(previous??undefined),erasePaymentIntents(previous??undefined)]);
   return installSession(data);
 }

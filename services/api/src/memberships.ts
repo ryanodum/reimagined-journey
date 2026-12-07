@@ -1,3 +1,4 @@
+import {authorizeNamed} from '../../../packages/policy/src/index.ts';
 import * as m from '../../../packages/domains/src/memberships.ts';
 import { staffOperation } from './change-orders.ts';
 import type { ApiContext } from './staff-context.ts';
@@ -23,7 +24,7 @@ export const membershipsSchema = `
   input RecoverMembershipInput {membershipId:ID!,paymentMethodId:ID!}
   input RedeemMembershipBenefitInput {visitId:ID!,benefitId:ID!}
   input BillMembershipInput {membershipId:ID!,cycleDate:String!}
-  extend type Query {membershipChoices(clientId:ID!):MembershipChoices!,listMembershipOffers:[MembershipOffer!]!,listClientMemberships(clientId:ID!):[ClientMembership!]!}
+  extend type Query {canEnrollMembership:Boolean!,membershipChoices(clientId:ID!):MembershipChoices!,listMembershipOffers:[MembershipOffer!]!,listClientMemberships(clientId:ID!):[ClientMembership!]!}
   extend type Mutation {createMembershipOffer(input:MembershipOfferInput!):WaveRecord!,updateMembershipOffer(input:UpdateMembershipOfferInput!):WaveRecord!,
     archiveMembershipOffer(input:ArchiveMembershipInput!):WaveRecord!,upsertMembershipBenefit(input:MembershipBenefitInput!):WaveRecord!,
     enrollClientMembership(input:EnrollMembershipInput!):WaveRecord!,linkMembershipEquipment(input:MembershipEquipmentInput!):WaveRecord!,
@@ -33,6 +34,9 @@ export const membershipsSchema = `
 `;
 export const membershipsResolvers = {
   Query: {
+    canEnrollMembership:staffOperation(false,async(_db,c)=>authorizeNamed({
+      ...c.policy,evidence:{...c.policy.evidence,transition:{current:'available',expected:'available',permitted:true}}
+    },'editMemberships',{featureId:'OPS001',operation:'write',surface:'api',target:{id:c.actor.tenantId,tenantId:c.actor.tenantId}}).allowed),
     listMembershipOffers: staffOperation(false, m.listMembershipOffers),
     membershipChoices: (_: unknown, { clientId }: { clientId: string }, ctx: ApiContext) =>
       staffOperation(false, m.membershipChoices)(_, { input: clientId }, ctx),

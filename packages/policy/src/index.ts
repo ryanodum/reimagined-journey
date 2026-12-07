@@ -282,6 +282,7 @@ const namedOperations:Readonly<Record<string,NamedOperation>> = Object.freeze({
   createServiceJob:{principal:'member',feature:'OPS060',operation:'write',resource:'jobs',action:'create',scopeClass:'client'},
   completeServiceVisit:{principal:'member',feature:'OPS055',operation:'write',resource:'visits',action:'complete',scopeClass:'visit'},
   convertQuoteToJob:{principal:'member',feature:'FIN-001',operation:'write',resource:'jobs',action:'create',scopeClass:'job'},
+  reverseOfflinePayment:{principal:'member',feature:'FIN-066',operation:'write',resource:'payments',action:'refund',scopeClass:'payment'},
   quoteCatalogChoices:{principal:'member',feature:'FIN-001',operation:'read',resource:'quotes',action:'create',scopeClass:'client'},
   invoiceImportHistory:{principal:'member',feature:'FIN-050',operation:'read',resource:'invoices',action:'import',scopeClass:'tenant'},
   readConsumerFinancing:{principal:'member',feature:'FIN-075',operation:'read',resource:'financing',action:'apply',scopeClass:'invoice'},

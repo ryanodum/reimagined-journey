@@ -143,6 +143,7 @@ export default function Billing({ initial }: { initial: BillingLink }) {
                 meta={home}
                 run={run}
                 revision={rev}
+                onPaymentChanged={() => setRev((v) => v + 1)}
                 link={link}
                 changed={changed}
               />
@@ -169,6 +170,7 @@ function Invoices({
   meta,
   run,
   revision,
+  onPaymentChanged,
   link,
   changed,
 }: {
@@ -176,6 +178,7 @@ function Invoices({
   meta?: BillingMeta;
   run: Run;
   revision: number;
+  onPaymentChanged: () => void;
   link: BillingLink;
   changed: (values: Partial<BillingLink>) => void;
 }) {
@@ -396,7 +399,7 @@ function Invoices({
               <dt>{t('Outstanding')}</dt>
               <dd>{amount(invoice.outstandingMinor, invoice.currency)}</dd>
             </dl>
-            <InvoiceHistory key={invoice.id} invoice={invoice} today={h.today} run={run} refresh={revision} />
+            <InvoiceHistory key={invoice.id} invoice={invoice} today={h.today} run={run} refresh={revision} onPaymentChanged={onPaymentChanged} />
             <Link href={'/invoices/' + invoice.id + '/tax'}>{t('Invoice tax details')}</Link>
           </aside>
         ) : (

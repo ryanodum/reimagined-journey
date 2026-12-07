@@ -270,11 +270,13 @@ async function calculate(
   jobId: string,
   kind: string,
   jobType: string,
-  asOf: string
+  asOf: string,
+  window: 'rolling_30d' | 'lifetime' = 'rolling_30d',
+  invoiced = false
 ) {
   const tz = (await config(db, t)).timezone,
     end = dateShift(day(asOf), 1),
-    start = kind === 'one_off' ? '0001-01-01' : dateShift(asOf, -29);
+    start = kind === 'one_off' || window === 'lifetime' ? '0001-01-01' : dateShift(asOf, -29);
   const r = kind==='one_off' ? (await db.query(
     'SELECT revenue::text,material::text,labor::text,expenses::text,threshold_bps,threshold_id FROM fsm.one_off_profit($1,$2,$3)',
     [t,jobId,asOf])).rows[0] : (
@@ -292,7 +294,14 @@ async function calculate(
       [t, jobId, start, end, tz]
     )
   ).rows[0];
-  const revenue = BigInt(r.revenue),
+  // The workforce estimate includes earned visit or contracted revenue. The job record
+  // uses posted invoice lines, including progress bills, as its realized revenue basis.
+  const invoicedRevenue = invoiced && (await db.query(
+    `SELECT coalesce(sum(l.net_minor),0)::text revenue FROM invoice_lines l JOIN invoices i
+       ON(i.tenant_id,i.id)=(l.tenant_id,l.invoice_id)
+     WHERE l.tenant_id=$1 AND l.job_id=$2 AND i.state IN ('issued','paid','written_off')
+       AND i.issued_on >= $3 AND i.issued_on < $4`,[t,jobId,start,end])).rows[0];
+  const revenue = BigInt(invoicedRevenue ? invoicedRevenue.revenue : r.revenue),
     cost = BigInt(r.material) + BigInt(r.labor) + BigInt(r.expenses),
     profit = revenue - cost;
   const threshold = kind==='one_off' ? (r.threshold_id ? {id:r.threshold_id,bps:r.threshold_bps} : null) : (
@@ -324,10 +333,10 @@ async function calculate(
     below,
   };
 }
-export async function jobMargin(db: PoolClient, c: WorkContext, i: { jobId: string; asOf: string }) {
+export async function jobMargin(db: PoolClient, c: WorkContext, i: { jobId: string; asOf: string; window?: "rolling_30d"|"lifetime"; invoiced?:boolean }) {
   const j = await workJob(db, c, i.jobId);
   access(j.ctx, 'OPS101', j.target, 'read');
-  return calculate(db, c.actor.tenantId, i.jobId, j.row.kind, j.row.job_type, i.asOf);
+  return calculate(db, c.actor.tenantId, i.jobId, j.row.kind, j.row.job_type, i.asOf, i.window,i.invoiced);
 }
 interface DigestJob {
   id: string;

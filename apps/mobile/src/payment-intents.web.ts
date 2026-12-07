@@ -48,6 +48,25 @@ export async function paymentIntents(viewer: StorageOwner) {
     Crypto.randomUUID);
 }
 
+export async function pendingPaymentCount(viewer: StorageOwner) {
+  const db = await database();
+  const prefix = [viewer.tenantId, viewer.memberId];
+  return new Promise<number>((resolve, reject) => {
+    const tx = db.transaction('receipts', 'readonly');
+    const rows = tx.objectStore('receipts').openCursor(IDBKeyRange.bound(prefix, [...prefix, []]));
+    let count = 0;
+    rows.onsuccess = () => {
+      const cursor = rows.result;
+      if (cursor) {
+        if (cursor.value.input) count++;
+        cursor.continue();
+      }
+    };
+    tx.oncomplete = () => resolve(count);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
 export async function erasePaymentIntents(viewer?: StorageOwner) {
   if (!viewer) return;
   const db=await database();

@@ -8,7 +8,7 @@ import {
 import { admitLegacyBilling } from './financial-admission.ts';
 import * as tax from '../../../packages/domains/src/tax-settings.ts';
 import {invoiceReceipts,deliverPaymentReceipt} from '../../../packages/domains/src/receipt-deliveries.ts';
-import { changeInvoiceStatus, invoiceHistory } from '../../../packages/domains/src/financial-lifecycle.ts';
+import { invoicePaymentDetails, reverseOfflinePayment, changeInvoiceStatus, invoiceHistory } from '../../../packages/domains/src/financial-lifecycle.ts';
 import {
   allocateInvoicePayment,
   billingBatchWorkspace,
@@ -57,6 +57,8 @@ export const financialSchema = `
  input DocumentTaxInput{commandId:ID!,kind:String!,recordId:ID!,profileId:ID!,expectedVersion:Int}
  extend type Query{taxSettings:Answers! invoiceTaxDetail(invoiceId:ID!):Answers!}
  extend type Mutation{replaceTaxRate(input:ReplaceTaxRateInput!):Answers!,retireTaxRate(input:RetireTaxRateInput!):Answers!,createTaxRate(input:TaxRateInput!):Answers!,createTaxGroup(input:TaxGroupInput!):Answers!,setDefaultTax(input:DefaultTaxInput!):Answers!,setDocumentTaxes(input:DocumentTaxInput!):Answers!}
+ input OfflineReversalInput{commandId:ID!,paymentId:ID!,reason:String!,reversedOn:String}
+ extend type Mutation{reverseOfflinePayment(input:OfflineReversalInput!):Answers!}
  input InvoiceStatusInput{commandId:ID!,invoiceId:ID!,expectedRevision:Int!,action:String!,effectiveOn:String!,reason:String!}
  input BatchVisitInput{id:ID!,version:Int!}
  input InvoiceBatchInput{commandId:ID!,reminderIds:[ID!]!,consolidate:Boolean!,issuedOn:String!,dueOn:String,completeVisits:[BatchVisitInput!],acceptWarnings:Boolean}
@@ -75,7 +77,7 @@ export const financialSchema = `
  input FinancialIssueStage{commandId:ID!,jobId:ID!,stageId:ID!,issuedOn:String!}
  input FinancialCredit{commandId:ID!,invoiceId:ID!,creditId:ID!,amountMinor:String!,appliedOn:String!}
  input FinancialRecordPayment{commandId:ID!,invoiceId:ID!,amountMinor:String!,tipMinor:String,method:String!,receivedOn:String!,reference:String}
- extend type Query{invoiceHistory(invoiceId:ID!):Answers!,billingBatchWorkspace:Answers!,statementRecipients(clientId:ID!):Answers!,financialWorkspace:Answers!,financialProgress(jobId:ID!):Answers!,financialStatement(clientId:ID!,currency:String!):Answers!,receivablesTrialBalance:Answers!}
+ extend type Query{invoicePaymentDetails(invoiceId:ID!):Answers!,invoiceHistory(invoiceId:ID!):Answers!,billingBatchWorkspace:Answers!,statementRecipients(clientId:ID!):Answers!,financialWorkspace:Answers!,financialProgress(jobId:ID!):Answers!,financialStatement(clientId:ID!,currency:String!):Answers!,receivablesTrialBalance:Answers!}
  extend type Mutation{changeInvoiceStatus(input:InvoiceStatusInput!):Answers!,allocateInvoicePayment(input:InvoicePaymentBatchInput!):Answers!,prepareInvoiceBatch(input:InvoiceBatchInput!):Answers!,printInvoiceBatch(input:InvoicePrintInput!):Answers!,emailInvoiceBatch(input:InvoiceEmailInput!):Answers!,exportClientStatement(input:StatementExportInput!):Answers!,applyFinancialCredit(input:FinancialCredit!):Answers!,issueFinancialInvoice(input:FinancialIssue!):Answers!,recordFinancialDeposit(input:FinancialDeposit!):Answers!,createFinancialProgress(input:FinancialCreatePlan!):Answers!,reviseFinancialProgress(input:FinancialRevision!):Answers!,issueFinancialStage(input:FinancialIssueStage!):Answers!,recordFinancialPayment(input:FinancialRecordPayment!):Answers!}
 `;
 function run<T>(ctx: ApiContext, write: boolean | 'read-snapshot', fn: (db: PoolClient, c: JobContext) => Promise<T>) {
@@ -102,6 +104,7 @@ export const financialResolvers = {
     taxSettings: (_:unknown,_args:unknown,c:ApiContext)=>run(c,false,tax.taxCatalog),
     invoiceTaxDetail: (_:unknown,a:{invoiceId:string},c:ApiContext)=>run(c,false,(db,viewer)=>tax.invoiceTaxDetail(db,viewer,a.invoiceId)),
     invoiceReceipts:(_:unknown,a:{invoiceId:string},c:ApiContext)=>run(c,false,(db,b)=>invoiceReceipts(db,b,a.invoiceId)),
+    invoicePaymentDetails: (_:unknown,a:{invoiceId:string},ctx:ApiContext)=>run(ctx,'read-snapshot',(db,c)=>invoicePaymentDetails(db,c,a.invoiceId)),
     invoiceHistory: (_: unknown, a: { invoiceId: string }, ctx: ApiContext) =>
       run(ctx, false, (db, c) => invoiceHistory(db, c, a.invoiceId)),
     billingBatchWorkspace: (_: unknown, __: unknown, ctx: ApiContext) => legacyRead(ctx, billingBatchWorkspace),
@@ -132,6 +135,7 @@ export const financialResolvers = {
     setDefaultTax: mutation(tax.setDefaultTax),setDocumentTaxes: mutation(tax.setDocumentTaxes),
     deliverPaymentReceipt:mutation(deliverPaymentReceipt),
     recordExternalPayment:mutation(staffPayment),
+    reverseOfflinePayment: mutation(reverseOfflinePayment),
     changeInvoiceStatus: mutation(changeInvoiceStatus),
     allocateInvoicePayment: mutation(allocateInvoicePayment),
     prepareInvoiceBatch: mutation(prepareInvoiceBatch),

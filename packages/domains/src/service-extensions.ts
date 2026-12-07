@@ -48,23 +48,29 @@ export async function recordEquipmentService(
         status: string;
         completed_by: string | null;
         completion_day: string | null;
+        onsite: boolean;
         today: string;
       }>(
         `
-      SELECT j.client_id,j.property_id,j.status,v.completed_by,(v.completed_at AT TIME ZONE t.timezone)::date::text AS completion_day,
+      SELECT j.client_id,j.property_id,j.status,
+        (s.state='open' AND s.local_day=(statement_timestamp() AT TIME ZONE s.tzid)::date
+         AND EXISTS(SELECT FROM schedule_assignments a WHERE (a.tenant_id,a.schedule_item_id)=(s.tenant_id,s.id)
+           AND a.member_id=$4)) AS onsite,v.completed_by,(v.completed_at AT TIME ZONE t.timezone)::date::text AS completion_day,
         (statement_timestamp() AT TIME ZONE t.timezone)::date::text AS today FROM jobs j JOIN tenants t ON t.id=j.tenant_id
       LEFT JOIN visits v ON(v.tenant_id,v.job_id,v.id)=(j.tenant_id,j.id,$3::uuid)
+      LEFT JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
       WHERE j.tenant_id=$1 AND j.id=$2 FOR UPDATE OF j`,
-        [tenant, jobId, visitId],
+        [tenant, jobId, visitId,ctx.actor.memberId],
       )
     ).rows[0];
     if (!row?.property_id) return missing();
     await requireEquipmentAccess(db,ctx,row.property_id,true);
-    if (visitId && !row.completion_day) conflict('The selected visit must be completed on this job.');
+    const onSite = row.onsite && input.equipmentId && ['inspection','maintenance','repair'].includes(input.eventKind);
+    if (visitId && !row.completion_day && !onSite) conflict('Select a completed visit or assigned on-site service.');
     if (!visitId && !['closed', 'archived'].includes(row.status))
       conflict('Close the job or select a completed visit.');
-    const performed = input.performedOn ? date(input.performedOn) : row.completion_day;
-    if (!performed || performed > row.today || (row.completion_day && performed !== row.completion_day))
+    const performed = input.performedOn ? date(input.performedOn) : row.completion_day ?? (onSite ? row.today : null);
+    if (!performed || (onSite && performed!==row.today) || performed > row.today || (row.completion_day && performed !== row.completion_day))
       invalid('Enter the service date, matching the completed visit when selected.');
     let equipmentId = input.equipmentId ? uuid(input.equipmentId) : null;
     if (!equipmentId) {

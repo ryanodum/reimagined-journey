@@ -31,6 +31,7 @@ export function Approval({
     [consent, setConsent] = useState(false),
     [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
+  const [tier, setTier] = useState(q.selectedOptionId ?? q.options?.find(o => o.isRecommended)?.id ?? q.options?.[0]?.id ?? null);
   const key = useRef(reusableCommand());
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
@@ -39,7 +40,7 @@ export function Approval({
     setProposal(null);
     setError('');
     setConsent(false);
-    preview(q.id, ids)
+    preview(q.id, ids, tier)
       .then((r) => {
         if (current) {
           if (r.revision !== q.revision)
@@ -59,7 +60,7 @@ export function Approval({
     return () => {
       current = false;
     };
-  }, [ids, q.id, q.revision, refresh]);
+  }, [ids, tier, q.id, q.revision, refresh]);
   function invalidate() {
     setConsent(false);
   }
@@ -92,6 +93,14 @@ export function Approval({
           {t('Reload latest revision')}
         </Button>
       )}
+      {!!q.options?.length && <View style={s.row}>{(proposal?.options ?? q.options).map(o =>
+        <View key={o.id} style={{flex:1}}>
+          <Button variant={tier===o.id?'primary':'secondary'} disabled={busy || tier===o.id} onPress={() => {
+            setTier(o.id); setConsent(false); setProposal(null); setStrokes([]);
+          }}>{o.name}</Button>
+          {o.summary && <Text>{o.summary}</Text>}
+          {o.totalMinor != null && <Text>{money(o.totalMinor,q.currency)}</Text>}
+        </View>)}</View>}
       {q.lines.some((l) => l.optional) && (
         <View style={s.stack}>
           <Text style={s.strong}>{t('Optional items')}</Text>
@@ -136,7 +145,7 @@ export function Approval({
           <View style={s.panel}>
             <Text style={s.strong}>{t('Selected items')}</Text>
             {proposal.lines
-              .filter((l) => !l.optional || l.selected)
+              .filter((l) => (!l.optionId || l.optionId===tier) && (!l.optional || l.selected))
               .map((l) => (
                 <View key={l.id} style={s.between}>
                   <Text style={[s.p, { flex: 1 }]}>{l.name}</Text>
@@ -295,7 +304,7 @@ export function Approval({
                           ...(method === 'drawn' ? { strokes } : {}),
                         };
                   try {
-                    await sign(q, ids, signature, key.current([q.id, q.revision, ids, signature]));
+                    await sign(q, ids, tier, signature, key.current([q.id, q.revision, ids, tier, signature]));
                     await approved();
                   } catch (e) {
                     setError(describe(e));

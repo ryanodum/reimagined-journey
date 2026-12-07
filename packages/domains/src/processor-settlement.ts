@@ -53,6 +53,12 @@ async function financialPermission(
       [p.account.id],
     )
   ).rowCount;
+  return allow(processorDecision(p,feature,active,write,actual));
+}
+export function processorDecision(
+  p: TrustedPolicyContext, feature: string, active:boolean, write:boolean,
+  actual?: {customer:string;id:string;balance:bigint;requested:bigint},
+) {
   const e = {
     ...p.evidence,
     processor: { active, capabilities: active ? ['online' as const] : [] },
@@ -64,8 +70,7 @@ async function financialPermission(
     },
     transition: { expected: 'current', current: 'current', permitted: true },
   };
-  return allow(
-    authorize(
+  return authorize(
       { ...p, evidence: e },
       {
         featureId: feature,
@@ -75,8 +80,7 @@ async function financialPermission(
           ? { id: actual.id, tenantId: p.account.id, customerId: actual.customer }
           : workspaceTarget(p),
       },
-    ),
-  );
+    );
 }
 async function receipt(db: PoolClient, g: Gateway, intent: string) {
   const r = (

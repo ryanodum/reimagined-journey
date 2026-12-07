@@ -1,4 +1,5 @@
 import { staffQuoteContext, requireFeature } from '../../../packages/domains/src/quotes-access.ts';
+import { crewContext, jobTarget, priceAccess, permit } from '../../../packages/domains/src/jobs-access.ts';
 import { streamedUploadLimit } from './upload-limit.ts';
 import { GraphQLError } from 'graphql';
 import { authorize, authorizeNamed, commercialFacts } from '../../../packages/policy/src/index.ts';
@@ -30,7 +31,7 @@ export const pricebookSchema = `
  input SaveCatalogCategoryInput{commandId:ID!,id:ID,parentId:ID,name:String!,description:String,position:Int}
  input ArchiveCatalogCategoryInput{commandId:ID!,id:ID!}
  type PricebookComponent{itemId:ID!,name:String!,kind:String!,quantity:String!,unitCostMinor:String!,markupBps:Int!}
- type PricebookItem{id:ID!,revision:Int!,kind:String!,sku:String,name:String!,description:String,categoryId:ID,taxable:Boolean!,currency:String!,unitPriceMinor:String,unitCostMinor:String,markupBps:Int,imageAssetId:ID,components:[PricebookComponent!]!}
+ type PricebookItem{id:ID!,revision:Int!,kind:String!,sku:String,name:String!,description:String,categoryId:ID,categoryName:String,taxable:Boolean!,currency:String!,unitPriceMinor:String,unitCostMinor:String,markupBps:Int,imageAssetId:ID,components:[PricebookComponent!]!}
  type QuoteImportResult{transferId:ID!,status:String!,rowCount:Int!,quoteCount:Int!}
  input PricebookComponentInput{itemId:ID!,quantity:String!,markupBps:Int}
  input SavePricebookItemInput{commandId:ID!,id:ID,expectedRevision:Int,kind:String!,sku:String,name:String!,description:String,categoryId:ID,taxable:Boolean,currency:String!,unitCostMinor:String,unitPriceMinor:String,markupBps:Int,components:[PricebookComponentInput!]}
@@ -38,7 +39,7 @@ export const pricebookSchema = `
  input StageQuoteCsvInput{commandId:ID!,csv:String!}
  input QuoteImportActionInput{transferId:ID!}
  type PricebookCapabilities{currency:String!,catalog:Boolean!,services:Boolean!,assemblies:Boolean!,imports:Boolean!}
- extend type Query{listCatalogCategories(includeArchived:Boolean=false):[CatalogCategory!]!,pricebookCapabilities:PricebookCapabilities!,pricebookCatalog:[PricebookItem!]!,quoteCatalogChoices(clientId:ID!):[PricebookItem!]!,quoteImportHistory:[QuoteImportResult!]!}
+ extend type Query{listCatalogCategories(includeArchived:Boolean=false):[CatalogCategory!]!,pricebookCapabilities:PricebookCapabilities!,pricebookCatalog:[PricebookItem!]!,quoteCatalogChoices(clientId:ID!):[PricebookItem!]!,jobCatalogChoices(jobId:ID!):[PricebookItem!]!,quoteImportHistory:[QuoteImportResult!]!}
  extend type Mutation{
    saveCatalogCategory(input:SaveCatalogCategoryInput!):CatalogCategory!
    archiveCatalogCategory(input:ArchiveCatalogCategoryInput!):CatalogCategory!
@@ -181,6 +182,14 @@ export const pricebookResolvers = {
           );
         })
       ),
+    jobCatalogChoices: (_:unknown,{jobId}:{jobId:string},ctx:ApiContext)=>safe(()=>withStaffContext(ctx,false,async(db,policy)=>{
+      const c=await crewContext(db,{actor:ctx.actor,policy}), target=await jobTarget(db,ctx.actor.tenantId,quoteUuid(jobId));
+      permit(c,target,'OPS059','read');
+      const access=priceAccess(c,target);
+      if (!access.price) throw new GraphQLError('Pricing unavailable.');
+      return (await catalogItems(db,ctx.actor.tenantId)).map(i=>({...i,
+        unitCostMinor:access.cost?i.unitCostMinor:null,markupBps:access.cost?i.markupBps:null,components:access.cost?i.components:[]}));
+    })),
     quoteCatalogChoices: (_: unknown, { clientId }: { clientId: string }, ctx: ApiContext) =>
       safe(() =>
         withStaffContext(ctx, false, async (db, p) => {

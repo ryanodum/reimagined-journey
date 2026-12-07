@@ -62,5 +62,13 @@ export function sqliteReceipts(db: ReceiptDatabase, uuid: () => string) {
     tail = result.catch(() => {});
     return result;
   }
-  return receiptStore(transact, uuid);
+  return {
+    ...receiptStore(transact, uuid),
+    async pendingCount() {
+      await tail;
+      return (await db.getFirstAsync<{ count: number }>(
+        'SELECT COUNT(*) AS count FROM received_payment_intents WHERE payload IS NOT NULL'
+      ))!.count;
+    },
+  };
 }

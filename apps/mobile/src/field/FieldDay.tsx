@@ -25,6 +25,7 @@ import { photo } from './photo';
 import { ChecklistForm, checklistValues } from './ChecklistForm';
 import { JobReceipt } from '../Expenses';
 import { TruckStock } from './TruckStock';
+import { VisitServices } from './VisitServices';
 import { VisitRecords } from './VisitRecords';
 import { CrewClock } from './CrewClock';
 import { VehicleControls } from '../vehicle/VehicleControls';
@@ -46,7 +47,7 @@ async function refreshDay(cache: Cache, previous?: ValidatedFieldDay) {
     return fresh;
   } catch (error) {
     const code = error instanceof Error && 'code' in error ? error.code : null;
-    if (code === 'FORBIDDEN' || code === 'UNAUTHENTICATED' || code === '401' || code === '403')
+    if (code === 'FORBIDDEN' || code === '403')
       await cache.store.revokeReadCache();
     throw error;
   }
@@ -349,6 +350,7 @@ export function FieldDay({
       <View style={f.canvas}>
         <Visit
           key={visit.id}
+          memberId={viewer.memberId}
           v={visit}
           truckStock={snap.truckStock ?? []}
           ops={ops.filter((o) => o.visitId === visit.id)}
@@ -622,7 +624,7 @@ export function FieldDay({
 }
 
 function Visit({
-  v,
+  memberId,v,
   truckStock,
   ops,
   deviceId,
@@ -642,6 +644,7 @@ function Visit({
   badge: ReactNode;
   initiallyNotify: boolean;
   outerNotice: string;
+  memberId:string;
   v: DayVisit;
   truckStock: NonNullable<FieldSnapshot['truckStock']>;
   ops: QueueEntry[];
@@ -914,6 +917,7 @@ function Visit({
             <Directions stop={v} />
             {online && (
               <>
+                <VisitServices visit={v} memberId={memberId}/>
                 <VisitRecords visitId={v.id} online={online} />
                 <JobReceipt jobId={v.jobId} />
                 {!initiallyNotify && <NoticeControls visitId={v.id} online={online} />}

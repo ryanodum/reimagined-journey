@@ -14,30 +14,9 @@ export default function CostPanel({
 }) {
   const [jobId, setJob] = useState(home.jobs[0]?.id ?? ''),
     [date, setDate] = useState(today()),
-    [margin, setMargin] = useState<Margin>(),
-    [error, setError] = useState(''),
     [scope, setScope] = useState('job'),
     [warning, setWarning] = useState('');
   const job = home.jobs.find((j) => j.id === jobId);
-  useEffect(() => {
-    let live = true;
-    setMargin(undefined);
-    setError('');
-    if (job?.canCost && date)
-      graph<{ workforceJobMargin: Margin }>(
-        'query($j:ID!,$d:String!){workforceJobMargin(jobId:$j,asOf:$d){asOf revenueMinor materialMinor laborMinor expensesMinor profitMinor marginBps thresholdBps below}}',
-        { j: jobId, d: date }
-      )
-        .then((r) => {
-          if (live) setMargin(r.workforceJobMargin);
-        })
-        .catch((e) => {
-          if (live) setError(message(e));
-        });
-    return () => {
-      live = false;
-    };
-  }, [jobId, job?.canCost, date, revision]);
   return (
     <>
       <section className="wf-card">
@@ -58,35 +37,7 @@ export default function CostPanel({
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
         </div>
-        <Alert>{error}</Alert>
-        {margin && (
-          <>
-            <dl className="wf-kpis">
-              {[
-                ['Revenue', margin.revenueMinor],
-                ['Line costs', margin.materialMinor],
-                ['Labor', margin.laborMinor],
-                ['Expenses', margin.expensesMinor],
-                ['Profit', margin.profitMinor],
-              ].map(([k, v]) => (
-                <div key={k}>
-                  <dt>{k}</dt>
-                  <dd>{amount(v, home.currency)}</dd>
-                </div>
-              ))}
-            </dl>
-            <p>
-              Margin {margin.marginBps == null ? 'unavailable' : (margin.marginBps / 100).toFixed(2) + '%'}
-              {margin.thresholdBps != null
-                ? ' · ' +
-                  (margin.below ? 'Below' : 'At or above') +
-                  ' ' +
-                  margin.thresholdBps / 100 +
-                  '% threshold'
-                : ''}
-            </p>
-          </>
-        )}
+        {job?.canCost && <JobProfitability key={jobId} jobId={jobId} recurring={job.kind==='recurring'} currency={home.currency} date={date} revision={revision}/>}
       </section>
       <div className="wf-grid">
         {home.canExpense && job && (
@@ -236,5 +187,93 @@ export default function CostPanel({
         )}
       </div>
     </>
+  );
+}
+
+export function JobProfitability({
+  jobId,
+  recurring,
+  currency,
+  date,
+  revision,
+  invoiced = false,
+}: {
+  jobId: string;
+  recurring: boolean;
+  currency: string;
+  date: string;
+  revision: number;
+  invoiced?: boolean;
+}) {
+  const [window, setWindow] = useState('rolling_30d'),
+    [margin, setMargin] = useState<Margin>(),
+    [error, setError] = useState('');
+  useEffect(() => {
+    let live = true;
+    setMargin(undefined);
+    setError('');
+    if (date)
+      graph<{ workforceJobMargin: Margin }>(
+        'query($j:ID!,$d:String!,$window:ProfitWindow!,$invoiced:Boolean!){workforceJobMargin(jobId:$j,asOf:$d,window:$window,invoiced:$invoiced){asOf revenueMinor materialMinor laborMinor expensesMinor profitMinor marginBps thresholdBps below}}',
+        { j: jobId, d: date, window, invoiced },
+      )
+        .then((r) => {
+          if (live) setMargin(r.workforceJobMargin);
+        })
+        .catch((e) => {
+          if (live) setError(message(e));
+        });
+    return () => {
+      live = false;
+    };
+  }, [jobId, window, invoiced, date, revision]);
+  return (
+    <div>
+      {recurring && (
+        <label>
+          Profitability period
+          <select value={window} onChange={(e) => setWindow(e.target.value)}>
+            <option value="rolling_30d">Rolling 30 days</option>
+            <option value="lifetime">Lifetime</option>
+          </select>
+        </label>
+      )}
+      <Alert>{error}</Alert>
+      {margin && (
+        <>
+          <dl className="wf-kpis">
+            {[
+              [invoiced ? 'Invoiced revenue' : 'Revenue', margin.revenueMinor],
+              ['Materials', margin.materialMinor],
+              ['Labor at historical rates', margin.laborMinor],
+              ['Expenses', margin.expensesMinor],
+              ['Gross profit', margin.profitMinor],
+            ].map(([k, v]) => (
+              <div key={k}>
+                <dt>{k}</dt>
+                <dd>{amount(v, currency)}</dd>
+              </div>
+            ))}
+          </dl>
+          <p>
+            Gross margin{' '}
+            {margin.marginBps == null ? 'unavailable' : (margin.marginBps / 100).toFixed(2) + '%'}
+            {margin.thresholdBps != null && (
+              <span
+                className="ops-pill"
+                data-tone={margin.marginBps == null ? 'neutral' : margin.below ? 'attention' : 'done'}
+              >
+                {margin.marginBps == null
+                  ? 'No revenue to evaluate against'
+                  : margin.below
+                    ? 'Below'
+                    : 'At or above'}{' '}
+                {margin.thresholdBps / 100}% threshold
+              </span>
+            )}
+          </p>
+        </>
+      )}
+    </div>
   );
 }

@@ -1,9 +1,86 @@
 import { useState } from 'react';
 import { View } from 'react-native';
-import { Button, Notice, Check } from './ui';
+import { Button, Notice, Check, Input } from './ui';
 import { graph, describe } from './transport';
 import { t } from './locale';
 import { galleryChoicesQuery,galleryReuseCommand,sellerChoicesQuery,type GalleryPage,type GallerySource } from '../../../packages/contracts/src/quote-gallery';
+export type PricebookChoice = {
+  id: string;
+  name: string;
+  categoryName: string | null;
+  description: string | null;
+  currency: string;
+  unitPriceMinor: string | null;
+  unitCostMinor?: string | null;
+  taxable: boolean;
+};
+export function MobilePricebookPicker({
+  clientId,
+  jobId,
+  currency,
+  costs,
+  onSelect,
+}: {
+  clientId: string;
+  jobId?: string;
+  currency: string;
+  costs?: boolean;
+  onSelect: (item: PricebookChoice) => void;
+}) {
+  const [items, setItems] = useState<PricebookChoice[] | null>(null),
+    [search, setSearch] = useState('');
+  const [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  async function open() {
+    setBusy(true);
+    setError('');
+    try {
+      const data = await graph<{ quoteCatalogChoices: PricebookChoice[] }>(
+        'query($client:ID!){quoteCatalogChoices:' +
+          (jobId ? 'jobCatalogChoices(jobId:$client)' : 'quoteCatalogChoices(clientId:$client)') +
+          '{id name description categoryName taxable currency unitPriceMinor ' +
+          (costs ? 'unitCostMinor' : '') +
+          '}}',
+        { client: jobId ?? clientId },
+      );
+      setItems(data.quoteCatalogChoices.filter((i) => i.currency === currency));
+    } catch (e) {
+      setError(describe(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const matches = items?.filter((i) =>
+    (i.name + ' ' + (i.categoryName ?? '')).toLowerCase().includes(search.trim().toLowerCase()),
+  );
+  return (
+    <View>
+      <Button disabled={busy} onPress={() => void open()}>
+        {t('Choose from pricebook')}
+      </Button>
+      {items && (
+        <View>
+          <Input label={t('Search name or category')} value={search} onChangeText={setSearch} />
+          {matches?.map((i) => (
+            <Button
+              key={i.id}
+              onPress={() => {
+                onSelect(i);
+                setItems(null);
+                setSearch('');
+              }}
+            >
+              {[i.categoryName, i.name].filter(Boolean).join(' / ')}
+            </Button>
+          ))}
+          {!matches?.length && <Notice text={t('No matching items')} />}
+          <Button onPress={() => setItems(null)}>{t('Close picker')}</Button>
+        </View>
+      )}
+      <Notice text={error} error />
+    </View>
+  );
+}
 export function MobileGalleryPicker({quote,selected,onSelect}:{quote:string;selected:string[];onSelect:(id:string)=>void}) {
   const [page,setPage]=useState<GalleryPage|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
   async function load(after:string|null) {

@@ -63,13 +63,13 @@ export async function pricingAdmin(db: PoolClient, a: TeamActor, write: boolean)
   );
   if (!q.rowCount) throw new QuotePricingError('FORBIDDEN', 'Active administrator access is required.');
 }
-const selectItems = `SELECT i.id,i.revision,i.category_id AS "categoryId",i.taxable,i.kind,i.sku,i.name,i.description,i.currency,i.unit_price_minor::text AS "unitPriceMinor",
+const selectItems = `SELECT i.id,i.revision,i.category_id AS "categoryId",k.name AS "categoryName",i.taxable,i.kind,i.sku,i.name,i.description,i.currency,i.unit_price_minor::text AS "unitPriceMinor",
   i.unit_cost_minor::text AS "unitCostMinor",round(10000*i.markup_rate)::integer AS "markupBps",i.image_asset_id AS "imageAssetId",
   coalesce((SELECT jsonb_agg(jsonb_build_object('itemId',p.id,'name',p.name,'kind',p.kind,'quantity',a.quantity::text,
       'unitCostMinor',p.unit_cost_minor::text,'markupBps',round(10000*a.markup_rate)::integer) ORDER BY p.name,p.id)
     FROM assembly_components a JOIN catalog_items p ON (p.tenant_id,p.id)=(a.tenant_id,a.component_id)
     WHERE a.tenant_id=i.tenant_id AND a.assembly_id=i.id),'[]'::jsonb) AS components
- FROM catalog_items i WHERE i.tenant_id=$1 AND i.archived_at IS NULL`;
+ FROM catalog_items i LEFT JOIN catalog_categories k ON(k.tenant_id,k.id)=(i.tenant_id,i.category_id) WHERE i.tenant_id=$1 AND i.archived_at IS NULL`;
 export async function catalogItems(db: PoolClient, t: string) {
   return (await db.query<CatalogItem>(selectItems + ' ORDER BY i.name,i.id', [t])).rows;
 }

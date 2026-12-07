@@ -7,6 +7,7 @@ export interface Job {
   id: string;
   title: string;
   jobType: string;
+  kind: string;
   memberIds: string[];
   canCost: boolean;
 }

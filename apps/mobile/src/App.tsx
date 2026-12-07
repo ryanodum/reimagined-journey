@@ -26,6 +26,7 @@ import { MobileSupport } from './Support';
 import { MobileCommunications } from './Communications';
 import { MobileAssistant } from './Assistant';
 import {useFieldConnection} from './field/connection';
+import { MyCommissions } from './field/VisitServices';
 import { FieldDay } from './field/FieldDay';
 import { Draft, type Page } from './Draft';
 import { convert, getAddresses, getQuote, reusableCommand, type Place, type StaffQuote } from './quotes';
@@ -35,7 +36,7 @@ import {
   describe,
   login,
   logout,
-  onBrowserSignout,
+  onBrowserSignout, onSessionExpired, UnsyncedWork,
   restore,
   SmsSignIn,
   confirmSmsLogin,
@@ -61,7 +62,7 @@ function Frame() {
     }
   }, []);
   const [workspace, setWorkspace] = useState<
-    'messages' | 'quotes' | 'field' | 'expenses' | 'assistant' | 'money' | 'invoices' | 'support' | 'activity'
+    'commissions' | 'messages' | 'quotes' | 'field' | 'expenses' | 'assistant' | 'money' | 'invoices' | 'support' | 'activity'
   >('field');
   const [viewer, setViewer] = useState<Viewer | null>(null),
     [starting, setStarting] = useState(true),
@@ -209,11 +210,28 @@ function Frame() {
     setFieldStart('Today');
     leave();
   }
-  async function signout() {
+  const [unsynced, setUnsynced] = useState(0);
+  useEffect(() => onSessionExpired(() => {
     hideCustomerData();
-    try { await logout(); }
-    catch (e) { setError(describe(e)); }
+    setUnsynced(0);
+    setNotice(t('Session expired. Sign in again to resume syncing your field work.'));
+  }), []);
+  async function signout(confirmDiscardUnsynced = false) {
+    try {
+      await logout(confirmDiscardUnsynced);
+      setUnsynced(0);
+      hideCustomerData();
+    } catch (e) {
+      if (e instanceof UnsyncedWork) setUnsynced(e.count);
+      else setError(describe(e));
+    }
   }
+  const signOutWarning = unsynced > 0 && <View style={s.panel}>
+    <Text style={s.strong}>{t('Unsynced actions and drafts') + ' (' + unsynced + ')'}</Text>
+    <Text>{t('Signing out permanently discards this work on this device.')}</Text>
+    <Button onPress={() => setUnsynced(0)}>{t('Keep working')}</Button>
+    <Button onPress={() => void signout(true)}>{t('Discard work and sign out')}</Button>
+  </View>;
   const tabs: Page[] = ['Details', 'Items', 'Proposal', 'Approve'];
   const locationControl = viewer && (
     <LocationSwitcher
@@ -293,7 +311,10 @@ function Frame() {
                   <Button variant="text" onPress={() => setWorkspace('support')}>
                     {t('Support')}
                   </Button>
+                  {signOutWarning}
+                  <Notice text={error} error />
                   {locationControl}
+                  <Button variant="text" onPress={()=>setWorkspace('commissions')}>{t('My commissions')}</Button>
                   <LanguageMenu />
                   <Button variant="text" onPress={() => void signout()}>
                     {t('Sign out')}
@@ -343,7 +364,7 @@ function Frame() {
             )}
             <Text style={{ fontFamily: serif, fontSize: 25, color: colors.ink }}>Fieldwork.</Text>
             {viewer && !quote ? (
-              <Pressable accessibilityRole="button" accessibilityLabel={t('Sign out')} style={{minHeight:44,justifyContent:'center'}} onPress={signout}>
+              <Pressable accessibilityRole="button" accessibilityLabel={t('Sign out')} style={{minHeight:44,justifyContent:'center'}} onPress={() => void signout()}>
                 <Text style={{ color: colors.ink, fontSize: 14 }}>{t('Sign out')}</Text>
               </Pressable>
             ) : (
@@ -364,13 +385,14 @@ function Frame() {
           }}
         >
           <LanguageMenu />
+          {viewer && signOutWarning}
           {viewer && !quote && locationControl}
           <Notice text={error} error />
           <Notice text={notice} />
           {starting || opening ? (
             <Loading />
           ) : !viewer ? (
-            <Login signed={setViewer} />
+            <Login signed={(v) => { setNotice(''); setError(''); setViewer(v); }} />
           ) : !online && !quote && workspace !== 'invoices' ? (
             <View style={s.panel}><Heading>{t('Connection required')}</Heading>
               <Text style={s.p}>{t('Reconnect to use this tool. You can still work on downloaded visits.')}</Text>
@@ -386,6 +408,7 @@ function Frame() {
                     {t('Return to assigned visits')}
                   </Button>}
                 </>
+              ) : workspace === 'commissions' ? (<MyCommissions memberId={viewer.memberId}/>
               ) : workspace === 'messages' ? (
                 <MobileCommunications />
               ) : workspace === 'activity' ? (

@@ -1,5 +1,5 @@
 import QuotePaymentTerms,{mobileStages,stageTerms} from './QuotePaymentTerms';
-import { MobileGalleryPicker, MobileSellerPicker } from './QuotePickers';
+import { MobileGalleryPicker, MobileSellerPicker, MobilePricebookPicker } from './QuotePickers';
 import { t } from './locale';
 import { useRef, useState } from 'react';
 import { FieldText as Text } from './FieldText';
@@ -51,6 +51,7 @@ function draftLines(q: StaffQuote): Line[] {
     preselected: l.preselected,
     imageId: l.imageId,
     catalogItemId: l.catalogItemId,
+    optionId: l.optionId,
     sectionId: l.sectionId,
     taxBps: l.taxBps,
     useDocumentTax: l.useDocumentTax,
@@ -65,6 +66,7 @@ type Change =
   | 'quoteFinancialTerms'
   | 'deposit'
   | 'display'
+  | 'options'
   | 'lines'
   | 'sections'
   | 'reviews';
@@ -82,6 +84,7 @@ export function Draft({
   dirtyChanged: (v: boolean) => void;
 }) {
   const [lines, setLines] = useState(() => draftLines(q)),
+    [options,setOptions] = useState(()=>(q.options??[]).map(({id,name,summary,position,isRecommended})=>({id,name,summary,position,isRecommended}))),
     [sections, setSections] = useState<QuoteSection[]>(q.sections),
     [seller,setSeller]=useState(q.salespersonId),
     [terms, setTerms] = useState(q.terms ?? ''),
@@ -205,6 +208,7 @@ export function Draft({
           throw new Error(t('Enter a deposit percentage from zero to 100.'));
       }
       if (changed.includes('display')) Object.assign(payload, display);
+      if (changed.includes('options')) payload.options=options;
       if (changed.includes('sections')) payload.sections = sections;
       if (changed.includes('reviews')) payload.reviewIds = reviewIds;
       const updated = await saveQuote(q, payload, key.current([q.id, q.revision, payload]));
@@ -412,6 +416,26 @@ export function Draft({
               </Button>
             )}
           </View>
+          {edit && <View style={s.stack}>
+            <Heading small>{t('Proposal options')}</Heading>
+            {options.map(o=><View key={o.id} style={s.panel}>
+              <Input label={t('Option name')} value={o.name} onChangeText={name=>{touch('options');setOptions(options.map(x=>x.id===o.id?{...x,name}:x));}}/>
+              <Input label={t('Option summary')} value={o.summary??''} onChangeText={summary=>{touch('options');setOptions(options.map(x=>x.id===o.id?{...x,summary}:x));}}/>
+              <Check checked={!!o.isRecommended} onPress={()=>{touch('options');setOptions(options.map(x=>({...x,isRecommended:x.id===o.id})));}}>{t('Recommended')}</Check>
+              <Button disabled={busy} onPress={()=>{
+                touch('options');touch('lines');
+                setOptions(options.filter(x=>x.id!==o.id).map((x,i)=>({...x,position:i+1})));
+                setLines(lines.map(l=>l.optionId===o.id?{...l,optionId:null}:l));
+              }}>{t('Remove option')}</Button>
+            </View>)}
+            <Button disabled={busy || options.length>=10} onPress={()=>{touch('options');setOptions([...options,{
+              id:commandId(),name:['Good','Better','Best'][options.length]??t('New option'),summary:'',position:options.length+1,isRecommended:false}]);}}>{t('Add proposal option')}</Button>
+            <MobilePricebookPicker clientId={q.clientId} currency={q.currency} costs={q.canEditCosts} onSelect={item=>{
+              const l={...emptyLine(),catalogItemId:item.id,name:item.name,description:item.description??'',
+                price:minorText(item.unitPriceMinor,q.currency),cost:minorText(item.unitCostMinor??null,q.currency),useDocumentTax:item.taxable,taxBps:0};
+              touch('lines');setLines([...lines,l]);setOpenLine(l.key);
+            }}/>
+          </View>}
           {!lines.length && <Text style={s.small}>{t('No line items yet.')}</Text>}
           {lines.map((l, i) => (
             <View
@@ -518,7 +542,11 @@ export function Draft({
                       />
                     </>
                   )}
-                  {has('FIN-016') && (
+                  {edit && options.length>0 && <View style={s.row}>
+                    {[{id:null,name:t('All proposals')},...options].map(o=><Button key={o.id??'common'}
+                      variant={(l.optionId??null)===o.id?'primary':'secondary'} onPress={()=>line(i,{optionId:o.id,...(o.id?{optional:false,preselected:false}:{})})}>{o.name}</Button>)}
+                  </View>}
+                  {!l.optionId && has('FIN-016') && (
                     <Check
                       disabled={!edit || busy}
                       checked={!!l.optional}
