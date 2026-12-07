@@ -22,7 +22,7 @@ interface Procedure {
 }
 const summary=['id','displayName','kind','lifecycle','archived','revision','leadSourceId','billingAddress'];
 const contact=['id','revision','displayName','roleLabel','billingContact','hubAccess','emailAllowed','smsAllowed','methods'];
-const property=['id','revision','clientId','label','addressLine','city','region','postalCode','countryCode','latitude','longitude','contactIds'];
+const property=['id','archivedAt','revision','clientId','label','addressLine','city','region','postalCode','countryCode','latitude','longitude','contactIds'];
 const service=['id','name','unitPriceMinor','currency','durationMinutes','quantityAllowed','published'];
 const published=['formId','version','token'];
 const confirmation=['requestId','status','jobId','visitId','assessmentId','scheduleItemId','startsAt','endsAt','timezone'];
@@ -121,7 +121,7 @@ export const customerResolvers={
       }
       const available:string[]=[];
       for(const [name,feature] of Object.entries({editClient:'OPS001',createProperty:'OPS006',updateProperty:'OPS008',createClientContact:'OPS003',
-        updateClientContact:'OPS003',setContactMethods:'OPS002',assignPropertyContact:'OPS007',setClientArchived:'OPS014',convertLead:'OPS010',
+        updateClientContact:'OPS003',setContactMethods:'OPS002',assignPropertyContact:'OPS007',bulkTagClients:'OPS013',setClientArchived:'OPS014',convertLead:'OPS010',
         recordInquiry:'OPS022',issueHubInvitation:'OPS003',startHubPreview:'CC-007'})) {
         const commandTarget=name==='recordInquiry'?{tenantId:ctx.actor.tenantId,id:ctx.actor.memberId,ownerId:ctx.actor.memberId}:target;
         const command={surface:'ui' as const,operation:'write' as const,featureId:feature,target:commandTarget};
@@ -135,7 +135,7 @@ export const customerResolvers={
     staffClientDirectory: (_:unknown,input:Parameters<typeof staffClientDirectory>[2],ctx:ApiContext)=>
       withStaffContext(ctx,false,(db,p)=>staffClientDirectory(db,p,input)),
     clientDirectory:staff(op('OPS001','collection',['search','archived','limit','afterId','tag'],summary),crm.clientDirectory),
-    clientDetail:staff(op('OPS001','client',['clientId'],[...summary,'properties','contacts','tags','attributions']),crm.clientDetail),
+    clientDetail:staff(op('OPS001','client',['clientId','includeArchivedProperties'],[...summary,'properties','contacts','tags','attributions']),crm.clientDetail),
     duplicateCandidates:staff(op('OPS001','collection',['email','phone'],summary),crm.duplicateCandidates),
     leadSources:staff(op('OPS001','collection',[],['id','name','origin'],false,'leadSources'),crm.leadSources),
     intakeRequests:staff(op('OPS022','collection',['limit','afterId','bucket'],requestList,false,'intakeRequests'),intake.listIntakeRequests),
@@ -152,8 +152,8 @@ export const customerResolvers={
     createClient:staff(op('OPS001','new',['requestId','displayName','kind','lifecycle','contact','leadSourceId','attribution','billingAddress'],summary,true,'createClient'),crm.createClient),
     editClient:staff(op('OPS001','client',['requestId','clientId','expectedRevision','displayName','kind','leadSourceId','billingAddress'],summary,true,'editClient'),crm.editClient),
     createClientContact:staff(op('OPS003','client',['requestId','clientId',...contact.filter(k=>!['id','revision'].includes(k))],contact,true),crm.createClientContact),
-    createProperty:staff(op('OPS006','client',['requestId',...property.filter(k=>!['id','revision','contactIds'].includes(k))],property,true),crm.createProperty),
-    updateProperty:staff(op('OPS008','client',['requestId','propertyId','expectedRevision',...property.filter(k=>!['id','revision','contactIds'].includes(k))],property,true),crm.updateProperty),
+    createProperty:staff(op('OPS006','client',['requestId',...property.filter(k=>!['id','archivedAt','revision','contactIds'].includes(k))],property,true),crm.createProperty),
+    updateProperty:staff(op('OPS008','client',['requestId','propertyId','expectedRevision',...property.filter(k=>!['id','archivedAt','revision','contactIds'].includes(k))],property,true),crm.updateProperty),
     updateClientContact:staff(op('OPS003','client',['requestId','clientId','contactId','expectedRevision',...contact.filter(k=>!['id','revision'].includes(k))],contact,true),crm.updateClientContact),
     recordInquiry:staff(op('OPS022','new',['commandId','clientId','propertyId','summary'],['id'],true),intake.recordInquiry),
     setContactMethods:staff(op('OPS002','client',['requestId','clientId','contactId','methods'],contact,true),crm.setContactMethods),
@@ -161,6 +161,8 @@ export const customerResolvers={
     convertLead:staff(op('OPS010','client',['requestId','clientId'],summary,true),crm.convertLead),
     saveLeadSource:staff(op('OPS011','tenant',['requestId','name'],['id','name','origin'],true),crm.saveLeadSource),
     setClientArchived:staff(op('OPS014','client',['requestId','clientId','archived','expectedRevision'],summary,true),crm.setClientArchived),
+    archiveProperty:staff(op('OPS008','client',['requestId','clientId','propertyId','expectedRevision'],property,true),crm.archiveProperty),
+    restoreProperty:staff(op('OPS008','client',['requestId','clientId','propertyId','expectedRevision'],property,true),crm.restoreProperty),
     bulkTagClients:staff(op('OPS013','clients',['requestId','clientIds','add','remove'],[],true),crm.bulkTagClients),
     publishBookingForm:staff(op('OPS023','tenant',['commandId','formId','expectedVersion','name','slug','bookingType','approvalRequired','accentColor','logoUpload','timezone','pages','serviceIds','serviceArea','allowedPostalCodes','workWindows','leadMinutes','slotIntervalMinutes','isDefault','visibleInHub'],published,true),intake.publishIntakeForm),
     setBookableService:staff(op('OPS029','tenant',['commandId','serviceId','name','description','unitPriceMinor','durationMinutes','quantityAllowed','published'],service,true),

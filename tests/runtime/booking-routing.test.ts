@@ -29,3 +29,18 @@ test('Google routing sends coordinate-only requests, handles unreachable paths a
   assert.equal(send.mock.callCount(), 3);
   assert.equal(await new LocalBookingRoutes().seconds(from, from), 0);
 });
+
+test('arrival maps use the Google driving polyline in longitude/latitude order', async (t) => {
+  const origin = { latitude: 44, longitude: -73 }, destination = { latitude: 45, longitude: -74 };
+  const coordinates = [[-73, 44], [-73.5, 44.25], [-74, 45]];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    assert.deepEqual(body.origin.location.latLng, origin);
+    assert.deepEqual(body.destination.location.latLng, destination);
+    assert.equal(body.polylineEncoding, 'GEO_JSON_LINESTRING');
+    assert.equal(new Headers(init.headers).get('X-Goog-FieldMask'), 'routes.polyline.geoJsonLinestring');
+    return Response.json({ routes: [{ polyline: { geoJsonLinestring: { type: 'LineString', coordinates } } }] });
+  });
+  const path = await new GoogleBookingRoutes('fixture-key').path(origin, destination);
+  assert.deepEqual(path, [origin, { latitude: 44.25, longitude: -73.5 }, destination]);
+});

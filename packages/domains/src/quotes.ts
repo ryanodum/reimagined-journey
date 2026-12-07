@@ -55,7 +55,7 @@ export async function createQuote(db: PoolClient, ctx: QuoteContext, input: Crea
       input.propertyId &&
       !(
         await db.query(
-          'SELECT FROM properties WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND merged_into IS NULL',
+          'SELECT FROM properties WHERE tenant_id=$1 AND client_id=$2 AND id=$3 AND merged_into IS NULL AND archived_at IS NULL',
           [t, c, uuid(input.propertyId)],
         )
       ).rowCount
@@ -180,7 +180,7 @@ export async function convertQuoteToJob(
       !prop ||
       !(
         await db.query(
-          'SELECT FROM properties WHERE tenant_id=$1 AND id=$2 AND client_id=$3 AND merged_into IS NULL',
+          'SELECT FROM properties WHERE tenant_id=$1 AND id=$2 AND client_id=$3 AND merged_into IS NULL AND archived_at IS NULL',
           [t, uuid(prop), quote.clientId],
         )
       ).rowCount

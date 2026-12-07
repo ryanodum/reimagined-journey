@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { graph, message, staffPost, titleCase } from '../lib/staff';
 import { WorkspaceContext } from './WorkspaceContext';
 import { useWebLocale } from './WebLocale';
@@ -203,7 +203,25 @@ export function Shell({
   tool(true, '/settings/language', 'Language');
   tool(true, '/accounts', 'Switch workspace');
   tool(true, '/support', 'Support and onboarding', 'help');
+  tool(has('quotes'),'/pricebook','Pricebook','quotes');
+  tool(has('jobs'),'/inventory','Inventory','jobs');
+  tool(has('jobs'),'/inventory/replenishment','Replenishment','jobs');
+  tool(admin || role==='manager','/workforce/business-units','Business units','team');
+  tool(has('schedule'),'/workforce/dispatch-pro','Dispatch Pro','schedule');
+  tool(has('jobs'),'/projects','Commercial projects','jobs');
+  tool(has('clients'),'/memberships','Memberships','clients');
+  tool(true,'/workforce/commissions','Commissions','team');
+  tool(admin,'/bookkeeping','Bookkeeping','invoices');
+  tool(admin,'/financial-services','Financial services','invoices');
   const pages = [...primary, ...work, ...business, settings, ...more].filter((p) => has(p.area));
+  const groupFor=(href:string)=>{
+    if(['/requests','/quotes','/clients','/pipeline','/pricebook','/memberships','/forms'].includes(href))return 'Sales';
+    if(['/billing','/expenses','/reports','/financial-services','/bookkeeping'].includes(href))return 'Finance';
+    if(href.startsWith('/workforce') && !href.endsWith('dispatch-pro'))return 'Workforce';
+    if(['/marketing','/automations','/website','/communications','/receptionist','/messages'].includes(href))return 'Marketing';
+    if(['/today','/schedule','/jobs','/inventory','/inventory/replenishment','/projects','/field-records','/workforce/dispatch-pro'].includes(href))return 'Operations';
+    return 'Settings';
+  };
   const matchingPages = pages.filter((p) =>
     t(p.label).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
   );
@@ -289,11 +307,10 @@ export function Shell({
               </button>
             </div>
             <nav className="office-primary" aria-label={t('Workspace navigation')}>
-              {primary.filter((p) => has(p.area)).map(link)}
-              {work.some((p) => has(p.area)) && <small>{t('Work')}</small>}
-              {work.filter((p) => has(p.area)).map(link)}
-              <small>{t('Business')}</small>
-              {business.filter((p) => has(p.area)).map(link)}
+              {['Operations','Sales','Finance','Workforce','Marketing','Settings'].map(group=>{
+                const entries=pages.filter(p=>groupFor(p.href)===group);
+                return entries.length>0 && <Fragment key={group}><small>{t(group)}</small>{entries.map(link)}</Fragment>;
+              })}
               <button data-office-tools onClick={() => open('tools')}>
                 <OfficeIcon name="more" />
                 {t('Workspace tools')}

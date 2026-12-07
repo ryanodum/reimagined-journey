@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { LocationMap } from '@fsm/ui/location-map';
 type Point = { latitude: number; longitude: number };
 type Arrival = Point & {
   motion: string;
@@ -9,32 +10,9 @@ type Arrival = Point & {
   arrivalWindowMinutes: number | null;
   scheduledStart: string | null;
   destination: Point | null;
+  route: Point[];
   technician: { displayName: string; bio: string | null; avatarUrl: string | null };
 };
-function ArrivalMap({ vehicle, property }: { vehicle: Point; property: Point }) {
-  const dx =
-    (((vehicle.longitude - property.longitude + 540) % 360) - 180) *
-    Math.cos((property.latitude * Math.PI) / 180);
-  const dy = vehicle.latitude - property.latitude,
-    scale = Math.min(204 / Math.max(Math.abs(dx), 0.001), 92 / Math.max(Math.abs(dy), 0.001));
-  const x = 160 + (dx * scale) / 2,
-    y = 80 - (dy * scale) / 2;
-  return (
-    <figure>
-      <svg
-        role="img"
-        aria-label="Relative positions of your technician and service address, north up"
-        viewBox="0 0 320 160"
-        style={{ width: '100%', maxWidth: 480, background: '#edf4f1', borderRadius: 12 }}
-      >
-        <path d={`M ${320 - x} ${160 - y} L ${x} ${y}`} stroke="#697e78" strokeDasharray="4 5" />
-        <rect x={320 - x - 8} y={160 - y - 8} width="16" height="16" fill="#774b26" />
-        <circle cx={x} cy={y} r="6" fill="#006f68" stroke="white" strokeWidth="2" />
-      </svg>
-      <figcaption>● Technician &nbsp; ■ Service address</figcaption>
-    </figure>
-  );
-}
 export function ArrivalStatus({ token }: { token: string }) {
   const [arrival, setArrival] = useState<Arrival | null>(null),
     [loading, setLoading] = useState(true);
@@ -90,9 +68,9 @@ export function ArrivalStatus({ token }: { token: string }) {
           {time(new Date(start.getTime() + arrival.arrivalWindowMinutes * 60000))}
         </p>
       )}
-      {arrival.destination && <ArrivalMap vehicle={arrival} property={arrival.destination} />}
+      {arrival.destination && <LocationMap technician={arrival} destination={arrival.destination} route={arrival.route} />}
       <p>
-        Vehicle {arrival.motion} · Updated {time(new Date(arrival.observedAt))}
+        Technician {arrival.motion} · Updated {time(new Date(arrival.observedAt))}
       </p>
       <a
         rel="noreferrer"

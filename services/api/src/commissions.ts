@@ -3,7 +3,7 @@ import { staffOperation } from './change-orders.ts';
 export const commissionsSchema = `
  type CommissionTier {minAmountMinor:String!,maxAmountMinor:String,rateBps:Int!}
  type CommissionRule {id:ID!,name:String!,mode:String!,triggerEvent:String!,appliesToMemberId:ID,appliesToRoleKey:String,appliesToCategoryId:ID,appliesToCatalogItemId:ID,flatAmountMinor:String,rateBps:Int,splitMode:String!,priority:Int!,active:Boolean!,tiers:[CommissionTier!]!}
- type CommissionEntry {id:ID!,ruleId:ID!,ruleName:String!,memberId:ID!,memberName:String!,jobId:ID,invoiceId:ID,currency:String!,commissionAmountMinor:String!,earnedOn:String!,status:String!,payPeriodId:ID,basisAmountMinor:String,calculationDetail:Answers}
+ type CommissionEntry {id:ID!,ruleId:ID!,ruleName:String!,memberId:ID!,memberName:String!,jobName:String,invoiceNumber:String,jobId:ID,invoiceId:ID,currency:String!,commissionAmountMinor:String!,earnedOn:String!,status:String!,payPeriodId:ID,basisAmountMinor:String,calculationDetail:Answers}
  type CommissionCalculation {created:Int!}
  input CommissionTierInput {minAmountMinor:String!,maxAmountMinor:String,rateBps:Int!}
  input CommissionRuleInput {commandId:ID!,id:ID,name:String!,mode:String!,triggerEvent:String,appliesToMemberId:ID,appliesToRoleKey:String,appliesToCategoryId:ID,appliesToCatalogItemId:ID,flatAmountMinor:String,rateBps:Int,splitMode:String,priority:Int,tiers:[CommissionTierInput!]}

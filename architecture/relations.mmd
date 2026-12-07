@@ -282,6 +282,7 @@ erDiagram
   media_index_jobs
   media_library_reuses
   media_object_deletions
+  member_live_locations
   member_notification_preferences
   member_permissions
   member_skills
@@ -595,6 +596,7 @@ erDiagram
   vehicle_enrollments
   vehicle_sms_sim_mailbox
   vendors
+  visit_arrival_shares
   visit_patterns
   visits
   voip_calls
@@ -703,6 +705,7 @@ erDiagram
   business_sites ||..o{ site_releases : "tenant_id,site_id"
   business_sites ||..o{ site_visits : "tenant_id,site_id"
   business_units ||..o{ capacity_buckets : "tenant_id,business_unit_id"
+  business_units |o..o{ clients : "tenant_id,business_unit_id"
   business_units |o..o{ invoices : "tenant_id,business_unit_id"
   business_units |o..o{ jobs : "tenant_id,business_unit_id"
   business_units |o..o{ members : "tenant_id,business_unit_id"
@@ -1336,6 +1339,7 @@ erDiagram
   members |o..o{ media_assets : "tenant_id,created_by"
   members ||..o{ media_index_jobs : "tenant_id,requested_by"
   members ||..o{ media_library_reuses : "tenant_id,linked_by"
+  members ||..o{ member_live_locations : "tenant_id,member_id"
   members ||..o{ member_notification_preferences : "tenant_id,member_id"
   members ||..o{ member_permissions : "tenant_id,changed_by"
   members ||..o{ member_permissions : "tenant_id,member_id"
@@ -1460,6 +1464,7 @@ erDiagram
   members ||..o{ time_entries : "tenant_id,member_id"
   members ||..o{ treasury_cardholders : "tenant_id,member_id"
   members ||..o{ vehicle_enrollments : "tenant_id,member_id"
+  members ||..o{ visit_arrival_shares : "tenant_id,member_id"
   members |o..o{ visit_patterns : "tenant_id,authorized_by"
   members |o..o{ visits : "tenant_id,completed_by"
   members |o..o{ voip_calls : "tenant_id,answered_by_member_id"
@@ -2097,6 +2102,7 @@ erDiagram
   tenants ||..o{ media_index_jobs : "tenant_id"
   tenants ||..o{ media_library_reuses : "tenant_id"
   tenants ||..o{ media_object_deletions : "tenant_id"
+  tenants ||..o{ member_live_locations : "tenant_id"
   tenants ||..o{ member_notification_preferences : "tenant_id"
   tenants ||..o{ member_permissions : "tenant_id"
   tenants ||..o{ member_skills : "tenant_id"
@@ -2379,6 +2385,7 @@ erDiagram
   tenants ||..o{ vehicle_enrollments : "tenant_id"
   tenants ||..o{ vehicle_sms_sim_mailbox : "tenant_id"
   tenants ||..o{ vendors : "tenant_id"
+  tenants ||..o{ visit_arrival_shares : "tenant_id"
   tenants ||..o{ visit_patterns : "tenant_id"
   tenants ||..o{ visits : "tenant_id"
   tenants ||..o{ voip_calls : "tenant_id"
@@ -2434,6 +2441,7 @@ erDiagram
   visits ||..o{ receptionist_visit_changes : "tenant_id,visit_id"
   visits |o..o{ recurring_invoice_cycles : "tenant_id,job_id,visit_id"
   visits ||..o{ vehicle_arrival_messages : "tenant_id,visit_id"
+  visits ||..o{ visit_arrival_shares : "tenant_id,visit_id"
   visits ||..o{ work_geofence_states : "tenant_id,visit_id"
   voip_calls ||..o{ call_qa_scorecards : "tenant_id,call_id"
   voip_calls ||..o{ voip_voicemails : "tenant_id,call_id"

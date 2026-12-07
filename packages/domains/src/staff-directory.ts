@@ -5,7 +5,7 @@ import { buildScopedReportSource, reportCatalog } from './reporting.ts';
 import { TeamError } from './team.ts';
 
 type ClientView = 'all' | 'booked' | 'owed' | 'leads' | 'archived';
-type Selection = { search?: string; view?: ClientView; offset?: number };
+type Selection = { tag?: string; search?: string; view?: ClientView; offset?: number };
 export function clientDirectoryScope(p: TrustedPolicyContext) {
   const scope = grantedScope(p.grants, 'clients', 'read');
   const target = { id: p.account.id, tenantId: p.account.id, collection: true };
@@ -58,7 +58,7 @@ export async function staffClientDirectory(db: PoolClient, p: TrustedPolicyConte
     visible AS (SELECT c.id,c.display_name AS name,c.kind,c.lifecycle,p.address,p.city,v.day,
       coalesce(b.balances,'[]'::jsonb) AS balances,coalesce(b.owed,false) owes
       FROM clients c LEFT JOIN LATERAL (SELECT address_line AS address,city FROM properties
-        WHERE tenant_id=c.tenant_id AND client_id=c.id AND merged_into IS NULL ORDER BY id LIMIT 1) p ON true
+        WHERE tenant_id=c.tenant_id AND client_id=c.id AND merged_into IS NULL AND archived_at IS NULL ORDER BY id LIMIT 1) p ON true
       LEFT JOIN next_visits v ON v."clientId"=c.id LEFT JOIN amounts b ON b."clientId"=c.id
       WHERE c.tenant_id=$1 AND ${clientVisibilityPredicate('$7', '$8')} AND c.merged_into IS NULL
       AND (c.archived_at IS NOT NULL)=($9='archived') AND ($10='' OR lower(c.display_name) LIKE $11
@@ -66,9 +66,11 @@ export async function staffClientDirectory(db: PoolClient, p: TrustedPolicyConte
          AND lower(concat_ws(' ',pr.address_line,pr.city,pr.postal_code)) LIKE $11)
        OR EXISTS(SELECT FROM contacts ct JOIN contact_methods m ON (m.tenant_id,m.contact_id)=(ct.tenant_id,ct.id)
          WHERE ct.tenant_id=c.tenant_id AND ct.client_id=c.id AND m.normalized_value LIKE $11))),
-    filtered AS (SELECT * FROM visible WHERE ($9!='booked' OR day IS NOT NULL) AND ($9!='owed' OR owes) AND ($9!='leads' OR lifecycle='lead')),
+    tagged AS (SELECT a.client_id,t.label FROM client_tag_assignments a JOIN client_tags t ON(t.tenant_id,t.id)=(a.tenant_id,a.tag_id)
+      JOIN visible v ON v.id=a.client_id WHERE a.tenant_id=$1),
+    filtered AS (SELECT * FROM visible WHERE ($13::text IS NULL OR id IN(SELECT client_id FROM tagged WHERE label=$13)) AND ($9!='booked' OR day IS NOT NULL) AND ($9!='owed' OR owes) AND ($9!='leads' OR lifecycle='lead')),
     page AS (SELECT * FROM filtered ORDER BY day NULLS LAST,lower(name),id LIMIT 25 OFFSET $12)
-    SELECT (SELECT count(*)::int FROM filtered) total,
+    SELECT ARRAY(SELECT DISTINCT label FROM tagged ORDER BY label) AS tags,(SELECT count(*)::int FROM filtered) total,
       (SELECT count(*)::int FROM visible) AS "allCount",
       (SELECT count(*)::int FROM visible WHERE day IS NOT NULL) AS "bookedCount",
       (SELECT count(*)::int FROM visible WHERE owes) AS "owedCount",
@@ -88,6 +90,7 @@ export async function staffClientDirectory(db: PoolClient, p: TrustedPolicyConte
       search,
       '%' + search.toLowerCase().replace(/[\\%_]/g, '\\$&') + '%',
       offset,
+      input.tag?.trim() || null,
     ],
   );
   return { ...page, canVisit, canBill };

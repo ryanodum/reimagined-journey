@@ -1,19 +1,31 @@
-import type { BookingPoint } from './booking-routing.ts';
+import { configuredBookingRoutes, type BookingPoint } from './booking-routing.ts';
 import { DispatchError } from './dispatch-read.ts';
 
+type Matrix = (number | null)[][];
 export interface DispatchRoutingPort {
-  distances(points: BookingPoint[]): Promise<(number | null)[][]>;
+  metrics(points: BookingPoint[]): Promise<{ meters: Matrix; seconds: Matrix }>;
+  distances(points: BookingPoint[], metric?: 'meters' | 'seconds'): Promise<(number | null)[][]>;
 }
 export class LocalDispatchRouting implements DispatchRoutingPort {
-  async distances(points: BookingPoint[]) {
+  async metrics(points: BookingPoint[]) {
+    const [meters, seconds] = await Promise.all([this.distances(points), this.distances(points, 'seconds')]);
+    return { meters, seconds };
+  }
+  distances(points: BookingPoint[]): Promise<number[][]>;
+  distances(points: BookingPoint[], metric: 'meters' | 'seconds'): Promise<(number | null)[][]>;
+  async distances(points: BookingPoint[], metric: 'meters' | 'seconds' = 'meters') {
+    if (metric === 'seconds') {
+      const routes = configuredBookingRoutes();
+      return Promise.all(points.map((from) => Promise.all(points.map((to) => routes.seconds(from, to)))));
+    }
     return points.map((a) =>
       points.map((b) => {
         const lon = Math.abs(a.longitude - b.longitude),
           lat = Math.abs(a.latitude - b.latitude);
         return Math.round(
-          111195 * (lat + Math.min(lon, 360 - lon) * Math.cos(((a.latitude + b.latitude) * Math.PI) / 360))
+          111195 * (lat + Math.min(lon, 360 - lon) * Math.cos(((a.latitude + b.latitude) * Math.PI) / 360)),
         );
-      })
+      }),
     );
   }
 }
@@ -22,9 +34,16 @@ export class GoogleDispatchRouting implements DispatchRoutingPort {
   constructor(key: string) {
     this.key = key;
   }
-  async distances(points: BookingPoint[]) {
+  async distances(points: BookingPoint[], metric: 'meters' | 'seconds' = 'meters') {
+    return (await this.matrix(points, metric === 'seconds'))[metric];
+  }
+  metrics(points: BookingPoint[]) {
+    return this.matrix(points, true);
+  }
+  private async matrix(points: BookingPoint[], requireDuration: boolean) {
     if (!this.key) throw new DispatchError('UNAVAILABLE', 'Google Routes credentials are unavailable.');
     const result: (number | null)[][] = points.map(() => points.map(() => null));
+    const seconds: Matrix = points.map(() => points.map(() => null));
     for (let a = 0; a < points.length; a += 25)
       for (let b = 0; b < points.length; b += 25) {
         const waypoint = (p: BookingPoint) => ({ waypoint: { location: { latLng: p } } });
@@ -37,15 +56,15 @@ export class GoogleDispatchRouting implements DispatchRoutingPort {
             headers: {
               'Content-Type': 'application/json',
               'X-Goog-Api-Key': this.key,
-              'X-Goog-FieldMask': 'originIndex,destinationIndex,status,condition,distanceMeters'
+              'X-Goog-FieldMask': 'originIndex,destinationIndex,status,condition,distanceMeters,duration',
             },
             body: JSON.stringify({
               origins,
               destinations,
               travelMode: 'DRIVE',
-              routingPreference: 'TRAFFIC_UNAWARE'
+              routingPreference: 'TRAFFIC_UNAWARE',
             }),
-            signal: AbortSignal.timeout(6000)
+            signal: AbortSignal.timeout(6000),
           });
         } catch {
           throw new DispatchError('UNAVAILABLE', 'Road distance estimates are unavailable.');
@@ -56,6 +75,7 @@ export class GoogleDispatchRouting implements DispatchRoutingPort {
           destinationIndex?: number;
           condition?: string;
           distanceMeters?: number;
+          duration?: string;
           status?: { code?: number };
         }[];
         try {
@@ -87,13 +107,16 @@ export class GoogleDispatchRouting implements DispatchRoutingPort {
             !row.status?.code &&
             Number.isSafeInteger(meters) &&
             meters >= 0
-          )
+          ) {
+            if (requireDuration && !/^\d+(?:\.\d+)?s$/.test(row.duration ?? ''))
+              throw new DispatchError('UNAVAILABLE', 'Driving duration unavailable.');
             result[a + i][b + j] = meters;
-          else if (row.condition !== 'ROUTE_NOT_FOUND')
+            if (row.duration) seconds[a + i][b + j] = Math.ceil(Number(row.duration.slice(0, -1)));
+          } else if (row.condition !== 'ROUTE_NOT_FOUND')
             throw new DispatchError('UNAVAILABLE', 'A road distance could not be verified.');
         }
       }
-    return result;
+    return { meters: result, seconds };
   }
 }
 export function dispatchRouter(): DispatchRoutingPort {
@@ -104,17 +127,30 @@ export function dispatchRouter(): DispatchRoutingPort {
 }
 
 /** Exact open path for ordinary routes; larger rounds use a nearest feasible start and bounded two-opt improvement. */
-export function routeOrder(matrix: (number | null)[][], first: number | null, last: number | null): number[] {
+export function routeOrder(
+  matrix: (number | null)[][],
+  first: number | null,
+  last: number | null,
+  depot: { start?: (number | null)[]; end?: (number | null)[] } = {},
+): number[] {
   const n = matrix.length;
-  if (n < 2) return n ? [0] : [];
+  const arrival = (i: number) => (depot.start ? (depot.start[i] ?? Infinity) : 0);
+  const departure = (i: number) => (depot.end ? (depot.end[i] ?? Infinity) : 0);
+  if (n === 0) return [];
+  if (n === 1) {
+    if (!Number.isFinite(arrival(0) + departure(0)))
+      throw new DispatchError('CONFLICT', 'No driving route connects the depot and visit.');
+    return [0];
+  }
   const d = (i: number, j: number) => matrix[i][j] ?? Infinity;
-  const length = (path: number[]) => path.slice(1).reduce((sum, v, i) => sum + d(path[i], v), 0);
+  const length = (path: number[]) =>
+    path.slice(1).reduce((sum, v, i) => sum + d(path[i], v), arrival(path[0]) + departure(path[n - 1]));
   const starts = first === null ? Array.from({ length: n }, (_, i) => i).filter((i) => i !== last) : [first];
   if (n <= 13) {
     const full = (1 << n) - 1,
       cost = new Float64Array((full + 1) * n).fill(Infinity),
       prev = new Int16Array(cost.length).fill(-1);
-    for (const i of starts) cost[(1 << i) * n + i] = 0;
+    for (const i of starts) cost[(1 << i) * n + i] = arrival(i);
     for (let mask = 1; mask < full; mask++)
       for (let from = 0; from < n; from++) {
         const current = cost[mask * n + from];
@@ -132,8 +168,10 @@ export function routeOrder(matrix: (number | null)[][], first: number | null, la
         }
       }
     let end = last ?? 0;
-    if (last === null) for (let j = 1; j < n; j++) if (cost[full * n + j] < cost[full * n + end]) end = j;
-    if (!Number.isFinite(cost[full * n + end]))
+    if (last === null)
+      for (let j = 1; j < n; j++)
+        if (cost[full * n + j] + departure(j) < cost[full * n + end] + departure(end)) end = j;
+    if (!Number.isFinite(cost[full * n + end] + departure(end)))
       throw new DispatchError('CONFLICT', 'No driving route connects the selected visits.');
     const path: number[] = [];
     let mask = full;
@@ -167,6 +205,7 @@ export function routeOrder(matrix: (number | null)[][], first: number | null, la
     return Number.isFinite(length(path)) ? path : [];
   }
   let path: number[] = [];
+  starts.sort((a, b) => arrival(a) - arrival(b));
   for (const seed of starts) {
     path = nearest(seed);
     if (path.length) break;
@@ -188,8 +227,13 @@ export function routeOrder(matrix: (number | null)[][], first: number | null, la
     for (let i = first === null ? 0 : 1; i < n - 1; i++)
       for (let j = i + 1; j < n - (last === null ? 0 : 1); j++) {
         if (unreachable[j] !== unreachable[i]) continue;
-        const incoming = i ? d(path[i - 1], path[j]) - d(path[i - 1], path[i]) : 0;
-        const outgoing = j < n - 1 ? d(path[i], path[j + 1]) - d(path[j], path[j + 1]) : 0;
+        const incoming = i
+          ? d(path[i - 1], path[j]) - d(path[i - 1], path[i])
+          : arrival(path[j]) - arrival(path[i]);
+        const outgoing =
+          j < n - 1
+            ? d(path[i], path[j + 1]) - d(path[j], path[j + 1])
+            : departure(path[i]) - departure(path[j]);
         const difference = incoming + outgoing + delta[j] - delta[i];
         if (difference < best) {
           best = difference;

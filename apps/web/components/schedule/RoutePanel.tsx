@@ -1,7 +1,7 @@
 'use client';
 import { useRef, useState } from 'react';
 import { Alert } from '../ui';
-import { message } from '../../lib/staff';
+import { graph, message } from '../../lib/staff';
 import { dispatchCommand, type Item, type Resources, type Route } from './model';
 import { MasterRoute } from './MasterRoute';
 import { Panel, commandKey } from './WorkPanels';
@@ -28,6 +28,13 @@ export function RoutePanel({
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
+  const [rebalanceDays, setRebalance] = useState(true);
+  const [depot, setDepot] = useState({ startLat: '', startLon: '', endLat: '', endLon: '', address: '' });
+  const point = (lat: string, lon: string) =>
+    lat.trim() && lon.trim() ? { latitude: Number(lat), longitude: Number(lon) } : undefined;
+  const startPoint = point(depot.startLat, depot.startLon),
+    endPoint = point(depot.endLat, depot.endLon);
+  const incomplete = !!depot.startLat !== !!depot.startLon || !!depot.endLat !== !!depot.endLon;
   const key = useRef({ id: '', payload: '' });
   const route = routes.find((r) => r.memberId === member && r.day === day),
     arranged = new Map(route?.stops.map((s) => [s.itemId, s]) ?? []);
@@ -86,32 +93,44 @@ export function RoutePanel({
             ))}
           </select>
         </label>
-        {!member && <p>Each active worker’s open anytime visits will be optimized separately. Existing pinned stops are preserved.</p>}
-        {member && <>
-        <h3>Anytime visits · {day}</h3>
-        {!stops.length && <p>No open anytime visits assigned to this worker on this date.</p>}
-        <ol className="dc-stops">
-          {stops.map((i) => (
-            <li key={i.id}>
-              <strong>{i.title}</strong>
-              <label>
-                Endpoint for {i.title}
-                <select
-                  aria-label={'Endpoint for ' + i.title}
-                  value={arranged.get(i.id)?.pin ?? ''}
-                  onChange={(e) =>
-                    perform('pin', { memberId: member, day, visitId: i.visitId, pin: e.target.value || null })
-                  }
-                >
-                  <option value="">Flexible stop</option>
-                  <option value="first">Pin first</option>
-                  <option value="last">Pin last</option>
-                </select>
-              </label>
-            </li>
-          ))}
-        </ol>
-        </>}
+        {!member && (
+          <p>
+            Each active worker’s open anytime visits will be optimized separately. Existing pinned stops are
+            preserved.
+          </p>
+        )}
+        {member && (
+          <>
+            <h3>Anytime visits · {day}</h3>
+            {!stops.length && <p>No open anytime visits assigned to this worker on this date.</p>}
+            <ol className="dc-stops">
+              {stops.map((i) => (
+                <li key={i.id}>
+                  <strong>{i.title}</strong>
+                  <label>
+                    Endpoint for {i.title}
+                    <select
+                      aria-label={'Endpoint for ' + i.title}
+                      value={arranged.get(i.id)?.pin ?? ''}
+                      onChange={(e) =>
+                        perform('pin', {
+                          memberId: member,
+                          day,
+                          visitId: i.visitId,
+                          pin: e.target.value || null,
+                        })
+                      }
+                    >
+                      <option value="">Flexible stop</option>
+                      <option value="first">Pin first</option>
+                      <option value="last">Pin last</option>
+                    </select>
+                  </label>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
         <label>
           Optimize from {day}
           <select
@@ -126,11 +145,67 @@ export function RoutePanel({
             ))}
           </select>
         </label>
+        {days > 1 && (
+          <label>
+            <input type="checkbox" checked={rebalanceDays} onChange={(e) => setRebalance(e.target.checked)} />
+            Balance flexible visits across selected days
+          </label>
+        )}
+        <fieldset>
+          <legend>Route endpoints</legend>
+          {(
+            [
+              ['startLat', 'Start latitude'],
+              ['startLon', 'Start longitude'],
+              ['endLat', 'End latitude'],
+              ['endLon', 'End longitude'],
+            ] as const
+          ).map(([k, label]) => (
+            <label key={k}>
+              {label}
+              <input
+                type="number"
+                step="any"
+                value={depot[k]}
+                onChange={(e) => setDepot({ ...depot, [k]: e.target.value })}
+              />
+            </label>
+          ))}
+          <label>
+            Default depot address{' '}
+            <input value={depot.address} onChange={(e) => setDepot({ ...depot, address: e.target.value })} />
+          </label>
+          <button
+            type="button"
+            disabled={!depot.address.trim() || !startPoint}
+            onClick={async () => {
+              try {
+                await graph('mutation($i:DispatchDepotInput!){setRouteDepot(input:$i)}', {
+                  i: { commandId: crypto.randomUUID(), address: depot.address, point: startPoint },
+                });
+                setNotice('Default depot saved.');
+              } catch (e) {
+                setError(message(e));
+              }
+            }}
+          >
+            Save start as default depot
+          </button>
+        </fieldset>
         <button
           className="primary"
-          disabled={!resources.members.length}
+          disabled={!resources.members.length || incomplete}
           type="button"
-          onClick={() => perform('optimize', { memberId: member || null, fromDay: day, days })}
+          onClick={() =>
+            perform('optimize', {
+              memberId: member || null,
+              fromDay: day,
+              days,
+              startPoint,
+              endPoint,
+              rebalanceDays,
+            })
+          }
         >
           {member ? 'Optimize route' : 'Optimize team routes'}
         </button>

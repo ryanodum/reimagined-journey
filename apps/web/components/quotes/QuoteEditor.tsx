@@ -1,4 +1,6 @@
 'use client';
+import { RecordBusinessUnit } from '../BusinessUnitsPanel';
+import { RecordCustomFields } from '../RecordCustomFields';
 import { useWebLocale } from '../WebLocale';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -215,6 +217,8 @@ export function QuoteEditor({ id }: { id: string }) {
         </div>
       </header>
       <Alert>{error}</Alert>
+      <RecordBusinessUnit kind="quote" id={id}/>
+      <RecordCustomFields entityKind="quote" entityId={id}/>
       <Feedback>{notice}</Feedback>
       {latest && comparison && <section className="quote-panel" aria-label="Quote revision review">
         <h2>{canReapply ? 'A newer quote revision is available' : 'This quote can no longer be edited with your current access'}</h2>

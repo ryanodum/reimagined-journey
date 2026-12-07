@@ -1,4 +1,5 @@
 'use client';
+import { DispatchProPanel } from '../DispatchProPanel';
 import { useWebLocale } from '../WebLocale';
 import '../operations.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -44,6 +45,7 @@ export function DispatchBoard() {
     [weekStart,setWeekStart] = useState(1),
     [layout, setLayout] = useState<CalendarLayout>('day'),
     [teamView, setTeamView] = useState(true);
+  const [recommend, setRecommend] = useState(false);
   const [showCompactTools, setShowCompactTools] = useState(false);
   const [prefs, setPrefs] = useState<CalendarPreferences | null>(null),
     [resources, setResources] = useState<Resources>({ members: [], crews: [] }),
@@ -246,9 +248,13 @@ export function DispatchBoard() {
     setNotice('');
     try {
       const c: ScheduleChange = { itemId: i.id, expectedVersion: i.version };
-      if (action.memberId && !i.memberIds.includes(action.memberId)) {
-        if (!i.canAssign || i.crewIds.length || i.memberIds.length > 1)
-          throw new Error('Use the schedule editor to change this work assignment.');
+      if (
+        action.memberId &&
+        !i.memberIds.includes(action.memberId) &&
+        !i.crewIds.length &&
+        i.memberIds.length <= 1
+      ) {
+        if (!i.canAssign) throw new Error('Use the schedule editor to change this work assignment.');
         c.memberIds = [action.memberId];
       }
       if (action.mode === 'resize') {
@@ -295,6 +301,17 @@ export function DispatchBoard() {
     label = dayLabel(day, { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric' }, locale);
   return (
     <section ref={board} className="dc-shell" data-compact-tools={showCompactTools}>
+      {access?.edit && (
+        <details onToggle={(e) => setRecommend(e.currentTarget.open)}>
+          <summary>Dispatch Pro · Recommend &amp; assign</summary>
+          {recommend && (
+            <DispatchProPanel
+              recommendOnly
+              onAssigned={() => void refresh().catch((e) => setError(message(e)))}
+            />
+          )}
+        </details>
+      )}
       <header className="dc-title">
         <div>
           <h1 tabIndex={-1}>{t('Schedule')}</h1>
@@ -317,7 +334,10 @@ export function DispatchBoard() {
                   onChange={(e) => chooseDate(e.target.value)}
                 />
               </label>
-              <button aria-label={t('Next period')} onClick={() => day && chooseDate(advance(day, layout, 1))}>
+              <button
+                aria-label={t('Next period')}
+                onClick={() => day && chooseDate(advance(day, layout, 1))}
+              >
                 ›
               </button>
               <button onClick={() => chooseDate(todayIn(zone))}>{t('Today')}</button>
@@ -350,7 +370,16 @@ export function DispatchBoard() {
           </div>
         )}
         <div className="dc-actions">
-          {access?.schedule && <button className="dc-tool-toggle secondary" aria-expanded={showCompactTools} aria-controls="schedule-filters" onClick={() => setShowCompactTools(!showCompactTools)}>{t('Tools')}</button>}
+          {access?.schedule && (
+            <button
+              className="dc-tool-toggle secondary"
+              aria-expanded={showCompactTools}
+              aria-controls="schedule-filters"
+              onClick={() => setShowCompactTools(!showCompactTools)}
+            >
+              {t('Tools')}
+            </button>
+          )}
           {access?.crew && (
             <button className="secondary" onClick={() => setPanel({ type: 'crews' })}>
               Crews
@@ -428,7 +457,11 @@ export function DispatchBoard() {
               {!!selected.length && (
                 <div className="dc-selected">
                   <strong>{selected.length} selected</strong>
-                  <button className="secondary" disabled={waitingForSelection} onClick={() => openEditor(selected)}>
+                  <button
+                    className="secondary"
+                    disabled={waitingForSelection}
+                    onClick={() => openEditor(selected)}
+                  >
                     Edit selected work
                   </button>
                   <button className="dc-link" onClick={() => setChosen(new Set())}>
@@ -449,7 +482,7 @@ export function DispatchBoard() {
                     (m) =>
                       (!member || m.id === member) &&
                       (!crew || resources.crews.some((c) => c.id === crew && c.memberIds.includes(m.id))) &&
-                      (!prefs?.visibleMembers.length || prefs.visibleMembers.includes(m.id))
+                      (!prefs?.visibleMembers.length || prefs.visibleMembers.includes(m.id)),
                   )}
                   colors={prefs?.colorRules ?? {}}
                   open={grid.onOpen}

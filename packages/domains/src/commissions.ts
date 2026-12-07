@@ -179,10 +179,11 @@ export async function listCommissionEntries(db: PoolClient, c: WorkContext, i?: 
   if (own && member && member !== c.actor.memberId) deny();
   return (
     await db.query(
-      `SELECT e.id,e.rule_id "ruleId",r.name "ruleName",e.member_id "memberId",m.display_name "memberName",e.job_id "jobId",e.invoice_id "invoiceId",e.currency,
+      `SELECT e.id,e.rule_id "ruleId",r.name "ruleName",e.member_id "memberId",m.display_name "memberName",j.title "jobName",i.number::text "invoiceNumber",e.job_id "jobId",e.invoice_id "invoiceId",e.currency,
  e.commission_amount_minor::text "commissionAmountMinor",e.status,e.earned_on::text "earnedOn",e.pay_period_id "payPeriodId",
  CASE WHEN $3 THEN e.basis_amount_minor::text END "basisAmountMinor",CASE WHEN $3 THEN e.calculation_detail END "calculationDetail"
  FROM commission_entries e JOIN commission_rules r ON(r.tenant_id,r.id)=(e.tenant_id,e.rule_id) JOIN members m ON(m.tenant_id,m.id)=(e.tenant_id,e.member_id)
+ LEFT JOIN jobs j ON(j.tenant_id,j.id)=(e.tenant_id,e.job_id) LEFT JOIN invoices i ON(i.tenant_id,i.id)=(e.tenant_id,e.invoice_id)
  WHERE e.tenant_id=$1 AND ($2::uuid IS NULL OR e.member_id=$2) ORDER BY e.earned_on DESC,e.id`,
       [c.actor.tenantId, own ? c.actor.memberId : member, administrator(c)],
     )

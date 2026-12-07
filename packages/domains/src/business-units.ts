@@ -5,6 +5,7 @@ import {
   bad,
   command,
   config,
+  deny,
   day,
   id,
   lost,
@@ -13,7 +14,7 @@ import {
   type WorkContext,
 } from './workforce-access.ts';
 
-type RecordKind = 'quote' | 'job' | 'invoice' | 'member';
+type RecordKind = 'client' | 'quote' | 'job' | 'invoice' | 'member';
 type UnitInput = {
   commandId: string;
   id?: string;
@@ -113,7 +114,7 @@ export async function assignRecordBusinessUnit(
   },
 ) {
   access(c, 'OPS001', tenantTarget(c), 'write', 'configureBusinessUnits');
-  const tables = { quote: 'quotes', job: 'jobs', invoice: 'invoices', member: 'members' };
+  const tables = { client: 'clients', quote: 'quotes', job: 'jobs', invoice: 'invoices', member: 'members' };
   if (!Object.hasOwn(tables, i.recordKind) || (i.zoneLabel != null && i.recordKind !== 'job'))
     bad('Select a supported record.');
   return command(db, c, 'division.assign', i, async () => {
@@ -236,4 +237,27 @@ export async function divisionalPnlReport(
       [c.actor.tenantId, start, end, i.businessUnitId && id(i.businessUnitId), timezone, costs],
     )
   ).rows;
+}
+
+// Assignment is an administrator operation. Apply the same policy to lookup results.
+export async function businessUnitRecords(
+  db: PoolClient,
+  c: WorkContext,
+  i: { kind: RecordKind | 'phone' | 'warehouse'; search?: string; recordId?: string },
+) {
+  access(c, 'OPS001', tenantTarget(c), 'read', 'businessUnits');
+  if (grantedScope(c.policy.grants, 'business_units', 'configure') !== 'all') return deny();
+  const sources = {
+    client: "SELECT id,display_name name,business_unit_id FROM clients WHERE tenant_id=$1 AND merged_into IS NULL",
+    member: "SELECT id,display_name name,business_unit_id FROM members WHERE tenant_id=$1 AND state='active'",
+    job: "SELECT j.id,concat_ws(' · ',c.display_name,j.job_number,j.title) name,j.business_unit_id FROM jobs j JOIN clients c ON(c.tenant_id,c.id)=(j.tenant_id,j.client_id) WHERE j.tenant_id=$1",
+    quote: "SELECT q.id,concat_ws(' · ',c.display_name,q.quote_number) name,q.business_unit_id FROM quotes q JOIN clients c ON(c.tenant_id,c.id)=(q.tenant_id,q.client_id) WHERE q.tenant_id=$1 AND q.reverted_at IS NULL",
+    invoice: "SELECT i.id,concat_ws(' · ',c.display_name,i.number) name,i.business_unit_id FROM invoices i JOIN clients c ON(c.tenant_id,c.id)=(i.tenant_id,i.client_id) WHERE i.tenant_id=$1",
+    phone: "SELECT id,e164 name,NULL::uuid business_unit_id FROM phone_numbers WHERE tenant_id=$1",
+    warehouse: "SELECT id,name,NULL::uuid business_unit_id FROM inventory_locations WHERE tenant_id=$1 AND kind='warehouse'"
+  };
+  if (!Object.hasOwn(sources, i.kind)) bad('Choose a supported record type.');
+  return (await db.query(`SELECT id,name,business_unit_id "businessUnitId" FROM (${sources[i.kind]}) records
+    WHERE ($2::uuid IS NULL OR id=$2) AND strpos(lower(name),lower($3))>0 ORDER BY name,id LIMIT 100`,
+    [c.actor.tenantId, i.recordId ? id(i.recordId) : null, note(i.search, 160)])).rows;
 }

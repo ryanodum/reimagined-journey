@@ -2,11 +2,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useWorkspace } from './WorkspaceContext';
 import { graph, message } from '../lib/staff';
-import { mutate, amount } from './workforce/model';
+import { mutate, amount, minor as toMinor } from './workforce/model';
 type Entry = {
   id: string;
   memberName: string;
   ruleName: string;
+  jobId: string | null;
+  jobName: string | null;
+  invoiceId: string | null;
+  invoiceNumber: string | null;
+  memberId: string;
   currency: string;
   commissionAmountMinor: string;
   earnedOn: string;
@@ -34,6 +39,9 @@ type Data = {
   listCommissionRules?: Rule[];
   commissionRuleChoices?: { items: Choice[]; categories: Choice[]; members: Choice[] };
 };
+const minor = (value: string) => toMinor(value, 'USD');
+const major = (v?: string | null) =>
+  v == null ? '' : BigInt(v) / 100n + '.' + String(BigInt(v) % 100n).padStart(2, '0');
 const modes = ['flat', 'percent_revenue', 'percent_gross_profit', 'tiered', 'spiff'];
 export function CommissionsPanel() {
   const { role } = useWorkspace(),
@@ -44,9 +52,48 @@ export function CommissionsPanel() {
     [busy, setBusy] = useState(false),
     [mode, setMode] = useState('flat'),
     [selected, setSelected] = useState<Rule>();
+  const [filters, filter] = useState({ from: '', to: '', status: '', member: '', job: '' });
+  const [tierCount, setTierCount] = useState(1);
+  const entries = (data?.listCommissionEntries ?? []).filter(
+    (e) =>
+      (!filters.from || e.earnedOn >= filters.from) &&
+      (!filters.to || e.earnedOn <= filters.to) &&
+      (!filters.status || e.status === filters.status) &&
+      (!filters.member || e.memberId === filters.member) &&
+      (!filters.job || e.jobId === filters.job),
+  );
+  const totals = new Map<string, bigint>();
+  for (const e of entries)
+    totals.set(e.currency, (totals.get(e.currency) ?? 0n) + BigInt(e.commissionAmountMinor));
+  function download() {
+    const quote = (s: string) => '"' + (/^[=+@\-\t\r]/.test(s) ? "'" : '') + s.replaceAll('"', '""') + '"';
+    const lines = [
+      ['Date', 'Technician', 'Rule', 'Currency', 'Commission', 'Status', 'Job', 'Invoice'],
+      ...entries.map((e) => [
+        e.earnedOn,
+        e.memberName,
+        e.ruleName,
+        e.currency,
+        amount(e.commissionAmountMinor, e.currency),
+        e.status,
+        e.jobName ?? '',
+        e.invoiceNumber ?? '',
+      ]),
+    ];
+    const url = URL.createObjectURL(
+      new Blob([lines.map((row) => row.map(quote).join(',')).join('\r\n')], {
+        type: 'text/csv;charset=utf-8',
+      }),
+    );
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'commissions.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
   const refresh = useCallback(async () => {
     setData(
-      await graph<Data>(`{listCommissionEntries{id memberName ruleName currency commissionAmountMinor earnedOn status}
+      await graph<Data>(`{listCommissionEntries{id memberId jobName invoiceNumber jobId invoiceId memberName ruleName currency commissionAmountMinor earnedOn status}
  ${office ? 'listCommissionRules{id name mode triggerEvent splitMode active flatAmountMinor rateBps appliesToCatalogItemId appliesToCategoryId appliesToMemberId appliesToRoleKey priority tiers{minAmountMinor maxAmountMinor rateBps}}' : ''} ${admin ? 'commissionRuleChoices{items{id name} categories{id name} members{id name}}' : ''}}`),
     );
   }, [admin, office]);
@@ -73,11 +120,69 @@ export function CommissionsPanel() {
         <fieldset disabled={busy}>
           <section>
             <h2>Earnings</h2>
+            <label>
+              From{' '}
+              <input
+                type="date"
+                value={filters.from}
+                onChange={(e) => filter({ ...filters, from: e.target.value })}
+              />
+            </label>
+            <label>
+              Through{' '}
+              <input
+                type="date"
+                value={filters.to}
+                onChange={(e) => filter({ ...filters, to: e.target.value })}
+              />
+            </label>
+            <label>
+              Status{' '}
+              <select value={filters.status} onChange={(e) => filter({ ...filters, status: e.target.value })}>
+                <option value="">All statuses</option>
+                {[...new Set(data.listCommissionEntries.map((e) => e.status))].map((s) => (
+                  <option key={s}>{s}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Technician{' '}
+              <select value={filters.member} onChange={(e) => filter({ ...filters, member: e.target.value })}>
+                <option value="">All technicians</option>
+                {[...new Map(data.listCommissionEntries.map((e) => [e.memberId, e.memberName]))].map(
+                  ([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ),
+                )}
+              </select>
+            </label>
+            <label>
+              Job{' '}
+              <select value={filters.job} onChange={(e) => filter({ ...filters, job: e.target.value })}>
+                <option value="">All jobs</option>
+                {[...new Map(data.listCommissionEntries.map((e) => [e.jobId, e.jobName]))].map(
+                  ([id, name]) =>
+                    id && (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ),
+                )}
+              </select>
+            </label>
+            <p>
+              {entries.length} entries · Total{' '}
+              {Array.from(totals, ([c, n]) => amount(String(n), c)).join(' / ') || '0'}
+            </p>
+            <button onClick={download}>Export filtered CSV</button>
             <table>
               <thead>
                 <tr>
                   <th>Earned</th>
                   <th>Technician</th>
+                  <th>Source</th>
                   <th>Rule</th>
                   <th>Amount</th>
                   <th>Status</th>
@@ -85,10 +190,16 @@ export function CommissionsPanel() {
                 </tr>
               </thead>
               <tbody>
-                {data.listCommissionEntries.map((e) => (
+                {entries.map((e) => (
                   <tr key={e.id}>
                     <td>{e.earnedOn}</td>
                     <td>{e.memberName}</td>
+                    <td>
+                      {e.jobId && <a href={'/jobs/' + e.jobId}>{e.jobName}</a>}{' '}
+                      {e.invoiceId && (
+                        <a href={'/billing?invoice=' + e.invoiceId}>Invoice {e.invoiceNumber}</a>
+                      )}
+                    </td>
                     <td>{e.ruleName}</td>
                     <td>{amount(e.commissionAmountMinor, e.currency)}</td>
                     <td>{e.status}</td>
@@ -128,6 +239,7 @@ export function CommissionsPanel() {
                           onClick={() => {
                             setSelected(r);
                             setMode(r.mode);
+                            setTierCount(r.tiers.length || 1);
                           }}
                         >
                           Edit
@@ -151,16 +263,11 @@ export function CommissionsPanel() {
                       get = (k: string) => String(f.get(k) ?? '').trim();
                     const tiers =
                       mode === 'tiered'
-                        ? get('tiers')
-                            .split('\n')
-                            .map((s) => {
-                              const [min, max, rate] = s.split(',').map((x) => x.trim());
-                              return {
-                                minAmountMinor: min,
-                                maxAmountMinor: max || null,
-                                rateBps: Number(rate),
-                              };
-                            })
+                        ? Array.from({ length: tierCount }, (_, i) => ({
+                            minAmountMinor: minor(get('min' + i)),
+                            maxAmountMinor: get('max' + i) ? minor(get('max' + i)) : null,
+                            rateBps: Math.round(Number(get('percent' + i)) * 100),
+                          }))
                         : undefined;
                     void run('saveCommissionRule', 'CommissionRuleInput', {
                       id: selected?.id,
@@ -168,7 +275,7 @@ export function CommissionsPanel() {
                       mode,
                       triggerEvent: get('trigger'),
                       splitMode: get('split'),
-                      flatAmountMinor: ['flat', 'spiff'].includes(mode) ? get('flat') : null,
+                      flatAmountMinor: ['flat', 'spiff'].includes(mode) ? minor(get('flat')) : null,
                       rateBps: mode.startsWith('percent') ? Number(get('rate')) : null,
                       appliesToCatalogItemId: get('item') || null,
                       appliesToCategoryId: get('category') || null,
@@ -260,14 +367,14 @@ export function CommissionsPanel() {
                   </label>
                   {['flat', 'spiff'].includes(mode) && (
                     <label>
-                      Amount (minor units)
+                      Amount (dollars)
                       <input
                         required
                         name="flat"
                         type="number"
                         min="0"
-                        step="1"
-                        defaultValue={selected?.flatAmountMinor ?? ''}
+                        step="0.01"
+                        defaultValue={major(selected?.flatAmountMinor)}
                       />
                     </label>
                   )}
@@ -285,19 +392,54 @@ export function CommissionsPanel() {
                     </label>
                   )}
                   {mode === 'tiered' && (
-                    <label>
-                      Brackets, one per line (minimum, maximum, basis points). Leave the final maximum blank
-                      for an open bracket.
-                      <textarea
-                        required
-                        name="tiers"
-                        defaultValue={
-                          selected?.tiers
-                            .map((k) => [k.minAmountMinor, k.maxAmountMinor, k.rateBps].join(','))
-                            .join('\n') ?? '0,10000,500\n10000,,1000'
-                        }
-                      />
-                    </label>
+                    <fieldset>
+                      <legend>Commission tiers</legend>
+                      {Array.from({ length: tierCount }, (_, i) => (
+                        <div key={i}>
+                          <label>
+                            Minimum ($)
+                            <input
+                              required
+                              type="number"
+                              min="0"
+                              step=".01"
+                              name={'min' + i}
+                              defaultValue={major(selected?.tiers[i]?.minAmountMinor) || (i === 0 ? '0' : '')}
+                            />
+                          </label>
+                          <label>
+                            Maximum ($, optional)
+                            <input
+                              type="number"
+                              min="0"
+                              step=".01"
+                              name={'max' + i}
+                              defaultValue={major(selected?.tiers[i]?.maxAmountMinor)}
+                            />
+                          </label>
+                          <label>
+                            Rate (%)
+                            <input
+                              required
+                              type="number"
+                              min="0"
+                              max="100"
+                              step=".01"
+                              name={'percent' + i}
+                              defaultValue={(selected?.tiers[i]?.rateBps ?? 0) / 100}
+                            />
+                          </label>
+                        </div>
+                      ))}
+                      <button type="button" onClick={() => setTierCount((n) => n + 1)}>
+                        Add tier
+                      </button>
+                      {tierCount > 1 && (
+                        <button type="button" onClick={() => setTierCount((n) => n - 1)}>
+                          Remove last tier
+                        </button>
+                      )}
+                    </fieldset>
                   )}
                   <button>{selected ? 'Save changes' : 'Create rule'}</button>
                   {selected && (

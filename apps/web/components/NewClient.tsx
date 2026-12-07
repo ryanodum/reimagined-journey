@@ -1,5 +1,6 @@
 'use client';
 import { BillingAddress, readBillingAddress } from './BillingAddress';
+import { LeadSourcePicker } from './RecordEditors';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, type FormEvent } from 'react';
@@ -26,6 +27,7 @@ export function NewClient({fromQuote=false, initialName=''}:{fromQuote?:boolean;
       kind: text('kind'),
       billingAddress: readBillingAddress(f),
       lifecycle: text('lifecycle'),
+      leadSourceId: text('leadSource') || null,
       ...(email || phone || contact
         ? {
             contact: {
@@ -100,6 +102,7 @@ export function NewClient({fromQuote=false, initialName=''}:{fromQuote?:boolean;
           </label>
         </div>
         <Alert>{error}</Alert>
+        <LeadSourcePicker />
         <BillingAddress />
         <div className="actions">
           <button className="primary" disabled={busy}>

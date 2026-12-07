@@ -1,4 +1,6 @@
 'use client';
+import { RecordBusinessUnit } from '../BusinessUnitsPanel';
+import { RecordCustomFields } from '../RecordCustomFields';
 import '../operations.css';
 import { useWebLocale } from '../WebLocale';
 import { InvoiceTaxSelect } from '../TaxSettings';
@@ -399,6 +401,8 @@ function Invoices({
               <dt>{t('Outstanding')}</dt>
               <dd>{amount(invoice.outstandingMinor, invoice.currency)}</dd>
             </dl>
+      <RecordBusinessUnit kind="invoice" id={invoice.id}/>
+      <RecordCustomFields entityKind="invoice" entityId={invoice.id}/>
             <InvoiceHistory key={invoice.id} invoice={invoice} today={h.today} run={run} refresh={revision} onPaymentChanged={onPaymentChanged} />
             <Link href={'/invoices/' + invoice.id + '/tax'}>{t('Invoice tax details')}</Link>
           </aside>

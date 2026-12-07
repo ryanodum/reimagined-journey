@@ -2,7 +2,8 @@ import type { PoolClient } from 'pg';
 import type { TrustedPolicyContext } from '../../policy/src/index.ts';
 import { dispatchRouter, routeOrder } from './dispatch-routing.ts';
 import { digest } from './intake-validation.ts';
-import { activeMembers, executeDispatch } from './dispatch-commands.ts';
+import type { BookingPoint } from './booking-routing.ts';
+import { activeMembers, executeDispatch, pruneRouteStops } from './dispatch-commands.ts';
 import {
   dispatchResources,
   conflict,
@@ -32,6 +33,8 @@ type Row = {
   visitId: string;
   itemId: string;
   propertyId: string | null;
+  movable: boolean;
+  version: number;
   lat: number | null;
   lon: number | null;
   pin: 'first' | 'last' | null;
@@ -53,7 +56,9 @@ function project(rows: Row[], memberId: string, day: string): DispatchRoute {
 async function routeRows(db: PoolClient, t: string, members: string[], from: string, to: string) {
   return (
     await db.query<Row>(
-      `SELECT DISTINCT a.member_id AS "memberId",to_char(s.local_day,'YYYY-MM-DD') AS day,v.id AS "visitId",s.id AS "itemId",s.property_id AS "propertyId",
+      `SELECT DISTINCT a.member_id AS "memberId",to_char(s.local_day,'YYYY-MM-DD') AS day,v.id AS "visitId",s.id AS "itemId",s.property_id AS "propertyId",s.version::int,
+    (v.pattern_id IS NULL AND NOT EXISTS(SELECT FROM schedule_crews sc WHERE(sc.tenant_id,sc.schedule_item_id)=(s.tenant_id,s.id))
+     AND NOT EXISTS(SELECT FROM schedule_assignments other WHERE(other.tenant_id,other.schedule_item_id)=(s.tenant_id,s.id) AND other.member_id<>a.member_id)) movable,
     ST_Y(p.location::geometry) lat,ST_X(p.location::geometry) lon,d.pin,d.distance_from_previous_m AS "distanceMeters",d.position
     FROM schedule_assignments a JOIN schedule_items s ON(s.tenant_id,s.id)=(a.tenant_id,a.schedule_item_id)
     JOIN visits v ON (v.tenant_id,v.schedule_item_id)=(s.tenant_id,s.id) LEFT JOIN properties p ON(p.tenant_id,p.id)=(s.tenant_id,s.property_id)
@@ -61,7 +66,7 @@ async function routeRows(db: PoolClient, t: string, members: string[], from: str
     LEFT JOIN dispatch_stops d ON(d.tenant_id,d.route_id,d.visit_id)=(r.tenant_id,r.id,v.id)
     WHERE a.tenant_id=$1 AND a.member_id=ANY($2) AND s.local_day BETWEEN $3 AND $4 AND s.state='open' AND s.starts_at IS NULL
     ORDER BY "memberId",day,d.position NULLS LAST,"itemId"`,
-      [t, members, from, to]
+      [t, members, from, to],
     )
   ).rows;
 }
@@ -91,7 +96,7 @@ function allowed(p: TrustedPolicyContext, feature: string) {
   if (!['admin', 'owner'].includes(p.principal.role ?? '')) deny();
   grant(p, feature, true);
 }
-async function persist(db: PoolClient, t: string, rows: Row[], calculated: boolean) {
+async function persist(db: PoolClient, t: string, rows: Row[], calculated: boolean, returnMeters = 0) {
   const { memberId, day } = rows[0];
   const r = (
     await db.query<{ id: string }>(
@@ -103,23 +108,23 @@ async function persist(db: PoolClient, t: string, rows: Row[], calculated: boole
         memberId,
         day,
         calculated,
-        calculated ? rows.reduce((s, v) => s + (v.distanceMeters ?? 0), 0) : null
-      ]
+        calculated ? rows.reduce((s, v) => s + (v.distanceMeters ?? 0), returnMeters) : null,
+      ],
     )
   ).rows[0].id;
   await db.query('DELETE FROM dispatch_stops WHERE tenant_id=$1 AND route_id=$2 AND visit_id=ANY($3)', [
     t,
     r,
-    rows.map((row) => row.visitId)
+    rows.map((row) => row.visitId),
   ]);
   // Preserve positions of any existing fixed appointments and completed stops.
   const reserved = new Set(
     (
       await db.query<{ position: number }>(
         'SELECT position FROM dispatch_stops WHERE tenant_id=$1 AND route_id=$2',
-        [t, r]
+        [t, r],
       )
-    ).rows.map((row) => row.position)
+    ).rows.map((row) => row.position),
   );
   let position = 0;
   const stops = project(rows, memberId, day).stops.map((stop) => {
@@ -132,7 +137,7 @@ async function persist(db: PoolClient, t: string, rows: Row[], calculated: boole
     `INSERT INTO dispatch_stops(tenant_id,route_id,visit_id,position,pin,distance_from_previous_m)
     SELECT $1,$2,x."visitId"::uuid,x.position,x.pin,x."distanceMeters" FROM jsonb_to_recordset($3::jsonb)
     AS x("visitId" text,position int,pin text,"distanceMeters" int)`,
-    [t, r, JSON.stringify(stops)]
+    [t, r, JSON.stringify(stops)],
   );
 }
 export async function pinRouteEndpoint(
@@ -166,10 +171,71 @@ export async function pinRouteEndpoint(
     return project(order, m, day);
   });
 }
+function checkedPoint(p: BookingPoint) {
+  if (
+    !Number.isFinite(p.latitude) ||
+    Math.abs(p.latitude) > 90 ||
+    !Number.isFinite(p.longitude) ||
+    Math.abs(p.longitude) > 180
+  )
+    invalid('Choose valid depot coordinates.');
+  return p;
+}
+export async function setRouteDepot(
+  db: PoolClient,
+  p: TrustedPolicyContext,
+  i: { commandId: string; address: string; point: BookingPoint },
+) {
+  allowed(p, 'OPS047');
+  const point = checkedPoint(i.point);
+  if (!i.address.trim() || i.address.length > 500) invalid('Enter a depot address.');
+  return executeDispatch(db, p, 'dispatch.depot', i, async () => {
+    await db.query(
+      'UPDATE tenants SET route_depot=ST_SetSRID(ST_MakePoint($2,$3),4326)::geography,route_depot_address=$4 WHERE id=$1',
+      [p.account.id, point.longitude, point.latitude, i.address.trim()],
+    );
+    return true;
+  });
+}
+async function balanceDays(db: PoolClient, t: string, rows: Row[], from: string, count: number) {
+  const days = Array.from({ length: count }, (_, i) =>
+    new Date(Date.parse(from) + i * 86400000).toISOString().slice(0, 10),
+  );
+  for (const member of new Set(rows.map((r) => r.memberId))) {
+    const work = rows.filter((r) => r.memberId === member);
+    const loads = days.map((day) => ({ day, rows: work.filter((r) => r.day === day) }));
+    while (true) {
+      const light = loads.reduce((a, b) => (a.rows.length <= b.rows.length ? a : b));
+      const heavy = loads
+        .filter((d) => d.rows.length > light.rows.length + 1 && d.rows.some((r) => r.movable && !r.pin))
+        .sort((a, b) => b.rows.length - a.rows.length)[0];
+      if (!heavy) break;
+      const at = heavy.rows.indexOf([...heavy.rows].reverse().find((r) => r.movable && !r.pin)!),
+        [stop] = heavy.rows.splice(at, 1);
+      const changed = await db.query(
+        `UPDATE schedule_items SET local_day=$3,version=version+1 WHERE tenant_id=$1 AND id=$2
+        AND version=$4 AND local_day=$5 AND state='open' AND starts_at IS NULL`,
+        [t, stop.itemId, light.day, stop.version, stop.day],
+      );
+      if (!changed.rowCount) conflict('A visit changed during optimization.');
+      await pruneRouteStops(db, t, [stop.itemId]);
+      stop.day = light.day;
+      light.rows.push(stop);
+    }
+  }
+}
 export async function optimizeAnytimeRoutes(
   db: PoolClient,
   p: TrustedPolicyContext,
-  i: { commandId: string; memberId?: string | null; fromDay: string; days: number }
+  i: {
+    commandId: string;
+    memberId?: string | null;
+    fromDay: string;
+    days: number;
+    rebalanceDays?: boolean;
+    startPoint?: BookingPoint;
+    endPoint?: BookingPoint;
+  },
 ) {
   allowed(p, 'OPS047');
   const from = dayValue(i.fromDay);
@@ -183,22 +249,49 @@ export async function optimizeAnytimeRoutes(
       ? await activeMembers(db, t, [uuid(i.memberId)])
       : (await dispatchResources(db, p)).members.map((m) => m.id);
     const routes: DispatchRoute[] = [];
-    for (const group of groups(await routeRows(db, t, members, from, until))) {
-      const matrix = await router.distances(
-        group.map((r) => {
-          if (r.lat === null || r.lon === null)
-            conflict('Set a map pin for each route stop before optimizing.');
-          return { latitude: r.lat, longitude: r.lon };
-        })
+    const depot = (
+      await db.query(
+        'SELECT ST_Y(route_depot::geometry) latitude,ST_X(route_depot::geometry) longitude FROM tenants WHERE id=$1',
+        [t],
+      )
+    ).rows[0];
+    const home = depot?.latitude != null ? depot : undefined;
+    const start = i.startPoint ? checkedPoint(i.startPoint) : home,
+      end = i.endPoint ? checkedPoint(i.endPoint) : home;
+    const candidates = await routeRows(db, t, members, from, until);
+    if (i.days > 1 && i.rebalanceDays) await balanceDays(db, t, candidates, from, i.days);
+    for (const group of groups(candidates)) {
+      const points = group.map((r) => {
+        if (r.lat === null || r.lon === null)
+          conflict('Set a map pin for each route stop before optimizing.');
+        return { latitude: r.lat, longitude: r.lon };
+      });
+      const first = group.findIndex((r) => r.pin === 'first'),
+        last = group.findIndex((r) => r.pin === 'last');
+      const startIndex = start ? points.push(start) - 1 : null,
+        endIndex = end ? points.push(end) - 1 : null;
+      const { meters, seconds } = await router.metrics(points);
+      const stopCount = group.length;
+      const order = routeOrder(
+        seconds.slice(0, stopCount).map((row) => row.slice(0, stopCount)),
+        first < 0 ? null : first,
+        last < 0 ? null : last,
+        {
+          start: startIndex === null ? undefined : seconds[startIndex].slice(0, stopCount),
+          end: endIndex === null ? undefined : seconds.slice(0, stopCount).map((row) => row[endIndex]),
+        },
       );
-      const first = group.findIndex((s) => s.pin === 'first'),
-        last = group.findIndex((s) => s.pin === 'last');
-      const order = routeOrder(matrix, first < 0 ? null : first, last < 0 ? null : last);
-      const rows = order.map((index, i) => ({
-        ...group[index],
-        distanceMeters: i ? matrix[order[i - 1]][index] : 0
-      }));
-      await persist(db, t, rows, true);
+      const rows = order.map((index, n) => {
+        const previous = n ? order[n - 1] : startIndex;
+        return { ...group[index], distanceMeters: previous === null ? 0 : meters[previous][index] };
+      });
+      await persist(
+        db,
+        t,
+        rows,
+        true,
+        endIndex === null ? 0 : (meters[order[order.length - 1]][endIndex] ?? 0),
+      );
       routes.push(project(rows, rows[0].memberId, rows[0].day));
     }
     return routes;
@@ -316,9 +409,9 @@ export async function masterRouteProperties(
   return (
     await db.query<{ propertyId: string; address: string }>(
       `SELECT p.id AS "propertyId",concat_ws(', ',p.address_line,p.city,p.region,p.postal_code) AS address
-   FROM properties p JOIN clients c ON(c.tenant_id,c.id)=(p.tenant_id,p.client_id) WHERE p.tenant_id=$1 AND p.merged_into IS NULL AND c.archived_at IS NULL
+   FROM properties p JOIN clients c ON(c.tenant_id,c.id)=(p.tenant_id,p.client_id) WHERE p.tenant_id=$1 AND p.merged_into IS NULL AND p.archived_at IS NULL AND c.archived_at IS NULL
    AND strpos(lower(concat_ws(' ',p.address_line,p.city,p.postal_code,p.label,c.display_name)),lower($2))>0 ORDER BY lower(p.address_line),p.id LIMIT $3`,
-      [p.account.id, search.trim(), limit]
+      [p.account.id, search.trim(), limit],
     )
   ).rows;
 }

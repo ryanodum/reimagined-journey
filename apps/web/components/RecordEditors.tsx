@@ -1,7 +1,8 @@
 'use client';
 import { useWebLocale } from './WebLocale';
 import { BillingAddress, readBillingAddress } from './BillingAddress';
-import { useState } from 'react';
+import { graph, message } from '../lib/staff';
+import { useEffect, useState } from 'react';
 import {
   clientFields,
   contactFields,
@@ -15,6 +16,53 @@ import { PropertyAddressFields } from './PropertyAddressFields';
 import { RecordForm, value } from './RecordForm';
 const check = (d: FormData, k: string) => d.has(k);
 type Done<T> = { onSaved: (value: T) => void; onCancel: () => void };
+export function LeadSourcePicker({ current }: { current?: string | null }) {
+  const [sources, setSources] = useState<{ id: string; name: string }[]>([]),
+    [selected, select] = useState(current ?? ''),
+    [name, setName] = useState(''),
+    [error, setError] = useState('');
+  useEffect(() => {
+    graph<{ leadSources: { id: string; name: string }[] }>('{leadSources{id name}}')
+      .then((r) => setSources(r.leadSources))
+      .catch((e) => setError(message(e)));
+  }, []);
+  async function add() {
+    try {
+      const { saveLeadSource: s } = await graph<{ saveLeadSource: { id: string; name: string } }>(
+        'mutation($i:SaveLeadSourceInput!){saveLeadSource(input:$i){id name}}',
+        { i: { requestId: crypto.randomUUID(), name } },
+      );
+      setSources((a) => [...a.filter((x) => x.id !== s.id), s]);
+      select(s.id);
+      setName('');
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+  return (
+    <fieldset>
+      <legend>Lead source</legend>
+      <select
+        name="leadSource"
+        aria-label="Lead source"
+        value={selected}
+        onChange={(e) => select(e.target.value)}
+      >
+        <option value="">Unspecified</option>
+        {sources.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.name}
+          </option>
+        ))}
+      </select>
+      <input aria-label="New lead source" value={name} onChange={(e) => setName(e.target.value)} />
+      <button type="button" disabled={!name.trim()} onClick={add}>
+        Add source
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </fieldset>
+  );
+}
 export function ClientEditor({ client, ...done }: Done<ClientRow> & { client: Client }) {
   return (
     <RecordForm
@@ -28,7 +76,7 @@ export function ClientEditor({ client, ...done }: Done<ClientRow> & { client: Cl
         expectedRevision: client.revision,
         displayName: value(d, 'name'),
         kind: value(d, 'kind'),
-        leadSourceId: client.leadSourceId,
+        leadSourceId: value(d, 'leadSource') || null,
         billingAddress: readBillingAddress(d),
       })}
       {...done}
@@ -44,6 +92,7 @@ export function ClientEditor({ client, ...done }: Done<ClientRow> & { client: Cl
           <option value="company">Company</option>
         </select>
       </label>
+      <LeadSourcePicker current={client.leadSourceId} />
       <BillingAddress address={client.billingAddress} />
     </RecordForm>
   );

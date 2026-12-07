@@ -81,6 +81,7 @@ export const detail =
 export const queueOptions = [
   'all',
   'active',
+  'unscheduled',
   'action_required',
   'requires_invoicing',
   'late',

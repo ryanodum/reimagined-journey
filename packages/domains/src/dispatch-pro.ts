@@ -491,5 +491,14 @@ export async function dispatchProChoices(db: PoolClient, c: WorkContext) {
       [...filter, scope(c, 'dispatchPro') !== 'own'],
     )
   ).rows;
-  return { members, jobs };
+  const visits = (
+    await db.query(
+      `SELECT v.id,v.job_id AS "jobId",s.id AS "itemId",s.version::int,s.local_day::text AS "day",s.title,
+    ARRAY(SELECT a.member_id FROM schedule_assignments a WHERE (a.tenant_id,a.schedule_item_id)=(s.tenant_id,s.id) AND a.source_crew_id IS NULL) AS "directMemberIds"
+    FROM visits v JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
+    WHERE v.tenant_id=$1 AND v.job_id=ANY($2::uuid[]) AND s.state='open' ORDER BY s.local_day,s.starts_at,v.id`,
+      [c.actor.tenantId, jobs.map((j) => j.id)],
+    )
+  ).rows;
+  return { members, jobs, visits };
 }

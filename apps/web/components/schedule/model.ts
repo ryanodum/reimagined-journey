@@ -79,6 +79,7 @@ export interface Gap {
   travelSeconds: number;
 }
 export type ScheduleChange = {
+  overrideSkillCheck?: boolean;
   itemId: string;
   expectedVersion: number;
   day?: string | null;

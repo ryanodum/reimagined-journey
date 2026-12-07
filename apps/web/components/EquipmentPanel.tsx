@@ -6,7 +6,7 @@ import { Alert } from './ui';
 type Equipment = {
   id: string;
   model: string;
-  serialNumber: string;
+  serialNumber: string | null;
   manufacturer: string | null;
   equipmentType: string | null;
   installedOn: string | null;
@@ -28,7 +28,15 @@ const query = `query($propertyId:ID!,$includeRetired:Boolean,$warrantyExpiringBe
     id model serialNumber manufacturer equipmentType installedOn warrantyExpiresOn retiredOn notes
     photos{id mediaAssetId name originKey caption} history{id performedOn eventKind description}
   }}`;
-export function EquipmentPanel({ propertyId, clientId }: { propertyId: string; clientId: string }) {
+export function EquipmentPanel({
+  propertyId,
+  clientId,
+  jobId,
+}: {
+  propertyId: string;
+  clientId: string;
+  jobId?: string;
+}) {
   const [open, setOpen] = useState(false);
   const [editable, setEditable] = useState(false);
   const [items, setItems] = useState<Equipment[]>([]);
@@ -99,6 +107,7 @@ export function EquipmentPanel({ propertyId, clientId }: { propertyId: string; c
         draft ? 'UpdatePropertyEquipmentInput' : 'CreatePropertyEquipmentInput',
         {
           ...data,
+          serialNumber: data.serialNumber || null,
           installedOn: data.installedOn || null,
           warrantyExpiresOn: data.warrantyExpiresOn || null,
           equipmentId: draft?.id,
@@ -158,7 +167,11 @@ export function EquipmentPanel({ propertyId, clientId }: { propertyId: string; c
               {items.map((item) => (
                 <article key={item.id}>
                   <h4>{[item.manufacturer, item.model].filter(Boolean).join(' ')}</h4>
-                  <p>{[item.equipmentType, 'Serial ' + item.serialNumber].filter(Boolean).join(' · ')}</p>
+                  <p>
+                    {[item.equipmentType, item.serialNumber && 'Serial ' + item.serialNumber]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
                   {item.installedOn && <p>Installed {item.installedOn}</p>}
                   {item.warrantyExpiresOn && <p>Warranty expires {item.warrantyExpiresOn}</p>}
                   {item.retiredOn && <p>Retired {item.retiredOn}</p>}
@@ -210,6 +223,46 @@ export function EquipmentPanel({ propertyId, clientId }: { propertyId: string; c
                   )}
                   {editable && !item.retiredOn && (
                     <>
+                      <details>
+                        <summary>Record service</summary>
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const fields = Object.fromEntries(new FormData(e.currentTarget));
+                            void run(() =>
+                              mutate('recordEquipmentService', 'EquipmentServiceInput', {
+                                ...fields,
+                                equipmentId: item.id,
+                                jobId,
+                              }),
+                            );
+                          }}
+                        >
+                          <label>
+                            Service type{' '}
+                            <select name="eventKind">
+                              {['installed', 'inspection', 'maintenance', 'repair', 'retired'].map((k) => (
+                                <option key={k} value={k}>
+                                  {k}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Performed on{' '}
+                            <input
+                              type="date"
+                              name="performedOn"
+                              required
+                              defaultValue={new Date().toLocaleDateString('en-CA')}
+                            />
+                          </label>
+                          <label>
+                            Description <textarea name="description" required maxLength={2000} />
+                          </label>
+                          <button>Log service</button>
+                        </form>
+                      </details>
                       <button type="button" onClick={() => setEditing(item.id)}>
                         Edit equipment
                       </button>
@@ -269,7 +322,7 @@ export function EquipmentPanel({ propertyId, clientId }: { propertyId: string; c
                   </label>
                   <label>
                     Serial number
-                    <input name="serialNumber" required maxLength={200} defaultValue={draft?.serialNumber} />
+                    <input name="serialNumber" maxLength={200} defaultValue={draft?.serialNumber ?? ''} />
                   </label>
                   <label>
                     Manufacturer
@@ -304,6 +357,60 @@ export function EquipmentPanel({ propertyId, clientId }: { propertyId: string; c
             </>
           )}
         </fieldset>
+      )}
+    </details>
+  );
+}
+
+export function WarrantyDirectory() {
+  const [before, setBefore] = useState(''),
+    [error, setError] = useState('');
+  const [rows, setRows] = useState<
+    {
+      id: string;
+      model: string;
+      clientId: string;
+      clientName: string;
+      address: string;
+      warrantyExpiresOn: string;
+    }[]
+  >([]);
+  useEffect(() => {
+    if (!before) return;
+    const controller = new AbortController();
+    graph<{ listExpiringEquipmentWarranties: typeof rows }>(
+      'query($d:String!){listExpiringEquipmentWarranties(beforeDate:$d){id model clientId clientName address warrantyExpiresOn}}',
+      { d: before },
+      controller.signal,
+    )
+      .then((r) => {
+        if (!controller.signal.aborted) {
+          setRows(r.listExpiringEquipmentWarranties);
+          setError('');
+        }
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(message(e));
+      });
+    return () => controller.abort();
+  }, [before]);
+  return (
+    <details>
+      <summary>Expiring equipment warranties</summary>
+      <label>
+        Warranty expires before{' '}
+        <input type="date" value={before} onChange={(e) => setBefore(e.target.value)} />
+      </label>
+      {error && <p role="alert">{error}</p>}
+      {before && (
+        <ul>
+          {rows.map((r) => (
+            <li key={r.id}>
+              <a href={'/clients/' + r.clientId}>{r.clientName}</a> · {r.address} · {r.model} ·{' '}
+              {r.warrantyExpiresOn}
+            </li>
+          ))}
+        </ul>
       )}
     </details>
   );
