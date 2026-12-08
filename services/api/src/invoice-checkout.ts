@@ -1,7 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
-import { chargeSavedInvoice } from '../../../packages/domains/src/saved-invoice.ts';
+import { withStaffContext, type ApiContext } from './staff-context.ts';
+import { chargeSavedInvoice, listUncertainPaymentAttempts, reconcileUncertainSavedCharge } from '../../../packages/domains/src/saved-invoice.ts';
 import { HubError } from '../../../packages/domains/src/client-hub.ts';
 import {
   hubPaymentOptions,
@@ -32,7 +33,17 @@ function bearer(req: FastifyRequest) {
   if (!token) throw new HubError('UNAUTHORIZED', 'Verify your Client Hub link.');
   return token;
 }
-export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool) {
+export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool, session: (req: FastifyRequest) => Promise<ApiContext>) {
+  app.get('/v1/payments/uncertain', async req => {
+    const ctx = await session(req);
+    return withStaffContext(ctx,false,(db,policy) => listUncertainPaymentAttempts(db,{actor:ctx.actor,policy}));
+  });
+  app.post<{Params:{attempt:string};Body:{commandId:string}}>('/v1/payments/uncertain/:attempt/reconcile',
+    {schema:{params:object({attempt:id}),body:object({commandId:id})}}, async req => {
+      const ctx = await session(req);
+      return withStaffContext(ctx,true,(db,policy) => reconcileUncertainSavedCharge(db,{actor:ctx.actor,policy},
+        {attemptId:req.params.attempt,commandId:req.body.commandId}));
+    });
   app.get<{ Params: { invoice: string }; Querystring:{expectedRevision?:string} }>(
     '/hub/invoices/:invoice/payment-options',
     { schema: { params: object({ invoice: id }),querystring:object({expectedRevision:{type:'string',pattern:'^[1-9][0-9]{0,9}$'}},[]) } },

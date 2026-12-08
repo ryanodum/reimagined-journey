@@ -304,7 +304,7 @@ export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: 
   if (!Number.isInteger(limit) || limit < 1 || limit > 500 || !Number.isInteger(offset) || offset < 0)
     bad('Choose a page of 1 to 500 rows.');
   const money = availableCols.includes('amountMinor');
-  const metrics = ['currency', ...(money ? ['amountMinor'] : []),
+  const metrics = ['currency', ...(d.hasVoidRows ? ['status'] : []), ...(money ? ['amountMinor'] : []),
     ...(d.key === 'quote-conversion' ? ['sentAt', 'convertedAt'] : [])];
   // Only materialize fields used by the page, its deterministic ordering or its KPIs.
   const populationColumns = [...new Set([...columns, 'date', 'id', 'label', ...metrics])];
@@ -324,8 +324,12 @@ export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: 
        count(*) FILTER(WHERE "sentAt" IS NULL AND "convertedAt" IS NOT NULL)::int AS "unsentConvertedCount",
        coalesce(sum("amountMinor"::numeric) FILTER (WHERE "sentAt" IS NOT NULL),0)::text AS "sentMinor",
        coalesce(sum("amountMinor"::numeric) FILTER (WHERE "convertedAt" IS NOT NULL),0)::text AS "convertedMinor"` : '';
+    const splitVoids = money && d?.hasVoidRows;
+    const effective = splitVoids ? `coalesce(sum("amountMinor"::numeric) FILTER (WHERE status<>'void'),0)::text` :
+      money ? 'sum("amountMinor"::numeric)::text' : 'NULL::text';
+    const voidMetrics = splitVoids ? `,coalesce(sum("amountMinor"::numeric) FILTER (WHERE status='void'),0)::text AS "voidedMinor"` : '';
     const result = await db.query(
-      `WITH population AS MATERIALIZED(${source.sql}),metrics AS(SELECT currency,count(*)::int count,${money ? 'sum("amountMinor"::numeric)::text' : 'NULL::text'} AS "amountMinor"${quoteMetrics} FROM population GROUP BY currency),
+      `WITH population AS MATERIALIZED(${source.sql}),metrics AS(SELECT currency,count(*)::int count,${effective} AS "amountMinor"${voidMetrics}${quoteMetrics} FROM population GROUP BY currency),
  page AS(SELECT ${columns.map(quote).join(',')} FROM population ORDER BY date DESC NULLS LAST,id,label LIMIT $${source.values.length+1} OFFSET $${source.values.length+2})
  SELECT coalesce((SELECT jsonb_agg(to_jsonb(m) ORDER BY currency NULLS LAST) FROM metrics m),'[]') summary,(SELECT count(*)::int FROM population) AS "totalRows",
  coalesce((SELECT jsonb_agg(to_jsonb(p)) FROM page p),'[]') rows`,
@@ -335,5 +339,13 @@ export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: 
   }
   const data = await roll(false);
   const benchmark = input.includeAccountBenchmark ? (await roll(true)).summary : null;
+  if (d.hasVoidRows && money) {
+    const totals = (rows: {currency:string;amountMinor:string;voidedMinor:string}[]) =>
+      rows.map(({currency,amountMinor,voidedMinor}) => ({currency,effectiveMinor:amountMinor,voidedMinor}));
+    const summary = (rows: {currency:string;count:number;amountMinor:string}[]) =>
+      rows.map(({currency,count,amountMinor}) => ({currency,count,amountMinor}));
+    return {columns,...data,summary:summary(data.summary),financialTotals:totals(data.summary),
+      benchmark:benchmark && summary(benchmark),benchmarkFinancialTotals:benchmark && totals(benchmark)};
+  }
   return { columns, ...data, benchmark };
 }

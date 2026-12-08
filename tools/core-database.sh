@@ -11,7 +11,7 @@ if [[ "$mode" == scenario ]]; then
   fi
   mode=test
 fi
-case "$mode" in test|worker-test|serve|workspace|browser-test|browser-run) ;; *) echo "Usage: $0 test|worker-test|serve|workspace|browser-test" >&2; exit 2 ;; esac
+case "$mode" in test|worker-test|serve|workspace|demo|browser-test|browser-run) ;; *) echo "Usage: $0 test|worker-test|serve|workspace|demo|browser-test" >&2; exit 2 ;; esac
 
 # Independent runtime suites use loopback clients. Give each batch a fresh
 # database so logins in unrelated suites do not consume its source allowance.
@@ -22,6 +22,19 @@ if [[ "$mode" == test && $# == 1 && -z "${scenario_id:-}" ]]; then
     bash tools/core-database.sh test "${cases[@]:offset:batch_size}"
   done
   exit 0
+fi
+
+# The showcase verifies bootstrap against a pristine schema before creating its personas.
+if [[ "$mode" == test && $# -gt 2 && -z "${scenario_id:-}" ]]; then
+  rest=()
+  for path in "${@:2}"; do
+    if [[ "$path" != tests/runtime/wave2-track4-commercial-precision.test.ts ]]; then rest+=("$path"); fi
+  done
+  if (( ${#rest[@]} < $# - 1 )); then
+    bash tools/core-database.sh test tests/runtime/wave2-track4-commercial-precision.test.ts
+    if (( ${#rest[@]} )); then bash tools/core-database.sh test "${rest[@]}"; fi
+    exit 0
+  fi
 fi
 
 # Each set of browser workflows runs against its own fresh account under the normal API limits.
@@ -135,39 +148,60 @@ if [[ "$mode" == browser-run ]]; then
 fi
 local_workspace=false
 db_label="$mode"
-if [[ "$mode" == workspace || "$mode" == browser-test ]]; then
+if [[ "$mode" == workspace || "$mode" == demo || "$mode" == browser-test ]]; then
   local_workspace=true
   db_label=workspace
 fi
-docker build -q -t fsm-blueprint-pg:16 infra/postgres >/dev/null
 umask 077
 admin_password=$(openssl rand -hex 24)
 app_password=$(openssl rand -hex 24)
 identity_password=$(openssl rand -hex 24)
-container=$(docker run -d --rm --label "fsm.disposable.mode=$db_label" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data:rw \
-    -e POSTGRES_PASSWORD="$admin_password" fsm-blueprint-pg:16)
+container=''
+native_dir=''
+redis_pid=''
 redis_container=''
 worker_pid=''
 portal_test_certs=''
+demo_dir=''
 ui_pids=()
 cleanup() {
   for pid in "${ui_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   for pid in "${ui_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
   if [[ -n "$worker_pid" ]]; then kill "$worker_pid" 2>/dev/null || true; wait "$worker_pid" 2>/dev/null || true; fi
   if [[ -n "$redis_container" ]]; then docker rm -f "$redis_container" >/dev/null 2>&1 || true; fi
-  docker rm -f "$container" >/dev/null 2>&1 || true
+  if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
+  if [[ -n "$redis_pid" ]]; then kill "$redis_pid" 2>/dev/null || true; wait "$redis_pid" 2>/dev/null || true; fi
+  if [[ -n "$native_dir" ]]; then
+    pg_ctl -D "$native_dir/pg" -m fast -w stop >/dev/null 2>&1 || true
+    rm -rf -- "$native_dir"
+  fi
+  if [[ -n "$demo_dir" ]]; then rm -rf -- "$demo_dir"; fi
   if [[ -n "$portal_test_certs" ]]; then rm -rf -- "$portal_test_certs"; fi
 }
 trap cleanup EXIT
-for _ in {1..120}; do
-  if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
-  sleep 1
-done
-port=$(docker port "$container" 5432/tcp | sed -n 's/^127\.0\.0\.1://p')
+if [[ "$mode" == demo && "${FSM_DEMO_NATIVE:-0}" == 1 ]]; then
+  export PATH="$(pg_config --bindir):$PATH"
+  native_dir=$(mktemp -d)
+  free_port() { node --input-type=module -e "import net from 'node:net'; const s=net.createServer().listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})"; }
+  port=$(free_port)
+  printf '%s\n' "$admin_password" > "$native_dir/admin-password"
+  initdb -D "$native_dir/pg" -U postgres --auth-host=scram-sha-256 --auth-local=trust --pwfile="$native_dir/admin-password" >/dev/null
+  pg_ctl -D "$native_dir/pg" -o "-k '$native_dir' -h 127.0.0.1 -p $port" -l "$native_dir/postgres.log" -w start >/dev/null
+  sql=(psql -h "$native_dir" -p "$port" -d postgres -X -q -U postgres -v ON_ERROR_STOP=1)
+else
+  docker build -q -t fsm-blueprint-pg:16 infra/postgres >/dev/null
+  container=$(docker run -d --rm --label "fsm.disposable.mode=$db_label" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data:rw \
+      -e POSTGRES_PASSWORD="$admin_password" fsm-blueprint-pg:16)
+  for _ in {1..120}; do
+    if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+    sleep 1
+  done
+  port=$(docker port "$container" 5432/tcp | sed -n 's/^127\.0\.0\.1://p')
+  sql=(docker exec -i "$container" psql -X -q -U postgres -v ON_ERROR_STOP=1)
+fi
 test -n "$port"
 admin_url="postgresql://postgres:$admin_password@127.0.0.1:$port/postgres"
 FSM_MIGRATION_DATABASE_URL="$admin_url" node tools/migrate.ts
-sql=(docker exec -i "$container" psql -X -q -U postgres -v ON_ERROR_STOP=1)
 "${sql[@]}" -v app_pwd="$app_password" -v identity_pwd="$identity_password" <<'SQL'
 CREATE ROLE fsm_core_api LOGIN PASSWORD :'app_pwd' IN ROLE fsm_app_runtime;
 CREATE ROLE fsm_core_identity LOGIN PASSWORD :'identity_pwd' IN ROLE fsm_identity_runtime;
@@ -182,9 +216,24 @@ CREATE ROLE fsm_core_worker LOGIN PASSWORD :'worker_pwd' IN ROLE fsm_worker_runt
 SQL
   export FSM_WORKER_DATABASE_URL="postgresql://fsm_core_worker:$worker_password@127.0.0.1:$port/postgres"
   redis_password=$(openssl rand -hex 24)
-  redis_container=$(docker run -d --rm -p 127.0.0.1::6379 redis:7.4-alpine redis-server \
-      --requirepass "$redis_password" --maxmemory-policy noeviction --save "" --appendonly no)
-  redis_port=$(docker port "$redis_container" 6379/tcp | sed -n 's/^127\.0\.0\.1://p')
+  if [[ -n "$native_dir" ]]; then
+    redis_port=$(free_port)
+    cat > "$native_dir/redis.conf" <<REDIS
+bind 127.0.0.1
+port $redis_port
+requirepass $redis_password
+dir "$native_dir"
+save ""
+appendonly no
+maxmemory-policy noeviction
+REDIS
+    redis-server "$native_dir/redis.conf" > "$native_dir/redis.log" 2>&1 &
+    redis_pid=$!
+  else
+    redis_container=$(docker run -d --rm -p 127.0.0.1::6379 redis:7.4-alpine redis-server \
+        --requirepass "$redis_password" --maxmemory-policy noeviction --save "" --appendonly no)
+    redis_port=$(docker port "$redis_container" 6379/tcp | sed -n 's/^127\.0\.0\.1://p')
+  fi
   export FSM_REDIS_URL="redis://:$redis_password@127.0.0.1:$redis_port"
 fi
 export FSM_MONEY_SIM_SECRET="${FSM_MONEY_SIM_SECRET:-$(openssl rand -hex 32)}"
@@ -243,11 +292,41 @@ else
     export FSM_PORTAL_ORIGIN="$FSM_HUB_ORIGIN"
     export FSM_CENTRAL_ORIGIN="http://127.0.0.1:${FSM_CENTRAL_PORT:-3103}"
     export FSM_HUB_MAIL_MODE=simulator
-    echo "Local Client Hub mailbox: bash tools/local-hub-mail.sh $container avery@example.test"
-    echo "Local quote mailbox: bash tools/local-quote-messages.sh $container avery@example.test"
+    if [[ "$mode" != demo ]]; then
+      echo "Local Client Hub mailbox: bash tools/local-hub-mail.sh $container avery@example.test"
+      echo "Local quote mailbox: bash tools/local-quote-messages.sh $container avery@example.test"
+    fi
   fi
   seeded_tenant=$(node --input-type=module -e "import {randomUUID} from 'node:crypto'; process.stdout.write(randomUUID())")
-  FSM_BOOTSTRAP_TENANT_ID="$seeded_tenant" FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-owner.ts
+  if [[ "$mode" == demo ]]; then
+    demo_dir=$(mktemp -d)
+    export NEXT_TELEMETRY_DISABLED=1 FSM_NEXT_MODE="${FSM_NEXT_MODE:-production}"
+    if [[ "$FSM_NEXT_MODE" == production ]]; then
+      for app in web portal sites central backoffice; do
+        (cd "apps/$app" && node node_modules/next/dist/bin/next build --webpack)
+      done
+    fi
+    export FSM_DEMO_PASSWORD="${FSM_DEMO_PASSWORD:-Northstar-Demo-2026}" FSM_QUOTE_MESSAGES_MODE=simulator
+    export FSM_SITE_TEXT_PROVIDER=simulator FSM_SITE_MODERATION_MODE=simulator
+    export FSM_WORKER_HEARTBEAT_FILE="$demo_dir/worker.json"
+    export FSM_MOBILE_PORT="${FSM_MOBILE_PORT:-3180}" FSM_DEMO_MAIL_PORT="${FSM_DEMO_MAIL_PORT:-3106}"
+    export FSM_MOBILE_ORIGIN="http://127.0.0.1:$FSM_MOBILE_PORT"
+    export FSM_EXPO_DIST="$demo_dir/mobile"
+    FSM_BOOTSTRAP_TENANT_ID="$seeded_tenant" FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/demo-seed.ts
+    mailbox_password=$(openssl rand -hex 24)
+    "${sql[@]}" -v pwd="$mailbox_password" <<'SQL'
+CREATE ROLE demo_mail_reader LOGIN PASSWORD :'pwd';
+CREATE VIEW public.demo_customer_mail AS
+  SELECT recipient,body_text,delivered_at FROM fsm_hub_mail.local_mailbox
+  WHERE recipient IN ('sarah.chen@example.test','ops@harborplaza.example.test');
+GRANT SELECT ON public.demo_customer_mail TO demo_mail_reader;
+SQL
+    export FSM_DEMO_MAIL_DATABASE_URL="postgresql://demo_mail_reader:$mailbox_password@127.0.0.1:$port/postgres"
+    (cd apps/mobile && CI=1 EXPO_NO_TELEMETRY=1 ./node_modules/.bin/expo export --platform web \
+      --max-workers 2 --output-dir "$FSM_EXPO_DIST")
+  else
+    FSM_BOOTSTRAP_TENANT_ID="$seeded_tenant" FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-owner.ts
+  fi
   if [[ "$mode" == workspace || "${2:-}" == backoffice ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-books.ts; fi
   if [[ "$mode" == workspace || "${2:-}" == money || "${2:-}" == servicing ]]; then FSM_BOOTSTRAP_DATABASE_URL="$admin_url" node tools/local-money.ts; fi
   if [[ "$mode" == browser-test && "${2:-}" == lifecycle ]]; then
@@ -279,22 +358,64 @@ FORM
     export FSM_WEB_ORIGIN="http://127.0.0.1:${FSM_WEB_PORT:-3100}"
     export FSM_SITES_ORIGIN="http://127.0.0.1:${FSM_SITES_PORT:-3101}"
     export FSM_PORTAL_ORIGIN="$FSM_HUB_ORIGIN"
+    wait_for_demo_endpoint() {
+      local endpoint=$1 deadline=$((SECONDS + 90)) pid
+      while (( SECONDS < deadline )); do
+        for pid in "$worker_pid" "${ui_pids[@]}"; do
+          kill -0 "$pid" 2>/dev/null || { echo "A demo service exited while waiting for $endpoint" >&2; return 1; }
+        done
+        if curl --silent --fail --max-time 3 "$endpoint" >/dev/null; then return 0; fi
+        sleep 1
+      done
+      echo "Demo service unavailable at $endpoint" >&2
+      return 1
+    }
     launch_ui(){
       local app=$1 port=$2
       local next_args=(dev --webpack)
       if [[ "$mode" == browser-test || "${FSM_NEXT_MODE:-development}" == production ]]; then next_args=(start); fi
       (cd "apps/$app" && exec node node_modules/next/dist/bin/next "${next_args[@]}" --hostname 127.0.0.1 --port "$port") &
       ui_pids+=("$!")
+      if [[ "$mode" == demo ]]; then wait_for_demo_endpoint "http://127.0.0.1:$port/api/health"; fi
     }
     export FSM_BACKOFFICE_ORIGIN="http://127.0.0.1:${FSM_BACKOFFICE_PORT:-3105}"
-    if [[ "$mode" == workspace || "${2:-}" == backoffice ]]; then launch_ui backoffice "${FSM_BACKOFFICE_PORT:-3105}"; fi
+    if [[ "$mode" == workspace || "$mode" == demo || "${2:-}" == backoffice ]]; then launch_ui backoffice "${FSM_BACKOFFICE_PORT:-3105}"; fi
     launch_ui web "${FSM_WEB_PORT:-3100}"
     launch_ui sites "${FSM_SITES_PORT:-3101}"
     launch_ui portal "${FSM_PORTAL_PORT:-3102}"
     if [[ "$mode" != browser-test || "${2:-}" == central ]]; then launch_ui central "${FSM_CENTRAL_PORT:-3103}"; fi
     echo "Staff workspace http://127.0.0.1:${FSM_WEB_PORT:-3100}/today"
   fi
-  if [[ "$mode" == browser-test ]]; then
+  if [[ "$mode" == demo ]]; then
+    node apps/mobile/tools/serve-web.ts &
+    ui_pids+=("$!")
+    node --import ./tools/demo-mailbox.ts services/api/src/main.ts &
+    ui_pids+=("$!")
+    for endpoint in "$FSM_API_ORIGIN/health" "$FSM_API_ORIGIN/ready" "$FSM_MOBILE_ORIGIN/"; do
+      wait_for_demo_endpoint "$endpoint"
+    done
+    test -s "$FSM_WORKER_HEARTBEAT_FILE"
+    hq=$("${sql[@]}" -Atc "SELECT id FROM tenants WHERE display_name='Northstar Franchise HQ'")
+    cat <<CHEATSHEET
+
+Northstar demo  |  password for every persona: $FSM_DEMO_PASSWORD
+Workspace $seeded_tenant
+Owner       $FSM_WEB_ORIGIN/today     owner@northstar.example.test
+Dispatcher  $FSM_WEB_ORIGIN/today     dispatcher@northstar.example.test
+Estimator   $FSM_WEB_ORIGIN/quotes    estimator@northstar.example.test
+Field tech  $FSM_MOBILE_ORIGIN        tech@northstar.example.test
+Customers   http://127.0.0.1:$FSM_DEMO_MAIL_PORT   sarah.chen@example.test or ops@harborplaza.example.test
+            Open the newest Client Hub link. Request another at $FSM_HUB_ORIGIN/?tenant=$seeded_tenant
+HQ admin    $FSM_CENTRAL_ORIGIN       hq@northstar.example.test  |  HQ workspace $hq
+Books       $FSM_BACKOFFICE_ORIGIN    books@fieldwork-ops.example.test
+Support     $FSM_BACKOFFICE_ORIGIN/support   support@fieldwork-ops.example.test
+Booking     $FSM_SITES_ORIGIN/book/$FSM_DEFAULT_FORM_TOKEN
+Website     $FSM_SITES_ORIGIN/site/northstar.fieldwork.localhost
+Manual QA   MANUAL_QA_PLAYBOOK.md
+Ctrl-C ends the demo and removes its database.
+CHEATSHEET
+    wait -n "$worker_pid" "${ui_pids[@]}"
+  elif [[ "$mode" == browser-test ]]; then
     export FSM_WEB_ORIGIN="http://127.0.0.1:$FSM_WEB_PORT" FSM_TEST_TENANT="$seeded_tenant" FSM_TEST_EMAIL="owner@fsm.test"
     export FSM_TEST_PASSWORD="$FSM_DEMO_PASSWORD" FSM_TEST_MAIL_CONTAINER="$container"
     if [[ -z "${FSM_CHROMIUM:-}" ]] && command -v chromium >/dev/null; then export FSM_CHROMIUM; FSM_CHROMIUM=$(command -v chromium); fi

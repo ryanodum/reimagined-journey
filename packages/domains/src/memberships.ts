@@ -201,7 +201,8 @@ export async function enrollMembership(db: PoolClient, tenant: string, i: Enroll
       JOIN tenants n ON n.id=c.tenant_id AND n.currency=o.currency
       WHERE o.tenant_id=$1 AND o.id=$3 AND o.active AND ($7::uuid IS NULL OR EXISTS(SELECT FROM payment_methods p WHERE p.tenant_id=$1 AND p.id=$7
       AND p.client_id=$2 AND p.disabled_at IS NULL AND p.consented_at IS NOT NULL))
-      RETURNING id, starts_on >= (SELECT (now() AT TIME ZONE timezone)::date FROM tenants WHERE id=$1) AS current_term,(SELECT fee_minor>0 FROM membership_offers WHERE tenant_id=$1 AND id=$3) AS "hasFee"`,
+      RETURNING id, starts_on >= billing_starts_on AS current_or_future,
+        fsm.next_membership_date(starts_on,starts_on,(SELECT renewal_period FROM membership_offers WHERE tenant_id=$1 AND id=$3)) > billing_starts_on AS active_initial_term,(SELECT fee_minor>0 FROM membership_offers WHERE tenant_id=$1 AND id=$3) AS "hasFee"`,
         [
           tenant,
           i.clientId,
@@ -214,7 +215,7 @@ export async function enrollMembership(db: PoolClient, tenant: string, i: Enroll
         ],
       )
     ).rows[0] ?? missing();
-  if (r.current_term && (i.billInitialTerm ?? r.hasFee)) await billMembershipCycle(db, tenant, r.id, i.startsOn, true);
+  if ((r.current_or_future && (i.billInitialTerm ?? r.hasFee)) || (r.active_initial_term && i.billInitialTerm === true)) await billMembershipCycle(db, tenant, r.id, i.startsOn, true);
   await db.query(
     `INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,correlation_id,payload)
       VALUES($1,'membership.enrolled','service_membership',$2,1,$3,jsonb_build_object('clientId',$4::uuid,'offerId',$5::uuid))`,

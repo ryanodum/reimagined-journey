@@ -56,7 +56,7 @@ export async function billMembershipCycle(db: PoolClient, t: string, id: string,
   const m =
     (
       await db.query(
-        `SELECT m.*,o.name,(CASE WHEN $3::date<m.billing_starts_on THEN 0 ELSE o.fee_minor END)::text fee,o.currency FROM service_memberships m
+        `SELECT m.*,o.name,(CASE WHEN $3::date<m.billing_starts_on AND NOT ($5 AND $3=m.starts_on AND fsm.next_membership_date(m.starts_on,m.starts_on,o.renewal_period)>m.billing_starts_on) THEN 0 ELSE o.fee_minor END)::text fee,o.currency FROM service_memberships m
     JOIN membership_offers o ON(o.tenant_id,o.id)=(m.tenant_id,m.offer_id) WHERE m.tenant_id=$1 AND m.id=$2 AND m.state='active'
     AND ($3::date<=$4::date OR ($5 AND $3=m.starts_on)) AND ($3=m.starts_on OR $3=m.renews_on OR EXISTS(SELECT FROM membership_renewal_events e
       WHERE e.tenant_id=m.tenant_id AND e.membership_id=m.id AND e.billable AND e.renewal_date=$3)) FOR UPDATE OF m`,
@@ -75,8 +75,8 @@ export async function billMembershipCycle(db: PoolClient, t: string, id: string,
     tenantId: t,
     clientId: m.client_id,
     sourceKey: 'membership/' + id + '/' + cycleDate,
-    issuedOn: cycleDate,
-    dueOn: cycleDate,
+    issuedOn: initialTerm && cycleDate < account.today ? account.today : cycleDate,
+    dueOn: initialTerm && cycleDate < account.today ? account.today : cycleDate,
     currency: m.currency,
     lines: [{ description: m.name + ' membership', quantity: '1', unitPriceMinor: m.fee, taxable: false }],
     allowCard: true,

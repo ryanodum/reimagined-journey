@@ -6,6 +6,7 @@ export interface ReportDataset {
   resources: string[];
   sql: string;
   clientSql?: string;
+  hasVoidRows: boolean;
   dateBases: Record<string, string>;
   extras: string[];
   monetary: string[];
@@ -34,6 +35,7 @@ const pieces = (
   costs: string[] = []
 ): ReportDataset => ({
   key: label,
+  hasVoidRows: label === 'invoices' || label === 'commissions',
   label: label
     .split('-')
     .map((w) => w[0].toUpperCase() + w.slice(1))
