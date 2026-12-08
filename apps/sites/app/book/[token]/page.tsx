@@ -49,5 +49,5 @@ export default async function BookingPage({
     typeof query.referralCode === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(query.referralCode)
       ? query.referralCode
       : undefined;
-  return <BookingForm referralCode={referralCode} token={token} definition={form} utm={utm} />;
+  return <BookingForm embedded={query.embedded==='1'} referralCode={referralCode} token={token} definition={form} utm={utm} />;
 }

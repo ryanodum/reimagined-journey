@@ -7,6 +7,7 @@ import { estimateFinancingOptions, financingEnabled } from './money-services.ts'
 import { readChangeOrders, transitionChangeOrder } from './change-orders.ts';
 import { retryMembershipPayment } from './membership-billing.ts';
 import { enrollMembership, membershipDetails, membershipOffers, updateMembershipState } from './memberships.ts';
+import {customerBrand,NoticeError,saveReschedule,type ReschedulePreferences} from './service-notices.ts';
 import { readBrandLogo } from './brand-logo.ts';
 import { renderHubDocument } from './client-hub-pdf.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -84,6 +85,9 @@ async function tx<T>(pool: Pool, tenant: string, fn: (db: PoolClient) => Promise
   } finally {
     db.release(discard);
   }
+}
+export function readPublicHubBrand(pool:Pool,tenant:string) {
+  return tx(pool,tenant,db=>customerBrand(db,tenant));
 }
 const activeAccount = `t.access_state='open' AND EXISTS(SELECT FROM subscriptions s WHERE s.tenant_id=t.id
  AND s.state IN ('trial','paid') AND s.valid_during @> statement_timestamp())`;
@@ -608,14 +612,25 @@ async function hubPlanChoices(db: PoolClient,c: Principal) {
   const billing=(await db.query('SELECT billing_contact FROM contacts WHERE tenant_id=$1 AND id=$2',
     [c.tenantId,c.contactId])).rows[0]?.billing_contact;
   const merchant=billing && await eligibleWalletMerchant(db,c.tenantId);
-  const methods=merchant ? (await db.query(`SELECT p.id,concat_ws(' ',p.brand,p.last_four) name FROM payment_methods p
+  const methods=merchant ? (await db.query(`SELECT p.id,concat(initcap(replace(coalesce(p.brand,'Card'),'_',' ')), ' •••• ',p.last_four) name FROM payment_methods p
     JOIN payment_gateways g ON(g.tenant_id,g.id)=(p.tenant_id,p.gateway_id)
     WHERE p.tenant_id=$1 AND p.client_id=$2 AND g.enabled AND g.id=$3 AND p.type='card'
       AND p.mandate_ref IS NOT NULL AND p.consented_at IS NOT NULL AND p.disabled_at IS NULL AND ${contactPaymentMethod('$4')}
       ORDER BY p.id`,[c.tenantId,c.clientId,merchant.id,c.contactId])).rows : [];
-  return {offers:await membershipOffers(db,c.tenantId,true),methods,canManage:!!billing};
+  const offers=(await membershipOffers(db,c.tenantId,true)).map(o=>({...o,
+    renewalLabel:membershipPeriodLabel(o.renewalPeriod),benefitLabel:membershipPeriodLabel(o.benefitPeriod ?? o.renewalPeriod)}));
+  return {offers,methods,canManage:!!billing};
+}
+export function membershipPeriodLabel(interval:string) {
+  const years=Number(/(\d+) years?/.exec(interval)?.[1] ?? 0);
+  const months=years*12+Number(/(\d+) mon(?:th)?s?/.exec(interval)?.[1] ?? 0);
+  if (months===1) return 'Monthly';
+  if (months===3) return 'Quarterly';
+  if (months===12) return 'Annual';
+  return months ? 'Every '+months+' months' : 'Custom period';
 }
 export function manageHubMembership(pool:Pool,token:string,i:{action:'enroll'|'retry'|'renew'|'cancel'|'change_card';
+  expectedFeeMinor?:string;expectedCurrency?:string;expectedPeriod?:string;
   membershipId?:string;offerId?:string;paymentMethodId?:string;autoRenew?:boolean;requestId:string}) {
   return withHub(pool,token,'CC-001',true,async(db,c)=>{
     await db.query('SELECT id FROM clients WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[c.tenantId,c.clientId]);
@@ -633,6 +648,12 @@ export function manageHubMembership(pool:Pool,token:string,i:{action:'enroll'|'r
         [c.tenantId,c.clientId,i.requestId,uuid(i.offerId)])).rows[0];
       if (prior?.id===i.requestId && prior.offer_id===i.offerId && prior.payment_method_id===i.paymentMethodId) return {id:prior.id};
       if (prior) throw new HubError('CONFLICT','This client is already enrolled in this plan.');
+      if (i.expectedFeeMinor!==undefined) {
+        const offer=(await db.query('SELECT fee_minor::text fee,currency,renewal_period::text period FROM membership_offers WHERE tenant_id=$1 AND id=$2 AND active FOR SHARE',
+          [c.tenantId,i.offerId])).rows[0];
+        if(!offer || offer.fee!==i.expectedFeeMinor || offer.currency!==i.expectedCurrency || offer.period!==i.expectedPeriod)
+          throw new HubError('CONFLICT','This plan has changed. Refresh and review the new price before enrolling.');
+      }
       return enrollMembership(db,c.tenantId,{requestId:i.requestId,clientId:c.clientId,offerId:uuid(i.offerId),
         startsOn:today,autoRenew:i.autoRenew ?? true,autoCharge:true,paymentMethodId:i.paymentMethodId},i.requestId);
     }
@@ -793,7 +814,11 @@ async function customerEquipment(db: PoolClient, c: Principal) {
   return (
     await db.query(
       `SELECT e.id,e.property_id AS "propertyId",e.model,e.manufacturer,e.equipment_type AS "equipmentType",
-    e.serial_number AS "serialNumber",e.installed_on::text AS "installedOn",e.warranty_expires_on::text AS "warrantyExpiresOn"
+    e.serial_number AS "serialNumber",e.installed_on::text AS "installedOn",e.warranty_expires_on::text AS "warrantyExpiresOn",
+    coalesce((SELECT jsonb_agg(jsonb_build_object('id',h.id,'day',h.performed_on,'kind',h.event_kind,
+      'description',h.description) ORDER BY h.performed_on DESC,h.id) FROM equipment_history h
+      WHERE (h.tenant_id,h.equipment_id)=(e.tenant_id,e.id) AND (h.job_id IS NULL OR EXISTS(
+        SELECT FROM jobs j WHERE (j.tenant_id,j.id)=(h.tenant_id,h.job_id) AND j.client_id=p.client_id AND j.property_id=p.id))), '[]') AS history
     FROM property_equipment e JOIN properties p ON (p.tenant_id,p.id)=(e.tenant_id,e.property_id)
     WHERE p.tenant_id=$1 AND p.client_id=$2 AND p.merged_into IS NULL AND e.retired_on IS NULL AND ${propertyScope('p.id')}
     ORDER BY p.address_line,e.model,e.serial_number,e.id`,
@@ -843,6 +868,7 @@ interface Appointment {
   property: string;
   staff: string[];
   portraits: { assetId: string; firstName: string }[];
+  rescheduleRequested:boolean;
   confirmed: boolean;
   arrivalWindowMinutes: number | null;
 }
@@ -869,7 +895,9 @@ function appointmentsSql(filter: string) {
  FROM (SELECT DISTINCT portrait.asset_id,split_part(trim(m.display_name),' ',1) first_name FROM schedule_assignments sa JOIN portal_staff_portraits portrait
   ON (portrait.tenant_id,portrait.member_id)=(sa.tenant_id,sa.member_id) JOIN members m ON (m.tenant_id,m.id)=(sa.tenant_id,sa.member_id)
   WHERE sa.tenant_id=$1 AND sa.schedule_item_id=o.id AND portrait.asset_id IS NOT NULL) a),'[]'::jsonb) ELSE '[]'::jsonb END AS portraits,
- EXISTS(SELECT FROM appointment_confirmations ac WHERE ac.tenant_id=$1 AND ac.schedule_item_id=o.id AND ac.schedule_revision=o.revision) AS confirmed
+ EXISTS(SELECT FROM appointment_confirmations ac WHERE ac.tenant_id=$1 AND ac.schedule_item_id=o.id AND ac.schedule_revision=o.revision) AS confirmed,
+ EXISTS(SELECT FROM requests r WHERE r.tenant_id=$1 AND r.client_id=$2
+   AND r.submission_key='reschedule/'||o.id||'/'||o.revision||'/'||$3::uuid::text) AS "rescheduleRequested"
  FROM owned o LEFT JOIN properties p ON p.tenant_id=$1 AND p.id=o.property_id LEFT JOIN portal_settings ps ON ps.tenant_id=$1
  WHERE o.state<>'cancelled' AND o.local_day IS NOT NULL AND ${propertyScope('o.property_id')} AND ${filter}`;
 }
@@ -896,7 +924,12 @@ async function documents(
       WHEN i.state='paid' AND invoice_unallocated(i.tenant_id,i.id)=0 THEN '0' END AS "outstandingMinor",
     last_send.revision AS "deliveredRevision",(last_send.revision=i.revision) AS "currentRevision",
     (i.state='issued' AND last_send.revision=i.revision AND last_send.customer_copy->>'dueOn' < to_char(now() AT TIME ZONE (SELECT timezone FROM tenants WHERE id=i.tenant_id),'YYYY-MM-DD')) AS "pastDue"
-    ${docId ? `,last_send.customer_copy->>'discountMinor' AS "discountMinor",last_send.customer_copy->>'taxMinor' AS "taxMinor",
+    ${docId ? `,last_send.customer_copy->>'subtotalMinor' AS "subtotalMinor",
+    CASE WHEN last_send.revision=i.revision THEN ((SELECT coalesce(sum(a.amount_minor),0) FROM payment_allocations a
+      WHERE (a.tenant_id,a.invoice_id)=(i.tenant_id,i.id))-(SELECT coalesce(sum(r.principal_minor),0) FROM refunds r
+      JOIN payment_allocations a ON(a.tenant_id,a.id)=(r.tenant_id,r.allocation_id)
+      WHERE (a.tenant_id,a.invoice_id)=(i.tenant_id,i.id) AND r.state='settled'))::text END AS "paidMinor",
+    last_send.customer_copy->>'discountMinor' AS "discountMinor",last_send.customer_copy->>'taxMinor' AS "taxMinor",
     (SELECT coalesce(jsonb_agg(jsonb_build_object('description',l->>'description','quantity',l->>'quantity','totalMinor',l->>'totalMinor') ORDER BY seq),'[]')
      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(last_send.customer_copy->'lines')='array' THEN last_send.customer_copy->'lines' ELSE '[]'::jsonb END)
      WITH ORDINALITY lines(l,seq) WHERE jsonb_typeof(l->'description')='string' AND coalesce(l->>'internal','false') <> 'true' AND coalesce(l->>'clientVisible','true') <> 'false' AND l->>'totalMinor' ~ '^-?[0-9]+$') AS lines` : ''}
@@ -1124,6 +1157,9 @@ export async function hubDocument(
     return { ...item, customFields };
   });
 }
+export function readSessionBrand(pool:Pool,token:string) {
+  return withHub(pool,token,'CC-001',false,(db,c)=>customerBrand(db,c.tenantId));
+}
 export async function readHubLogo(pool: Pool, token: string) {
   return withHub(pool, token, 'CC-001', false, async (db, c) => {
     const row = (
@@ -1315,7 +1351,7 @@ export async function hubOverview(pool: Pool, token: string, input: { pastOffset
 export async function confirmHubAppointment(
   pool: Pool,
   token: string,
-  input: { id: string; revision: number }
+  input: { id: string; revision: number; preferences?:ReschedulePreferences }
 ) {
   return withHub(pool, token, 'CC-001', false, async (db, c) => {
     if (c.preview || c.quoteScope) throw new HubError('FORBIDDEN', 'Appointment confirmation unavailable');
@@ -1331,6 +1367,19 @@ export async function confirmHubAppointment(
       current: String(slot.revision),
       permitted: true
     });
+    if (input.preferences) {
+      const {property_id}=(await db.query('SELECT property_id FROM schedule_items WHERE tenant_id=$1 AND id=$2 AND version=$3 FOR SHARE',
+        [c.tenantId,slot.id,slot.revision])).rows[0] ?? {};
+      if (property_id===undefined) throw new HubError('CONFLICT','Appointment has changed');
+      try {
+        await saveReschedule(db,c.tenantId,c.clientId,property_id,slot.id,slot.revision,c.contactId,slot.service,slot.localDay,input.preferences);
+      } catch(error) {
+        if(error instanceof NoticeError) throw new HubError(error.code==='CONFLICT'?'CONFLICT':'INVALID_INPUT',error.message);
+        throw error;
+      }
+      return {rescheduleRequested:true};
+    }
+    if(slot.rescheduleRequested) throw new HubError('CONFLICT','A reschedule has already been requested.');
     try {
       await db.query(
         `INSERT INTO appointment_confirmations(tenant_id,client_id,schedule_item_id,schedule_revision,item_kind,confirmed_by)

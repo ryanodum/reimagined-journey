@@ -1,5 +1,5 @@
 export function canonicalHostname(incoming:string|null, host:string, canonicalHost:string) {
-  return incoming?.split(':')[0].toLowerCase()===canonicalHost && host===canonicalHost;
+  return incoming?.split(':')[0].toLowerCase()===canonicalHost && host.toLowerCase()===canonicalHost;
 }
 export function siteMetadata(host:string,slug:string|undefined,page:{slug:string;canonicalHost:string;pageTitle:string;pageDescription:string},incoming:string|null) {
   const index=canonicalHostname(incoming,host,page.canonicalHost) && slug!=='home';

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { contactLink, hubApi, errorText } from "./model";
+import { cash, contactLink, hubApi, errorText } from "./model";
 
 type Pending = { needsSession?:boolean; state?:string; attemptId: string; checkoutUrl: string | null };
 type Method = { id: string; type: string; brand: string; lastFour: string };
@@ -278,7 +278,7 @@ export function InvoicePayment({
   let consentTotal = '';
   if (options) {
     const digits=places(options.currency);
-    try { consentTotal=options.currency+' '+units((BigInt(minor(amount,digits))+BigInt(minor(tip || '0',digits))).toString(),digits); } catch {}
+    try { consentTotal=cash((BigInt(minor(amount,digits))+BigInt(minor(tip || '0',digits))).toString(),options.currency); } catch {}
   }
   const contactHref = contactLink(contact);
   function useNewMethod(method: "card" | "ach") {
@@ -315,7 +315,7 @@ export function InvoicePayment({
   return (
     <div className="invoice-pay">
       {options?.requiresManualPayment && <p role="status">This invoice exceeds your automatic payment authorization. Review the total and pay manually.</p>}
-      {options?.financingPreview?.eligible && <section><h3>Estimated financing payments</h3>{options.financingPreview.plans.map(p=><p key={p.months}>{options.currency} {units(p.monthlyMinor,places(options.currency))}/month for {p.months} months at {p.aprBps/100}% APR</p>)}</section>}
+      {options?.financingPreview?.eligible && <section><h3>Estimated financing payments</h3>{options.financingPreview.plans.map(p=><p key={p.months}>{cash(p.monthlyMinor,options.currency)}/month for {p.months} months at {p.aprBps/100}% APR</p>)}</section>}
       {error && (
         <p className="feedback" role="alert">
           {error}
@@ -415,8 +415,7 @@ export function InvoicePayment({
         <p className="payment-balance">
           Outstanding balance{" "}
           <strong>
-            {options.currency}{" "}
-            {units(options.outstandingMinor, places(options.currency))}
+            {cash(options.outstandingMinor,options.currency)}
           </strong>
         </p>
       )}
@@ -449,6 +448,7 @@ export function InvoicePayment({
               ? "Secure checkout"
               : "Local payment simulator"}
           </legend>
+          {!pending.needsSession && !pending.checkoutUrl && <p className="state">TEST MODE · Simulated payment</p>}
           {pending.state!=='processing' && <button type="button" onClick={()=>run(()=>release(pending.attemptId))}>Cancel payment attempt</button>}
           {pending.needsSession ? <button type="button" onClick={()=>run(async()=>{
             const result=await call<Pending>('invoiceResume',{attemptId:pending.attemptId});
@@ -544,7 +544,7 @@ export function InvoicePayment({
                     inputMode="decimal"
                     value={amount}
                     readOnly={!options.allowPartial}
-                    onChange={(e) => setAmount(e.target.value)}
+                    onChange={(e) => {setAmount(e.target.value);confirmConsent(false);}}
                   />
                 </label>
                 <label>
@@ -552,11 +552,19 @@ export function InvoicePayment({
                   <input
                     inputMode="decimal"
                     value={tip}
-                    onChange={(e) => setTip(e.target.value)}
+                    onChange={(e) => {setTip(e.target.value);confirmConsent(false);}}
                     placeholder="0"
                   />
                 </label>
               </div>
+              <div role="group" aria-label="Tip presets">{[15,18,20].map(percent=><button type="button" key={percent} onClick={()=>{
+                try {
+                  const digits=places(options.currency);
+                  setTip(units(((BigInt(minor(amount,digits))*BigInt(percent)+50n)/100n).toString(),digits));
+                  confirmConsent(false);
+                } catch {setError('Enter a payment amount before choosing a tip.');}
+              }}>{percent}%</button>)}</div>
+              {consentTotal && <p>Total charged today <strong>{consentTotal}</strong></p>}
               {selected && (
                 <label className="choice">
                   <input

@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import {BrandHeading,brandStyle,type Brand} from './CustomerBrand';
 import { errorText, hubApi } from './model';
 type Intent = {
   id: string;
@@ -26,6 +27,12 @@ export default function RecurringAuthorizations() {
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
+  const [brand,setBrand]=useState<Brand|null>(null);
+  useEffect(()=>{
+    let live=true;
+    hubApi<Brand>('business').then(value=>{if(live)setBrand(value);}).catch(()=>{});
+    return ()=>{live=false;};
+  },[]);
   const refresh = () => hubApi<Model>('recurring').then(setModel);
   useEffect(() => {
     void refresh().catch((e) => {
@@ -61,7 +68,7 @@ export default function RecurringAuthorizations() {
   }
   const requested = model ? new URLSearchParams(window.location.search).get('request') : null;
   return (
-    <main className="hub-main">
+    <main className="hub-main" style={brandStyle(brand)}><BrandHeading brand={brand}/>
       <p>
         <a href="/">Back to Client Hub</a>
       </p>

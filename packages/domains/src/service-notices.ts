@@ -14,6 +14,23 @@ import { clientPolicyTarget } from './crm.ts';
 import { quoteSenderAvailable, noticeSmsSender } from '../../connectors/src/quote-messenger.ts';
 import { seal, sha } from './receptionist-core.ts';
 import { requireHubOrigin } from './hub-origin.ts';
+import { readBrandLogo } from './brand-logo.ts';
+const emptyBrand = {displayName:'Client Hub',logoUrl:null,primaryColor:null,accentColor:null,phone:null,email:null,website:null};
+export async function customerBrand(db: PoolClient, tenant: string) {
+  const row = (await db.query(`SELECT coalesce(p.public_business_name,t.display_name) AS name,
+    p.brand_primary,p.brand_accent,p.public_contact,p.logo_asset_id,c.office_phone,c.company_reply_email
+    FROM tenants t LEFT JOIN portal_settings p ON p.tenant_id=t.id
+    LEFT JOIN communication_settings c ON c.tenant_id=t.id WHERE t.id=$1 AND t.access_state='open'`,[tenant])).rows[0];
+  if (!row) return emptyBrand;
+  const contact = String(row.public_contact ?? '').trim();
+  const logo = row.logo_asset_id && await readBrandLogo(db,tenant,row.logo_asset_id);
+  return {displayName:String(row.name),logoUrl:logo ? 'data:image/png;base64,'+logo.toString('base64') : null,
+    primaryColor:row.brand_primary,accentColor:row.brand_accent,
+    phone:(/^[+\d(][\d() .+-]{5,}$/.test(contact) ? contact : row.office_phone) ?? null,
+    email:(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact) ? contact : row.company_reply_email) ?? null,
+    website:/^https?:\/\//i.test(contact) ? contact : null};
+}
+
 export type Channel = 'email' | 'sms';
 export type Purpose = 'booking' | 'reminder' | 'reschedule' | 'on_my_way' | 'followup' | 'general';
 export const features: Record<Purpose, string> = {
@@ -1221,6 +1238,7 @@ export async function publicFeedback(
     )
   ).rows[0];
   if (!r) deny('NOT_FOUND', 'Survey unavailable.');
+  const brand = await customerBrand(db,t);
   if (answer) {
     if (
       !Number.isInteger(answer.score) ||
@@ -1236,15 +1254,39 @@ export async function publicFeedback(
       'UPDATE satisfaction_surveys SET score=$3,feedback=$4,responded_at=now() WHERE tenant_id=$1 AND id=$2',
       [t, r.id, answer.score, answer.feedback ?? null]
     );
-    return { business: r.business, title: r.title, minimum: 0, maximum: 10, answered: true };
+    r.score = answer.score;
   }
   return {
-    business: r.business,
+    brand, business:brand.displayName,
+    reviewUrl:r.score >= 9 ? (await db.query(`SELECT p.review_url FROM business_profiles p JOIN social_accounts a
+      ON (a.tenant_id,a.id)=(p.tenant_id,p.social_account_id) WHERE p.tenant_id=$1 AND p.verification_state='verified'
+      AND a.channel='google_business' AND a.verified_at IS NOT NULL AND a.revoked_at IS NULL AND p.review_url ~ '^https://' ORDER BY p.id LIMIT 1`,[t])).rows[0]?.review_url ?? null : null,
     title: r.title,
     minimum: r.minimum,
     maximum: r.maximum,
     answered: r.score !== null,
   };
+}
+export interface ReschedulePreferences { windows: string[]; note?: string }
+export async function saveReschedule(db: PoolClient,t:string,client:string,property:string|null,
+  item:string,revision:number,contact:string,title:string,day:string,preferences?:ReschedulePreferences) {
+  const windows=preferences?.windows.map(w=>w.trim()) ?? [];
+  if (preferences && (windows.length<2 || windows.length>3 || windows.some(w=>!w || w.length>160) ||
+      new Set(windows).size!==windows.length || (preferences.note?.length ?? 0)>1000))
+    deny('INVALID_INPUT','Enter two or three different preferred windows.');
+  const current=await db.query("SELECT FROM schedule_items WHERE tenant_id=$1 AND id=$2 AND version=$3 AND state='open' FOR SHARE",[t,item,revision]);
+  if(!current.rowCount) deny('CONFLICT','The appointment has changed.');
+  const key='reschedule/'+item+'/'+revision+'/'+contact;
+  const answers={scheduleItemId:item,revision,windows,note:preferences?.note?.trim() ?? ''};
+  const summary=['Reschedule requested: '+title+' ('+day+')',
+    windows.length ? 'Preferred times: '+windows.join(' or ') : '',answers.note].filter(Boolean).join('\n');
+  const saved=await db.query(`INSERT INTO requests(tenant_id,client_id,property_id,origin,status,summary,answers,submission_key,submitted_contact_id)
+    VALUES($1,$2,$3,'portal','new',$4,$5,$6,$7) ON CONFLICT(tenant_id,submission_key) DO NOTHING`,
+    [t,client,property,summary,answers,key,contact]);
+  if(!saved.rowCount && preferences){
+    const same=await db.query('SELECT FROM requests WHERE tenant_id=$1 AND submission_key=$2 AND answers=$3::jsonb',[t,key,answers]);
+    if(!same.rowCount) deny('CONFLICT','A reschedule request is already on file. Contact the team to change your preferred times.');
+  }
 }
 export async function answerAppointment(
   db: PoolClient,
@@ -1252,7 +1294,8 @@ export async function answerAppointment(
   id: string,
   confirm: boolean,
   sms = false,
-  reschedule = false
+  reschedule = false,
+  preferences?:ReschedulePreferences
 ) {
   const r = (
       await db.query(
@@ -1267,11 +1310,9 @@ export async function answerAppointment(
     deny('CONFLICT', 'The appointment has changed.');
   const key = 'reschedule/'+s.item+'/'+s.revision+'/'+r.contact_id;
   if (reschedule)
-    await db.query(`INSERT INTO requests(tenant_id,client_id,property_id,origin,status,summary,answers,submission_key,submitted_contact_id)
-      VALUES($1,$2,$3,'portal','new',$4,$5,$6,$7) ON CONFLICT(tenant_id,submission_key) DO NOTHING`,
-      [t,s.client,s.property,'Reschedule requested: '+s.title+' ('+s.day+')',{scheduleItemId:s.item,revision:s.revision},key,r.contact_id]);
+    await saveReschedule(db,t,s.client,s.property,s.item,s.revision,r.contact_id,s.title,s.day,preferences);
   const requested = !!(await db.query('SELECT FROM requests WHERE tenant_id=$1 AND client_id=$2 AND submission_key=$3',[t,s.client,key])).rowCount;
-  if (confirm)
+  if (confirm && !requested)
     await db.query(
       'INSERT INTO appointment_confirmations(tenant_id,client_id,schedule_item_id,schedule_revision,item_kind,confirmed_by)VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(tenant_id,schedule_item_id,schedule_revision) DO NOTHING',
       [t, r.client_id, s.item, s.revision, s.kind, r.contact_id]
@@ -1283,7 +1324,7 @@ export async function answerAppointment(
     )
   ).rowCount;
   return {
-    business: cfg.business,
+    ...(sms ? {} : {brand:await customerBrand(db,t)}), business: cfg.business,
     title: s.title,
     day: s.day,
     startsAt: s.starts?.toISOString() ?? null,

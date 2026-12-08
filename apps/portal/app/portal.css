@@ -872,3 +872,23 @@ textarea {
 .invoice-settled p {
   color: var(--fw-done-text, #2e5a2f);
 }
+
+.change-order table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-block: 1rem;
+}
+.change-order caption {
+  text-align: left;
+  font-weight: 600;
+  margin-bottom: .5rem;
+}
+.change-order th, .change-order td {
+  padding: .6rem .4rem;
+  border-bottom: 1px solid var(--divider);
+  text-align: left;
+  vertical-align: top;
+}
+.change-order tbody th {
+  font-weight: 500;
+}

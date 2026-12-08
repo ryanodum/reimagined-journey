@@ -13,7 +13,7 @@ export {IntakeError};
 export type {PublishFormInput,SubmissionInput};
 
 export interface PublishedIntake {
-  tenantId:string;id:string;name:string;businessName:string;version:number;bookingType:PublishFormInput['bookingType'];
+  tenantId:string;id:string;name:string;businessName:string;country?:string;contact?:string|null;version:number;bookingType:PublishFormInput['bookingType'];
   logoAssetId?:string|null;accentColor:string;timezone:string;approvalRequired:boolean;pages:IntakePage[];
   services:{id:string;name:string;description:string|null;durationMinutes:number;quantityAllowed:boolean;unitPriceMinor:string;currency:string}[];
 }
@@ -110,14 +110,16 @@ export async function withPublishedIntake<T>(pool:Pool,token:string,callback:(db
     if(!link)throw new IntakeError('NOT_FOUND','Form unavailable.');
     await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[link.tenant_id]);
     if(!readOnly)await tenantLock(db,link.tenant_id);
-    const live=(await db.query(`SELECT f.version,jsonb_set(v.definition,'{services}',${visibleFormServiceSnapshot}) definition,t.display_name AS business FROM booking_forms f
+    const live=(await db.query(`SELECT f.version,jsonb_set(v.definition,'{services}',${visibleFormServiceSnapshot}) definition,coalesce(p.public_business_name,t.display_name) AS business,t.country,
+      coalesce(p.public_contact,c.office_phone,c.company_reply_email) contact FROM booking_forms f
       JOIN booking_form_versions v ON(v.tenant_id,v.form_id,v.version)=(f.tenant_id,f.id,f.version)
       JOIN intake_links l ON(l.tenant_id,l.form_id)=(f.tenant_id,f.id) JOIN tenants t ON t.id=f.tenant_id
+      LEFT JOIN portal_settings p ON p.tenant_id=t.id LEFT JOIN communication_settings c ON c.tenant_id=t.id
       WHERE f.tenant_id=$1 AND f.id=$2 AND l.public_token=$3 AND f.status='published' AND t.access_state='open'
       AND EXISTS(SELECT 1 FROM subscriptions s WHERE s.tenant_id=f.tenant_id AND s.state IN ('trial','paid') AND s.valid_during @> statement_timestamp())
       FOR SHARE OF f`,[link.tenant_id,link.form_id,token])).rows[0];
     if(!live)throw new IntakeError('NOT_FOUND','Form unavailable.');
-    const result=await callback(db,{...live.definition,id:link.form_id,tenantId:link.tenant_id,businessName:live.business,version:live.version});
+    const result=await callback(db,{...live.definition,id:link.form_id,tenantId:link.tenant_id,businessName:live.business,country:live.country,contact:live.contact,version:live.version});
     await db.query('COMMIT');return result;
   }catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
 }

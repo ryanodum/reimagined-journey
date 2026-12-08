@@ -46,8 +46,8 @@ export default function HubQuote({ document, preview }: { document: DocumentSumm
       <p role="status">Loading your quote…</p>
     );
   return (
-    <>
     <QuoteProposal
+      depositPayment={!preview && ['approved','converted'].includes(quote.status) && quote.depositMode!=='none' && <QuoteDeposit quote={id}/>}
       key={quote.id + '-' + quote.revision}
       quote={quote}
       readOnly={preview}
@@ -65,7 +65,5 @@ export default function HubQuote({ document, preview }: { document: DocumentSumm
       }}
       requestChanges={(input) => hubApi<QuoteActionResult>('quoteChanges' + suffix, input)}
     />
-    {!preview && ['approved','converted'].includes(quote.status) && quote.depositMode!=='none' && <QuoteDeposit quote={id} />}
-    </>
   );
 }

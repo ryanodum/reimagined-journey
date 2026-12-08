@@ -34,6 +34,7 @@ export interface QuoteProposalProps {
   logoUrl?: string;
   readOnly: boolean;
   selectionEnabled?: boolean;
+  depositPayment?: React.ReactNode;
   approve?: (action: Approval) => Promise<QuoteActionResult>;
   requestChanges?: (action: ChangeRequest) => Promise<QuoteActionResult>;
 }
@@ -58,6 +59,7 @@ export default function QuoteProposal({
   logoUrl,
   readOnly,
   selectionEnabled = true,
+  depositPayment,
   approve,
   requestChanges,
 }: QuoteProposalProps) {
@@ -269,24 +271,27 @@ export default function QuoteProposal({
           )}
           <p>{quote.brand.businessName}</p>
           {reason && <p role="status">{reason}</p>}
-          {quote.expiresOn && <p>Valid until {quote.expiresOn}</p>}
+          {quote.expiresOn && <p>Valid until {new Intl.DateTimeFormat('en-US',{dateStyle:'long',timeZone:'UTC'}).format(new Date(quote.expiresOn.slice(0,10)+'T12:00:00Z'))}</p>}
           <h2>
             {quote.label} {quote.number}
           </h2>
         </div>
         <div>
-          <span>{quote.status.replaceAll('_', ' ')}</span>
+          <span>{quote.status==='awaiting_response' ? 'Ready for your review' : quote.status[0].toUpperCase()+quote.status.slice(1).replaceAll('_',' ')}</span>
           <small>Revision {quote.revision}</small>
         </div>
       </header>
       {quote.clientMessage && <p className="qp-prose">{quote.clientMessage}</p>}
       {quote.sections.map(section)}
       {!!quote.options?.length && <fieldset><legend>Choose your proposal</legend><div className="qp-gallery">{quote.options.map(o=>
-        <label key={o.id}><input type="radio" name={'proposal-'+quote.id} checked={o.id===quote.selectedOptionId} disabled={busy || !(actionable || (readOnly && quote.status==='draft'))}
+        <label key={o.id} style={{border:'1px solid currentColor',borderRadius:10,padding:'1rem',display:'block'}}><input type="radio" name={'proposal-'+quote.id} checked={o.id===quote.selectedOptionId} disabled={busy || !(actionable || (readOnly && quote.status==='draft'))}
           onChange={()=>void run(async()=>{setQuote(await loadSelection(selected,o.id));setConsent(false);})}/>
-          <strong>{o.name}</strong>{o.isRecommended && ' (recommended)'}<p>{o.summary}</p>
+          <strong>{o.name}</strong>{o.isRecommended && <small style={{display:'inline-block',marginLeft:8,background:'#e6f1eb',color:'#195539',padding:'2px 8px',borderRadius:12}}>Recommended</small>}<p>{o.summary}</p>
           {quote.lines.filter(l=>l.optionId===o.id).map(l=><p key={l.id}>{l.name}</p>)}
-          {o.totalMinor!==null && <p>{money(o.totalMinor,quote.currency)}</p>}</label>)}</div></fieldset>}
+          {o.subtotalMinor!==null && <p>Subtotal {money(o.subtotalMinor,quote.currency)}</p>}
+          {o.discountMinor!==null && BigInt(o.discountMinor)>0n && <p>Discount {money(o.discountMinor,quote.currency)}</p>}
+          {o.taxMinor!==null && <p>Tax {money(o.taxMinor,quote.currency)}</p>}
+          {o.totalMinor!==null && <p><strong>Total {money(o.totalMinor,quote.currency)}</strong></p>}</label>)}</div></fieldset>}
       {quote.memberDiscountName && quote.memberDiscountMinor && <p>{quote.memberDiscountName} member savings {money(quote.memberDiscountMinor,quote.currency)}</p>}
       {quote.financingPreview?.eligible && <section><h3>Estimated financing payments</h3>{quote.financingPreview.plans.map(p=><p key={p.months}>{money(p.monthlyMinor,quote.currency)}/month for {p.months} months at {p.aprBps/100}% APR</p>)}</section>}
       {outsideSections.length > 0 && <ul className="qp-items">{outsideSections.map(row)}</ul>}
@@ -337,6 +342,7 @@ export default function QuoteProposal({
           {notice}
         </p>
       )}
+      {depositPayment}
       {actionable && !readOnly && panel === 'none' && (
         <div className="qp-actions">
           {approve && (

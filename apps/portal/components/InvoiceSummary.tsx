@@ -56,10 +56,11 @@ export default function InvoiceSummary({
           <dl>
             {item.lines.map((l, i) => (
               <div key={i}>
-                <dt>{l.description}</dt>
+                <dt>{l.description}{l.quantity!=null && <small> · Qty {Number(l.quantity)}</small>}</dt>
                 <dd>{cash(l.totalMinor, item.currency)}</dd>
               </div>
             ))}
+            {item.subtotalMinor!=null && <div><dt>Subtotal</dt><dd>{cash(item.subtotalMinor,item.currency)}</dd></div>}
             {item.taxMinor != null && BigInt(item.taxMinor) !== 0n && (
               <div>
                 <dt>Tax</dt>
@@ -72,6 +73,7 @@ export default function InvoiceSummary({
                 <dd>{cash(item.totalMinor, item.currency)}</dd>
               </div>
             )}
+            {item.paidMinor!=null && <div><dt>Paid to date</dt><dd>{cash(item.paidMinor,item.currency)}</dd></div>}
           </dl>
           {item.discountMinor != null && BigInt(item.discountMinor) > 0n && (
             <small>

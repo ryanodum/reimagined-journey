@@ -229,6 +229,7 @@ export default function Wallet() {
                 void run(setup ? simulate : start);
               }}
             >
+              {setup && <p className="state">TEST MODE · Simulated card setup</p>}
               <h3>{setup ? 'Simulated card setup' : 'Add a card'}</h3>
               {setup ? (
                 <label>

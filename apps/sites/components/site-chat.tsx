@@ -61,6 +61,7 @@ export function SiteChat({ host, forms }: { host: string; forms: { name: string;
               ×
             </button>
           </header>
+          <p>Hi! I’m the AI assistant. I can answer questions about our services and help you book.</p>
           {error && <p role="alert">{error}</p>}
           <div aria-live="polite">
             {turns.map((turn, n) => (
@@ -68,6 +69,7 @@ export function SiteChat({ host, forms }: { host: string; forms: { name: string;
                 <strong>{turn.role}</strong> {turn.text}
               </p>
             ))}
+            {busy && <p role="status">{secret ? 'Assistant is typing…' : 'Connecting…'}</p>}
           </div>
           {completed ? (
             <button disabled={busy} onClick={() => start(true)}>

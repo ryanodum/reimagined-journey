@@ -16,12 +16,14 @@ const upstream: Record<string, string> = {
   signWaiver: '/hub/waivers/sign',
   answerChangeOrder: "/hub/change-orders/respond",
   overview: '/hub/overview',
+  business: '/hub/business',
   invite: '/hub/access/request',
   exchange: '/hub/access/exchange',
   preview: '/hub/overview',
   reverify: '/hub/access/reverify',
   logout: '/hub/access/logout',
   confirm: '/hub/appointments/confirm',
+  reschedule:'/hub/appointments/reschedule',
   slots: '/hub/appointments/slots',
   submit: '/hub/requests',
   quote: '/hub/quotes',
@@ -56,7 +58,7 @@ async function serve(req: NextRequest, route: Route) {
       'authorizePayment','authorizeQuoteDeposit','depositOptions',
       'financing',
       'invoiceOptions',
-      'overview',
+      'overview', 'business',
       'document',
       'wallet','bankMethods','savedMethods',
       'recurring',
@@ -171,7 +173,7 @@ async function serve(req: NextRequest, route: Route) {
     token = typeof data?.token === 'string' ? data.token : undefined;
     if (!token || token.length > 512) return fail(400, 'Invalid preview session.');
   } else if (req.method === 'POST') {
-    const max = action === 'submit' ? 140000000 : action === 'quoteApprove' ? 650000 : action==='bankScan'?6_700_000:65536;
+    const max = action === 'submit' ? 140000000 : (action === 'quoteApprove' || action==='answerChangeOrder') ? 650000 : action==='bankScan'?6_700_000:65536;
     if (Number(req.headers.get('content-length') ?? 0) > max) return fail(413, 'The request is too large.');
     let seen = 0;
     body =

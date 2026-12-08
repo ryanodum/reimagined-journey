@@ -6,7 +6,7 @@ import { loadProgress, restorePhotos, saveProgress, storePhotos, type BookingPro
 import { AddressFields } from './address-fields';
 import { AppointmentFields } from './appointment-fields';
 import { QuestionField } from './question-fields';
-import { encodeFile, publicCommand, PublicCommandError, today, formatMoney } from './model';
+import { encodeFile, publicCommand, PublicCommandError, today, formatMoney, timezoneLabel } from './model';
 import type { Address, Answer, PublishedForm, Receipt, Slot } from './model';
 
 const blank: Address = {
@@ -28,12 +28,13 @@ export function BookingForm({
   token,
   definition: form,
   utm,
-  referralCode, submitRequest
+  referralCode, embedded=false, submitRequest
 }: {
   token: string;
   definition: PublishedForm;
   utm: Record<string, string>;
   referralCode?: string;
+  embedded?:boolean;
   submitRequest?: (data:unknown)=>Promise<Receipt>;
 }) {
   const [page, setPage] = useState(0),
@@ -41,7 +42,7 @@ export function BookingForm({
     [email, setEmail] = useState(''),
     [phone, setPhone] = useState(''),
     [summary, setSummary] = useState('');
-  const [address, setAddress] = useState<Address>(blank),
+  const [address, setAddress] = useState<Address>({...blank,country:form.country ?? blank.country}),
     [selected, setSelected] = useState<Record<string, number>>({}),
     [answers, setAnswers] = useState<Record<string, Answer>>({});
   const [photos, setPhotos] = useState<Record<string, File[]>>({}),
@@ -51,6 +52,7 @@ export function BookingForm({
     [busy, setBusy] = useState(false),
     [resolvingAddress, setResolvingAddress] = useState(false),
     [error, setError] = useState('');
+  const [mapFallback,setMapFallback]=useState<{center?:{latitude:number;longitude:number}}|null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const receiptNotice = useRef<HTMLParagraphElement>(null);
   const errorSummary = useRef<HTMLParagraphElement>(null);
@@ -156,7 +158,7 @@ export function BookingForm({
     }
     if (
       stage.kind === 'property' &&
-      (!address.line.trim() || !address.city.trim() || !address.latitude || !address.longitude)
+      (!address.line.trim() || !address.city.trim())
     ) {
       setError('Choose a service address and confirm its location.');
       return;
@@ -178,11 +180,14 @@ export function BookingForm({
     if (stage.kind === 'property') {
       setBusy(true);
       try {
-        const result = await publicCommand<{ eligible: boolean }>(token, 'eligibility', {
-          latitude: Number(address.latitude),
-          longitude: Number(address.longitude),
-          postalCode: address.postalCode
-        });
+        let point={latitude:Number(address.latitude),longitude:Number(address.longitude)};
+        if (!address.latitude || !address.longitude) {
+          const {line,city,region,postalCode,country}=address;
+          const resolved=await publicCommand<{point:typeof point}>(token,'addresses/geocode',{line,city,region,postalCode,country});
+          point=resolved.point;
+          setAddress({...address,latitude:String(point.latitude),longitude:String(point.longitude)});
+        }
+        const result=await publicCommand<{eligible:boolean}>(token,'eligibility',{...point,postalCode:address.postalCode});
         if (!result.eligible) {
           setError(
             'This address is outside our service area. Check the service address or adjust the location pin.'
@@ -190,6 +195,7 @@ export function BookingForm({
           return;
         }
       } catch (e) {
+        if(e instanceof PublicCommandError && e.code==='ADDRESS_UNRESOLVED') setMapFallback({center:e.mapCenter});
         setError(e instanceof Error ? e.message : 'Could not check the service area.');
         return;
       } finally {
@@ -350,7 +356,7 @@ export function BookingForm({
       className="site"
       style={brandColor(form.accentColor) as CSSProperties}
     >
-      <header className="mast">
+      {!embedded && !submitRequest && <header className="mast">
         <div className="brand">
           {form.logoAssetId ? (
             <img className="brand-logo" alt="" src={'/api/book/' + encodeURIComponent(token) + '/logo'} />
@@ -362,7 +368,7 @@ export function BookingForm({
           <span>{business}</span>
         </div>
         <span className="mast-label">Online booking</span>
-      </header>
+      </header>}
       <div className="workspace">
         <aside className="side">
           <h2>{form.name}</h2>
@@ -406,7 +412,7 @@ export function BookingForm({
                   <>
                     <dt>{booked ? 'Appointment' : 'Requested time'}</dt>
                     <dd>
-                      {appointment} ({receiptZone})
+                      {appointment} ({timezoneLabel(receiptZone)})
                     </dd>
                   </>
                 )}
@@ -419,8 +425,9 @@ export function BookingForm({
                   <dd>{estimatedTotal}</dd>
                 </>}
                 {duration > 0 && <><dt>{appointment ? 'Appointment duration' : 'Estimated service duration'}</dt><dd>{duration} minutes</dd></>}
-                <dt>Request reference</dt>
-                <dd>{receipt.requestId}</dd>
+                <dt>Confirmation reference</dt>
+                <dd>REQ-{receipt.requestId.replaceAll('-','').slice(0,10).toUpperCase()}</dd>
+                {form.contact && <><dt>Contact {business}</dt><dd>{form.contact}</dd></>}
               </dl>
               {storageKey && <button type="button" className="link" onClick={() => {
                 try { sessionStorage.removeItem(storageKey); } catch {}
@@ -456,7 +463,7 @@ export function BookingForm({
                             <strong>{s.name}</strong>
                             {s.description && <small>{s.description}</small>}
                             <small className="service-price">
-                              {formatMoney(s.unitPriceMinor, s.currency)}
+                              {BigInt(s.unitPriceMinor)===0n ? 'Free estimate' : formatMoney(s.unitPriceMinor, s.currency)}
                             </small>
                           </span>
                           <span className="duration">
@@ -490,10 +497,12 @@ export function BookingForm({
                   <AddressFields
                     token={token}
                     address={address}
+                    fallback={mapFallback}
                     selecting={resolvingAddress}
                     checkingArea={busy}
                     setSelecting={setResolvingAddress}
                     onChange={(a) => {
+                      setMapFallback(null);
                       setAddress(a);
                       setSlot(null);
                     }}
@@ -569,7 +578,7 @@ export function BookingForm({
               {stage.kind === 'appointment' && (
                 <>
                   <p className="intro">
-                    Choose an opening for {address.line}. Times are shown in {form.timezone}.
+                    Choose an opening for {address.line}. Times are shown in {timezoneLabel(form.timezone)}.
                   </p>
                   <AppointmentFields
                     token={token}
@@ -613,7 +622,7 @@ export function BookingForm({
                   )}
                 </dl>
               )}
-              {final && estimatedTotal && <p>Estimated service total <strong>{estimatedTotal}</strong></p>}
+              {estimatedTotal && <p>Estimated service total <strong>{[...estimate.values()].every(v=>v===0n) ? 'Free estimate' : estimatedTotal}</strong></p>}
               <div className="actions">
                 {page > 0 && (
                   <button className="back fw-button fw-button--secondary" disabled={busy || resolvingAddress} type="button" onClick={() => move(page - 1)}>

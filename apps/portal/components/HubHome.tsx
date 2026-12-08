@@ -81,6 +81,13 @@ export function HubHome({
     };
   }, [hub.preview, invoiceId, invoice?.outstandingMinor]);
   const quote = hub.quotes.find((q) => q.status === 'awaiting_response');
+  const attention=[
+    [hub.quotes.filter(q=>q.status==='awaiting_response').length,'Quotes awaiting approval'],
+    [unpaid.length,'Unpaid invoices'],
+    [hub.changeOrders?.filter(o=>o.status==='sent').length ?? 0,'Change orders to review'],
+    [hub.consumerFinancing?.filter(o=>o.state==='offered').length ?? 0,'Financing offers'],
+    [hub.memberships?.flatMap(m=>m.reminders ?? []).filter(r=>['pending','sent','failed'].includes(r.status) && r.dueOn<=new Date().toISOString().slice(0,10)).length ?? 0,'Membership visits due']
+  ] as const;
   const firstName = (hub.contact.name || hub.client.name).trim().split(/\s+/)[0];
   const describe = (item: DocumentSummary) =>
     item.dueOn ? 'Due ' + calendarDay(item.dueOn) : 'Invoice ' + item.number;
@@ -91,6 +98,8 @@ export function HubHome({
         {hub.properties.length === 1 && <p>{hub.properties[0].address || hub.properties[0].label}</p>}
       </div>
       <div className="dashboard">
+        {attention.some(([count])=>count>0) && <section className="module"><h2>Needs your attention</h2>
+          <ul>{attention.filter(([count])=>count>0).map(([count,label])=><li key={label}>{label} · {count}</li>)}</ul></section>}
         <section className="module next">
           <span className="section-label">Coming up</span>
           {next ? (
@@ -125,7 +134,7 @@ export function HubHome({
                 </div>
               )}
               <div className="home-actions">
-                {!next.confirmed && (
+                {!next.confirmed && !next.rescheduleRequested && (
                   <button
                     className="secondary"
                     disabled={hub.preview || busy}
@@ -134,7 +143,8 @@ export function HubHome({
                     Confirm appointment
                   </button>
                 )}
-                {next.confirmed && <span className="state">Confirmed</span>}
+                {next.rescheduleRequested && <span className="state">Reschedule requested</span>}
+                {next.confirmed && !next.rescheduleRequested && <span className="state">Confirmed</span>}
                 <button className="secondary" onClick={navigateVisits}>
                   View appointments
                 </button>

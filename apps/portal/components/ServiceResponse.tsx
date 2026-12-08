@@ -1,7 +1,10 @@
 'use client';
 import { useEffect, useState } from 'react';
+import {BrandHeading,brandStyle,type Brand} from './CustomerBrand';
+import {RescheduleForm,type Preferences} from './RescheduleForm';
 type Info = {
   business: string;
+  brand:Brand;reviewUrl?:string|null;
   title: string;
   confirmed?: boolean; rescheduleRequested?:boolean;
   answered?: boolean;
@@ -29,14 +32,14 @@ export function ServiceResponse({ kind, token }: { kind: 'appointment' | 'survey
       live = false;
     };
   }, [url]);
-  async function send(reschedule=false) {
+  async function send(preferences?:Preferences) {
     lock(true);
     say('');
     try {
-      const r = await fetch(reschedule ? '/api/service-notices/reschedule/'+token : url, {
+      const r = await fetch(preferences ? '/api/service-notices/reschedule/'+token : url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(kind === 'survey' ? { score, feedback } : {}),
+        body: JSON.stringify(kind === 'survey' ? { score, feedback } : preferences ?? {}),
         referrerPolicy: 'no-referrer',
       });
       const j = await r.json();
@@ -50,10 +53,10 @@ export function ServiceResponse({ kind, token }: { kind: 'appointment' | 'survey
   }
   return (
     <main style={{ maxWidth: 620, margin: '10vh auto', padding: '0 20px' }}>
-      <article className="card">
+      <article className="card" style={brandStyle(info?.brand)}><BrandHeading brand={info?.brand}/>
         {info && (
           <>
-            <p>{info.business}</p>
+
             <h1>{kind === 'survey' ? 'Tell us how we did' : 'Your appointment'}</h1>
             <h2>{info.title}</h2>
             {kind === 'appointment' ? (
@@ -67,18 +70,19 @@ export function ServiceResponse({ kind, token }: { kind: 'appointment' | 'survey
                       }).format(new Date(info.startsAt))
                     : info.day}
                 </p>
-                {info.confirmed ? (
+                {!info.rescheduleRequested && (info.confirmed ? (
                   <p role="status">Your appointment is confirmed.</p>
                 ) : (
                   <button onClick={()=>send()} disabled={busy}>
                     Confirm appointment
                   </button>
-                )}
+                ))}
                 {info.rescheduleRequested ? <p role="status">The team received your request to reschedule.</p> :
-                  <button onClick={()=>send(true)} disabled={busy}>Request a different time</button>}
+                  <RescheduleForm busy={busy} submit={send}/>}
               </>
             ) : info.answered ? (
-              <p role="status">Thank you. Your feedback has been received.</p>
+              <><p role="status">Thank you. Your feedback has been received.</p>
+              {info.reviewUrl && <a href={info.reviewUrl} target="_blank" rel="noopener noreferrer">Love our work? Leave us a Google review</a>}</>
             ) : (
               <>
                 <fieldset>
