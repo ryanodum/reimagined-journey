@@ -1,12 +1,13 @@
 'use client';
-import { cash, hubApi, type Overview } from './model';
+import { calendarDay, cash, hubApi, type Overview } from './model';
 export function HubMemberships({
   hub,
   run,
-  refresh,
+  refresh, bookVisit,
 }: {
   hub: Overview;
   run: (fn: () => Promise<void>) => Promise<void>;
+  bookVisit:(service:{id:string;name:string})=>void;
   refresh: () => Promise<unknown>;
 }) {
   if (!hub.memberships?.length && !hub.membershipChoices?.offers.length) return null;
@@ -18,8 +19,7 @@ export function HubMemberships({
           <h3>{offer.name}</h3>
           <p>{offer.description}</p>
           <p>
-            {cash(offer.feeMinor, offer.currency)} every {offer.renewalPeriod} · Benefits reset every{' '}
-            {offer.benefitPeriod ?? offer.renewalPeriod}
+            {cash(offer.feeMinor, offer.currency)} · {offer.renewalLabel} · Benefit reset schedule · {offer.benefitLabel}
           </p>
           {offer.benefits.map((b) => (
             <p key={b.id}>
@@ -32,8 +32,11 @@ export function HubMemberships({
                 onSubmit={(e) => {
                   e.preventDefault();
                   const f = new FormData(e.currentTarget);
+                  if (!window.confirm('Charge '+cash(offer.feeMinor,offer.currency)+' to your selected card for '+offer.name+'? '+
+                    (f.has('renew') ? 'Automatic renewal: '+offer.renewalLabel.toLowerCase()+'.' : 'Automatic renewal is off.'))) return;
                   void run(async () => {
                     await hubApi('manageMembership', {
+                      expectedFeeMinor:offer.feeMinor,expectedCurrency:offer.currency,expectedPeriod:offer.renewalPeriod,
                       action: 'enroll',
                       requestId: crypto.randomUUID(),
                       offerId: offer.id,
@@ -57,7 +60,7 @@ export function HubMemberships({
                 <label>
                   <input type="checkbox" name="renew" defaultChecked /> Automatically renew
                 </label>
-                <button>Enroll and charge saved card</button>
+                <button>Enroll &amp; charge {cash(offer.feeMinor,offer.currency)} · {offer.renewalLabel}</button>
               </form>
             ) : (
               <p>Add a saved card in your wallet to enroll.</p>
@@ -68,7 +71,7 @@ export function HubMemberships({
         <article key={m.id}>
           <h3>{m.name}</h3>
           <p>
-            {m.state} &middot; {m.autoRenew && m.state !== 'canceled' ? 'Renews' : 'Ends'} {m.renewsOn}
+            {m.state==='past_due' ? 'Payment past due' : m.state[0].toUpperCase()+m.state.slice(1)} &middot; {m.autoRenew && m.state !== 'canceled' ? 'Renews' : 'Ends'} {calendarDay(m.renewsOn)}
           </p>
           {m.discountMode === 'percent' && (
             <p>
@@ -88,9 +91,11 @@ export function HubMemberships({
               {b.serviceName} &middot; {b.remainingQuantity} of {b.includedQuantity} included visits remaining
             </p>
           ))}
-          {m.reminders?.filter(r => ['pending', 'sent', 'failed'].includes(r.status)).map(r => (
-            <p key={r.id}>Service benefit due {r.dueOn}</p>
-          ))}
+          {m.reminders?.filter(r => ['pending', 'sent', 'failed'].includes(r.status)).map(r => {
+            const benefit=m.benefits.find(b=>b.id===r.benefitId);
+            return <p key={r.id}>{benefit?.serviceName ?? 'Service benefit'} due {calendarDay(r.dueOn)}{' '}
+              {hub.forms.length>0 && !hub.preview && benefit && <button onClick={()=>bookVisit({id:benefit.serviceId,name:benefit.serviceName})}>Book this visit</button>}</p>;
+          })}
           {m.equipmentIds.map((id) => (
             <p key={id}>{hub.equipment?.find((e) => e.id === id)?.model}</p>
           ))}
@@ -102,6 +107,7 @@ export function HubMemberships({
                   checked={m.autoRenew}
                   onChange={(e) => {
                     const autoRenew = e.target.checked;
+                    if (!window.confirm((autoRenew ? 'Turn on' : 'Turn off')+' automatic renewal for '+m.name+'?')) return;
                     void run(async () => {
                       await hubApi('manageMembership', {
                         requestId: crypto.randomUUID(),
@@ -147,6 +153,9 @@ export function HubMemberships({
               <button
                 onClick={() =>
                   void run(async () => {
+                    const remaining=m.benefits.filter(b=>Number(b.remainingQuantity)>0)
+                      .map(b=>b.remainingQuantity+' × '+b.serviceName).join(', ');
+                    if(!window.confirm('Cancel '+m.name+'? '+(remaining ? 'You will lose these remaining visits: '+remaining+'.' : 'Your membership benefits will end.'))) return;
                     await hubApi('manageMembership', {
                       requestId: crypto.randomUUID(),
                       action: 'cancel',

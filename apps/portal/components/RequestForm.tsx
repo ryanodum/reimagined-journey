@@ -77,9 +77,10 @@ async function imagePayload(file: File) {
     r.readAsDataURL(file);
   });
 }
-function RequestDraft({ hub, form, done }: { hub: Overview; form: HubForm; done: () => Promise<void> }) {
+type Benefit={id:string;name:string};
+function RequestDraft({ hub, form, done, benefit }: { benefit?:Benefit;hub: Overview; form: HubForm; done: () => Promise<void> }) {
   const [property, setProperty] = useState(hub.properties[0]?.id ?? '');
-  const [services, setServices] = useState<Record<string, number>>({});
+  const [services, setServices] = useState<Record<string, number>>(() => benefit && form.services.some(s=>s.id===benefit.id) ? {[benefit.id]:1} : {});
   const [date, setDate] = useState(() => today(form.timezone ?? 'UTC'));
   const pages = form.pages.filter((page) => page.questions.length > 0);
   const [step, setStep] = useState(0);
@@ -290,7 +291,7 @@ function RequestDraft({ hub, form, done }: { hub: Overview; form: HubForm; done:
       <div className="request-final" hidden={!finalStep}>
         <label>
           What work do you need?
-          <textarea name="summary" required rows={3} maxLength={5000} />
+          <textarea name="summary" defaultValue={benefit ? 'Membership visit: '+benefit.name : ''} required rows={3} maxLength={5000} />
         </label>
         {booked && (
           <fieldset>
@@ -341,8 +342,8 @@ function RequestDraft({ hub, form, done }: { hub: Overview; form: HubForm; done:
     </form>
   );
 }
-export default function RequestForm({ hub, done }: { hub: Overview; done: () => Promise<void> }) {
-  const [id, setId] = useState(hub.forms[0]?.id ?? '');
+export default function RequestForm({ hub, done, benefit }: { benefit?:Benefit;hub: Overview; done: () => Promise<void> }) {
+  const [id, setId] = useState(hub.forms.find(f=>f.services.some(s=>s.id===benefit?.id))?.id ?? hub.forms[0]?.id ?? '');
   const form = hub.forms.find((f) => f.id === id);
   if (!form) return <p>Online requests are currently closed. Contact your service team to schedule work.</p>;
   return (
@@ -359,7 +360,7 @@ export default function RequestForm({ hub, done }: { hub: Overview; done: () => 
           </select>
         </label>
       )}
-      <RequestDraft key={id} form={form} hub={hub} done={done} />
+      <RequestDraft benefit={benefit} key={id} form={form} hub={hub} done={done} />
     </>
   );
 }

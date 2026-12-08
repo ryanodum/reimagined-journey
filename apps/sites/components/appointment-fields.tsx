@@ -42,6 +42,8 @@ export function AppointmentFields({
   const [searching,setSearching] = useState(false);
   const [scanError,setScanError] = useState('');
   const scan = useRef<AbortController | null>(null);
+  const initialScan=useRef(true);
+  const [weekStart,setWeekStart]=useState(day);
   const firstDay = today(zone);
   const dayValid = /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= firstDay;
   async function findNextDay() {
@@ -57,7 +59,7 @@ export function AppointmentFields({
         fromDay,days:30,firstAvailableDay:true,latitude,longitude,postalCode,services
       },controller.signal);
       if (controller.signal.aborted) return;
-      if (next.length) onDayChange(today(zone,new Date(next[0].startsAt)));
+      if (next.length) {const open=today(zone,new Date(next[0].startsAt));setWeekStart(open);onDayChange(open);}
       else setSearchedThrough(addDays(fromDay,29));
     } catch (e) {
       if (!controller.signal.aborted) setScanError(e instanceof Error ? e.message : 'Could not check later dates.');
@@ -78,11 +80,18 @@ export function AppointmentFields({
     publicCommand<{ slots: Slot[] }>(
       token,
       'slots',
-      { fromDay: day, days: 1, latitude, longitude, postalCode, services },
+      { fromDay: day, days: initialScan.current ? 30 : 1, firstAvailableDay:initialScan.current, latitude, longitude, postalCode, services },
       controller.signal
     )
       .then((result) => {
-        if (!controller.signal.aborted) setSlots(result.slots);
+        if (controller.signal.aborted) return;
+        if(initialScan.current){
+          initialScan.current=false;
+          const open=result.slots[0] && today(zone,new Date(result.slots[0].startsAt));
+          if(open && open!==day) {setWeekStart(open);onDayChange(open);}
+          if(!open) setSearchedThrough(addDays(day,29));
+        }
+        setSlots(result.slots);
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
@@ -114,10 +123,13 @@ export function AppointmentFields({
           min={firstDay}
           required
           value={day}
-          onInput={(e) => onDayChange(e.currentTarget.value)}
-          onChange={(e) => onDayChange(e.target.value)}
+          onChange={(e)=>{initialScan.current=false;setWeekStart(e.target.value);onDayChange(e.target.value);}}
         />
       </label>
+      {dayValid && <div className="week-strip" role="group" aria-label="Choose appointment day">
+        {Array.from({length:7},(_,i)=>addDays(weekStart,i)).map(d=><button type="button" key={d} aria-pressed={d===day}
+          onClick={()=>onDayChange(d)}>{new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'))}</button>)}
+      </div>}
       <fieldset className="question">
         <legend>Available times</legend>
         {!dayValid ? (

@@ -23,7 +23,7 @@ import { submission, allowPublic } from './public-forms.ts';
 export const websiteSchema = `
  type WebsiteRevision {id:ID!,siteId:ID!,subdomain:String!,revision:Int!,version:Int!,state:String!,reviewReason:String,theme:Answers,chatEnabled:Boolean,pages:[WebsitePage!]}
  type WebsitePage {id:ID!,slug:String!,parentId:ID,nav:String!,title:String!,description:String!,position:Int!,sections:Answers!}
- type WebsiteDomain {id:ID!,hostname:String!,state:String!,method:String,renewalDate:String,orderKey:String}
+ type WebsiteDomain {isPrimary:Boolean,id:ID!,hostname:String!,state:String!,method:String,renewalDate:String,orderKey:String}
  input SiteGeneration {commandId:ID!,subdomain:String!,story:String!,serviceNames:[String!]}
  input SiteRevision {commandId:ID!,releaseId:ID!,expectedVersion:Int!}
  input SiteNavigationPage {id:ID,parentId:ID,nav:String!,slug:String!}
@@ -35,7 +35,7 @@ export const websiteSchema = `
  input SiteImage {commandId:ID!,releaseId:ID!,alt:String!,base64:String!}
  input SiteHostname {commandId:ID!,siteId:ID!,hostname:String!,method:String!,approvePartnerBilling:Boolean}
  extend type Query {websiteAccess:Boolean!,siteWorkspace:[WebsiteRevision!]!,previewSiteRelease(id:ID!):WebsiteRevision!,websiteEmbedOptions:Answers!,websiteDomains(siteId:ID!):[WebsiteDomain!]!}
- extend type Mutation {generateBusinessSite(input:SiteGeneration!):WebsiteRevision!,forkSiteRevision(commandId:ID!,releaseId:ID!):WebsiteRevision!,reorderSiteNavigation(input:SiteNavigation!):WebsiteRevision!,editSiteSections(input:SiteSections!):WebsiteRevision!,configureSiteEmbeds(input:SiteSections!):WebsiteRevision!,editPageMetadata(input:SiteMetadata!):WebsiteRevision!,editSiteTheme(input:SiteTheme!):WebsiteRevision!,uploadSiteImage(input:SiteImage!):ID!,submitSiteForPublication(input:SiteRevision!):WebsiteRevision!,connectSiteHostname(input:SiteHostname!):WebsiteDomain!,orderSiteDomain(input:SiteHostname!):WebsiteDomain!,openSiteDomainSetup(id:ID!):Answers!,verifySiteHostname(id:ID!):WebsiteDomain!,simulateSiteDns(id:ID!,dns:Boolean!,certificate:Boolean!):WebsiteDomain!,simulateSitePurchase(id:ID!):Boolean!}
+ extend type Mutation {setPrimarySiteDomain(id:ID!):Boolean!,generateBusinessSite(input:SiteGeneration!):WebsiteRevision!,forkSiteRevision(commandId:ID!,releaseId:ID!):WebsiteRevision!,reorderSiteNavigation(input:SiteNavigation!):WebsiteRevision!,editSiteSections(input:SiteSections!):WebsiteRevision!,configureSiteEmbeds(input:SiteSections!):WebsiteRevision!,editPageMetadata(input:SiteMetadata!):WebsiteRevision!,editSiteTheme(input:SiteTheme!):WebsiteRevision!,uploadSiteImage(input:SiteImage!):ID!,submitSiteForPublication(input:SiteRevision!):WebsiteRevision!,connectSiteHostname(input:SiteHostname!):WebsiteDomain!,orderSiteDomain(input:SiteHostname!):WebsiteDomain!,openSiteDomainSetup(id:ID!):Answers!,verifySiteHostname(id:ID!):WebsiteDomain!,simulateSiteDns(id:ID!,dns:Boolean!,certificate:Boolean!):WebsiteDomain!,simulateSitePurchase(id:ID!):Boolean!}
 `;
 async function staff<T>(
   ctx: ApiContext,
@@ -76,7 +76,7 @@ export const websiteResolvers = {
         W.siteDecision(p, p.account.id, 'AP-004', false);
         return (
           await db.query(
-            `SELECT id,coalesce(expired_hostname,hostname) hostname,state,setup_method method,registrar_order_key AS "orderKey",renewal_at::text AS "renewalDate" FROM site_domains WHERE tenant_id=$1 AND site_id=$2 ORDER BY hostname`,
+            `SELECT id,is_primary AS "isPrimary",coalesce(expired_hostname,hostname) hostname,state,setup_method method,registrar_order_key AS "orderKey",renewal_at::text AS "renewalDate" FROM site_domains WHERE tenant_id=$1 AND site_id=$2 ORDER BY hostname`,
             [p.account.id, a.siteId]
           )
         ).rows;
@@ -116,6 +116,18 @@ export const websiteResolvers = {
       return staff(ctx, true, (db, p) => W.uploadSiteImage(db, p, a.input, image));
     },
     submitSiteForPublication: input(W.submitPublication),
+    setPrimarySiteDomain: (_:unknown,{id}:{id:string},ctx:ApiContext)=>staff(ctx,true,async(db,p)=>{
+      const tenant=p.account.id;
+      const row=(await db.query(`SELECT b.id,EXISTS(SELECT FROM site_releases r WHERE (r.tenant_id,r.site_id)=(b.tenant_id,b.id)
+        AND r.state='live') live FROM business_sites b JOIN site_domains d ON(d.tenant_id,d.site_id)=(b.tenant_id,b.id)
+        WHERE d.tenant_id=$1 AND d.id=$2 AND d.state='active' FOR UPDATE OF b`,[tenant,id])).rows[0];
+      if (!row) W.rejectSite('NOT_FOUND','Choose an active hostname.');
+      W.siteDecision(p,tenant,'AP-009',true,{publishedSite:row.live});
+      await db.query('UPDATE site_domains SET is_primary=false WHERE tenant_id=$1 AND site_id=$2 AND is_primary',[tenant,row.id]);
+      const changed=await db.query("UPDATE site_domains SET is_primary=true WHERE tenant_id=$1 AND id=$2 AND state='active'",[tenant,id]);
+      if (!changed.rowCount) W.rejectSite('CONFLICT','The hostname has changed.');
+      return true;
+    }),
     connectSiteHostname: input(D.connectDomain),
     orderSiteDomain: input((db, p, i: Parameters<typeof D.connectDomain>[2]) =>
       D.connectDomain(db, p, { ...i, method: 'ionos' })
@@ -204,11 +216,17 @@ export async function registerWebsites(
   app.get<{ Params: { host: string; slug: string } }>('/public/sites/:host/pages/:slug', async (req, rep) => {
     try {
       return await W.withPublishedSite(pool, req.params.host, async (db, t, r) => {
-        const {hostname}=(await db.query(`SELECT coalesce((SELECT d.hostname FROM site_domains d
-          WHERE d.tenant_id=b.tenant_id AND d.site_id=b.id AND d.state='active' ORDER BY d.hostname LIMIT 1),
-          b.subdomain||'.'||$3) hostname FROM business_sites b WHERE b.tenant_id=$1 AND b.id=$2`,
+        const {hostname,phone}=(await db.query(`SELECT coalesce((SELECT d.hostname FROM site_domains d
+          WHERE d.tenant_id=b.tenant_id AND d.site_id=b.id AND d.state='active' ORDER BY d.is_primary DESC,coalesce(d.verified_at,d.claimed_at),d.id LIMIT 1),
+          b.subdomain||'.'||$3) hostname,coalesce((SELECT office_phone FROM communication_settings WHERE tenant_id=b.tenant_id),
+          (SELECT public_contact FROM portal_settings WHERE tenant_id=b.tenant_id AND public_contact ~ '^[+0-9(][0-9 ()+.-]{5,}$')) phone FROM business_sites b WHERE b.tenant_id=$1 AND b.id=$2`,
           [t,r.siteId,W.siteSuffix()])).rows[0];
-        return {...await W.renderSitePage(db,t,r,req.params.slug),canonicalHost:hostname};
+        const linkedIds=r.pages.flatMap(page=>page.sections.flatMap(section=>section.formId ? [section.formId] : []));
+        const published=await db.query<{id:string}>(`SELECT f.id FROM booking_forms f JOIN intake_links l
+          ON (l.tenant_id,l.form_id)=(f.tenant_id,f.id) WHERE f.tenant_id=$1 AND f.id=ANY($2::uuid[]) AND f.status='published'`,[t,linkedIds]);
+        const formIds=new Set(published.rows.map(f=>f.id));
+        const bookingPage=r.pages.find(p=>p.sections.some(s=>s.formId && formIds.has(s.formId)))?.slug ?? null;
+        return {...await W.renderSitePage(db,t,r,req.params.slug),canonicalHost:hostname,phone,bookingPage};
       });
     } catch (e) {
       return safe(rep, e);

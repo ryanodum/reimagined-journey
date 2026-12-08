@@ -1,6 +1,6 @@
 import { signedIngressHeaders } from '../../../../../../../packages/contracts/src/ingress';
 import { formApi } from '../../../../api-origin';
-const operations = new Set(['slots', 'requests', 'eligibility', 'addresses/search', 'addresses/resolve']);
+const operations = new Set(['slots', 'requests', 'eligibility', 'addresses/search', 'addresses/resolve', 'addresses/geocode']);
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ token: string; operation: string[] }> }

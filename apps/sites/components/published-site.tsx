@@ -4,6 +4,8 @@ import { SiteChat } from './site-chat';
 import { VisitConsent } from './visit-consent';
 export interface PublicPage {
   canonicalHost:string;
+  phone?:string|null;
+  bookingPage?:string|null;
   revision: number;
   theme: { accent: string; businessName: string; font: string; logoId?: string };
   slug: string;
@@ -38,6 +40,8 @@ export function PublishedSite({
       preview
         ? '/api/staff/websites/' + preview + '/' + encodeURIComponent(id)
         : '/api/site/' + encodeURIComponent(host) + '/images/' + encodeURIComponent(id);
+  const bookingUrl=data.bookingPage ? pageLink(data.bookingPage)+'#booking' :
+    data.phone ? 'tel:'+data.phone.replace(/[^\d+]/g,'') : null;
   return (
     <main
       className={'published-site font-' + data.theme.font}
@@ -48,13 +52,15 @@ export function PublishedSite({
           {data.theme.logoId && <img src={image(data.theme.logoId)} alt="" />}
           {data.theme.businessName}
         </a>
+        {data.phone && <a href={'tel:'+data.phone.replace(/[^\d+]/g,'')}>Call {data.phone}</a>}
+        {bookingUrl && <a className="site-action" href={bookingUrl}>Book Now</a>}
         <Navigation pages={data.navigation} selected={data.slug} href={pageLink} />
       </header>
       <article>
         {data.sections.map((section, index) => {
           const title = section.heading ?? (section.kind === 'form' ? section.form?.name : undefined);
           return (
-            <section key={index} className={'published-block section-' + section.kind}>
+            <section key={index} id={section.form && data.sections.findIndex(s=>s.form)===index ? 'booking' : undefined} className={'published-block section-' + section.kind}>
               {title && (index === 0 ? <h1>{title}</h1> : <h2>{title}</h2>)}
               {section.body && <p className="site-paragraph">{section.body}</p>}
               {!!section.items?.length &&
@@ -98,7 +104,7 @@ export function PublishedSite({
                   src={
                     '/book/' +
                     encodeURIComponent(section.form.token) +
-                    '?utm_source=website&utm_medium=embedded&utm_campaign=' +
+                    '?embedded=1&utm_source=website&utm_medium=embedded&utm_campaign=' +
                     encodeURIComponent(host)
                   }
                 />

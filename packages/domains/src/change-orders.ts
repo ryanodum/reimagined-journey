@@ -52,7 +52,8 @@ async function access(db: PoolClient, c: JobContext, job: string, write: boolean
 export async function readChangeOrders(db: PoolClient, t: string, job: string, customer = false) {
   const orders = (
     await db.query(
-      `SELECT ${orderFields} FROM job_change_orders WHERE tenant_id=$1 AND job_id=$2
+      `SELECT ${orderFields},original_total_minor::text AS "originalTotalMinor",
+        (original_total_minor+total_delta_minor)::text AS "revisedTotalMinor" FROM job_change_orders WHERE tenant_id=$1 AND job_id=$2
     AND (NOT $3 OR status IN ('sent','approved','declined')) ORDER BY version DESC`,
       [t, job, customer],
     )
@@ -60,7 +61,11 @@ export async function readChangeOrders(db: PoolClient, t: string, job: string, c
   for (const order of orders) {
     const lines = (
       await db.query<Line>(
-        `SELECT ${lineFields} FROM job_change_order_lines
+        `SELECT ${lineFields}, coalesce(original_unit_price_minor,CASE WHEN action='remove' THEN unit_price_minor END)::text AS "originalUnitPriceMinor",
+        CASE WHEN action='add' THEN '0' WHEN action='remove' THEN round(quantity*unit_price_minor)::text ELSE round(original_quantity*original_unit_price_minor)::text END AS "originalLineTotalMinor",
+        CASE WHEN action='remove' THEN NULL ELSE unit_price_minor::text END AS "revisedUnitPriceMinor",
+        CASE WHEN action='remove' THEN '0' ELSE round(quantity*unit_price_minor)::text END AS "revisedLineTotalMinor"
+        FROM job_change_order_lines
       WHERE tenant_id=$1 AND change_order_id=$2 ORDER BY position`,
         [t, order.id],
       )
@@ -217,6 +222,8 @@ async function valueChange(
     )
     .digest();
   return {
+    originalTotal: before.total.toString(),
+    base,
     subtotal: (total - tax).toString(),
     tax: tax.toString(),
     total: total.toString(),
@@ -254,8 +261,8 @@ export async function createJobChangeOrder(
         : null;
       await db.query(
         `INSERT INTO job_change_order_lines(tenant_id,change_order_id,position,action,
-      target_job_line_id,original_job_line_id,catalog_item_id,description,quantity,unit_price_minor,unit_cost_minor,tax_code)
-      VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11)`,
+      target_job_line_id,original_job_line_id,catalog_item_id,description,quantity,unit_price_minor,unit_cost_minor,tax_code,original_unit_price_minor,original_quantity)
+      VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
         [
           t,
           order,
@@ -270,13 +277,15 @@ export async function createJobChangeOrder(
             ? target?.unit_cost_minor
             : (l.unitCostMinor ?? target?.unit_cost_minor ?? '0'),
           l.taxCode ?? 'taxable',
+          target?.unit_price_minor ?? null,
+          target?.quantity ?? null,
         ],
       );
     }
     const p = await valueChange(db, t, j, order, true);
     await db.query(
-      'UPDATE job_change_orders SET subtotal_delta_minor=$3,tax_delta_minor=$4,total_delta_minor=$5,revision_digest=$6 WHERE tenant_id=$1 AND id=$2',
-      [t, order, p.subtotal, p.tax, p.total, p.digest],
+      'UPDATE job_change_orders SET subtotal_delta_minor=$3,tax_delta_minor=$4,total_delta_minor=$5,revision_digest=$6,original_total_minor=$7 WHERE tenant_id=$1 AND id=$2',
+      [t, order, p.subtotal, p.tax, p.total, p.digest,p.originalTotal],
     );
     return { id: order };
   });
@@ -309,6 +318,16 @@ export async function transitionChangeOrder(
   if (status === 'approved' || status === 'sent') {
     const v = await valueChange(db, t, job, id, status === 'sent');
     if (!o.revision_digest.equals(v.digest)) conflict('The job scope changed. Create a new change order.');
+    // A pre-migration draft or sent order can still acquire a trustworthy snapshot
+    // when its saved digest matches the locked job scope.
+    if (o.original_total_minor===null) {
+      await db.query('UPDATE job_change_orders SET original_total_minor=$3 WHERE tenant_id=$1 AND id=$2',
+        [t,id,v.originalTotal]);
+      const original=v.base.map(l=>({id:l.id,price:l.unit_price_minor,quantity:l.quantity}));
+      await db.query(`UPDATE job_change_order_lines l SET original_unit_price_minor=b.price,original_quantity=b.quantity
+        FROM jsonb_to_recordset($3::jsonb) AS b(id uuid,price bigint,quantity numeric)
+        WHERE l.tenant_id=$1 AND l.change_order_id=$2 AND l.original_job_line_id=b.id`,[t,id,JSON.stringify(original)]);
+    }
     if (status === 'approved') {
       if (!input.consent || !input.name?.trim() || (channel !== 'staff_manual' && !input.signature?.trim()))
         invalid('Customer consent and signature are required.');

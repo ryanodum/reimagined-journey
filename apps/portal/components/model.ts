@@ -10,6 +10,7 @@ export interface Appointment {
   property: string;
   staff: string[];
   portraits: { firstName: string; assetId: string }[];
+  rescheduleRequested?:boolean;
   confirmed: boolean;
   arrivalWindowMinutes: number | null;
 }
@@ -41,6 +42,8 @@ export interface DocumentSummary {
   issuedOn?: string | null;
   outstandingMinor?: string | null;
   pastDue?: boolean;
+  subtotalMinor?:string|null;
+  paidMinor?:string|null;
   discountMinor?: string | null;
   taxMinor?: string | null;
   lines?: { description: string; quantity: string | null; totalMinor: string }[];
@@ -65,8 +68,8 @@ export interface Overview {
   preview: boolean;
   sharedQuoteId?: string;
   walletAvailable: boolean;
-  membershipChoices?: {offers:{id:string;name:string;description:string;feeMinor:string;currency:string;renewalPeriod:string;benefitPeriod:string|null;benefits:{id:string;serviceName:string;includedQuantity:string}[]}[];methods:{id:string;name:string}[];canManage:boolean};
-  memberships?: {autoCharge:boolean;reminders?:{id:string;status:string;dueOn:string}[];autoRenew:boolean;id:string;name:string;state:string;renewsOn:string;priorityBooking:boolean;currency:string;discountCategoryName:string|null;discountMode:string;discountBps:number;discountFixedMinor:string;equipmentIds:string[];benefits:{id:string;remainingQuantity:string;includedQuantity:string;serviceName:string}[]}[];
+  membershipChoices?: {offers:{id:string;name:string;description:string;feeMinor:string;currency:string;renewalPeriod:string;renewalLabel:string;benefitLabel:string;benefitPeriod:string|null;benefits:{id:string;serviceName:string;includedQuantity:string}[]}[];methods:{id:string;name:string}[];canManage:boolean};
+  memberships?: {autoCharge:boolean;reminders?:{id:string;benefitId:string;status:string;dueOn:string}[];autoRenew:boolean;id:string;name:string;state:string;renewsOn:string;priorityBooking:boolean;currency:string;discountCategoryName:string|null;discountMode:string;discountBps:number;discountFixedMinor:string;equipmentIds:string[];benefits:{id:string;serviceId:string;remainingQuantity:string;includedQuantity:string;serviceName:string}[]}[];
   waivers?: {
     id: string;
     kind: string;
@@ -77,7 +80,7 @@ export interface Overview {
     invoice_number:string|null; through_date:string|null; amount_minor:string|null; currency:string|null; signed_at:string|null;
     signer_name: string | null;
   }[];
-  changeOrders?: {id:string;title:string;number:string;scopeSummary:string;status:string;totalDeltaMinor:string;currency:string;lines:{action:string;description:string;quantity:string;unitPriceMinor:string}[]}[];
+  changeOrders?: {id:string;title:string;number:string;scopeSummary:string;status:string;originalTotalMinor:string|null;revisedTotalMinor:string|null;totalDeltaMinor:string;currency:string;lines:{action:string;description:string;quantity:string;unitPriceMinor:string;originalUnitPriceMinor:string|null;originalLineTotalMinor:string|null;revisedUnitPriceMinor:string|null;revisedLineTotalMinor:string}[]}[];
   consumerFinancing?: { id: string; title: string; state: string; amountMinor: string }[];
   expiresAt: string;
   properties: { id: string; label: string; address: string }[];
@@ -90,6 +93,7 @@ export interface Overview {
     serialNumber: string;
     installedOn: string | null;
     warrantyExpiresOn: string | null;
+    history:{id:string;day:string;kind:string;description:string}[];
   }[];
   forms: HubForm[];
   requests: HubRequest[];

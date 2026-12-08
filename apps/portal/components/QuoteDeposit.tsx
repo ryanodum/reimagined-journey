@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { hubApi, errorText } from './model';
+import { cash, hubApi, errorText } from './model';
 
 type Channel = 'card' | 'ach';
 type Pending = {
@@ -119,12 +119,7 @@ export default function QuoteDeposit({ quote }: { quote: string }) {
         <p role="status">Deposit received.</p>
       </section>
     );
-  const digits =
-    new Intl.NumberFormat('en', { style: 'currency', currency: options.currency }).resolvedOptions()
-      .maximumFractionDigits ?? 2;
-  const minor = options.remainingMinor.padStart(digits + 1, '0');
-  const amount =
-    options.currency + ' ' + (digits ? minor.slice(0, -digits) + '.' + minor.slice(-digits) : minor);
+  const amount=cash(options.remainingMinor,options.currency);
   return (
     <section aria-label="Quote deposit">
       <h2>Quote deposit</h2>
@@ -137,7 +132,7 @@ export default function QuoteDeposit({ quote }: { quote: string }) {
             <a href={pending.checkoutUrl}>Continue secure checkout</a>
           )}
           {!pending.sessionReady && (
-            <button disabled={busy} onClick={() => void run(begin)}>
+            <button className="primary" disabled={busy} onClick={() => void run(begin)}>
               Resume checkout
             </button>
           )}
@@ -145,7 +140,7 @@ export default function QuoteDeposit({ quote }: { quote: string }) {
             <>
               {!pending.checkoutUrl && pending.state !== 'processing' && (
                 <fieldset disabled={busy}>
-                  <legend>Local payment simulator</legend>
+                  <legend>Local payment simulator</legend><p className="state">TEST MODE · Simulated deposit</p>
                   <button onClick={() => void run(() => update(pending.attemptId, 'approve'))}>
                     Approve deposit
                   </button>
@@ -171,8 +166,8 @@ export default function QuoteDeposit({ quote }: { quote: string }) {
               </select>
             </label>
           )}
-          <button disabled={busy} onClick={() => void run(begin)}>
-            Pay deposit by {channel === 'ach' ? 'bank account' : 'card'}
+          <button className="primary" disabled={busy} onClick={() => void run(begin)}>
+            Pay deposit {amount} by {channel === 'ach' ? 'bank account' : 'card'}
           </button>
         </>
       ) : (

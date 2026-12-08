@@ -11,6 +11,8 @@ import { customerBookingSlots,bookingAreaEligibility,bookingConfirmation,Booking
 import type { SlotInput } from '../../../packages/domains/src/booking.ts';
 import { currentReferralForm } from '../../../packages/domains/src/referrals.ts';
 import { readBrandLogo } from '../../../packages/domains/src/brand-logo.ts';
+import { randomUUID } from 'node:crypto';
+import {configuredPlaces} from '../../../packages/connectors/src/places.ts';
 import { registerPublicAddresses } from './public-addresses.ts';
 import { setUploadTenant, streamedUploadLimit } from './upload-limit.ts';
 import { admit } from './budget.ts';
@@ -101,6 +103,31 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
   };
   // The address provider gets only a verified tenant, derived from the published link.
   registerPublicAddresses(app,checkForm);
+  app.post<{Params:Token;Body:{line:string;city:string;region?:string;postalCode?:string;country:string}}>(
+    '/public/forms/:token/addresses/geocode',{schema:{params,body:object({line:{...string,minLength:1,maxLength:255},
+      city:{...string,minLength:1,maxLength:100},region:string,postalCode:string,country:{type:'string',pattern:'^[A-Z]{2}$'}},['line','city','country'])}},
+    async(req,reply)=>{
+      const tenantId=await checkForm(req.params.token,requestSource(req)), session=randomUUID(), places=configuredPlaces();
+      const ctx={tenantId,connectionId:'public-places',actorGrantId:'published-intake',idempotencyKey:session,correlationId:req.id,
+        deadline:new Date(Date.now()+8000).toISOString()};
+      const {line,city,region,postalCode,country}=req.body;
+      const normalized=(s:string)=>s.toLowerCase().trim().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+      const street=line.replace(/(?:,?\s+(?:apt\.?|apartment|suite|ste\.?|unit)\s*#?\s*[a-z0-9-]+|,?\s+#[a-z0-9-]+)$/i,'');
+      const suffixes:Record<string,string>={st:'street',rd:'road',ave:'avenue',blvd:'boulevard',ln:'lane',dr:'drive',ct:'court'};
+      const streetKey=(value:string)=>normalized(value).replace(/\b(st|rd|ave|blvd|ln|dr|ct)$/i,abbr=>suffixes[abbr]);
+      const search=await places.autocomplete(ctx,{input:[street,city,region,postalCode].filter(Boolean).join(' '),countries:[country],session});
+      if (search.ok && search.value.suggestions.length===1) {
+        const result=await places.place(ctx,{placeId:search.value.suggestions[0].placeId,session});
+        if (result.ok && result.value.country===country && normalized(result.value.city)===normalized(city) &&
+            streetKey(result.value.line)===streetKey(street) && (!postalCode || normalized(postalCode)===normalized(result.value.postalCode)))
+          return {point:result.value.point};
+      }
+      // A locality result only centers the map. The homeowner chooses the actual property pin.
+      const locality=await places.autocomplete(ctx,{input:[city,region].filter(Boolean).join(' '),countries:[country],session});
+      const suggestion=locality.ok && locality.value.suggestions[0];
+      const center=suggestion && await places.place(ctx,{placeId:suggestion.placeId,session});
+      return reply.code(422).send({mapCenter:center && center.ok ? center.value.point : null,error:{code:'ADDRESS_UNRESOLVED',message:'We could not pinpoint this address. Place the pin on the map or use your current location.'}});
+    });
   app.get<{Params:Token}>('/public/forms/:token/logo',{schema:{params}},async(req,reply)=>{
     await checkBudget(requestSource(req));
     const image=await published(req.params.token,'OPS030',[],(db,form)=>form.logoAssetId?readBrandLogo(db,form.tenantId,form.logoAssetId):Promise.resolve(null));

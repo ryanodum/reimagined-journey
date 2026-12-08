@@ -718,3 +718,18 @@ button:disabled {
     min-width: 0;
   }
 }
+
+.week-strip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(4rem, 1fr));
+  gap: .35rem;
+  overflow-x: auto;
+  padding-block: .5rem;
+}
+.week-strip button {
+  padding: .45rem .25rem;
+}
+.week-strip button[aria-pressed="true"] {
+  background: var(--fw-brand);
+  color: var(--tenant-on-brand, white);
+}

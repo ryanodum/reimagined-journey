@@ -222,6 +222,7 @@ export default function BankMethods() {
           )}
         </div>
       ))}
+      {desk.mode==='simulator' && setup && <p className="state">TEST MODE · Simulated bank setup</p>}
       {!setup ? (
         desk.available && (
           <div className="actions">

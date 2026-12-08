@@ -47,7 +47,7 @@ export default function ConsumerFunding({ loans }: { loans: NonNullable<Overview
       ))}
       {error && <p role="alert">{error}</p>}
       {selected && (
-        <article>
+        <article>{selected.simulation && <p className="state">TEST MODE · Simulated financing</p>}
           <p>
             Financing amount{' '}
             {(Number(selected.amountMinor) / 100).toLocaleString('en-US', {

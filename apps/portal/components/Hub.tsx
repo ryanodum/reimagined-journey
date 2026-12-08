@@ -1,4 +1,7 @@
 'use client';
+import {ChangeOrder} from './ChangeOrder';
+import {RescheduleForm,type Preferences} from './RescheduleForm';
+import {BrandHeading,brandStyle,usePublicBrand} from './CustomerBrand';
 import { InvoiceFiles } from './InvoiceFiles';
 import { HubMemberships } from './HubMemberships';
 import { HubHome } from './HubHome';
@@ -6,7 +9,7 @@ import InvoiceSummary from './InvoiceSummary';
 import { InvoicePayment } from './InvoicePayment';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Appointment, DocumentSummary, HubRequest, Overview } from './model';
-import { badgeText, cash, displayState, errorText, hubApi, initials, stamp } from './model';
+import { calendarDay, badgeText, cash, displayState, errorText, hubApi, initials, stamp } from './model';
 import RequestForm from './RequestForm';
 import Wallet from './Wallet';
 import BankMethods from './BankMethods';
@@ -54,12 +57,13 @@ function Header({
 }
 function Appointments({
   items,
-  confirm,
+  confirm, reschedule,
   preview,
   busy,
 }: {
   items: Appointment[];
   confirm?: (a: Appointment) => void;
+  reschedule?:(a:Appointment,p:Preferences)=>Promise<void>;
   preview: boolean;
   busy: boolean;
 }) {
@@ -117,7 +121,9 @@ function Appointments({
               {a.property && <small>{a.property}</small>}
               {a.startsAt && <small>{a.timezone.replaceAll('_', ' ')}</small>}
             </div>
-            {confirm &&
+            {a.rescheduleRequested && <p role="status">Reschedule requested</p>}
+            {reschedule && !a.rescheduleRequested && !preview && <RescheduleForm busy={busy} submit={p=>reschedule(a,p)}/>}
+            {confirm && !a.rescheduleRequested &&
               (a.confirmed ? (
                 <span className="state">Confirmed</span>
               ) : (
@@ -193,6 +199,7 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
     [busy, setBusy] = useState(false),
     [draft, setDraft] = useState(false),
     [selected, setSelected] = useState<HubRequest | null>(null);
+  const [benefit,setBenefit]=useState<{id:string;name:string}>();
   const [upcomingOffset,setUpcomingOffset] = useState(0);
   const [pastOffset, setPastOffset] = useState(0);
   const [doc, setDoc] = useState<{ kind: string; item: DocumentSummary } | null>(null);
@@ -420,8 +427,10 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
       setExpired(false);
       setNotice('You are signed out.');
     });
-  const beginDraft = () => navigate('Requests', 'new');
+  const beginDraft = () => {setBenefit(undefined);navigate('Requests', 'new');};
   const showRequest = (r: HubRequest) => navigate('Requests', r);
+  const publicBrand=usePublicBrand(!hub ? tenant : '');
+  useEffect(()=>{if(hub) document.title=hub.business.name;},[hub]);
   const feedback = (
     <>
       {error && (
@@ -439,8 +448,8 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
   if (!hub || (hub.sharedQuoteId && loading))
     return (
       <>
-        <Header />
-        <main className="access">
+        {publicBrand ? <BrandHeading brand={publicBrand}/> : <Header business={tenant ? 'Client Hub' : undefined}/>}
+        <main className="access" style={brandStyle(publicBrand)}>
           <div className="access-inner">
             <h1>
               {loading
@@ -634,7 +643,7 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
             }
           />
         )}
-        {tab === 'Overview' && <HubMemberships hub={hub} run={run} refresh={fetchHub}/>}
+        {tab === 'Overview' && <HubMemberships bookVisit={service=>{setBenefit(service);navigate('Requests','new');}} hub={hub} run={run} refresh={fetchHub}/>}
         {tab === 'Overview' && !!hub.consumerFinancing?.length && <button onClick={()=>navigate('Documents')}>Review financing offers ({hub.consumerFinancing.length})</button>}
         {tab === 'Overview' && !!hub.waivers?.length && (
           <section className="panel">
@@ -676,21 +685,17 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
             ))}
           </section>
         )}
-        {tab === 'Overview' && !!hub.changeOrders?.length && <section className="panel"><h2>Change orders</h2>{hub.changeOrders.map(o=><article key={o.id} id={'change-order-'+o.id}><a href={'/api/hub/changeOrderPdf?id='+o.id} download>Download PDF</a>
-          <h3>{o.number} &middot; {o.title}</h3><p>{o.scopeSummary}</p><ul>{o.lines.map((l,n)=><li key={n}>{l.action} &middot; {l.quantity} &times; {l.description}</li>)}</ul>
-          <p>{o.status} &middot; Scope change {cash(o.totalDeltaMinor,o.currency)}</p>
-          {!hub.preview && o.status==='sent' && <form onSubmit={e=>{e.preventDefault();const name=String(new FormData(e.currentTarget).get('signature'));
-            void run(async()=>{await hubApi('answerChangeOrder',{id:o.id,action:'approved',name,signature:name,consent:true});await fetchHub();});}}>
-            <label>Sign with your full name<input name="signature" required maxLength={160}/></label><button>Sign and approve</button>
-            <button type="button" onClick={()=>void run(async()=>{await hubApi('answerChangeOrder',{id:o.id,action:'declined'});await fetchHub();})}>Decline</button></form>}</article>)}</section>}
+        {tab === 'Overview' && !!hub.changeOrders?.length && <section className="panel"><h2>Change orders</h2>{hub.changeOrders.map(o=><ChangeOrder key={o.id} order={o} disabled={busy || hub.preview}
+          respond={input=>run(async()=>{await hubApi('answerChangeOrder',{id:o.id,...input});await fetchHub();})}/>)}</section>}
         {tab === 'Overview' && !!hub.equipment?.length && <section className="panel">
           <h2>Property equipment</h2>
           {hub.equipment.map(asset => <article key={asset.id}>
             <h3>{[asset.manufacturer,asset.model].filter(Boolean).join(' ')}</h3>
             <p>{hub.properties.find(p => p.id === asset.propertyId)?.address}</p>
             <p>{[asset.equipmentType,asset.serialNumber?'Serial '+asset.serialNumber:null].filter(Boolean).join(' · ')}</p>
-            {asset.installedOn && <p>Installed {asset.installedOn}</p>}
-            {asset.warrantyExpiresOn && <p>Warranty expires {asset.warrantyExpiresOn}</p>}
+            {asset.installedOn && <p>Installed {calendarDay(asset.installedOn)}</p>}
+            {asset.warrantyExpiresOn && <p>Warranty expires {calendarDay(asset.warrantyExpiresOn)}</p>}
+            {!!asset.history.length && <><h4>Service history</h4><ul>{asset.history.map(h=><li key={h.id}>{calendarDay(h.day)} · {h.kind} · {h.description}</li>)}</ul></>}
           </article>)}
         </section>}
         {tab === 'Wallet' && hub.walletAvailable && !hub.preview && (
@@ -707,7 +712,9 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
             <section>
               <h2>Upcoming</h2>
               {hub.upcoming.length ? (
-                <Appointments items={hub.upcoming} confirm={confirm} busy={busy} preview={hub.preview} />
+                <Appointments items={hub.upcoming} reschedule={(a,preferences)=>run(async()=>{
+                  await hubApi('reschedule',{id:a.id,revision:a.revision,preferences});await fetchHub();setNotice('Your preferred times were sent to the team.');
+                })} confirm={confirm} busy={busy} preview={hub.preview} />
               ) : (
                 <p className="empty">No upcoming appointments.</p>
               )}
@@ -756,7 +763,7 @@ export default function Hub({ sitesOrigin, initialTenant, sessionHint }: { sites
               <button className="back" onClick={() => navigate('Requests')}>
                 ← All requests
               </button>
-              <RequestForm
+              <RequestForm benefit={benefit}
                 hub={hub}
                 done={async () => {
                   await fetchHub();

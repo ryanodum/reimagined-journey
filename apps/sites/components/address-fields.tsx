@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useId, useRef, useState } from 'react';
+import {LocationMap} from '@fsm/ui/location-map';
 import { publicCommand } from './model';
 import type { Address } from './model';
 type Suggestion = { placeId: string; label: string };
@@ -11,10 +12,12 @@ type Place = {
   country: string;
   point: { latitude: number; longitude: number };
 };
+const regionNames=new Intl.DisplayNames(['en'],{type:'region'});
+const countries='AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ').sort((a,b)=>regionNames.of(a)!.localeCompare(regionNames.of(b)!));
 export function AddressFields({
   token,
   address,
-  selecting,
+  selecting, fallback,
   setSelecting,
   checkingArea,
   onChange
@@ -22,6 +25,7 @@ export function AddressFields({
   token: string;
   address: Address;
   selecting: boolean;
+  fallback:{center?:{latitude:number;longitude:number}}|null;
   setSelecting: (pending: boolean) => void;
   checkingArea: boolean;
   onChange: (a: Address) => void;
@@ -89,6 +93,12 @@ export function AddressFields({
   }
   const [editPin, setEditPin] = useState(false);
   const addressRevision = useRef(0);
+  const lastPoint=useRef<{latitude:number;longitude:number}|null>(null);
+  useEffect(()=>{
+    if (!fallback) return;
+    if (fallback.center) lastPoint.current=fallback.center;
+    setEditPin(true);
+  },[fallback]);
   const needsPin = !!address.line && (!address.latitude || !address.longitude);
   function set(key: keyof Address, value: string) {
     ++addressRevision.current;
@@ -97,11 +107,11 @@ export function AddressFields({
     const unitOnly = key==='line' && street(value)===street(address.line);
     if (!unitOnly && key !== 'latitude' && key !== 'longitude' &&
         value.trim().toLowerCase() !== address[key].trim().toLowerCase()) {
+      if(address.latitude && address.longitude) lastPoint.current={latitude:Number(address.latitude),longitude:Number(address.longitude)};
       next.latitude = '';
       next.longitude = '';
       setManual(true);
-      setEditPin(true);
-      setIssue('Confirm the location for this address. Search again or enter the property coordinates.');
+      setIssue('Continue to look up this address, or adjust the pin yourself.');
     } else if ((key === 'latitude' || key === 'longitude') && next.latitude && next.longitude) {
       setIssue('');
     }
@@ -144,7 +154,7 @@ export function AddressFields({
             className="link"
             onClick={() => {
               setManual(true);
-              setEditPin(true);
+              setEditPin(false);
               setIssue('');
             }}
           >
@@ -190,15 +200,10 @@ export function AddressFields({
               />
             </label>
             <label>
-              Country code
-              <input
-                autoComplete="country"
-                value={address.country}
-                maxLength={2}
-                pattern="[A-Z]{2}"
-                required
-                onChange={(e) => set('country', e.target.value.toUpperCase())}
-              />
+              Country
+              <select autoComplete="country" required value={address.country} onChange={e=>set('country',e.target.value)}>
+                {countries.map(code=><option key={code} value={code}>{regionNames.of(code)}</option>)}
+              </select>
             </label>
           </div>
           <div className="pin-actions">
@@ -218,7 +223,7 @@ export function AddressFields({
                   city: '',
                   region: '',
                   postalCode: '',
-                  country: 'US',
+                  country: address.country,
                   latitude: '',
                   longitude: ''
                 });
@@ -227,8 +232,13 @@ export function AddressFields({
               Search again
             </button>
           </div>
-          {(editPin || needsPin) && (
-            <div className="form-grid">
+          {editPin && <>
+            <p>Move the pin to the service entrance.</p>
+            <LocationMap destination={!needsPin && address.latitude && address.longitude ? {latitude:Number(address.latitude),longitude:Number(address.longitude)} :
+              lastPoint.current ?? {latitude:39.8283,longitude:-98.5795}}
+              onPick={p=>{++addressRevision.current;onChange({...address,latitude:String(p.latitude),longitude:String(p.longitude)});setIssue('');}}/>
+          </>}
+          <div><details><summary>Having trouble? Enter coordinates manually</summary><div className="form-grid">
               <label>
                 Latitude
                 <input
@@ -236,7 +246,6 @@ export function AddressFields({
                   step="any"
                   min="-90"
                   max="90"
-                  required
                   value={address.latitude}
                   onChange={(e) => set('latitude', e.target.value)}
                 />
@@ -248,12 +257,11 @@ export function AddressFields({
                   step="any"
                   min="-180"
                   max="180"
-                  required
                   value={address.longitude}
                   onChange={(e) => set('longitude', e.target.value)}
                 />
               </label>
-              <button
+              </div></details><button
                 type="button"
                 className="link"
                 onClick={() => {
@@ -272,14 +280,13 @@ export function AddressFields({
                       });
                       setIssue('');
                     },
-                    () => setIssue('Enter the property coordinates to continue.')
+                    () => setIssue('Choose the location on the map or enter coordinates manually.')
                   );
                 }}
               >
                 Use my current location
               </button>
             </div>
-          )}
           {issue && (
             <p role="status" className="muted">
               {issue}

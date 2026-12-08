@@ -18,6 +18,8 @@ export interface PublishedForm {
   id: string;
   name: string;
   businessName: string;
+  country?:string;
+  contact?:string|null;
   logoAssetId?: string | null;
   version: number;
   accentColor?: string | null;
@@ -52,9 +54,12 @@ export interface Receipt {
 export { today } from '../../../packages/i18n/src/local-day';
 export class PublicCommandError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  readonly mapCenter?:{latitude:number;longitude:number};
+  constructor(code: string, message: string,mapCenter?:{latitude:number;longitude:number}) {
+
     super(message);
     this.code = code;
+    this.mapCenter=mapCenter;
   }
 }
 export async function publicCommand<T>(
@@ -77,7 +82,7 @@ export async function publicCommand<T>(
       body?.error?.message ??
         (response.status === 409
           ? 'That appointment is no longer available. Choose another time.'
-          : 'The request could not be processed.')
+          : 'The request could not be processed.'),body?.mapCenter
     );
   return body as T;
 }
@@ -90,6 +95,10 @@ export function encodeFile(file: File): Promise<string> {
   });
 }
 
+export function timezoneLabel(zone:string) {
+  return new Intl.DateTimeFormat('en-US',{timeZone:zone,timeZoneName:'longGeneric'})
+    .formatToParts(new Date()).find(part=>part.type==='timeZoneName')?.value ?? zone;
+}
 export function formatMoney(minor: string | number, currency: string): string {
   const formatter = new Intl.NumberFormat('en-US', { style: 'currency', currency });
   const digits = formatter.resolvedOptions().maximumFractionDigits ?? 2;

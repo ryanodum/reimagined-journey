@@ -6,6 +6,7 @@ import {marketingPartnerResolvers,marketingPartnerSchema,registerMarketingForms}
 import {jobAgreements,draftJobAgreement,agreementKind} from '../../../packages/domains/src/job-agreements.ts';
 import {materialResolvers,materialSchema} from './supplier-materials.ts';
 import { configuredBookingRoutes, type BookingPoint } from '../../../packages/domains/src/booking-routing.ts';
+import {readPublicHubBrand} from '../../../packages/domains/src/client-hub.ts';
 import {arrivalGraceMinutes,fleetMarkers,shareArrival} from '../../../packages/domains/src/partner-fleet.ts';
 import {hash} from '../../../packages/connectors/src/partner-rails.ts';
 import { GraphQLError } from 'graphql';
@@ -183,13 +184,15 @@ export function registerPartnerMarketplace(
   registerMarketingForms(app,pool);
   registerResponsibid(app,pool);registerCustomerPartners(app,pool);
   registerZapier(app,pool);
-  // Viewers polling the same observation share a single provider request.
-  const paths = new Map<string, Promise<BookingPoint[]>>();
+  // Viewers polling the same observation share route and duration lookups.
+  const paths = new Map<string, Promise<{route:BookingPoint[];seconds:number|null}>>();
   function arrivalPath(from: BookingPoint, to: BookingPoint) {
     const key = [from.latitude, from.longitude, to.latitude, to.longitude].join('/');
     const cached = paths.get(key);
     if (cached) return cached;
-    const path = configuredBookingRoutes().path(from, to).catch(() => []);
+    const routes=configuredBookingRoutes();
+    const path=Promise.all([routes.path(from,to).catch(()=>[]),routes.seconds(from,to).catch(()=>null)])
+      .then(([route,seconds])=>({route,seconds}));
     if (paths.size < 512) {
       paths.set(key, path);
       setTimeout(() => paths.delete(key), 60_000).unref();
@@ -200,14 +203,18 @@ export function registerPartnerMarketplace(
     if(!/^[a-zA-Z0-9_-]{43}$/.test(req.params.token))return rep.code(404).send();
     const view=(await pool.query('SELECT * FROM fsm.arrival_status($1)',[hash(req.params.token)])).rows[0];
     rep.header('Cache-Control','no-store').header('Referrer-Policy','no-referrer');
-    if(!view && (await pool.query('SELECT fsm.arrival_share_open($1) AS open',[hash(req.params.token)])).rows[0].open)
-      return {status:'awaiting_location'};
-    if(!view) return rep.code(404).send({error:{code:'NOT_AVAILABLE',message:'Live arrival information has expired.'}});
-    const estimatedArrivalAt=new Date(view.expiresAt.getTime()-arrivalGraceMinutes*60000).toISOString();
-    const route = view.destination
-      ? await arrivalPath({ latitude: view.latitude, longitude: view.longitude }, view.destination)
-      : [];
-    return { ...view, estimatedArrivalAt, route };
+    const tenant=(await pool.query('SELECT fsm.arrival_brand_tenant($1) AS id',[hash(req.params.token)])).rows[0].id;
+    if(!tenant) return rep.code(404).send({error:{code:'NOT_AVAILABLE',message:'Live arrival information has expired.'}});
+    const {displayName,logoUrl,primaryColor,accentColor,phone}=await readPublicHubBrand(pool,tenant);
+    const brand={displayName,logoUrl,primaryColor,accentColor,phone};
+    if(!view) return {status:'awaiting_location',brand};
+    const {route,seconds}=view.destination
+      ? await arrivalPath({latitude:view.latitude,longitude:view.longitude},view.destination)
+      : {route:[],seconds:null};
+    const live=seconds!==null && Number.isFinite(seconds) && seconds>=0;
+    const etaMinutes=live ? Math.max(1,Math.ceil(seconds!/60)) : view.etaMinutes;
+    const estimatedArrivalAt=new Date(live ? Date.now()+etaMinutes*60000 : view.expiresAt.getTime()-arrivalGraceMinutes*60000).toISOString();
+    return {...view,brand,route,etaMinutes,estimatedArrivalAt,liveEstimate:live};
   });
   app.register(async function partnerCallbacks(routes) {
     routes.addContentTypeParser(
