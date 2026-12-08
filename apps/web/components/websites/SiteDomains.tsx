@@ -5,6 +5,7 @@ import type { Release } from './model';
 type Domain = {
   id: string;
   hostname: string;
+  isPrimary: boolean;
   state: string;
   method: string;
   orderKey: string | null;
@@ -46,7 +47,7 @@ export function SiteDomains({ release }: { release: Release }) {
     setRows(
       (
         await graph<{ websiteDomains: Domain[] }>(
-          'query($id:ID!){websiteDomains(siteId:$id){id hostname state method orderKey renewalDate}}',
+          'query($id:ID!){websiteDomains(siteId:$id){id hostname state method orderKey renewalDate isPrimary}}',
           { id: release.siteId }
         )
       ).websiteDomains
@@ -135,6 +136,9 @@ export function SiteDomains({ release }: { release: Release }) {
       {rows.map((d) => (
         <p key={d.id}>
           <strong>{d.hostname}</strong> · {d.state}
+          {d.isPrimary ? ' · Primary' : d.state==='active' && <button disabled={busy} onClick={()=>run(async()=>{
+            await graph('mutation($id:ID!,$command:ID!){setPrimarySiteDomain(id:$id,commandId:$command)}',{id:d.id,command:crypto.randomUUID()});
+          })}>Set as primary</button>}
           {d.orderKey ? ' · Ordered' : ''}
           {d.renewalDate ? ' · Renewal ' + d.renewalDate : ''}{' '}
           <button disabled={busy} onClick={() => run(() => launch(d.id))}>

@@ -89,7 +89,7 @@ export function DispatchProPanel({
   const [targetDay, setDay] = useState(''),
     [visitId, selectVisit] = useState(''),
     [rankedVisit, setRankedVisit] = useState<OpenVisit>(),
-    [assignmentMode, setAssignmentMode] = useState('replace'),
+    [assignmentMode, setAssignmentMode] = useState('helper'),
     [override, setOverride] = useState(false);
   const [job, setJob] = useState(''),
     [requirements, setRequirements] = useState<Requirement[]>(),

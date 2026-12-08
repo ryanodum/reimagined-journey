@@ -13,7 +13,7 @@ import { QuotePricingError } from '../../../packages/domains/src/quote-pricing.t
 import { MediaError } from '../../../packages/domains/src/quote-media.ts';
 import { documentBranding, updateDocumentBranding } from '../../../packages/domains/src/quote-brand.ts';
 import {
-  sendQuote,
+  sendQuote, sendDepositLink,
   listQuoteDeliveries,
   type SendQuoteInput
 } from '../../../packages/domains/src/quote-delivery.ts';
@@ -27,7 +27,7 @@ export const quoteDeliverySchema = `
  type DocumentBranding {businessName:String! publicContact:String logoAssetId:ID headerColor:String! layout:String! footer:String standardTerms:String terminology:String! revision:Int! usePortalLogo:Boolean!}
  input DocumentBrandingInput {businessName:String! publicContact:String logoBase64:String removeLogo:Boolean headerColor:String! layout:String! footer:String standardTerms:String terminology:String! expectedRevision:Int! usePortalLogo:Boolean!}
  extend type Query {officeQuotePage(offset:Int!,status:String):Answers! documentBranding:DocumentBranding! quoteDeliveries(quoteId:ID!):[QuoteDelivery!]!}
- extend type Mutation {sendQuote(input:SendQuoteInput!):QuoteDelivery! updateDocumentBranding(input:DocumentBrandingInput!):DocumentBranding!}`;
+ extend type Mutation {sendQuoteDepositLink(quoteId:ID!,commandId:ID!):Boolean! sendQuote(input:SendQuoteInput!):QuoteDelivery! updateDocumentBranding(input:DocumentBrandingInput!):DocumentBranding!}`;
 async function run<T>(task: Promise<T>) {
   try {
     return await task;
@@ -53,19 +53,13 @@ export const quoteDeliveryResolvers = {
     officeQuotePage: (_:unknown,{offset,status}:{offset:number;status?:string},c:ApiContext)=>
       run(withStaffContext(c,'read-snapshot',async(db,policy)=>{
         const bound={actor:c.actor,policy}, result=[];
-        let cursor=offset;
-        for (;;) {
-          const page=await listQuotes(db,bound,100,cursor);
-          for(const q of page) {
-            cursor++;
-            if(status && q.status!==status) continue;
-            if(result.length===25) return {items:result,next:cursor-1};
-            const access=await staffQuoteContext(db,bound,q.id);
-            const {quote,price}=await quoteRows(db,c.actor.tenantId,q.id);
-            result.push({...q,expiresOn:quote.expiresOn,totalMinor:mayPrice(access)?price.totalMinor:null});
-          }
-          if(page.length<100) return {items:result,next:null};
+        const page = await listQuotes(db,bound,26,offset,status);
+        for (const q of page.slice(0,25)) {
+          const access=await staffQuoteContext(db,bound,q.id);
+          const {quote,price}=await quoteRows(db,c.actor.tenantId,q.id);
+          result.push({...q,expiresOn:quote.expiresOn,totalMinor:mayPrice(access)?price.totalMinor:null});
         }
+        return {items:result,next:page.length>25 ? offset+25 : null};
       })),
     quoteDeliveries: (_p: unknown, { quoteId }: { quoteId: string }, c: ApiContext) =>
       run(withStaffContext(c,false,async(db,ctx)=>{
@@ -80,6 +74,8 @@ export const quoteDeliveryResolvers = {
       }))
   },
   Mutation: {
+    sendQuoteDepositLink: (_:unknown,{quoteId,commandId}:{quoteId:string;commandId:string},ctx:ApiContext)=>
+      run(withStaffContext(ctx,true,(db,policy)=>sendDepositLink(db,policy,quoteId,commandId))),
     sendQuote: (_p: unknown, { input }: { input: SendQuoteInput & {message?:string} }, c: ApiContext) =>
       run(withStaffContext(c,true,async(db,ctx)=>{
         const {message,...command}=input;

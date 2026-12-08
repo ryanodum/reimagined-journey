@@ -1,14 +1,25 @@
 import type { FastifyInstance } from 'fastify';
-import type { Pool } from 'pg';
+import { Pool } from 'pg';
 import { Redis } from 'ioredis';
 
 export function registerHealth(app: FastifyInstance, pool: Pool, redisUrl = process.env.FSM_REDIS_URL) {
+  const checkRedis = process.env.FSM_READY_CHECK_REDIS === '1';
   app.get('/health', async () => ({ status: 'ok' }));
+  const probe = new Pool({
+    ...pool.options,
+    password: pool.options.password,
+    max: 1,
+    connectionTimeoutMillis: 1200,
+    idleTimeoutMillis: 1000,
+  });
+  probe.on('error',()=>{});
+  app.addHook('onClose',async()=>{await probe.end();});
   let pending: Promise<boolean> | undefined;
   async function check() {
     let redis: Redis | undefined;
     try {
-      if (redisUrl) {
+      if (checkRedis) {
+        if (!redisUrl) return false;
         redis = new Redis(redisUrl, {
           lazyConnect: true, connectTimeout: 1200, commandTimeout: 1200,
           maxRetriesPerRequest: 0, retryStrategy: () => null,
@@ -17,7 +28,7 @@ export function registerHealth(app: FastifyInstance, pool: Pool, redisUrl = proc
       }
       const query = {text:'SELECT 1',query_timeout:1500};
       const [database, cache] = await Promise.allSettled([
-        pool.query(query),
+        probe.query(query),
         redis ? redis.connect().then(() => redis!.ping()) : Promise.resolve('PONG'),
       ]);
       return database.status === 'fulfilled' && cache.status === 'fulfilled' && cache.value === 'PONG';

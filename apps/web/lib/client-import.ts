@@ -48,8 +48,13 @@ export function clientRows(table:string[][], mapping:Column[], currency:string) 
       row.countryCode=countries[normalize(row.countryCode)] || row.countryCode.toUpperCase();
     }
     if(row.openingBalance) {
-      try{if(!currency)throw Error();row.openingBalanceMinor=minor(row.openingBalance.replace(/^\$/,'').replaceAll(',',''),currency);}
-      catch{errors.push('Invalid opening balance.');}
+      const amount = row.openingBalance.trim();
+      try {
+        if (!currency || !/^-?\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(amount)) throw Error();
+        row.openingBalanceMinor = minor(amount.replace(/[$,]/g, ''), currency);
+      } catch {
+        errors.push('Invalid opening balance. Use a decimal point and group thousands in threes.');
+      }
       delete row.openingBalance;
     }
     if(row.openingBalanceMinor && !/^-?\d{1,16}$/.test(row.openingBalanceMinor)) errors.push('Invalid minor-unit amount.');

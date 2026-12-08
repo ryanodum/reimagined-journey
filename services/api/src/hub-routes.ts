@@ -28,6 +28,13 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
     if(!result.allowed)throw new PublicLimit(result.wait_seconds);
   };
   const preferences=object({windows:{type:'array',minItems:2,maxItems:3,uniqueItems:true,items:{...text,maxLength:160}},note:{type:'string',maxLength:1000}},['windows']);
+  app.get<{Querystring:{tenant:string;v:string}}>('/v1/hub/brand/logo',{
+    schema:{querystring:object({tenant:id,v:{type:'string',pattern:'^[0-9a-f]{64}$'}},['tenant','v'])}
+  }, async (req,reply)=>{
+    const image = await hub.readPublicBrandLogo(pool,req.query.tenant,req.query.v);
+    if (!image) return reply.code(404).send();
+    return reply.header('Cache-Control','public, max-age=3600, immutable').type('image/png').send(image);
+  });
   app.get<{Querystring:{tenant:string}}>('/v1/hub/brand',{schema:{querystring:object({tenant:id},['tenant'])}},async(req,rep)=>{
     await throttle(requestSource(req));
     rep.header('cache-control','no-store');
@@ -97,8 +104,10 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
   app.get<{Params:{id:string}}>('/hub/change-orders/:id/pdf',{schema:{params:object({id},['id'])}},async(req,reply)=>
     reply.type('application/pdf').send(await hub.hubChangeOrderPdf(pool,bearer(req),req.params.id)));
   app.get('/hub/change-orders',req=>hub.hubChangeOrders(pool,bearer(req)));
-  app.post<{Body:Parameters<typeof hub.answerHubChangeOrder>[2]}>('/hub/change-orders/respond',{schema:{body:object({
-    id,action:{enum:['approved','declined']},name:{...text,maxLength:160},signature:{...text,maxLength:180000},consent:{type:'boolean'},reason:{...text,maxLength:500}
+  app.post<{Body:Parameters<typeof hub.answerHubChangeOrder>[2]}>('/hub/change-orders/respond',{bodyLimit:650000,schema:{body:object({
+    id,action:{enum:['approved','declined']},name:{...text,maxLength:160},method:{enum:['typed','drawn']},signature:{...text,maxLength:2000},
+    strokes:{type:'array',minItems:1,maxItems:200,items:{type:'array',minItems:2,maxItems:5000,
+      items:object({x:{type:'number',minimum:0,maximum:1},y:{type:'number',minimum:0,maximum:1}},['x','y'])}},consent:{type:'boolean'},reason:{...text,maxLength:500}
   },['id','action'])}},req=>hub.answerHubChangeOrder(pool,bearer(req),req.body));
   app.get('/hub/business',req=>hub.readSessionBrand(pool,bearer(req)));
   app.get('/hub/equipment',async req=>hub.listHubEquipment(pool,bearer(req)));

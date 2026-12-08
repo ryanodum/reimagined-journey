@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
-import { chargeSavedInvoice, listUncertainPaymentAttempts, reconcileUncertainSavedCharge } from '../../../packages/domains/src/saved-invoice.ts';
+import { chargeSavedInvoice, listUncertainPaymentAttempts, prepareSavedChargeLookup, lookupSavedCharge, reconcileUncertainSavedCharge } from '../../../packages/domains/src/saved-invoice.ts';
 import { HubError } from '../../../packages/domains/src/client-hub.ts';
 import {
   hubPaymentOptions,
@@ -41,8 +41,10 @@ export function registerInvoiceCheckout(app: FastifyInstance, pool: Pool, sessio
   app.post<{Params:{attempt:string};Body:{commandId:string}}>('/v1/payments/uncertain/:attempt/reconcile',
     {schema:{params:object({attempt:id}),body:object({commandId:id})}}, async req => {
       const ctx = await session(req);
-      return withStaffContext(ctx,true,(db,policy) => reconcileUncertainSavedCharge(db,{actor:ctx.actor,policy},
-        {attemptId:req.params.attempt,commandId:req.body.commandId}));
+      const input = {attemptId:req.params.attempt,commandId:req.body.commandId};
+      const plan = await withStaffContext(ctx,false,(db,policy) => prepareSavedChargeLookup(db,{actor:ctx.actor,policy},input));
+      const charge = await lookupSavedCharge(plan);
+      return withStaffContext(ctx,true,(db,policy) => reconcileUncertainSavedCharge(db,{actor:ctx.actor,policy},input,charge));
     });
   app.get<{ Params: { invoice: string }; Querystring:{expectedRevision?:string} }>(
     '/hub/invoices/:invoice/payment-options',

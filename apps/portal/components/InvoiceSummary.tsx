@@ -73,7 +73,7 @@ export default function InvoiceSummary({
                 <dd>{cash(item.totalMinor, item.currency)}</dd>
               </div>
             )}
-            {item.paidMinor!=null && <div><dt>Paid to date</dt><dd>{cash(item.paidMinor,item.currency)}</dd></div>}
+            {item.paidMinor!=null && <div><dt>Payments &amp; credits</dt><dd>{cash(item.paidMinor,item.currency)}</dd></div>}
           </dl>
           {item.discountMinor != null && BigInt(item.discountMinor) > 0n && (
             <small>

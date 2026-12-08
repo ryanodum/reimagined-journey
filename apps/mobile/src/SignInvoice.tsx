@@ -23,7 +23,7 @@ type InvoicePage = { items: Invoice[]; nextCursor: string | null; today: string 
 const invoicePage = 'query SignableInvoices($input:BillingInvoicePageInput!){page:financialInvoicePage(input:$input)}';
 type SignedLine={description:string;quantity:string;netMinor:string};
 type Review={invoice:Invoice;lines:SignedLine[];today:string};
-export function SignInvoice({viewer,jobId,issuedId,onSigned,drawingChanged}: {viewer: Viewer;jobId?:string;issuedId?:string;onSigned?:(id:string)=>void;drawingChanged?:(ink:boolean)=>void}) {
+export function SignInvoice({viewer,jobId,issuedId,onPaymentStep,drawingChanged}: {viewer: Viewer;jobId?:string;issuedId?:string;onPaymentStep?:(id:string)=>void;drawingChanged?:(ink:boolean)=>void}) {
   const { language } = useLanguage(),
     es = language === 'es',
     tx = (en: string, sp: string) => (es ? sp : en),
@@ -134,7 +134,7 @@ export function SignInvoice({viewer,jobId,issuedId,onSigned,drawingChanged}: {vi
           language: es ? 'es' : 'en',
         },
       });
-      if (jobId) {setPaidStep(true);onSigned?.(invoice.id);refreshDetail(n=>n+1);} else {setInvoice(undefined);setReview(null);}
+      if (jobId) {setPaidStep(true);onPaymentStep?.(invoice.id);refreshDetail(n=>n+1);} else {setInvoice(undefined);setReview(null);}
       setStatus(
         tx('Signed PDF saved to the invoice notes.', 'PDF firmado guardado en las notas de la factura.')
       );
@@ -205,6 +205,10 @@ export function SignInvoice({viewer,jobId,issuedId,onSigned,drawingChanged}: {vi
           {review?.invoice.id===invoice.id && review.lines.map((l,i)=><Text key={i}>{l.quantity+' × '+l.description+' · '+money(l.netMinor,invoice.currency)}</Text>)}
           {!checkingInvoice && !review && <Button onPress={()=>refreshDetail(n=>n+1)}>{tx('Load invoice lines','Cargar partidas')}</Button>}
           {review?.invoice.id===invoice.id && (!jobId || paidStep) && online && invoice.state==='issued' && <PayLink invoice={invoice}/>}
+          {jobId && !paidStep && <Button disabled={!online || busy || checkingInvoice || review?.invoice.id!==invoice.id}
+            onPress={()=>{setPaidStep(true);onPaymentStep?.(invoice.id);}}>
+            {tx('Skip signature → Pay','Omitir firma → Pagar')}
+          </Button>}
           {!paidStep && <>
           <Text>{tx('Customer name', 'Nombre del cliente')}</Text>
           <TextInput

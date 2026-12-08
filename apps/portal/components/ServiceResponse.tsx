@@ -82,7 +82,7 @@ export function ServiceResponse({ kind, token }: { kind: 'appointment' | 'survey
               </>
             ) : info.answered ? (
               <><p role="status">Thank you. Your feedback has been received.</p>
-              {info.reviewUrl && <a href={info.reviewUrl} target="_blank" rel="noopener noreferrer">Love our work? Leave us a Google review</a>}</>
+              {info.reviewUrl && <a href={info.reviewUrl} target="_blank" rel="noopener noreferrer">Leave a Google review</a>}</>
             ) : (
               <>
                 <fieldset>

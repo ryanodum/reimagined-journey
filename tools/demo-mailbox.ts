@@ -39,4 +39,11 @@ const server = createServer(async (req,res) => {
   } catch { res.writeHead(503).end('Demo mailbox unavailable.'); }
 });
 server.listen(port,'127.0.0.1');
-for (const signal of ['SIGINT','SIGTERM']) process.once(signal,() => server.close(() => { void pool.end(); }));
+let stopping = false;
+function stop() {
+  if (stopping) return;
+  stopping = true;
+  server.close(() => { void pool.end(); });
+}
+process.once('SIGINT', stop);
+process.once('SIGTERM', stop);

@@ -312,7 +312,7 @@ export async function staffQuote(
     })),
   };
 }
-export async function listQuotes(db: PoolClient, ctx: QuoteContext, limit = 50, offset = 0) {
+export async function listQuotes(db: PoolClient, ctx: QuoteContext, limit = 50, offset = 0, status?: string) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0)
     invalid('Invalid quote pagination.');
   const t = ctx.actor.tenantId;
@@ -329,8 +329,9 @@ export async function listQuotes(db: PoolClient, ctx: QuoteContext, limit = 50, 
    ($2='all' OR coalesce(q.salesperson_id,q.created_by,c.created_by)=$3 OR EXISTS(SELECT FROM jobs j JOIN visits v ON(v.tenant_id,v.job_id)=(j.tenant_id,j.id)
      WHERE j.tenant_id=q.tenant_id AND j.quote_id=q.id AND (($2 IN('assigned','crew') AND EXISTS(SELECT FROM schedule_assignments a WHERE a.tenant_id=v.tenant_id AND a.schedule_item_id=v.schedule_item_id AND a.member_id=$3))
      OR ($2='crew' AND EXISTS(SELECT FROM schedule_crews a JOIN fsm.current_crew_memberships cm ON(cm.tenant_id,cm.crew_id)=(a.tenant_id,a.crew_id) WHERE a.tenant_id=v.tenant_id AND a.schedule_item_id=v.schedule_item_id AND cm.member_id=$3)))))
+   AND ($6::text IS NULL OR q.status=$6)
    ORDER BY q.created_at DESC,q.id LIMIT $4 OFFSET $5`,
-      [t, d.scope, ctx.actor.memberId, limit, offset],
+      [t, d.scope, ctx.actor.memberId, limit, offset,status || null],
     )
   ).rows;
 }

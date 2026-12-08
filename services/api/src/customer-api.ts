@@ -126,31 +126,6 @@ export const officeCustomerSchema = `
  extend type Query {officeClientSummary(clientId:ID!):Answers!}
 `;
 export const customerResolvers={
-  CrmHistoryRow: {
-    href: async (row:{id:string;kind:string},_:unknown,ctx:ApiContext) => {
-      const {id,kind}=row;
-      if(['quote','request','job'].includes(kind)) return '/'+kind+'s/'+id;
-      if(kind==='invoice') return '/billing?invoice='+id;
-      if(kind==='receptionist_call') return '/receptionist/activity/'+id;
-      if(kind==='call') return '/communications/phone?call='+id;
-      return withStaffContext(ctx,false,async(db,p)=>{
-        const params=[ctx.actor.tenantId,id];
-        if(kind==='visit') {
-          const visit=(await db.query('SELECT job_id FROM visits WHERE tenant_id=$1 AND id=$2',params)).rows[0];
-          return visit && '/jobs/'+visit.job_id+'/visits#'+id;
-        }
-        if(kind==='payment' && grantedScope(p.grants,'invoices','read')==='all') {
-          const allocation=(await db.query('SELECT invoice_id FROM payment_allocations WHERE tenant_id=$1 AND payment_id=$2 ORDER BY invoice_id LIMIT 1',params)).rows[0];
-          return allocation && '/billing/payments/'+id+'?invoice='+allocation.invoice_id;
-        }
-        if(kind==='message') {
-          const message=(await db.query('SELECT thread_id FROM communication_messages WHERE tenant_id=$1 AND id=$2',params)).rows[0];
-          return message && '/messages?thread='+message.thread_id+'&message='+id;
-        }
-        return null;
-      });
-    }
-  },
   ClientSummary:{billingAddress:resolveAddress}, ClientDetail:{billingAddress:resolveAddress},
   Query:{
     officeClientSummary: (_:unknown,{clientId}:{clientId:string},ctx:ApiContext)=>withStaffContext(ctx,false,async(db,p)=>{
@@ -266,6 +241,10 @@ export const customerResolvers={
             VALUES($1,'booking.confirmed','schedule_item',$2,1,$3,$4)`,[t,result.scheduleItemId,{bookingId:req,itemId:result.scheduleItemId,revision:1},key]);
           return result;
         });
+      }).catch(error => {
+        if (error instanceof crm.CrmError || error instanceof IntakeError || error instanceof booking.BookingError)
+          throw new GraphQLError(error.message,{extensions:{code:error.code}});
+        throw error;
       }),
     createClient:staff(op('OPS001','new',['requestId','displayName','kind','lifecycle','contact','leadSourceId','attribution','billingAddress','serviceAddress'],summary,true,'createClient'),
       async(db,actor,input:crm.CreateClientInput & {serviceAddress?:crm.PropertyInput})=>{

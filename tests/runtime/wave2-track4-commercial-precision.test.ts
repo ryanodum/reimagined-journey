@@ -72,10 +72,14 @@ test('freshly migrated Northstar showcase exercises commercial and operational w
       locationId:demo.truckId,catalogItemId:demo.filterId,quantity:'2',billToJob},'id');
     const profit = async () => (await rows('SELECT revenue,material FROM fsm.one_off_profit($1,$2,$3)',demo.jobId,day))[0];
     assert.deepEqual(await profit(),{revenue:'12500',material:'0'});
+    const material = async () => (await pnl()).reduce((sum: bigint, r: {materialCostMinor: string}) => sum + BigInt(r.materialCostMinor), 0n);
+    const initialMaterial = await material();
     await deduct(false);
+    assert.equal(await material(), initialMaterial + 5000n);
     assert.deepEqual(await profit(),{revenue:'12500',material:'5000'});
     assert.equal((await rows('SELECT id FROM job_lines WHERE tenant_id=$1 AND job_id=$2',demo.jobId)).length,1);
     await deduct(true);
+    assert.equal(await material(), initialMaterial + 5000n);
     assert.deepEqual(await profit(),{revenue:'21500',material:'10000'});
   });
   await suite.test('SOV revenue includes retainage and unassigned billing reconciles with posted sales',async () => {
@@ -130,6 +134,7 @@ test('freshly migrated Northstar showcase exercises commercial and operational w
     const [gateway]=await rows('SELECT id FROM payment_gateways WHERE tenant_id=$1');
     const [contact]=await rows('SELECT id FROM contacts WHERE tenant_id=$1 AND client_id=$2',demo.home.clientId);
     const [method]=await rows("INSERT INTO payment_methods(tenant_id,client_id,gateway_id,type,provider_token,consented_at) VALUES($1,$2,$3,'card','pm_track4',now()) RETURNING id",demo.home.clientId,gateway.id);
+    await rows("INSERT INTO wallet_customers(tenant_id,gateway_id,client_id,customer_ref) VALUES($1,$2,$3,'cus_reconcile') ON CONFLICT DO NOTHING",gateway.id,demo.home.clientId);
     for (const paid of [false,true]) {
       const invoice=await issue();
       await db.query('BEGIN');
@@ -151,10 +156,32 @@ test('freshly migrated Northstar showcase exercises commercial and operational w
         assert.equal((await app.inject({...action,headers:{authorization:'Bearer '+tech}})).statusCode,403);
         const priorKey = process.env.FSM_STRIPE_SECRET_KEY_NORTHSTAR;
         process.env.FSM_STRIPE_SECRET_KEY_NORTHSTAR = 'fixture';
-        const fetcher = test.mock.method(globalThis,'fetch',async () => Response.json({object:'list',data:[],has_more:true}));
+        let lookupUrl:URL|undefined;
+        let freeToLock=false;
+        let changeDuringLookup=false;
+        const fetcher = test.mock.method(globalThis,'fetch',async (input:URL) => {
+          lookupUrl=new URL(input);
+          await rows('SELECT FROM tenants WHERE id=$1 FOR UPDATE NOWAIT');
+          await rows('SELECT FROM saved_invoice_charges WHERE tenant_id=$1 AND attempt_id=$2 FOR UPDATE NOWAIT',attemptId);
+          freeToLock=true;
+          if (changeDuringLookup) {
+            await rows("UPDATE saved_invoice_charges SET send_started_at=now() WHERE tenant_id=$1 AND attempt_id=$2",attemptId);
+            return Response.json({object:'list',data:[],has_more:false});
+          }
+          return Response.json({object:'list',data:[],has_more:true});
+        });
         try {
           await rows("UPDATE payment_gateways SET credential_ref='env:FSM_STRIPE_SECRET_KEY_NORTHSTAR' WHERE tenant_id=$1 AND id=$2",gateway.id);
-          assert.equal((await app.inject(action)).statusCode,409);
+          const incomplete=await app.inject(action);
+          assert.equal(incomplete.statusCode,409,incomplete.body);
+          assert.equal(lookupUrl?.searchParams.get('customer'),'cus_reconcile');
+          assert.ok(lookupUrl?.searchParams.has('created[gte]'));
+          assert.equal(freeToLock,true);
+          changeDuringLookup=true;
+          const raced = await app.inject(action);
+          assert.equal(raced.statusCode,409,raced.body);
+          assert.match(raced.body,/no longer awaiting reconciliation/);
+          await rows("UPDATE saved_invoice_charges SET send_started_at=now()-interval '2 hours' WHERE tenant_id=$1 AND attempt_id=$2",attemptId);
           assert.equal((await readInvoiceMoney(db,t,invoice.id)).reservedMinor,'50000');
         } finally {
           fetcher.mock.restore();
@@ -186,11 +213,22 @@ test('freshly migrated Northstar showcase exercises commercial and operational w
     assert.equal(result.changes.length,501);
     assert.equal(new Set(result.changes.map(x=>x.id+'/'+x.version)).size,501);
   });
-  await suite.test('health stays live during Redis and database outages',async () => {
+  await suite.test('health stays live during Redis and database outages',async (ctx) => {
     assert.deepEqual((await app.inject('/health')).json(),{status:'ok'});
     assert.equal((await app.inject('/ready')).statusCode,200);
     const offline = new Pool({connectionString:'postgresql://127.0.0.1:1/unavailable',connectionTimeoutMillis:150});
-    for (const [pool,redis] of [[offline,''],[appPool,'redis://127.0.0.1:1']] as const) {
+    const original = process.env.FSM_READY_CHECK_REDIS;
+    ctx.after(() => {
+      if (original === undefined) delete process.env.FSM_READY_CHECK_REDIS;
+      else process.env.FSM_READY_CHECK_REDIS = original;
+    });
+    delete process.env.FSM_READY_CHECK_REDIS;
+    const optional = Fastify();
+    registerHealth(optional, appPool, 'redis://127.0.0.1:1');
+    assert.equal((await optional.inject('/ready')).statusCode, 200);
+    await optional.close();
+    process.env.FSM_READY_CHECK_REDIS = '1';
+    for (const [pool,redis] of [[offline,process.env.FSM_REDIS_URL],[appPool,'redis://127.0.0.1:1'],[appPool,'']] as const) {
       const probes=Fastify(); registerHealth(probes,pool,redis);
       assert.equal((await probes.inject('/ready')).statusCode,503);
       assert.equal((await probes.inject('/health')).statusCode,200);

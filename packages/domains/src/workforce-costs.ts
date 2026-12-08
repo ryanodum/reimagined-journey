@@ -334,7 +334,7 @@ async function calculate(
     jobId,
     asOf,
     postedCostMinor: postedMaterial==null ? null : (BigInt(postedMaterial)+BigInt(r.labor)+BigInt(r.expenses)).toString(),
-    estimatedRevenueMinor: invoicedRevenue && !invoicedRevenue.billed ? (await db.query(
+    estimatedRevenueMinor: kind === 'one_off' && invoicedRevenue && !invoicedRevenue.billed ? (await db.query(
       'SELECT coalesce(sum(gross-discount),0)::text revenue FROM fsm.job_pricing_lines($1,$2)',[t,jobId])).rows[0].revenue : null,
     revenueMinor: revenue.toString(),
     materialMinor: r.material as string,

@@ -2,7 +2,7 @@
 
 From the repository root, use Node 24, install the workspace dependencies with `pnpm install --frozen-lockfile`, start Docker, and run `npm run dev:demo` in Bash. The launcher migrates a disposable database, builds the five Next.js apps, exports Mobile Web, and prints the sign-in sheet once all eight services are running. On Linux with PostgreSQL 16, PostGIS, pgvector and Redis installed, `FSM_DEMO_NATIVE=1 npm run dev:demo` uses a private local cluster. Ctrl-C removes the database. Restart to restore the starting balances.
 
-Use the workspace IDs printed by the launcher. The default password is `Northstar-Demo-2026`. Set `FSM_DEMO_PASSWORD` before launch to choose another. Use separate browser profiles for office, field, HQ, backoffice and each customer. All amounts below are USD. Check the opening figures before performing the steps that change balances.
+Staff sign in with the persona email and password. If the workspace picker appears, select the company for that persona. The default password is `Northstar-Demo-2026`. Set `FSM_DEMO_PASSWORD` before launch to choose another. Use separate browser profiles for office, field, HQ, backoffice and each customer. All amounts below are USD. Check the opening figures before performing the steps that change balances.
 
 | Persona | Default entry point | Sign-in email |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ Use the workspace IDs printed by the launcher. The default password is `Northsta
 | Bookkeeper | http://127.0.0.1:3105 | books@fieldwork-ops.example.test |
 | Support operator | http://127.0.0.1:3105/support | support@fieldwork-ops.example.test |
 
-Customer sign-in starts at the local mailbox. Enter the customer email and demo password, then follow the most recent one-time Client Hub link. For an expired or used link, request another from the portal URL on the sign-in sheet and refresh the mailbox. The HQ login uses the separate **Franchise HQ** workspace ID.
+Customer sign-in starts at the local mailbox. Enter the customer email and demo password, then follow the most recent one-time Client Hub link. For an expired or used link, request another from the portal URL on the sign-in sheet and refresh the mailbox. For the HQ persona, choose **Franchise HQ** if prompted.
 
 ## Owner
 
@@ -41,7 +41,7 @@ Customer sign-in starts at the local mailbox. Enter the customer email and demo 
 
 ## Field technician
 
-- [ ] Sign in on Mobile Web with the Northstar workspace ID. Open today's furnace visit and verify the customer, site and required warranty inspection checklist.
+- [ ] Sign in on Mobile Web with the Northstar technician email and password. Open today's furnace visit and verify the customer, site and required warranty inspection checklist.
 - [ ] Record the serial and filter condition on the visit, complete the checklist and sync. In the office job record verify the saved response belongs to the same visit.
 - [ ] For the warranty-cost check, open the office **Inventory** stock action as an authorized operator. Choose Truck 12, MERV 13 filter, the furnace job, **Consume**, quantity two, and clear customer billing. Check the truck balance of four, job revenue of $125, material cost of $50 and gross profit of $75 before other costs. The invoice preview still has only the original service line.
 - [ ] Consume one more filter with billing selected. The stock balance is three. Job revenue becomes $170, material cost becomes $75, and the added customer line is $45.
@@ -58,7 +58,7 @@ Customer sign-in starts at the local mailbox. Enter the customer email and demo 
 
 ## Franchise HQ
 
-- [ ] Sign in with the HQ workspace ID and open **Locations**. Verify both **Northstar Mechanical & Plumbing** and **Northstar Westside** appear as accepted locations.
+- [ ] Sign in with the HQ persona email and password and open **Locations**. Verify both **Northstar Mechanical & Plumbing** and **Northstar Westside** appear as accepted locations.
 - [ ] Select each location in the financial or invoice report for a range including today. The primary location shows the seeded invoices. Westside starts with no invoiced sales. Switching the filter back restores the primary location's figures.
 
 ## Bookkeeper

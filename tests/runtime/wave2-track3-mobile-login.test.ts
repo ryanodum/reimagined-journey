@@ -272,7 +272,7 @@ test('saved visits remain mounted during revalidation and remote writes require 
   assert.doesNotMatch(render, /if \(visit && checking|<Loading/);
   assert.match(render, /online=\{online && !checking\}/);
   assert.match(day, /Showing saved copy · syncing…/);
-  assert.match(day, /showTimer && !checking/);
+  assert.doesNotMatch(day, /showTimer && !checking|v\.allowNotes && !checking|disabled=\{completed \|\| checking\}/);
   assert.match(day, /if \(timer\) await queue\(v.id,\{kind:'timer_event',action:'stop'/);
 });
 

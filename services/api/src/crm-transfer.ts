@@ -1,3 +1,4 @@
+import { grantedScope } from '../../../packages/policy/src/facts.ts';
 import { GraphQLError } from 'graphql';
 import type { PoolClient } from 'pg';
 import { authorize } from '../../../packages/policy/src/index.ts';
@@ -170,7 +171,7 @@ function history(communications: boolean, finances=false) {
           { featureId: communications ? 'OPS005' : 'OPS004', operation: 'read', surface: 'api', target },
         );
         if (!decision.allowed) throw new CrmError('FORBIDDEN', 'Customer history is unavailable.');
-        return finances ? clientFinancialContext(db,ctx.actor,input) : clientTimeline(db, ctx.actor, input, communications);
+        return finances ? clientFinancialContext(db,ctx.actor,input) : clientTimeline(db, ctx.actor, input, communications, grantedScope(policy.grants,'invoices','read')==='all');
       });
     } catch (e) {
       if (e instanceof CrmError) throw new GraphQLError(e.message, { extensions: { code: e.code } });

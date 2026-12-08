@@ -159,6 +159,7 @@ function Frame() {
       .catch(() => { if (active) setError(t('Reconnect to open the customer presentation.')); });
     return () => { active = false; };
   }, [viewer, presenting, quote?.id, presentationAttempt]);
+  const [exitPassword,setExitPassword] = useState('');
   const [confirmExit, setConfirmExit] = useState(false);
   useEffect(()=>{
     if (!presenting || Platform.OS!=='android') return;
@@ -242,6 +243,8 @@ function Frame() {
     }
   }
   function leave() {
+    if (viewer) void savePresentation(viewer,null).catch(e=>setError(describe(e)));
+    setExitPassword('');
     setPresenting(null); setConfirmExit(false);
     setQuote(null);
     setDirty(false);
@@ -315,11 +318,13 @@ function Frame() {
           approved={async()=>accept(await getQuote(quote.id),'')} />
           : error ? <Button onPress={()=>retryPresentation(n=>n+1)}>{t('Try again')}</Button> : <Loading />}
         {confirmExit ? <View style={s.panel}><Text>{t('Return this device to your technician before leaving the presentation.')}</Text>
-          <Button onPress={()=>setConfirmExit(false)}>{t('Stay in presentation')}</Button>
+          <Input label={t('Staff password')} secureTextEntry value={exitPassword} onChangeText={setExitPassword}/>
+          <Button onPress={()=>{setExitPassword('');setConfirmExit(false);}}>{t('Stay in presentation')}</Button>
           <Button onPress={async()=>{
             try {
+              await request('/v1/security/verify-staff','POST',{password:exitPassword});
               await savePresentation(viewer, null);
-              setConfirmExit(false); setPresenting(null); setInk(false); setError('');
+              setConfirmExit(false); setPresenting(null); setInk(false); setError(''); setExitPassword('');
             } catch { setError(t('Unable to leave the presentation. Try again.')); }
           }}>{t('Confirm exit')}</Button>
         </View> : <Button variant="text" onPress={()=>setConfirmExit(true)}>{t('Exit presentation')}</Button>}

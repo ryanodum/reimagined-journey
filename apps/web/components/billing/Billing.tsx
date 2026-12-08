@@ -197,7 +197,7 @@ function Invoices({
   useEffect(()=>setReview(undefined),[lines,source,createClient.id]);
   const [sendId,setSendId] = useState('');
   const gateway = useBillingRead<{card:boolean;status:string}>('{result:officePaymentStatus}',{},0);
-  const canAcceptCard = gateway?.data?.status === 'active' && gateway.data.card;
+  const canAcceptCard = gateway?.data?.card;
   const taxes = useBillingRead<{profiles:{isDefault:boolean}[]}>('{result:taxSettings}',{},0);
   const defaultTaxable = !!taxes?.data?.profiles.some(p=>p.isDefault);
   const searchParams = useSearchParams();

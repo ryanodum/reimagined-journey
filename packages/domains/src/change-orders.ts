@@ -1,3 +1,5 @@
+import { signatureEvidence } from './signature-evidence.ts';
+import type { AttachSignature } from './quotes-types.ts';
 import { renderChangeOrderPdf } from './order-pdf.ts';
 import type { PoolClient } from 'pg';
 import { createHash } from 'node:crypto';
@@ -87,7 +89,20 @@ export async function staffChangeOrderPdf(db: PoolClient, c: JobContext, id: str
       ])
     ).rows[0] ?? missing();
   const order = (await listJobChangeOrders(db, c, row.job_id)).find((o) => o.id === id) ?? missing();
-  return renderChangeOrderPdf(order as Parameters<typeof renderChangeOrderPdf>[0]);
+  return changeOrderPdf(db,c.actor.tenantId,order);
+}
+export async function changeOrderPdf(db: PoolClient, tenant: string, order: Record<string,any>) {
+  const row = (await db.query(`SELECT signature_method,signature_svg_path,signature_data
+    FROM job_change_orders WHERE tenant_id=$1 AND id=$2`,[tenant,order.id])).rows[0];
+  let signatureSvgPath=row?.signature_svg_path;
+  // Earlier portal versions saved drawn strokes as JSON in the text column.
+  if (!row?.signature_method && row?.signature_data?.startsWith('[') && row.signature_data.length<=180000) {
+    try {
+      signatureSvgPath=signatureEvidence({method:'drawn',name:order.approvedByName,consent:true,
+        strokes:JSON.parse(row.signature_data)}).svgPath;
+    } catch { /* Historical unvalidated ink cannot be rendered. */ }
+  }
+  return renderChangeOrderPdf({...order,signatureSvgPath} as Parameters<typeof renderChangeOrderPdf>[0]);
 }
 async function lockJob(db: PoolClient, t: string, id: string) {
   const job =
@@ -290,7 +305,9 @@ export async function createJobChangeOrder(
     return { id: order };
   });
 }
-interface Response {
+export interface ChangeOrderResponse {
+  method?: AttachSignature['method'];
+  strokes?: AttachSignature['strokes'];
   name?: string;
   signature?: string;
   consent?: boolean;
@@ -303,7 +320,7 @@ export async function transitionChangeOrder(
   id: string,
   status: 'sent' | 'approved' | 'declined' | 'void',
   channel: 'portal' | 'on_site' | 'staff_manual',
-  input: Response,
+  input: ChangeOrderResponse,
 ) {
   const job = await lockJob(db, t, jobId);
   const o =
@@ -315,6 +332,7 @@ export async function transitionChangeOrder(
     ).rows[0] ?? missing();
   if (!(status === 'void' ? ['draft', 'sent'] : status === 'sent' ? ['draft'] : ['sent']).includes(o.status))
     conflict('This revision no longer accepts that action.');
+  let evidence: ReturnType<typeof signatureEvidence> | undefined;
   if (status === 'approved' || status === 'sent') {
     const v = await valueChange(db, t, job, id, status === 'sent');
     if (!o.revision_digest.equals(v.digest)) conflict('The job scope changed. Create a new change order.');
@@ -329,8 +347,14 @@ export async function transitionChangeOrder(
         WHERE l.tenant_id=$1 AND l.change_order_id=$2 AND l.original_job_line_id=b.id`,[t,id,JSON.stringify(original)]);
     }
     if (status === 'approved') {
-      if (!input.consent || !input.name?.trim() || (channel !== 'staff_manual' && !input.signature?.trim()))
+      if (!input.consent || !input.name?.trim() || (channel !== 'staff_manual' && input.method !== 'drawn' && !input.signature?.trim()))
         invalid('Customer consent and signature are required.');
+      if (channel !== 'staff_manual') {
+        const method = input.method ?? 'typed';
+        if (method === 'drawn' && input.signature || (input.signature?.length ?? 0) > 2000)
+          invalid('Invalid signature.');
+        evidence = signatureEvidence({method, name:input.name!, consent:true, strokes:input.strokes});
+      }
       const contract = (
         await db.query('SELECT version FROM progress_contracts WHERE tenant_id=$1 AND job_id=$2 FOR UPDATE', [
           t,
@@ -363,8 +387,8 @@ export async function transitionChangeOrder(
   await db.query(
     `UPDATE job_change_orders SET status=$3,updated_at=now(),sent_at=CASE WHEN $3='sent' THEN now() ELSE sent_at END,
     approved_at=CASE WHEN $3='approved' THEN now() END, approved_by_name=$4,signature_data=$5,approval_channel=CASE WHEN $3='approved' THEN $6 END,
-    declined_at=CASE WHEN $3='declined' THEN now() END,decline_reason=$7 WHERE tenant_id=$1 AND id=$2`,
-    [t, id, status, input.name ?? null, input.signature ?? null, channel, input.reason ?? null],
+    declined_at=CASE WHEN $3='declined' THEN now() END,decline_reason=$7,signature_method=$8,signature_svg_path=$9 WHERE tenant_id=$1 AND id=$2`,
+    [t, id, status, input.name ?? null, input.signature ?? null, channel, input.reason ?? null, evidence?.method ?? null, evidence?.svgPath ?? null],
   );
   if (status === 'sent') {
     await db.query('SAVEPOINT customer_delivery');
@@ -402,7 +426,7 @@ export async function transitionChangeOrder(
   return { id, status };
 }
 function staffTransition(status: 'sent' | 'approved' | 'declined' | 'void') {
-  return async (db: PoolClient, c: JobContext, i: Key & Response) => {
+  return async (db: PoolClient, c: JobContext, i: Key & ChangeOrderResponse) => {
     await access(db, c, i.jobId, true);
     return crmMutation(db, c.actor, 'job_change_order.' + status, i, 'job', i.jobId, () =>
       transitionChangeOrder(

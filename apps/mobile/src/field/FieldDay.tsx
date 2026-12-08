@@ -746,7 +746,7 @@ function Visit({
   drawing: (v: boolean) => void;
 }) {
   const memberId=viewer.memberId;
-  const [issuedId,setIssuedId]=useState<string>(),[signedId,setSignedId]=useState<string>();
+  const [issuedId,setIssuedId]=useState<string>(),[paymentInvoiceId,setPaymentInvoiceId]=useState<string>();
   const [wrap, setWrap] = useState(false);
   const [note, setNote] = useState(''),
     [files, setFiles] = useState<StoredPhoto[]>([]),
@@ -921,7 +921,7 @@ function Visit({
                 form={form}
                 ops={ops}
                 pick={async(camera,limit)=>Promise.all((await pickPhotos(camera,'checklist',limit)).map(p=>cache.spool.prepare(p)))}
-                disabled={completed || checking}
+                disabled={completed}
                 drawing={drawing}
                 save={(answers, photos) =>
                   queue(
@@ -933,7 +933,7 @@ function Visit({
               />
             ))}
             {shiftTimer && !timer && <Notice text={t('End your shift timer in Timesheet before starting a visit timer.')} />}
-            {showTimer && !checking && (
+            {showTimer && (
               <Button
                 disabled={busy || (!timer && shiftTimer)}
                 onPress={() =>
@@ -951,8 +951,7 @@ function Visit({
                 {timer ? t('Stop timer') : t('Start timer')}
               </Button>
             )}
-            {checking && note.trim() && <Text style={s.p}>{note}</Text>}
-            {v.allowNotes && !checking && (
+            {v.allowNotes && (
               <View style={s.panel}>
                 <Input
                   label={t('Visit note')}
@@ -1036,7 +1035,7 @@ function Visit({
               </View>
             )}
             <CachedRecords visit={v} online={online} store={cache.store}/>
-            {!checking && !completed && truckStock.length > 0 && <TruckStock levels={truckStock} record={(level, quantity, billToJob) =>
+            {!completed && truckStock.length > 0 && <TruckStock levels={truckStock} record={(level, quantity, billToJob) =>
               queue(v.id, { kind: 'deduct_stock', locationId: level.locationId, catalogItemId: level.catalogItemId, quantity, billToJob })} />}
             <Directions stop={v} />
             {online && (
@@ -1106,7 +1105,7 @@ function Visit({
               {!issuedId && <VisitService tab="Job billing" visit={v} viewer={viewer} pendingParts={pendingParts} checkBilling={checkBilling}
                 onIssued={id=>{setIssuedId(id);setInvoiceLookupRound(n=>n+1);}}/>}
               {!pendingParts && <SignInvoice key={issuedId ?? v.jobId} jobId={v.jobId} viewer={viewer} issuedId={issuedId}
-                drawingChanged={drawing} onSigned={id=>{setSignedId(id);setInvoiceLookupRound(n=>n+1);}}/>}
+                drawingChanged={drawing} onPaymentStep={id=>{setPaymentInvoiceId(id);setInvoiceLookupRound(n=>n+1);}}/>}
             </>}
             {!online && (
               <Text style={s.small}>
@@ -1139,7 +1138,7 @@ function Visit({
               : t('Payment collection is unavailable on this device or for your role. The office can review billing.')
             }</Text>
           ) : (
-            invoices.filter(inv=>!wrap || inv.id===signedId).map((inv) => (
+            invoices.filter(inv=>!wrap || inv.id===paymentInvoiceId).map((inv) => (
               <Button
                 key={inv.id}
                 disabled={busy || pendingParts}
@@ -1225,7 +1224,7 @@ function Visit({
           await cache.store.discardDrafts(v.id);dirtyForms.current.clear();setDraftEpoch(n=>n+1);setNote('');text.current='';setFiles([]);setCaptions({});setDraftWarning(false);
         })}>{t('Discard unsaved drafts')}</Button>
       </View>}
-      {v.allowComplete && !completed && !checking && (
+      {v.allowComplete && !completed && (
         <View style={f.bottom}>
           <Button
             variant={wrap ? 'accent' : 'primary'}

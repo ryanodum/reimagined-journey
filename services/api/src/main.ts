@@ -19,7 +19,13 @@ try {
   const server = await buildServer({appPool,identityPool,publicPool,
     requireTls:process.env.NODE_ENV==='production' || !['127.0.0.1','::1','localhost'].includes(host),
     trustLoopbackTlsProxy:process.env.FSM_TRUST_LOOPBACK_TLS_PROXY==='true'});
-  const stop = async () => { await server.close(); await Promise.all([appPool.end(),identityPool.end(),publicPool.end()]); };
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    await server.close();
+    await Promise.all([appPool.end(), identityPool.end(), publicPool.end()]);
+  };
   process.once('SIGTERM',stop);
   process.once('SIGINT',stop);
   const address=await server.listen({host,port});

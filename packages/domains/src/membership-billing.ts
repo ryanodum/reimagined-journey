@@ -71,12 +71,13 @@ export async function billMembershipCycle(db: PoolClient, t: string, id: string,
     )
   ).rows[0];
   if (m.fee === '0') return cycle;
+  const issuedOn = initialTerm && cycleDate < account.today ? account.today : cycleDate;
   const invoice = await issueInvoiceDocument(db, {
     tenantId: t,
     clientId: m.client_id,
     sourceKey: 'membership/' + id + '/' + cycleDate,
-    issuedOn: initialTerm && cycleDate < account.today ? account.today : cycleDate,
-    dueOn: initialTerm && cycleDate < account.today ? account.today : cycleDate,
+    issuedOn,
+    dueOn: issuedOn,
     currency: m.currency,
     lines: [{ description: m.name + ' membership', quantity: '1', unitPriceMinor: m.fee, taxable: false }],
     allowCard: true,
@@ -103,7 +104,7 @@ export async function billMembershipCycle(db: PoolClient, t: string, id: string,
       );
       await db.query(
         "UPDATE service_memberships SET state='past_due',past_due_since=$3,updated_at=now() WHERE tenant_id=$1 AND id=$2",
-        [t, id, cycleDate],
+        [t, id, issuedOn],
       );
       return { id: cycle.id, status: 'failed' };
     }
@@ -117,8 +118,9 @@ export async function collectMembershipCycle(caller: PoolClient, t: string, id: 
       const b =
         (
           await db.query(
-            `SELECT b.*,m.client_id,m.state,m.auto_charge,m.payment_method_id FROM membership_billing_cycles b
+            `SELECT b.*,i.issued_on::text AS posted_on,m.client_id,m.state,m.auto_charge,m.payment_method_id FROM membership_billing_cycles b
         JOIN service_memberships m ON (m.tenant_id,m.id)=(b.tenant_id,b.membership_id)
+        LEFT JOIN invoices i ON (i.tenant_id,i.id)=(b.tenant_id,b.invoice_id)
         WHERE b.tenant_id=$1 AND b.id=$2 FOR UPDATE OF b,m`,
             [t, id],
           )
@@ -135,7 +137,7 @@ export async function collectMembershipCycle(caller: PoolClient, t: string, id: 
       if (expired) {
         await declineInvoiceCharge(db,{tenantId:t,attemptId:b.attempt_id,gatewayId:expired.gateway_id,reason:'reservation_expired'});
         await db.query("UPDATE membership_billing_cycles SET status='past_due',failure_reason='Payment reservation expired',updated_at=now() WHERE tenant_id=$1 AND id=$2",[t,id]);
-        await db.query("UPDATE service_memberships SET state='past_due',past_due_since=coalesce(past_due_since,$3),updated_at=now() WHERE tenant_id=$1 AND id=$2 AND state IN ('active','past_due')",[t,b.membership_id,b.cycle_date]);
+        await db.query("UPDATE service_memberships SET state='past_due',past_due_since=coalesce(past_due_since,$3),updated_at=now() WHERE tenant_id=$1 AND id=$2 AND state IN ('active','past_due')",[t,b.membership_id,b.posted_on]);
         return {result:{id,status:'past_due'}};
       }
       const order = await loadInvoiceOrder(db, t, b.attempt_id);
@@ -179,7 +181,7 @@ export async function collectMembershipCycle(caller: PoolClient, t: string, id: 
       if (status === 'failed') {
         await db.query(
           `UPDATE service_memberships SET state='past_due',past_due_since=coalesce(past_due_since,$3),updated_at=now() WHERE tenant_id=$1 AND id=$2 AND state IN ('active','past_due')`,
-          [t, b.membership_id, b.cycle_date],
+          [t, b.membership_id, b.posted_on],
         );
       } else if (status === 'paid') {
         await db.query(

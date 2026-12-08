@@ -74,6 +74,8 @@ export async function expireSession(version=sessionVersion) {
   for (const listener of expirationListeners) listener();
   if (web) localStorage.setItem(key+'.expired','1');
   else await SecureStore.deleteItemAsync(key);
+  const owner = await previousOwner();
+  if (owner) await savePresentation(owner, null);
 }
 export async function checkResponseSession(version:number,status:number) {
   if (status===401) await expireSession(version);
@@ -201,6 +203,7 @@ async function clearLocal() {
   else await SecureStore.deleteItemAsync(wipeKey);
 }
 async function eraseCustomerData(viewer?: StorageOwner) {
+  if (viewer) await savePresentation(viewer,null);
   const {eraseFieldStorage}=await import('./field/local');
   const {erasePaymentIntents}=await import('./payment-intents');
   const {clearVehicle}=await import('./vehicle/driver');
@@ -339,14 +342,14 @@ export class ChooseWorkspace extends Error {
   choices: WorkspaceChoice[];
   constructor(choices: WorkspaceChoice[]) { super('Choose your company'); this.choices = choices; }
 }
-function presentationKey(viewer: Viewer) {
+function presentationKey(viewer: StorageOwner) {
   return key + '.presentation.' + viewer.tenantId + '.' + viewer.memberId;
 }
 export async function savedPresentation(viewer: Viewer) {
   const name = presentationKey(viewer);
   return web ? sessionStorage.getItem(name) : SecureStore.getItemAsync(name);
 }
-export async function savePresentation(viewer: Viewer, quoteId: string | null) {
+export async function savePresentation(viewer: StorageOwner, quoteId: string | null) {
   const name = presentationKey(viewer);
   if (web) {
     if (quoteId) sessionStorage.setItem(name, quoteId);

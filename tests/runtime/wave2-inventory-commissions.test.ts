@@ -269,7 +269,7 @@ test('Wave 2 stock, payroll commissions and token-scoped arrival', async (suite)
       assert.deepEqual(Object.fromEntries(entries.map((e) => [e.ruleName, e.commissionAmountMinor])), {
         flat: '250',
         percent_revenue: '1000',
-        percent_gross_profit: '600',
+        percent_gross_profit: '550',
         tiered: '1000',
         spiff: '150',
       });
@@ -402,7 +402,7 @@ test('Wave 2 stock, payroll commissions and token-scoped arrival', async (suite)
       const prepared = await cmd('prepareWorkPayPeriod', 'WorkPeriodAction', { periodId: p.id }, '');
       assert.equal(
         prepared.extras.find((e: { kind: string }) => e.kind === 'commission').amountMinor,
-        '3000',
+        '2950',
       );
       const connection = uuid();
       await query(
@@ -425,7 +425,7 @@ test('Wave 2 stock, payroll commissions and token-scoped arrival', async (suite)
           (sum: number, row: { amountMinor: string }) => sum + Number(row.amountMinor),
           0,
         ),
-        3000,
+        2950,
       );
       const consent = await call(
         'beginProviderConsent',
@@ -467,7 +467,7 @@ test('Wave 2 stock, payroll commissions and token-scoped arrival', async (suite)
           [gusto.id, 'payroll/' + payrollId],
         )
       ).rows[0];
-      assert.equal(exported.content.input.employees[0].commissions, '30.00');
+      assert.equal(exported.content.input.employees[0].commissions, '29.50');
       await cmd('confirmWorkPayrollPaid', 'WorkPayConfirmation', { periodId: p.id, confirm: true }, '');
       assert.equal(
         (

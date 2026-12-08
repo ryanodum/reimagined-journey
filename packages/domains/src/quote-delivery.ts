@@ -74,7 +74,8 @@ export async function listQuoteDeliveries(db: PoolClient, ctx: TrustedPolicyCont
 export async function sendQuote(
   db: PoolClient,
   ctx: TrustedPolicyContext,
-  raw: SendQuoteInput
+  raw: SendQuoteInput,
+  depositLink = false
 ): Promise<QuoteDelivery> {
   const t = ctx.account.id,
     memberId = ctx.principal.memberId ?? denied(),
@@ -131,7 +132,8 @@ export async function sendQuote(
         raw.includePdf,
         files,
         reminders,
-        internal
+        internal,
+        ...(depositLink ? ['deposit_link'] : [])
       ])
     )
     .digest('hex');
@@ -155,14 +157,14 @@ export async function sendQuote(
   ).rows[0];
   if (
     current.revision !== raw.expectedRevision ||
-    !['draft', 'changes_requested', 'awaiting_response'].includes(current.status)
+    !(depositLink ? current.status === 'approved' : ['draft', 'changes_requested', 'awaiting_response'].includes(current.status))
   )
     conflict('Quote changed or is unavailable for delivery.');
   const snap = await sealQuoteRevision(db, t, quote);
   const delivery = (
     await db.query<QuoteDelivery>(
       `INSERT INTO quote_deliveries(tenant_id,quote_id,revision,client_id,contact_id,channel,includes_pdf,attachment_keys,requested_by,
-   command_id,request_hash,email_reminder_days,staff_reminder_days) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING ${projection}`,
+   command_id,request_hash,email_reminder_days,staff_reminder_days,deposit_link) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING ${projection}`,
       [
         t,
         quote,
@@ -176,7 +178,8 @@ export async function sendQuote(
         cmd,
         hash,
         reminders,
-        internal
+        internal,
+        depositLink
       ]
     )
   ).rows[0];
@@ -227,6 +230,7 @@ export async function sendQuote(
       invalid('The requested attachment is unavailable.');
     await attach(info.name, info.mimeType, file.bytes);
   }
+  if (depositLink) return delivery;
   await db.query(
     "UPDATE quotes SET status='awaiting_response',issued_at=coalesce(issued_at,now()) WHERE tenant_id=$1 AND id=$2",
     [t, quote]
@@ -243,4 +247,23 @@ export async function sendQuote(
     ]
   );
   return delivery;
+}
+
+export async function sendDepositLink(db:PoolClient,policy:TrustedPolicyContext,quoteId:string,commandId:string) {
+  const tenant=policy.account.id;
+  const access=await staffQuoteContext(db,{actor:{tenantId:tenant,memberId:policy.principal.memberId ?? denied()},policy},quoteId,true);
+  requireFeature(access,'FIN-013','read');
+  const recipients=await db.query(`SELECT c.id,q.revision FROM quotes q JOIN quote_acceptances a
+    ON (a.tenant_id,a.quote_id,a.revision)=(q.tenant_id,q.id,q.revision)
+    JOIN contacts c ON (c.tenant_id,c.client_id)=(q.tenant_id,q.client_id)
+    WHERE q.tenant_id=$1 AND q.id=$2 AND q.status='approved' AND a.deposit_minor>0 AND c.hub_access
+    ORDER BY c.billing_contact DESC,c.id`,[tenant,quoteId]);
+  for (const c of recipients.rows) {
+    const recipient=await quoteRecipient(db,tenant,access.target.customerId!,c.id,'email',quoteId);
+    if (recipient?.allowed && !recipient.optedOut) {
+      await sendQuote(db,policy,{quoteId,contactId:c.id,expectedRevision:c.revision,commandId,channel:'email',includePdf:false},true);
+      return true;
+    }
+  }
+  return invalid('No eligible Hub contact for this approved deposit.');
 }

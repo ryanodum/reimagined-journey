@@ -245,7 +245,7 @@ export function JobProfitability({
         <>
           <dl className="wf-kpis">
             {[
-              ...(margin.estimatedRevenueMinor != null ? [
+              ...(!recurring && margin.estimatedRevenueMinor != null ? [
                 ['Estimated revenue', margin.estimatedRevenueMinor],
                 ['Recorded cost to date', margin.postedCostMinor ?? '0'],
               ] : []),

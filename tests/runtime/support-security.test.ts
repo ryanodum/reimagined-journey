@@ -432,13 +432,13 @@ test('Case-scoped support preview, assisted import, verified owner payout, remem
   const afterRotation=await http('/v1/session/login',credentials,undefined,{'x-fieldwork-device-trust':trusted.data.deviceProof});
   assert.equal(afterRotation.status,202);assert.equal(afterRotation.data.maskedPhone,'•••2222');
   const recovery={...credentials,phone:'+15550103333'};
-  assert.equal((await http('/v1/security/recover-phone',{...recovery,recoveryCode:initialBackup})).status,403);
+  assert.equal((await http('/v1/security/recover-phone',{...recovery,recoveryCode:initialBackup})).status,202);
   const recovered=await http('/v1/security/recover-phone',{...recovery,recoveryCode:rotated.recoveryCode});
-  assert.equal(recovered.status,200);assert.equal(recovered.data.maskedPhone,'•••3333');
+  assert.equal(recovered.status,202);assert.equal(recovered.data.accepted,true);
   const proof={handle:recovered.data.handle,code:await otp(recovered.data.handle)};
   assert.equal((await http('/v1/security/confirm-recovered-phone',proof)).status,200);
   assert.equal((await http('/v1/security/confirm-recovered-phone',proof)).status,403);
-  assert.equal((await http('/v1/security/recover-phone',{...recovery,phone:'+15550104444',recoveryCode:rotated.recoveryCode})).status,403);
+  assert.equal((await http('/v1/security/recover-phone',{...recovery,phone:'+15550104444',recoveryCode:rotated.recoveryCode})).status,202);
   // Distinguish backing service unavailability from a rejected verification proof.
   const connect=pool.connect.bind(pool);pool.connect=(async()=>{throw new Error('Database unavailable');}) as typeof pool.connect;
   try {assert.equal((await http('/v1/security/confirm-login',{handle:afterRotation.data.handle,code:'123456'})).status,503);}

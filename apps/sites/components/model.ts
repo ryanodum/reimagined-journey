@@ -96,8 +96,9 @@ export function encodeFile(file: File): Promise<string> {
 }
 
 export function timezoneLabel(zone:string) {
-  return new Intl.DateTimeFormat('en-US',{timeZone:zone,timeZoneName:'longGeneric'})
+  try { return new Intl.DateTimeFormat('en-US',{timeZone:zone,timeZoneName:'longGeneric'})
     .formatToParts(new Date()).find(part=>part.type==='timeZoneName')?.value ?? zone;
+  } catch { return zone; }
 }
 export function formatMoney(minor: string | number, currency: string): string {
   const formatter = new Intl.NumberFormat('en-US', { style: 'currency', currency });

@@ -50,6 +50,7 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
     [offers, setOffers] = useState<Offer[]>(),
     [members, setMembers] = useState<Member[]>([]),
     [error, setError] = useState('');
+  const [billInitial,setBillInitial] = useState(true);
   const intent = useCommandIntent();
   const [busy, setBusy] = useState(false);
   const refresh = useCallback(async () => {
@@ -86,6 +87,7 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
       });
       intent.acknowledge(op);
       form?.reset();
+      if (op === 'enrollClientMembership') setBillInitial(true);
       await refresh();
     } catch (e) {
       setError(message(e));
@@ -221,13 +223,13 @@ export function MembershipsPanel({ clientId }: { clientId?: string }) {
           ))}
           <label>
             {t("Starts on")}
-            <input type="date" name="start" required />
+            <input type="date" name="start" required onChange={e=>setBillInitial(e.target.value >= new Date().toLocaleDateString('en-CA'))} />
           </label>
           <label>
             <input type="checkbox" name="autoRenew" defaultChecked /> {t("Automatically renew")}
           </label>
           <label>
-            <input type="checkbox" name="billInitialTerm" defaultChecked /> {t("Bill initial term now")}
+            <input type="checkbox" name="billInitialTerm" checked={billInitial} onChange={e=>setBillInitial(e.target.checked)} /> {t("Bill initial term now")}
           </label>
           <p>{t("Clear this option to begin billing at renewal.")}</p>
           <button>{t("Enroll client")}</button>

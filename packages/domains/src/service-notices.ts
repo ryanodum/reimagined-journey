@@ -14,17 +14,17 @@ import { clientPolicyTarget } from './crm.ts';
 import { quoteSenderAvailable, noticeSmsSender } from '../../connectors/src/quote-messenger.ts';
 import { seal, sha } from './receptionist-core.ts';
 import { requireHubOrigin } from './hub-origin.ts';
-import { readBrandLogo } from './brand-logo.ts';
 const emptyBrand = {displayName:'Client Hub',logoUrl:null,primaryColor:null,accentColor:null,phone:null,email:null,website:null};
-export async function customerBrand(db: PoolClient, tenant: string) {
+export async function customerBrand(db: PoolClient, tenant: string, publicOnly=false) {
   const row = (await db.query(`SELECT coalesce(p.public_business_name,t.display_name) AS name,
-    p.brand_primary,p.brand_accent,p.public_contact,p.logo_asset_id,c.office_phone,c.company_reply_email
+    p.brand_primary,p.brand_accent,p.public_contact,encode(m.sha256,'hex') AS logo_version,CASE WHEN NOT $2 THEN c.office_phone END office_phone,
+    CASE WHEN NOT $2 THEN c.company_reply_email END company_reply_email
     FROM tenants t LEFT JOIN portal_settings p ON p.tenant_id=t.id
-    LEFT JOIN communication_settings c ON c.tenant_id=t.id WHERE t.id=$1 AND t.access_state='open'`,[tenant])).rows[0];
+    LEFT JOIN media_assets m ON (m.tenant_id,m.id)=(p.tenant_id,p.logo_asset_id) AND m.scan_state='ready'
+    LEFT JOIN communication_settings c ON c.tenant_id=t.id AND NOT $2 WHERE t.id=$1 AND t.access_state='open'`,[tenant,publicOnly])).rows[0];
   if (!row) return emptyBrand;
   const contact = String(row.public_contact ?? '').trim();
-  const logo = row.logo_asset_id && await readBrandLogo(db,tenant,row.logo_asset_id);
-  return {displayName:String(row.name),logoUrl:logo ? 'data:image/png;base64,'+logo.toString('base64') : null,
+  return {displayName:String(row.name),logoUrl:row.logo_version ? '/v1/hub/brand/logo?tenant='+tenant+'&v='+row.logo_version : null,
     primaryColor:row.brand_primary,accentColor:row.brand_accent,
     phone:(/^[+\d(][\d() .+-]{5,}$/.test(contact) ? contact : row.office_phone) ?? null,
     email:(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact) ? contact : row.company_reply_email) ?? null,
@@ -1258,7 +1258,7 @@ export async function publicFeedback(
   }
   return {
     brand, business:brand.displayName,
-    reviewUrl:r.score >= 9 ? (await db.query(`SELECT p.review_url FROM business_profiles p JOIN social_accounts a
+    reviewUrl:r.score !== null ? (await db.query(`SELECT p.review_url FROM business_profiles p JOIN social_accounts a
       ON (a.tenant_id,a.id)=(p.tenant_id,p.social_account_id) WHERE p.tenant_id=$1 AND p.verification_state='verified'
       AND a.channel='google_business' AND a.verified_at IS NOT NULL AND a.revoked_at IS NULL AND p.review_url ~ '^https://' ORDER BY p.id LIMIT 1`,[t])).rows[0]?.review_url ?? null : null,
     title: r.title,

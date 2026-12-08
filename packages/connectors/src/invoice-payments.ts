@@ -245,7 +245,10 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
     if(next&&(new URL(next).protocol!=='https:'||new URL(next).username||new URL(next).password)) throw new InvoiceRailError('Invalid authentication redirect.');
     return {...checked(intent,o),actionUrl:next??null};
   }
-  async retrieveIntent(_db: PoolClient, o: InvoiceOrder, ref: string) {
+  retrieveIntent(_db: PoolClient, o: InvoiceOrder, ref: string) {
+    return this.readIntent(o,ref);
+  }
+  async readIntent(o: InvoiceOrder, ref: string) {
     if (!/^pi_[A-Za-z0-9_]+$/.test(ref)) throw new InvoiceRailError('Invalid processor intent.');
     const intent = await this.send<Intent>(o, 'GET', 'payment_intents/' + ref + '?expand[]=latest_charge');
     if (intent.id !== ref) throw new InvoiceRailError('Incorrect processor intent.');

@@ -24,7 +24,13 @@ export function NewClient({fromQuote=false, initialName=''}:{fromQuote?:boolean;
       email = text('email'),
       phone = text('phone'),
       contact = text('contact');
-    const serviceAddress=readServiceAddress(f);
+    const address=readServiceAddress(f);
+    const serviceAddress=Object.values(address).some(Boolean) ? address : undefined;
+    if (serviceAddress && (!address.addressLine || !address.city || !/^[A-Z]{2}$/.test(address.countryCode))) {
+      setError('Complete the service street, city and country code, or leave the service address blank.');
+      setBusy(false);
+      return;
+    }
     const data = {
       serviceAddress,
       displayName: name,
@@ -107,7 +113,7 @@ export function NewClient({fromQuote=false, initialName=''}:{fromQuote?:boolean;
         </div>
         <Alert>{error}</Alert>
         <LeadSourcePicker />
-        <ServiceAddress/>
+        <ServiceAddress optional/>
         <BillingAddress sameAsService/>
         <div className="actions">
           <button className="primary" disabled={busy}>

@@ -45,7 +45,13 @@ function scope(c: Context, write = false) {
     write ? 'editCommercialProjects' : 'readCommercialProjects',
   );
 }
-function terms(i: Terms) {
+async function validateDivision(db:Db,c:Context,unit:string|null|undefined) {
+  if (unit === undefined) return;
+  access(c,'OPS001',tenantTarget(c),'write','configureBusinessUnits');
+  if (unit && !(await db.query('SELECT FROM business_units WHERE tenant_id=$1 AND id=$2 AND active FOR SHARE',
+    [c.actor.tenantId,id(unit)])).rowCount) lost('Active division unavailable.');
+}
+function terms(i:Terms) {
   if (!statuses.includes(i.status ?? 'planning')) bad('Unknown project status.');
   if (!Number.isInteger(i.retainageBps ?? 0) || (i.retainageBps ?? 0) < 0 || (i.retainageBps ?? 0) > 5000)
     bad('Retainage must be between 0 and 5,000 basis points.');
@@ -108,8 +114,9 @@ export async function createCommercialProject(
     c,
     'project.create',
     i,
-    async () =>
-      (
+    async () => {
+      if (i.businessUnitId) await validateDivision(db, c, i.businessUnitId);
+      return (
         await db.query(
           `INSERT INTO commercial_projects(tenant_id,project_number,client_id,property_id,currency,created_by,
         name,description,status,contract_value_minor,retainage_bps,start_on,target_end_on,business_unit_id)
@@ -124,7 +131,8 @@ export async function createCommercialProject(
             ...terms(i),
           ],
         )
-      ).rows[0] ?? conflict('Project number is already in use.'),
+      ).rows[0] ?? conflict('Project number is already in use.');
+    },
   );
 }
 
@@ -132,6 +140,7 @@ export async function updateCommercialProject(db: Db, c: Context, i: Command & P
   scope(c, true);
   return command(db, c, 'project.update', i, async () => {
     const current = await project(db, c, i.projectId);
+    if (i.businessUnitId !== current.businessUnitId) await validateDivision(db,c,i.businessUnitId);
     return (
       await db.query(
         `UPDATE commercial_projects SET name=$3,description=$4,status=$5,contract_value_minor=$6,

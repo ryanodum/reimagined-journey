@@ -96,7 +96,7 @@ export function ChangeOrder({
             void respond({
               action: 'approved',
               name,
-              signature: draw ? JSON.stringify(strokes) : name,
+              ...(draw ? {method:'drawn',strokes} : {method:'typed',signature:name}),
               consent: true,
             });
           }}

@@ -79,7 +79,7 @@ function Choices({
 }) {
   return (
     <View>
-      <Text style={s.strong}>{t(label)}</Text>
+      <Text style={s.strong}>{label}</Text>
       {items.map((c) => (
         <Button key={c.id} variant={value === c.id ? 'primary' : 'secondary'} onPress={() => onChange(c.id)}>
           {c.name}
@@ -88,6 +88,14 @@ function Choices({
       {!items.length && <Text>{t('No available choices')}</Text>}
     </View>
   );
+}
+function TreatmentChoice({label,items,value,onChange}:{label:string;items:Choice[];value:string;onChange:(v:string)=>void}) {
+  const [custom,setCustom]=useState(false);
+  return <View>
+    <Choices label={label} items={[...items,{id:'other',name:t('Other')}]} value={custom?'other':value}
+      onChange={id=>{setCustom(id==='other');onChange(id==='other'?'':id);}}/>
+    {custom && <Input label={label} value={value} onChangeText={onChange}/>}
+  </View>;
 }
 type Line = {
   id?: string;
@@ -602,9 +610,9 @@ function Treatment({ job, viewer }: { job: string; viewer:Viewer }) {
             onChangeText={setQuantity}
             keyboardType="decimal-pad"
           />
-          <Choices label="Unit" items={options(['gal','L','oz','lb','kg','mL'])} value={unit} onChange={setUnit}/>
-          <Choices label="Weather conditions" items={options(['Clear','Cloudy','Windy','Rain','Indoors'])} value={weather} onChange={setWeather}/>
-          <Choices label="Application method" items={options(['Spray','Broadcast','Injection','Spot treatment','Hand application'])} value={method} onChange={setMethod}/>
+          <TreatmentChoice label={t('Unit')} items={options(['gal','L','oz','lb','kg','mL'])} value={unit} onChange={setUnit}/>
+          <TreatmentChoice label={t('Weather conditions')} items={options(['Clear','Cloudy','Windy','Rain','Indoors'])} value={weather} onChange={setWeather}/>
+          <TreatmentChoice label={t('Application method')} items={options(['Spray','Broadcast','Injection','Spot treatment','Hand application'])} value={method} onChange={setMethod}/>
           <Input label={t('Treated area and details')} value={area} onChangeText={setArea} />
           <Button
             disabled={

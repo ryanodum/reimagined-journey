@@ -278,7 +278,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const tls = (request: FastifyRequest) => ('encrypted' in request.raw.socket && request.raw.socket.encrypted === true) || secureProxy(request);
   app.addHook('onRequest', async (request, reply) => {
     reply.header('cache-control','no-store').header('x-content-type-options','nosniff');
-    const probe = request.method === 'GET' && ['/health','/ready'].includes(request.routeOptions.url ?? '');
+    const probe = ['GET','HEAD'].includes(request.method) && ['/health','/ready'].includes(request.routeOptions.url ?? '');
     if (!probe && (options.requireTls ?? process.env.NODE_ENV==='production') && !tls(request)) {
       return failure(reply,403,'tls_required','Secure transport is required.');
     }

@@ -43,7 +43,8 @@ test('production accounting transports normalize invoice payments, refunds and e
           { Id: 'other', SyncToken: '2' },
         ],
       };
-      return Response.json({ QueryResponse: { [entity]: rows[entity] ?? [] } });
+      if (query.includes('COUNT(*)')) return Response.json({QueryResponse:{totalCount:rows[entity]?.length ?? 0}});
+      return Response.json({ QueryResponse: { [entity]: (rows[entity] ?? []).map(row => ({ ...(row as object), MetaData: { LastUpdatedTime: cursor } })) } });
     }
     assert.equal(new Headers(init.headers).get('Xero-tenant-id'), 'realm');
     assert.ok(new Headers(init.headers).get('If-Modified-Since'));
@@ -85,7 +86,7 @@ test('production accounting transports normalize invoice payments, refunds and e
         access: 'token',
       },
       cursor,
-      new Date(cursor),
+      new Date(Date.parse(cursor) + 120_000),
     );
     const payment = result.changes.find((r) => r.id === 'pay-1');
     assert.equal(payment?.invoiceRef, 'inv-1');

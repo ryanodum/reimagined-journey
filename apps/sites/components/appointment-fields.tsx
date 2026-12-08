@@ -128,7 +128,7 @@ export function AppointmentFields({
       </label>
       {dayValid && <div className="week-strip" role="group" aria-label="Choose appointment day">
         {Array.from({length:7},(_,i)=>addDays(weekStart,i)).map(d=><button type="button" key={d} aria-pressed={d===day}
-          onClick={()=>onDayChange(d)}>{new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'))}</button>)}
+          onClick={()=>{initialScan.current=false;onDayChange(d);}}>{new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'))}</button>)}
       </div>}
       <fieldset className="question">
         <legend>Available times</legend>

@@ -322,6 +322,7 @@ export async function clientTimeline(
   actor: Actor,
   input: HistoryInput,
   communications = false,
+  invoiceLinks = false,
 ): Promise<HistoryRow[]> {
   const scope = await crmPermission(db, actor, 'clients', 'read');
   await requireClientScope(db, actor, scope, input.clientId);
@@ -354,11 +355,18 @@ export async function clientTimeline(
   }
   return (
     await db.query<HistoryRow>(
-      `SELECT h.id,h.kind,h.label,h.state,h.occurred_at::text AS "occurredAt",h.client_id AS "sourceClientId"
+      `SELECT h.id,h.kind,h.label,h.state,h.occurred_at::text AS "occurredAt",h.client_id AS "sourceClientId",
+      CASE h.kind WHEN 'visit' THEN (SELECT '/jobs/'||v.job_id||'/visits#'||h.id FROM visits v WHERE (v.tenant_id,v.id)=(h.tenant_id,h.id))
+        WHEN 'message' THEN (SELECT '/messages?thread='||m.thread_id||'&message='||h.id FROM communication_messages m WHERE (m.tenant_id,m.id)=(h.tenant_id,h.id))
+        WHEN 'payment' THEN (SELECT '/billing/payments/'||h.id||'?invoice='||a.invoice_id FROM payment_allocations a
+          WHERE $6 AND (a.tenant_id,a.payment_id)=(h.tenant_id,h.id) ORDER BY a.invoice_id LIMIT 1)
+        WHEN 'invoice' THEN '/billing?invoice='||h.id WHEN 'call' THEN '/communications/phone?call='||h.id
+        WHEN 'receptionist_call' THEN '/receptionist/activity/'||h.id
+        ELSE CASE WHEN h.kind IN ('request','quote','job') THEN '/'||h.kind||'s/'||h.id END END AS href
     FROM crm_history_rows h JOIN crm_client_families f ON (f.tenant_id,f.client_id)=(h.tenant_id,h.client_id)
     WHERE h.tenant_id=$1 AND f.canonical_id=$2 AND h.kind=ANY($3::text[])
     ORDER BY h.occurred_at DESC NULLS LAST,h.kind,h.id LIMIT $4 OFFSET $5`,
-      [actor.tenantId, input.clientId, kinds, limit, offset],
+      [actor.tenantId, input.clientId, kinds, limit, offset, invoiceLinks],
     )
   ).rows;
 }

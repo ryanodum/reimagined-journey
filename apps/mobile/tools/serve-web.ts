@@ -55,7 +55,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   );
   const allowed = new Map([
     ['/v1/session/login', 'POST'],
-    ['/hub/access/request', 'POST'],
+    ['/v1/security/verify-staff', 'POST'],
     ['/v1/security/confirm-login', 'POST'],
     ['/v1/credential/recover', 'POST'],
     ['/v1/credential/reset', 'POST'],

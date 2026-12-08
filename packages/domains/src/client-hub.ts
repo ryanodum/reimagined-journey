@@ -1,5 +1,5 @@
 import { contactPaymentMethod } from './wallet.ts';
-import { renderChangeOrderPdf } from './order-pdf.ts';
+import { changeOrderPdf, type ChangeOrderResponse } from './change-orders.ts';
 import { lienWaiverPdf } from './commercial-projects.ts';
 import { uploadDriver } from './media-storage.ts';
 import { CrmError } from './crm.ts';
@@ -86,8 +86,14 @@ async function tx<T>(pool: Pool, tenant: string, fn: (db: PoolClient) => Promise
     db.release(discard);
   }
 }
+export function readPublicBrandLogo(pool: Pool,tenant:string,version:string) {
+  return tx(pool,tenant,async db=>(await db.query<{png:Buffer}>(`SELECT b.png FROM tenants t
+    JOIN portal_settings p ON p.tenant_id=t.id JOIN media_assets m ON (m.tenant_id,m.id)=(p.tenant_id,p.logo_asset_id)
+    JOIN brand_image_content b ON (b.tenant_id,b.id)=(m.tenant_id,m.id)
+    WHERE t.id=$1 AND t.access_state='open' AND m.scan_state='ready' AND m.sha256=decode($2,'hex')`,[tenant,version])).rows[0]?.png);
+}
 export function readPublicHubBrand(pool:Pool,tenant:string) {
-  return tx(pool,tenant,db=>customerBrand(db,tenant));
+  return tx(pool,tenant,db=>customerBrand(db,tenant,true));
 }
 const activeAccount = `t.access_state='open' AND EXISTS(SELECT FROM subscriptions s WHERE s.tenant_id=t.id
  AND s.state IN ('trial','paid') AND s.valid_during @> statement_timestamp())`;
@@ -710,13 +716,13 @@ export function hubChangeOrderPdf(pool:Pool,token:string,id:string) {
   return withHub(pool,token,'CC-003',false,async(db,c)=>{
     const order=(await customerOrders(db,c)).find(o=>o.id===id);
     if (!order) throw new HubError('NOT_FOUND','Change order unavailable.');
-    return renderChangeOrderPdf(order as Parameters<typeof renderChangeOrderPdf>[0]);
+    return changeOrderPdf(db,c.tenantId,order);
   });
 }
 export function hubChangeOrders(pool:Pool,token:string) {
   return withHub(pool,token,'CC-003',false,customerOrders);
 }
-export function answerHubChangeOrder(pool:Pool,token:string,i:{id:string;action:'approved'|'declined';name?:string;signature?:string;consent?:boolean;reason?:string}) {
+export function answerHubChangeOrder(pool:Pool,token:string,i:ChangeOrderResponse & {id:string;action:'approved'|'declined'}) {
   return withHub(pool,token,'CC-003',false,async(db,c)=>{
     if(c.preview || c.quoteScope) throw new HubError('FORBIDDEN','Use your customer session to respond.');
     const job=(await db.query(`SELECT j.id FROM jobs j JOIN job_change_orders o ON(o.tenant_id,o.job_id)=(j.tenant_id,j.id)
@@ -925,10 +931,8 @@ async function documents(
     last_send.revision AS "deliveredRevision",(last_send.revision=i.revision) AS "currentRevision",
     (i.state='issued' AND last_send.revision=i.revision AND last_send.customer_copy->>'dueOn' < to_char(now() AT TIME ZONE (SELECT timezone FROM tenants WHERE id=i.tenant_id),'YYYY-MM-DD')) AS "pastDue"
     ${docId ? `,last_send.customer_copy->>'subtotalMinor' AS "subtotalMinor",
-    CASE WHEN last_send.revision=i.revision THEN ((SELECT coalesce(sum(a.amount_minor),0) FROM payment_allocations a
-      WHERE (a.tenant_id,a.invoice_id)=(i.tenant_id,i.id))-(SELECT coalesce(sum(r.principal_minor),0) FROM refunds r
-      JOIN payment_allocations a ON(a.tenant_id,a.id)=(r.tenant_id,r.allocation_id)
-      WHERE (a.tenant_id,a.invoice_id)=(i.tenant_id,i.id) AND r.state='settled'))::text END AS "paidMinor",
+    CASE WHEN last_send.revision=i.revision THEN (i.total_minor-invoice_unallocated(i.tenant_id,i.id))::text
+      WHEN i.state='paid' AND invoice_unallocated(i.tenant_id,i.id)=0 THEN last_send.customer_copy->>'totalMinor' END AS "paidMinor",
     last_send.customer_copy->>'discountMinor' AS "discountMinor",last_send.customer_copy->>'taxMinor' AS "taxMinor",
     (SELECT coalesce(jsonb_agg(jsonb_build_object('description',l->>'description','quantity',l->>'quantity','totalMinor',l->>'totalMinor') ORDER BY seq),'[]')
      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(last_send.customer_copy->'lines')='array' THEN last_send.customer_copy->'lines' ELSE '[]'::jsonb END)

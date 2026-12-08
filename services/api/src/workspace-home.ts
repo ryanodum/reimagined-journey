@@ -1,7 +1,8 @@
 import { financialInvoicePage } from '../../../packages/domains/src/financial-pages.ts';
 import { financialViewer, staffIssueInvoice } from '../../../packages/domains/src/financial-staff.ts';
 import { officeCustomerSchema } from './customer-api.ts';
-import { workJob } from '../../../packages/domains/src/workforce-access.ts';
+import { CrmError } from '../../../packages/domains/src/crm.ts';
+import { WorkError, workJob } from '../../../packages/domains/src/workforce-access.ts';
 import { createHash } from 'node:crypto';
 import { getNamedType, isObjectType, type GraphQLResolveInfo } from 'graphql';
 import { collectFields, collectSubfields } from 'graphql/execution/collectFields.js';
@@ -12,12 +13,20 @@ import { canExportWorkspace } from '../../../packages/domains/src/portability.ts
 import { canReadSecurityStatus } from '../../../packages/domains/src/account-security.ts';
 import { liveProfitFlags } from '../../../packages/domains/src/workforce-costs.ts';
 import { validHomePage, type HomePage } from './workspace-home-page.ts';
-import { dispatchAccess, dispatchResources, optimizeAnytimeRoutes, schedule, changeSchedule } from '../../../packages/domains/src/dispatch.ts';
+import { DispatchError, dispatchAccess, dispatchResources, optimizeAnytimeRoutes, schedule, changeSchedule } from '../../../packages/domains/src/dispatch.ts';
 import { buildScopedReportSource, type ReportInput } from '../../../packages/domains/src/reporting.ts';
 import { TeamError } from '../../../packages/domains/src/team.ts';
 import { grantedScope } from '../../../packages/policy/src/facts.ts';
 import { authorize, authorizeNamed, type TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
+
+function officeError(error: unknown): never {
+  if (error instanceof WorkError || error instanceof DispatchError || error instanceof CrmError)
+    throw new GraphQLError(error.message, { extensions: { code: error.code } });
+  if ((error as {code?:string})?.code === '23P01')
+    throw new GraphQLError('The proposed assignment conflicts with the schedule.', {extensions:{code:'CONFLICT'}});
+  throw error;
+}
 
 export const workspaceHomeSchema = `
  ${officeCustomerSchema}
@@ -326,14 +335,14 @@ export const workspaceHomeResolvers = {
         if(expectedOrder==null) await db.query('ROLLBACK TO SAVEPOINT route_review');
         else if(order!==expectedOrder) throw new GraphQLError('The proposed stops changed. Preview the route again.');
         return {routes,order};
-      }),
+      }).catch(officeError),
     replaceOfficeWorker: (_:unknown,{input}:{input:{commandId:string;itemId:string;expectedVersion:number;memberIds:string[];overrideSkillCheck?:boolean}},ctx:ApiContext)=>
       withStaffContext(ctx,true,async(db,policy)=>{
         const [updated]=await changeSchedule(db,policy,'OPS043',{commandId:input.commandId,changes:[input]});
         const crew=await db.query('SELECT FROM schedule_crews WHERE tenant_id=$1 AND schedule_item_id=$2',[policy.account.id,input.itemId]);
         if(crew.rowCount) throw new GraphQLError('Edit the named crew in Job Team before replacing this assignment.');
         return updated;
-      }),
+      }).catch(officeError),
     previewOfficeInvoice: (_:unknown, {input}:{input:Parameters<typeof staffIssueInvoice>[2]}, ctx:ApiContext) =>
       withStaffContext(ctx,true,async(db,policy) => {
         const viewer=await financialViewer(db,{actor:ctx.actor,policy});
@@ -348,7 +357,7 @@ export const workspaceHomeResolvers = {
           return {...totals,outstandingMinor:issued.outstandingMinor,depositMinor:(BigInt(issued.totalMinor)-BigInt(issued.outstandingMinor)).toString(),
             lines:await invoiceLines(db,ctx.actor.tenantId,issued.id)};
         } finally { await db.query('ROLLBACK TO SAVEPOINT invoice_preview'); }
-      }),
+      }).catch(officeError),
   },
   Query: {
     officeInvoiceLines: (_:unknown,{invoiceId}:{invoiceId:string},ctx:ApiContext) =>
@@ -357,9 +366,9 @@ export const workspaceHomeResolvers = {
         const visible=await financialInvoicePage(db,viewer,{first:1,status:'all'},invoiceId);
         if(!visible.items.length) throw new GraphQLError('Invoice unavailable.');
         return invoiceLines(db,ctx.actor.tenantId,invoiceId);
-      }),
+      }).catch(officeError),
     workJobCurrency: (_:unknown,{jobId}:{jobId:string},ctx:ApiContext) =>
-      withStaffContext(ctx,false,async(db,policy)=>(await workJob(db,{actor:ctx.actor,policy},jobId)).row.currency),
+      withStaffContext(ctx,false,async(db,policy)=>(await workJob(db,{actor:ctx.actor,policy},jobId)).row.currency).catch(officeError),
     depotCoordinates: async (_:unknown,{address}:{address:string},ctx:ApiContext)=>{
       const query=address.trim();
       if(!query || query.length>500) throw new GraphQLError('Enter a depot address.');

@@ -4,10 +4,10 @@ import { withHubInvoice, verifyBankAccess, HubError } from './client-hub.ts';
 import { readInvoiceMoney } from './financial-invoices.ts';
 import { reserveInvoiceCharge, declineInvoiceCharge } from './financial-payments.ts';
 import { loadInvoiceOrder, receiveInvoiceCharge } from './invoice-checkout.ts';
-import { savedInvoiceRail, LocalInvoicePayments } from '../../connectors/src/invoice-payments.ts';
+import { savedInvoiceRail, LocalInvoicePayments, StripeInvoicePayments, type ChargeResult } from '../../connectors/src/invoice-payments.ts';
 import { connectedStripe } from '../../connectors/src/stripe-connect.ts';
 import { financialCommand } from './financial-ledger.ts';
-import { financialInvoiceTarget, financialPermission, financialViewer } from './financial-staff.ts';
+import { financialInvoiceTarget, financialPermission, financialPreview, financialViewer } from './financial-staff.ts';
 import { processorDecision } from './processor-settlement.ts';
 import { deny, type WorkContext } from './workforce-access.ts';
 import { requireHubOrigin } from './hub-origin.ts';
@@ -193,52 +193,79 @@ export async function listUncertainPaymentAttempts(db: PoolClient, c: WorkContex
     ${uncertain} ORDER BY s.send_started_at,a.id LIMIT 250`, [c.actor.tenantId])).rows;
 }
 
-async function findDispatchedIntent(db: PoolClient, order: Awaited<ReturnType<typeof loadInvoiceOrder>>) {
+type Order = Awaited<ReturnType<typeof loadInvoiceOrder>>;
+type ReconcileInput = {attemptId:string;commandId:string};
+type Lookup = {kind:'receipt'} | {kind:'local';charge:ChargeResult|null} |
+  {kind:'stripe';order:Order;customer:string;since:string};
+
+async function authorizedOrder(db:PoolClient,c:WorkContext,attemptId:string,preview = false) {
+  if (!processorDecision(c.policy,'FIN-072',true,false).allowed) return deny();
+  const order = await loadInvoiceOrder(db,c.actor.tenantId,attemptId);
+  if (!order.invoiceId) return missing();
+  const viewer = await financialViewer(db,c);
+  financialPermission(preview ? financialPreview(viewer) : viewer,'FIN-066',await financialInvoiceTarget(db,viewer,order.invoiceId),true);
+  return order;
+}
+const changed = ():never => { throw new HubError('CONFLICT','This attempt is no longer awaiting reconciliation.'); };
+
+export async function prepareSavedChargeLookup(db:PoolClient,c:WorkContext,i:ReconcileInput):Promise<Lookup> {
+  const order = await authorizedOrder(db,c,i.attemptId,true);
+  const t = c.actor.tenantId;
+  // The write phase validates the receipt digest and actor on replay.
+  if ((await db.query('SELECT FROM finance_commands WHERE tenant_id=$1 AND id=$2',[t,i.commandId])).rowCount)
+    return {kind:'receipt'};
+  const row = (await db.query(`SELECT floor(extract(epoch FROM a.created_at))::bigint-300 since,
+    (SELECT w.customer_ref FROM payment_methods p JOIN wallet_customers w
+      ON (w.tenant_id,w.client_id,w.gateway_id)=(p.tenant_id,p.client_id,p.gateway_id)
+      WHERE (p.tenant_id,p.client_id,p.gateway_id,p.id)=(s.tenant_id,s.client_id,s.gateway_id,s.method_id)) customer
+    ${uncertain} AND a.id=$2`,[t,i.attemptId])).rows[0] ?? changed();
   const rail = savedInvoiceRail(order.merchant);
   if (rail instanceof LocalInvoicePayments) {
-    const row = (await db.query(`SELECT intent_ref FROM invoice_sim_intents
-      WHERE tenant_id=$1 AND gateway_id=$2 AND attempt_id=$3`, [order.merchant.tenantId, order.merchant.id, order.attemptId])).rows[0];
-    return row ? rail.retrieveIntent(db, order, row.intent_ref) : null;
+    const intent = (await db.query(`SELECT intent_ref FROM invoice_sim_intents
+      WHERE tenant_id=$1 AND gateway_id=$2 AND attempt_id=$3`,[t,order.merchant.id,i.attemptId])).rows[0];
+    return {kind:'local',charge:intent ? await rail.retrieveIntent(db,order,intent.intent_ref) : null};
   }
-  // Stripe Search is eventually consistent. Page the connected account's authoritative
-  // intent list from reservation creation, and accept absence only after its final page.
-  const {since} = (await db.query('SELECT floor(extract(epoch FROM created_at))::bigint-300 since FROM payment_attempts WHERE tenant_id=$1 AND id=$2',
-    [order.merchant.tenantId,order.attemptId])).rows[0];
-  const params = new URLSearchParams({limit:'100','created[gte]':String(since)});
+  if (!row.customer) throw new HubError('CONFLICT','Saved payment customer unavailable.');
+  return {kind:'stripe',order,customer:row.customer,since:String(row.since)};
+}
+
+export async function lookupSavedCharge(plan:Lookup):Promise<ChargeResult|null> {
+  if (plan.kind !== 'stripe') return plan.kind === 'local' ? plan.charge : null;
+  const {order,customer,since} = plan;
+  const signal = AbortSignal.timeout(6000);
+  const boundedFetch:typeof fetch = (url,options) => fetch(url,{...options,signal});
+  const params = new URLSearchParams({limit:'100',customer,'created[gte]':since});
   let match: string | undefined;
-  for (let page = 0; page < 100; page++) {
-    const response = await connectedStripe()(order.merchant,'GET','payment_intents?' + params);
-    if (!response.ok) break;
-    const list = await response.json();
-    if (list.object !== 'list' || !Array.isArray(list.data) || typeof list.has_more !== 'boolean') break;
-    for (const intent of list.data) {
-      if (!/^pi_[a-zA-Z0-9_]+$/.test(intent?.id) || !intent.metadata || typeof intent.metadata !== 'object')
-        throw new HubError('CONFLICT','Incomplete processor evidence.');
-      if (intent.metadata.fsm_attempt === order.attemptId) {
-        if (match && match !== intent.id) throw new HubError('CONFLICT','Multiple processor payments require review.');
-        match = intent.id;
+  try {
+    for (let page=0; page<10 && !signal.aborted; page++) {
+      const response = await connectedStripe(boundedFetch)(order.merchant,'GET','payment_intents?'+params);
+      if (!response.ok) break;
+      const list = await response.json();
+      if (list.object !== 'list' || !Array.isArray(list.data) || typeof list.has_more !== 'boolean') break;
+      for (const intent of list.data) {
+        if (!/^pi_[a-zA-Z0-9_]+$/.test(intent?.id) || intent.customer !== customer || !intent.metadata)
+          throw new HubError('CONFLICT','Incomplete processor evidence.');
+        if (intent.metadata.fsm_attempt === order.attemptId) {
+          if (match && match !== intent.id) throw new HubError('CONFLICT','Multiple processor payments require review.');
+          match = intent.id;
+        }
       }
+      if (!list.has_more) return match ? await new StripeInvoicePayments(boundedFetch).readIntent(order,match) : null;
+      const last = list.data.at(-1)?.id;
+      if (!last || last === params.get('starting_after')) break;
+      params.set('starting_after',last);
     }
-    if (!list.has_more) return match ? rail.retrieveIntent(db,order,match) : null;
-    const last = list.data.at(-1)?.id;
-    if (!last || last === params.get('starting_after')) break;
-    params.set('starting_after',last);
+  } catch (error) {
+    if (error instanceof HubError) throw error;
   }
   throw new HubError('CONFLICT','Processor lookup incomplete. The reservation is still held.');
 }
 
-export async function reconcileUncertainSavedCharge(db: PoolClient, c: WorkContext, i: {attemptId:string;commandId:string}) {
-  if (!processorDecision(c.policy,'FIN-072',true,false).allowed) return deny();
+export async function reconcileUncertainSavedCharge(db: PoolClient, c: WorkContext, i: ReconcileInput, charge:ChargeResult|null) {
+  const order = await authorizedOrder(db,c,i.attemptId);
   const t = c.actor.tenantId;
-  const order = await loadInvoiceOrder(db,t,i.attemptId);
-  if (!order.invoiceId) return missing();
-  const viewer = await financialViewer(db,c);
-  financialPermission(viewer,'FIN-066',await financialInvoiceTarget(db,viewer,order.invoiceId),true);
   return financialCommand(db,c,'saved_charge.reconcile',i,async () => {
-    // The Hub dispatch path takes this same row lock across its processor request.
-    if (!(await db.query(`SELECT s.attempt_id ${uncertain} AND a.id=$2 FOR UPDATE OF s,a`, [t,i.attemptId])).rowCount)
-      throw new HubError('CONFLICT','This attempt is no longer awaiting reconciliation.');
-    const charge = await findDispatchedIntent(db,order);
+    if (!(await db.query(`SELECT s.attempt_id ${uncertain} AND a.id=$2 FOR UPDATE OF s,a`, [t,i.attemptId])).rowCount) changed();
     const status = charge ? await receiveInvoiceCharge(db,order,charge) : 'released';
     if (!charge) await declineInvoiceCharge(db,{tenantId:t,attemptId:i.attemptId,gatewayId:order.merchant.id,reason:'processor_confirmed_absent'});
     await db.query(`INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,request_id,safe_diff)

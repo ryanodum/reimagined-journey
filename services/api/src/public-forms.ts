@@ -107,7 +107,12 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
     '/public/forms/:token/addresses/geocode',{schema:{params,body:object({line:{...string,minLength:1,maxLength:255},
       city:{...string,minLength:1,maxLength:100},region:string,postalCode:string,country:{type:'string',pattern:'^[A-Z]{2}$'}},['line','city','country'])}},
     async(req,reply)=>{
-      const tenantId=await checkForm(req.params.token,requestSource(req)), session=randomUUID(), places=configuredPlaces();
+      await checkBudget(requestSource(req));
+      const form=await published(req.params.token,'OPS030',[],async(_db,f)=>({id:f.id,tenantId:f.tenantId}));
+      const budget=await admit(pool,'booking_form','geocode/'+form.id,6);
+      if (!budget.allowed) throw new PublicLimit(budget.wait_seconds);
+      const tenantId=form.tenantId,session=randomUUID(),places=configuredPlaces();
+      const unresolved=(mapCenter:unknown=null)=>reply.code(422).send({mapCenter,error:{code:'ADDRESS_UNRESOLVED',message:'We could not pinpoint this address. Place the pin on the map or use your current location.'}});
       const ctx={tenantId,connectionId:'public-places',actorGrantId:'published-intake',idempotencyKey:session,correlationId:req.id,
         deadline:new Date(Date.now()+8000).toISOString()};
       const {line,city,region,postalCode,country}=req.body;
@@ -116,9 +121,11 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
       const suffixes:Record<string,string>={st:'street',rd:'road',ave:'avenue',blvd:'boulevard',ln:'lane',dr:'drive',ct:'court'};
       const streetKey=(value:string)=>normalized(value).replace(/\b(st|rd|ave|blvd|ln|dr|ct)$/i,abbr=>suffixes[abbr]);
       const search=await places.autocomplete(ctx,{input:[street,city,region,postalCode].filter(Boolean).join(' '),countries:[country],session});
-      if (search.ok && search.value.suggestions.length===1) {
-        const result=await places.place(ctx,{placeId:search.value.suggestions[0].placeId,session});
-        if (result.ok && result.value.country===country && normalized(result.value.city)===normalized(city) &&
+      if (!search.ok) return unresolved();
+      for (const suggestion of search.value.suggestions.slice(0,3)) {
+        const result=await places.place(ctx,{placeId:suggestion.placeId,session});
+        if (!result.ok) return unresolved();
+        if ( result.value.country===country && normalized(result.value.city)===normalized(city) &&
             streetKey(result.value.line)===streetKey(street) && (!postalCode || normalized(postalCode)===normalized(result.value.postalCode)))
           return {point:result.value.point};
       }
@@ -126,7 +133,7 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
       const locality=await places.autocomplete(ctx,{input:[city,region].filter(Boolean).join(' '),countries:[country],session});
       const suggestion=locality.ok && locality.value.suggestions[0];
       const center=suggestion && await places.place(ctx,{placeId:suggestion.placeId,session});
-      return reply.code(422).send({mapCenter:center && center.ok ? center.value.point : null,error:{code:'ADDRESS_UNRESOLVED',message:'We could not pinpoint this address. Place the pin on the map or use your current location.'}});
+      return unresolved(center && center.ok ? center.value.point : null);
     });
   app.get<{Params:Token}>('/public/forms/:token/logo',{schema:{params}},async(req,reply)=>{
     await checkBudget(requestSource(req));

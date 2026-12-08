@@ -555,7 +555,7 @@ class LiveBooks implements BookRail {
     // A continuation freezes the search window across worker restarts.
     const resume = cursor?.startsWith('{') ? JSON.parse(cursor) as {start:string;until:string;entity:number;page:number;position?:number;boundary?:number;seen?:string[]} : undefined;
     const start = resume?.start ?? new Date(cursor ?? since).toISOString();
-    const until = resume?.until ?? new Date().toISOString();
+    const until = resume?.until ?? new Date(Date.now() - (c.provider === 'qbo' ? 60_000 : 0)).toISOString();
     const changes: RemoteChange[] = [];
     const qbo = c.provider === 'qbo';
     const { currency: homeCurrency } = (

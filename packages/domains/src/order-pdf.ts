@@ -1,5 +1,5 @@
 import PDFDocument from 'pdfkit';
-import { formatMinor } from './quote-pdf.ts';
+import { drawSignaturePath, formatMinor } from './quote-pdf.ts';
 
 interface PurchaseOrder {
   number: string;
@@ -17,9 +17,11 @@ interface ChangeOrder {
   scopeSummary: string;
   status: string;
   totalDeltaMinor: string;
+  approvedByName?: string;
+  signatureSvgPath?: string;
   lines: { action: string; description: string; quantity: string; unitPriceMinor: string }[];
 }
-function document(title: string, paragraphs: string[]) {
+function document(title: string, paragraphs: string[], signatureSvgPath?: string) {
   return new Promise<Buffer>((resolve, reject) => {
     const pdf = new PDFDocument({ size: 'LETTER', margin: 52, info: { Title: title } });
     const chunks: Buffer[] = [];
@@ -28,6 +30,10 @@ function document(title: string, paragraphs: string[]) {
     pdf.on('error', reject);
     pdf.fontSize(20).text(title).moveDown();
     for (const text of paragraphs.filter(Boolean)) pdf.fontSize(12).text(text).moveDown(0.5);
+    if (signatureSvgPath) {
+      if (pdf.y + 90 > pdf.page.height - pdf.page.margins.bottom) pdf.addPage();
+      drawSignaturePath(pdf, signatureSvgPath);
+    }
     pdf.end();
   });
 }
@@ -56,5 +62,6 @@ export function renderChangeOrderPdf(o: ChangeOrder) {
         formatMinor(l.unitPriceMinor, o.currency),
     ),
     'Total scope change: ' + formatMinor(o.totalDeltaMinor, o.currency),
-  ]);
+    o.approvedByName ? 'Approved by ' + o.approvedByName : '',
+  ], o.signatureSvgPath);
 }

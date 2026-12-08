@@ -207,7 +207,7 @@ export default function Workspace({ route }: { route: string }) {
         <div className="wordmark">
           <FieldworkWordmark /> <b>Central</b>
         </div>
-        <form onChange={()=>setChoices([])}
+        <form onKeyDown={e=>{if (choices.length && e.key==='Enter' && (e.target as HTMLElement).tagName!=='BUTTON') e.preventDefault();}} onChange={()=>setChoices([])}
           onSubmit={onForm(async (d) => {
             const result=await api('login', {
               tenantId: d.get('choice') || (company && code.trim()) || undefined,

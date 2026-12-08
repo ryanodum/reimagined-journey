@@ -55,7 +55,7 @@ export default function Recover() {
             ) : (
               <>
                 <button type="button" onClick={()=>setCompany(!company)}>Company code</button>
-                {company && <label>Company code<input value={code} onChange={e=>setCode(e.target.value)}/></label>}
+                {company && <label>Company code<input required pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" title="Enter the company code from your invitation." value={code} onChange={e=>setCode(e.target.value)}/></label>}
                 <label>
                   Email
                   <input name="email" type="email" required />

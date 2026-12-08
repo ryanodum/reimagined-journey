@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FieldText as Text } from './FieldText';
 import { Image, View } from 'react-native';
 import { money, preview, reusableCommand, sign, type PublicQuote, type StaffQuote } from './quotes';
-import { describe, request, imageSource, QuoteConflict } from './transport';
+import { describe, graph, request, imageSource, QuoteConflict } from './transport';
 import { SignaturePad, type Point } from './Signature';
 import { Button, Check, Heading, Input, Loading, Notice, s } from './ui';
 export function Approval({
@@ -34,7 +34,7 @@ export function Approval({
     [strokes, setStrokes] = useState<Point[][]>([]),
     [consent, setConsent] = useState(false),
     [busy, setBusy] = useState(false);
-  const [depositEmail,setDepositEmail] = useState(''), [sent,setSent] = useState(false);
+  const [sent,setSent] = useState(false);
   const [stale, setStale] = useState(false);
   const [tier, setTier] = useState(q.selectedOptionId ?? q.options?.find(o => o.isRecommended)?.id ?? q.options?.[0]?.id ?? null);
   const key = useRef(reusableCommand());
@@ -196,10 +196,9 @@ export function Approval({
           {presentation && tenantId && q.status==='approved' && Number(proposal.depositMinor)>0 && <View style={s.panel}>
             <Heading small>{t('Pay your deposit')}</Heading>
             {sent ? <Text>{t('Check your email for your Client Hub link. Open the approved quote to pay your deposit.')}</Text> : <>
-              <Input label={t('Customer email')} value={depositEmail} onChangeText={setDepositEmail} keyboardType="email-address" autoCapitalize="none" />
-              <Button variant="primary" disabled={busy || !depositEmail.trim()} onPress={async()=>{
+              <Button variant="primary" disabled={busy} onPress={async()=>{
                 setBusy(true);setError('');
-                try {await request('/hub/access/request','POST',{tenantId,email:depositEmail.trim()});setSent(true);}
+                try {await graph('mutation($q:ID!,$key:ID!){sendQuoteDepositLink(quoteId:$q,commandId:$key)}',{q:q.id,key:key.current({deposit:q.id,revision:q.revision})});setSent(true);}
                 catch(e){setError(describe(e));}finally{setBusy(false);}
               }}>{t('Email my deposit link')}</Button>
             </>}

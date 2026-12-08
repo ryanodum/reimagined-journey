@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID as id } from 'node:crypto';
@@ -6,7 +7,7 @@ import { membershipPeriodLabel } from '../../packages/domains/src/client-hub.ts'
 import { siteSuffix } from '../../packages/domains/src/websites.ts';
 
 test('Customer-facing service, billing and website journeys', async (suite) => {
-  const { admin, t, owner, hub, client, contact, property, rest, command, graph } = await salesFixture(suite);
+  const { api, admin, t, owner, hub, client, contact, property, rest, command, graph } = await salesFixture(suite);
   const sql = (query: string, ...args: unknown[]) => admin.query(query, [t, ...args]);
   const job = id(),
     item = id(),
@@ -105,8 +106,8 @@ test('Customer-facing service, billing and website journeys', async (suite) => {
       logoUrl: null,
       primaryColor: '#114466',
       accentColor: '#ccaa55',
-      phone: '+18025550123',
-      email: 'service@north.example',
+      phone: null,
+      email: null,
       website: 'https://north.example',
     });
     const logo = id(),
@@ -123,7 +124,13 @@ test('Customer-facing service, billing and website journeys', async (suite) => {
     );
     await sql('INSERT INTO brand_image_content(tenant_id,id,png) VALUES($1,$2,$3)', logo, png);
     await sql('UPDATE portal_settings SET logo_asset_id=$2 WHERE tenant_id=$1', logo);
-    assert.equal((await rest(brand + t)).logoUrl, 'data:image/png;base64,' + png.toString('base64'));
+    const logoUrl = (await rest(brand + t)).logoUrl;
+    assert.equal(logoUrl, '/v1/hub/brand/logo?tenant='+t+'&v='+createHash('sha256').update(png).digest('hex'));
+    const response = await api.inject({url: logoUrl});
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['content-type'], 'image/png');
+    assert.equal(response.headers['cache-control'], 'public, max-age=3600, immutable');
+    assert.deepEqual(response.rawPayload, png);
     const orphan = id();
     await admin.query(
       "INSERT INTO tenants(id,display_name,country,currency,timezone,access_state) VALUES($1,'Private','US','USD','UTC','restricted')",
@@ -180,7 +187,7 @@ test('Customer-facing service, billing and website journeys', async (suite) => {
       await add('z', 2);
       const second = await add('b', 1);
       assert.equal(await canonical(), host('z'));
-      await graph('mutation($id:ID!){setPrimarySiteDomain(id:$id)}', { id: second });
+      await graph('mutation($id:ID!,$key:ID!){setPrimarySiteDomain(id:$id,commandId:$key)}', { id: second,key:id() });
       await add('a', 0);
       assert.equal(await canonical(), host('b'));
       await assert.rejects(
@@ -421,7 +428,7 @@ test('Customer-facing service, billing and website journeys', async (suite) => {
       assert.equal((await rest(path)).reviewUrl, null);
       const response = await rest(path, { score, feedback: 'Thanks' });
       assert.equal(response.brand.displayName, 'North Heating');
-      assert.equal(response.reviewUrl, score >= 9 ? url : null);
+      assert.equal(response.reviewUrl, url);
       assert.equal((await rest(path)).reviewUrl, response.reviewUrl);
     }
   });

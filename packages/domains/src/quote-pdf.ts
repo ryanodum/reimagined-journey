@@ -14,6 +14,26 @@ export interface QuoteSignature {
   method: 'typed' | 'drawn' | 'manual';
   svgPath?: string;
 }
+export function drawSignaturePath(pdf: PDFKit.PDFDocument, svgPath: string) {
+  // Coordinates come from the bounded on-site/portal signature capture. Restrict
+  // the PDF path parser to straight pen segments inside the signature canvas.
+  if (svgPath.length > 240000 || !/^[MLml0-9.,\s-]+$/.test(svgPath))
+    throw new Error('Invalid signature path');
+  const bounds = svgPath.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+  if (bounds.some((n) => !Number.isFinite(n) || Math.abs(n) > 2000))
+    throw new Error('Invalid signature bounds');
+  const maxX = Math.max(1, ...bounds.filter((_, i) => i % 2 === 0)),
+    maxY = Math.max(1, ...bounds.filter((_, i) => i % 2 === 1));
+  const scale = Math.min(400 / maxX, 80 / maxY);
+  pdf
+    .save()
+    .translate(52, pdf.y + 6)
+    .scale(scale)
+    .path(svgPath)
+    .lineWidth(1.5 / scale)
+    .stroke('#202c28')
+    .restore();
+}
 export function formatMinor(value: string, currency: string) {
   const m = /^(-?)([0-9]+)(?:\.([0-9]+))?$/.exec(value);
   if (!m) return '';
@@ -185,24 +205,7 @@ export async function renderSignedQuotePdf(
       paragraph('Approval', 14, true);
       paragraph(signature.signer + ' · ' + signature.method + ' signature · ' + signature.signedAt, 10);
       if (signature.method === 'drawn' && signature.svgPath) {
-        // Coordinates come from the bounded on-site/portal signature capture. Restrict
-        // the PDF path parser to straight pen segments inside the signature canvas.
-        if (signature.svgPath.length > 240000 || !/^[MLml0-9.,\s-]+$/.test(signature.svgPath))
-          throw new Error('Invalid signature path');
-        const bounds = signature.svgPath.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
-        if (bounds.some((n) => !Number.isFinite(n) || Math.abs(n) > 2000))
-          throw new Error('Invalid signature bounds');
-        const maxX = Math.max(1, ...bounds.filter((_, i) => i % 2 === 0)),
-          maxY = Math.max(1, ...bounds.filter((_, i) => i % 2 === 1));
-        const scale = Math.min(400 / maxX, 80 / maxY);
-        pdf
-          .save()
-          .translate(52, pdf.y + 6)
-          .scale(scale)
-          .path(signature.svgPath)
-          .lineWidth(1.5 / scale)
-          .stroke('#202c28')
-          .restore();
+        drawSignaturePath(pdf, signature.svgPath);
       }
     }
     const { start, count } = pdf.bufferedPageRange();

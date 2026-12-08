@@ -148,6 +148,7 @@ if [[ "$mode" == browser-run ]]; then
 fi
 local_workspace=false
 db_label="$mode"
+if [[ "$mode" == demo ]]; then export FSM_READY_CHECK_REDIS=1; fi
 if [[ "$mode" == workspace || "$mode" == demo || "$mode" == browser-test ]]; then
   local_workspace=true
   db_label=workspace

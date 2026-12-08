@@ -83,7 +83,7 @@ export function Login() {
         <div>
           <h1>Sign in</h1>
           <p className="subtitle">Use your staff account to open your workspace.</p>
-          <form method="post" className="form" onSubmit={submit}>
+          <form method="post" className="form" onKeyDown={e=>{if (choices.length && e.key==='Enter' && (e.target as HTMLElement).tagName!=='BUTTON') e.preventDefault();}} onSubmit={submit}>
             {challenge ? (
               <>
                 <label>

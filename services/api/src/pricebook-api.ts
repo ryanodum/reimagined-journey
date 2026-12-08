@@ -1,3 +1,4 @@
+import { WorkError } from '../../../packages/domains/src/workforce-access.ts';
 import {financialViewer,financialPermission,financialClientTarget,financialPreview} from '../../../packages/domains/src/financial-staff.ts';
 import { storeCatalogPhoto } from '../../../packages/domains/src/quote-media.ts';
 import { staffQuoteContext, requireFeature } from '../../../packages/domains/src/quotes-access.ts';
@@ -120,7 +121,7 @@ async function safe<T>(run: () => Promise<T>) {
   try {
     return await run();
   } catch (e) {
-    if (e instanceof QuotePricingError || e instanceof CrmError)
+    if (e instanceof WorkError || e instanceof QuotePricingError || e instanceof CrmError)
       throw new GraphQLError(e.message, { extensions: { code: e.code } });
     throw e;
   }
@@ -190,11 +191,11 @@ export const pricebookResolvers = {
           );
         })
       ),
-    invoiceCatalogChoices: (_:unknown,{clientId}:{clientId:string},ctx:ApiContext)=>withStaffContext(ctx,false,async(db,policy)=>{
+    invoiceCatalogChoices: (_:unknown,{clientId}:{clientId:string},ctx:ApiContext)=>safe(()=>withStaffContext(ctx,false,async(db,policy)=>{
       const viewer=await financialViewer(db,{actor:ctx.actor,policy});
       financialPermission(financialPreview(viewer),'FIN-028',await financialClientTarget(db,viewer,quoteUuid(clientId)),true);
       return (await catalogItems(db,ctx.actor.tenantId)).map(item=>({...item,unitCostMinor:null,markupBps:null,components:[]}));
-    }),
+    })),
     jobCatalogChoices: (_:unknown,{jobId}:{jobId:string},ctx:ApiContext)=>safe(()=>withStaffContext(ctx,false,async(db,policy)=>{
       const c=await crewContext(db,{actor:ctx.actor,policy}), target=await jobTarget(db,ctx.actor.tenantId,quoteUuid(jobId));
       permit(c,target,'OPS059','read');

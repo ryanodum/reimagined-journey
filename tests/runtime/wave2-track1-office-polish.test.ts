@@ -44,14 +44,14 @@ test('Office surfaces share catalog selection, invoice review, dispatch intent a
   assert.match(billing,/taxable:item\.taxable/);
   assert.match(billing,/l\.taxable \?\? defaultTaxable/);
   assert.ok(billing.indexOf("'previewOfficeInvoice'")<billing.indexOf("'issueFinancialInvoice'"));
-  assert.match(billing,/status === 'active' && gateway.data.card/);
+  assert.match(billing,/const canAcceptCard = gateway\?\.data\?\.card;/);
   assert.match(billing,/disabled=\{!canAcceptCard\}/);
   assert.match(billing,/setSendId\(issued\.id\)/);
   assert.match(component('billing/InvoiceFocus'),/deliverInvoice/);
   assert.match(component('DispatchProPanel'),/assignmentMode === 'replace' \? \[r.memberId\] : Array.from/);
-  assert.match(component('DispatchProPanel'),/useState\('replace'\)/);
+  assert.match(component('DispatchProPanel'),/useState\('helper'\)/);
   for(const gate of ['catalogAdmin','dispatchPro','developer'])assert.ok(component('Shell').includes("tools.includes('"+gate+"')"));
-  assert.match(component('NewClient'),/<ServiceAddress\/>/);assert.match(component('NewClient'),/<BillingAddress sameAsService/);
+  assert.match(component('NewClient'),/<ServiceAddress optional\/>/);assert.match(component('NewClient'),/<BillingAddress sameAsService/);
 });
 
 test('Office commercial commands across staff GraphQL and the real delivery worker',async suite=>{

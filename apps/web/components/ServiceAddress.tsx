@@ -3,9 +3,9 @@ import { useRef, useState } from 'react';
 import { readServiceAddress } from '../lib/service-address';
 import { graph, message } from '../lib/staff';
 const fields=[['addressLine','Street address'],['city','City'],['region','State or province'],['postalCode','Postal code'],['countryCode','Country code']] as const;
-export function ServiceAddress() {
+export function ServiceAddress({optional=false}:{optional?:boolean}) {
   return <fieldset><legend>Service address</legend>{fields.map(([key,label])=><label key={key}>{label}
-    <input name={'service-'+key} required={['addressLine','city','countryCode'].includes(key)} maxLength={key==='countryCode'?2:undefined} pattern={key==='countryCode'?'[A-Za-z]{2}':undefined}/>
+    <input name={'service-'+key} required={!optional && ['addressLine','city','countryCode'].includes(key)} maxLength={key==='countryCode'?2:undefined} pattern={key==='countryCode'?'[A-Za-z]{2}':undefined}/>
   </label>)}</fieldset>;
 }
 export function AddProperty({clientId,onSaved}:{clientId:string;onSaved:(p:{id:string;addressLine:string;city:string})=>void}) {

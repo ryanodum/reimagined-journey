@@ -17,6 +17,7 @@ import {
 } from '../../../packages/connectors/src/quote-messenger.ts';
 
 interface Work {
+  depositLink: boolean;
   customerMessage: string | null;
   id: string;
   deliveryId: string;
@@ -102,11 +103,12 @@ async function authority(db: PoolClient, t: string, m: Work) {
   ).rows[0];
   if (
     !row ||
-    m.status !== 'awaiting_response' ||
+    m.status !== (m.depositLink ? 'approved' : 'awaiting_response') ||
     m.revision !== m.currentRevision ||
     (m.reminder && m.deliveryStatus !== 'sent')
   )
     return false;
+  if (m.depositLink && !(await db.query('SELECT FROM contacts WHERE tenant_id=$1 AND id=$2 AND hub_access',[t,m.contactId])).rowCount) return false;
   const recipient = await quoteRecipient(db, t, m.clientId, m.contactId, m.channel, m.quoteId);
   if (
     m.kind !== 'internal' &&
@@ -278,7 +280,7 @@ async function readWork(db: PoolClient, t: string, id: string, lease: string | n
   return (
     await db.query<Work>(
       `SELECT z.id,z.delivery_id AS "deliveryId",z.reminder_id reminder,r.kind,d.quote_id AS "quoteId",d.client_id AS "clientId",
-    d.customer_message AS "customerMessage",d.contact_id AS "contactId",d.requested_by AS "memberId",d.revision,q.revision AS "currentRevision",q.status,d.delivery_state AS "deliveryStatus",z.reverification_session_id AS reverify,z.requester_digest AS "requesterDigest",z.first_attempt AS "firstAttempt",d.channel,z.recipient,t.timezone,
+    d.deposit_link AS "depositLink",d.customer_message AS "customerMessage",d.contact_id AS "contactId",d.requested_by AS "memberId",d.revision,q.revision AS "currentRevision",q.status,d.delivery_state AS "deliveryStatus",z.reverification_session_id AS reverify,z.requester_digest AS "requesterDigest",z.first_attempt AS "firstAttempt",d.channel,z.recipient,t.timezone,
     coalesce(v.render_input->>'number',q.quote_number) number,coalesce(v.render_input->>'label','Quote') term,coalesce(v.render_input#>>'{brand,businessName}','Your service team') company,
     z.attempts,z.due_at AS "dueAt",d.email_reminder_days external,d.staff_reminder_days internal FROM quote_message_queue z
     JOIN quote_deliveries d ON(d.tenant_id,d.id)=(z.tenant_id,z.delivery_id) JOIN quotes q ON(q.tenant_id,q.id)=(d.tenant_id,d.quote_id)
@@ -368,6 +370,7 @@ export async function drainQuoteDelivery(
       subject: (m.reminder ? 'Reminder · ' : '') + m.term + ' ' + m.number + ' from ' + m.company,
       body: m.reverify
         ? 'Verify your access to ' + m.term.toLowerCase() + ' ' + m.number + ' within 30 minutes.\n\n' + link
+        : m.depositLink ? 'Open your approved quote to pay the deposit in Client Hub:\n\n' + link
         : (!m.reminder && m.customerMessage ? m.customerMessage + '\n\n' : '') + m.company +
           (m.reminder ? ' is following up on ' : ' sent you ') +
           m.term.toLowerCase() +

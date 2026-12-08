@@ -209,6 +209,10 @@ export async function divisionalPnlReport(
       SELECT coalesce(p.unit,j.business_unit_id) unit,p.currency,sum(p.sign*round(l.quantity*l.unit_cost_minor)) material,0 labor,0 expenses
       FROM postings p JOIN invoice_lines l ON l.tenant_id=$1 AND l.invoice_id=p.invoice LEFT JOIN jobs j ON j.tenant_id=$1 AND j.id=l.job_id
       WHERE $6 GROUP BY 1,2
+      UNION ALL SELECT j.business_unit_id,j.currency,sum(round(-m.quantity_delta*m.unit_cost_minor)),0,0
+      FROM inventory_movements m JOIN jobs j ON (j.tenant_id,j.id)=(m.tenant_id,m.job_id)
+      WHERE $6 AND m.tenant_id=$1 AND m.cost_only AND m.created_at >= $2::date::timestamp AT TIME ZONE $5
+        AND m.created_at < ($3::date+1)::timestamp AT TIME ZONE $5 GROUP BY 1,2
       UNION ALL SELECT j.business_unit_id,e.currency,0,
         round(sum(extract(epoch FROM least(e.ended_at,($3::date+1)::timestamp AT TIME ZONE $5)-greatest(e.started_at,$2::date::timestamp AT TIME ZONE $5))*e.frozen_hourly_minor/3600)),0
       FROM time_entries e JOIN jobs j ON (j.tenant_id,j.id)=(e.tenant_id,e.job_id) WHERE $6 AND e.tenant_id=$1 AND e.is_payable

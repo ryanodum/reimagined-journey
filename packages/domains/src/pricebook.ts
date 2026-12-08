@@ -248,9 +248,17 @@ export async function importCatalogCsv(db: PoolClient, actor: TeamActor, input: 
   const previous = await receipt<{count: number}>(db, actor, input.commandId, hash);
   if (previous) return previous;
   if (!input.rows.length || input.rows.length > 500) bad('Import between 1 and 500 catalog items.');
-  for (const row of input.rows) {
-    if (!['service', 'material', 'labor'].includes(row.kind)) bad('Unsupported catalog item kind.');
-    await store(db, actor, {...row, commandId: randomUUID()}, digest(row));
+  for (const [index,row] of input.rows.entries()) {
+    try {
+      if (!['service', 'material', 'labor'].includes(row.kind)) bad('Unsupported catalog item kind.');
+      await store(db, actor, {...row, commandId: randomUUID()}, digest(row));
+    } catch (error) {
+      if (error instanceof QuotePricingError)
+        throw new QuotePricingError(error.code, 'Row '+(index+2)+': '+error.message);
+      if ((error as {code?:string}).code === '23505')
+        throw new QuotePricingError('CONFLICT','Row '+(index+2)+': Another item uses this SKU.');
+      throw error;
+    }
   }
   const result = {count: input.rows.length};
   await db.query('INSERT INTO pricebook_commands(tenant_id,id,actor_id,digest,result) VALUES($1,$2,$3,$4,$5)',
