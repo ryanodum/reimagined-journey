@@ -1,18 +1,20 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
+import { useStaffRead } from '../../lib/use-staff-read';
 import { graph, message } from '../../lib/staff';
 import type { StaffQuote } from './model';
 import type { Contact, Property } from '../../lib/models';
 export function QuoteActions({
   quote,
+  sendOpen, setSendOpen,
   dirty,
   reload,
   notify,
   problem
 }: {
   quote: StaffQuote;
-  dirty: boolean;
+  dirty: boolean; sendOpen:boolean;setSendOpen:(v:boolean)=>void;
   reload: () => Promise<void>;
   notify: (v: string) => void;
   problem: (v: string) => void;
@@ -22,6 +24,7 @@ export function QuoteActions({
     [recipient, setRecipient] = useState(''),
     [where, setWhere] = useState(quote.propertyId ?? '');
   const [channel, setChannel] = useState('email'),
+    [customMessage,setCustomMessage]=useState(''),
     [pdf, setPdf] = useState(true),
     [attachmentIds, setAttachments] = useState<string[]>([]),
     [reminders, setReminders] = useState(''),
@@ -33,6 +36,8 @@ export function QuoteActions({
     [busy, setBusy] = useState(false);
   const [conversion, setConversion] = useState<{ quoteId: string; jobId: string }>();
   const attempt = useRef({ key: '', id: '' });
+  const history=useStaffRead<{id:string;channel:string;status:string;sentAt:string|null;viewedAt:string|null;approvedAt:string|null}[]>(
+    'query($id:ID!){result:quoteDeliveries(quoteId:$id){id channel status sentAt viewedAt approvedAt}}',{id:quote.id},quote.revision);
   const editable = quote.availableFeatures.includes('FIN-002');
   async function fetchTemplates() {
     const d = await graph<{ quoteTemplates: { id: string; name: string; revision: number }[] }>(
@@ -43,7 +48,7 @@ export function QuoteActions({
   useEffect(() => {
     let live = true;
     graph<{ clientDetail: { contacts: Contact[]; properties: Property[] } }>(
-      'query($id:ID!){clientDetail(clientId:$id){contacts{id displayName} properties{id label addressLine city}}}',
+      'query($id:ID!){clientDetail(clientId:$id){contacts{id displayName methods{kind value}} properties{id label addressLine city}}}',
       { id: quote.clientId }
     )
       .then((d) => {
@@ -103,7 +108,12 @@ export function QuoteActions({
   return (
     <section className="quote-panel">
       <h2>Quote actions</h2>
-      {conversion?.quoteId === quote.id && <Link href={'/jobs/' + conversion.jobId}>Open created job</Link>}
+      {conversion?.quoteId === quote.id && <div><Link href={'/jobs/' + conversion.jobId}>Open created job</Link>
+        <Link href={'/jobs/'+conversion.jobId+'/schedule#first-visit'}>Schedule first visit</Link></div>}
+      {!!history?.data?.length && <section><h3>Delivery history</h3><ul>{history.data.map(d=><li key={d.id}>{d.channel} · {d.status}
+        {d.sentAt && <p>Sent · {new Date(d.sentAt).toLocaleString()}</p>}
+        {d.viewedAt && <p>Viewed · {new Date(d.viewedAt).toLocaleString()}</p>}
+        {d.approvedAt && <p>Approved · {new Date(d.approvedAt).toLocaleString()}</p>}</li>)}</ul></section>}
       {dirty && <p>Save your changes to use these actions.</p>}
       <fieldset disabled={busy || dirty} className="quote-action-list">
         {quote.availableFeatures.includes('FIN-011') && <details><summary>Capture customer approval</summary>
@@ -171,8 +181,7 @@ export function QuoteActions({
                 </>
               )}
             </details>
-            <details>
-              <summary>Send quote</summary>
+            {sendOpen && <section className="form panel" id="quote-send" aria-label="Send quote"><h3>Send quote</h3>
               <label>
                 Recipient
                 <select
@@ -183,7 +192,7 @@ export function QuoteActions({
                   <option value="">Select a contact</option>
                   {contacts.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.displayName}
+                      {c.displayName} · {c.methods.map(m=>m.value).join(' · ')}
                     </option>
                   ))}
                 </select>
@@ -195,6 +204,8 @@ export function QuoteActions({
                   <option value="sms">SMS</option>
                 </select>
               </label>
+              <label>Customer message<textarea value={customMessage} maxLength={channel==='sms'?1000:6000}
+                onChange={e=>setCustomMessage(e.target.value)}/></label>
               {channel === 'email' && (
                 <>
                   <label className="quote-check">
@@ -228,6 +239,7 @@ export function QuoteActions({
                   placeholder="For example, 7, 14"
                 />
               </label>
+              <div>{[3,7,14].map(days=><button type="button" key={days} aria-pressed={reminders===String(days)} onClick={()=>setReminders(String(days))}>{days}d</button>)}</div>
               <label>
                 Staff reminder days
                 <input value={internal} onChange={(e) => setInternal(e.target.value)} />
@@ -242,7 +254,7 @@ export function QuoteActions({
                       'sendQuote',
                       'SendQuoteInput',
                       {
-                        contactId: recipient,
+                        contactId: recipient, message:customMessage,
                         channel,
                         includePdf: channel === 'email' && pdf,
                         attachmentIds: channel === 'email' ? attachmentIds : [],
@@ -258,7 +270,8 @@ export function QuoteActions({
               >
                 Send to customer
               </button>
-            </details>
+              <button type="button" onClick={()=>setSendOpen(false)}>Close</button>
+            </section>}
           </>
         )}
         {quote.status === 'approved' && (

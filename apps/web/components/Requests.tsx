@@ -56,6 +56,7 @@ export function Requests({ selectedId, bucket }: { selectedId?: string; bucket: 
           <p>{t('Review incoming work and book the next step.')}</p>
         </div>
         <div className="actions">
+          <Link className="primary" href="/requests/new">{t('+ New request')}</Link>
           <Link className="secondary" href="/requests/ai">
             {t('Request automation and alerts')}
           </Link>

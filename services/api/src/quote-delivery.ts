@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { staffQuoteContext, decision } from '../../../packages/domains/src/quotes-access.ts';
+import { listQuotes, quoteRows } from '../../../packages/domains/src/quotes-read.ts';
+import { mayPrice } from '../../../packages/domains/src/quotes-access.ts';
 import { readBrandLogo } from '../../../packages/domains/src/brand-logo.ts';
 import { quoteBrandSnapshot } from '../../../packages/domains/src/quote-brand.ts';
 import { GraphQLError } from 'graphql';
@@ -17,14 +19,14 @@ import {
 } from '../../../packages/domains/src/quote-delivery.ts';
 export const quoteDeliverySchema = `
  enum QuoteChannel { email sms }
- type QuoteDelivery { id:ID! quoteId:ID! revision:Int! channel:QuoteChannel! status:String! }
+ type QuoteDelivery { id:ID! quoteId:ID! revision:Int! channel:QuoteChannel! status:String! sentAt:String viewedAt:String approvedAt:String }
  input SendQuoteInput {
    quoteId:ID! expectedRevision:Int! commandId:ID! contactId:ID! channel:QuoteChannel! includePdf:Boolean!
-   attachmentIds:[ID!] reminderDays:[Int!] internalReminderDays:[Int!]
+   message:String attachmentIds:[ID!] reminderDays:[Int!] internalReminderDays:[Int!]
  }
  type DocumentBranding {businessName:String! publicContact:String logoAssetId:ID headerColor:String! layout:String! footer:String standardTerms:String terminology:String! revision:Int! usePortalLogo:Boolean!}
  input DocumentBrandingInput {businessName:String! publicContact:String logoBase64:String removeLogo:Boolean headerColor:String! layout:String! footer:String standardTerms:String terminology:String! expectedRevision:Int! usePortalLogo:Boolean!}
- extend type Query {documentBranding:DocumentBranding! quoteDeliveries(quoteId:ID!):[QuoteDelivery!]!}
+ extend type Query {officeQuotePage(offset:Int!,status:String):Answers! documentBranding:DocumentBranding! quoteDeliveries(quoteId:ID!):[QuoteDelivery!]!}
  extend type Mutation {sendQuote(input:SendQuoteInput!):QuoteDelivery! updateDocumentBranding(input:DocumentBrandingInput!):DocumentBranding!}`;
 async function run<T>(task: Promise<T>) {
   try {
@@ -48,12 +50,49 @@ export const quoteDeliveryResolvers = {
   Query: {
     documentBranding: (_p: unknown, _a: unknown, c: ApiContext) =>
       run(withStaffContext(c, false, documentBranding)),
+    officeQuotePage: (_:unknown,{offset,status}:{offset:number;status?:string},c:ApiContext)=>
+      run(withStaffContext(c,'read-snapshot',async(db,policy)=>{
+        const bound={actor:c.actor,policy}, result=[];
+        let cursor=offset;
+        for (;;) {
+          const page=await listQuotes(db,bound,100,cursor);
+          for(const q of page) {
+            cursor++;
+            if(status && q.status!==status) continue;
+            if(result.length===25) return {items:result,next:cursor-1};
+            const access=await staffQuoteContext(db,bound,q.id);
+            const {quote,price}=await quoteRows(db,c.actor.tenantId,q.id);
+            result.push({...q,expiresOn:quote.expiresOn,totalMinor:mayPrice(access)?price.totalMinor:null});
+          }
+          if(page.length<100) return {items:result,next:null};
+        }
+      })),
     quoteDeliveries: (_p: unknown, { quoteId }: { quoteId: string }, c: ApiContext) =>
-      run(withStaffContext(c, false, (db, ctx) => listQuoteDeliveries(db, ctx, quoteId)))
+      run(withStaffContext(c,false,async(db,ctx)=>{
+        const deliveries=await listQuoteDeliveries(db,ctx,quoteId);
+        const times=await db.query(`SELECT d.id,d.sent_at::text AS "sentAt",a.accepted_at::text AS "approvedAt",
+          (SELECT min(g.redeemed_at)::text FROM quote_message_queue m JOIN portal_grants g ON(g.tenant_id,g.id)=(m.tenant_id,m.id)
+            WHERE m.tenant_id=d.tenant_id AND m.delivery_id=d.id) AS "viewedAt"
+          FROM quote_deliveries d LEFT JOIN quote_acceptances a ON(a.tenant_id,a.quote_id,a.revision)=(d.tenant_id,d.quote_id,d.revision)
+          WHERE d.tenant_id=$1 AND d.id=ANY($2::uuid[])`,[c.actor.tenantId,deliveries.map(d=>d.id)]);
+        const byId=new Map(times.rows.map(r=>[r.id,r]));
+        return deliveries.map(d=>({...d,...byId.get(d.id)}));
+      }))
   },
   Mutation: {
-    sendQuote: (_p: unknown, { input }: { input: SendQuoteInput }, c: ApiContext) =>
-      run(withStaffContext(c, true, (db, ctx) => sendQuote(db, ctx, input))),
+    sendQuote: (_p: unknown, { input }: { input: SendQuoteInput & {message?:string} }, c: ApiContext) =>
+      run(withStaffContext(c,true,async(db,ctx)=>{
+        const {message,...command}=input;
+        const note=message?.trim() || null;
+        if(note && note.length>(input.channel==='sms'?1000:6000)) throw new GraphQLError('Shorten the customer message.');
+        const previous=(await db.query('SELECT customer_message FROM quote_deliveries WHERE tenant_id=$1 AND command_id=$2',
+          [c.actor.tenantId,input.commandId])).rows[0];
+        const result=await sendQuote(db,ctx,command);
+        if(previous && previous.customer_message!==note) throw new GraphQLError('This send command already has a different message.');
+        if(!previous && note) await db.query('UPDATE quote_deliveries SET customer_message=$3 WHERE tenant_id=$1 AND id=$2',
+          [c.actor.tenantId,result.id,note]);
+        return result;
+      })),
     updateDocumentBranding: (
       _p: unknown,
       { input }: { input: Parameters<typeof updateDocumentBranding>[2] },

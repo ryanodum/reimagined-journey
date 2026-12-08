@@ -22,20 +22,21 @@ export function readBillingAddress(data: FormData) {
     fields.map(([key]) => [key, String(data.get('billing-' + key) ?? '').trim() || null]),
   );
 }
-export function BillingAddress({ address }: { address?: ClientAddress | null }) {
+export function BillingAddress({ address, sameAsService=false }: { address?: ClientAddress | null; sameAsService?:boolean }) {
   const [enabled, setEnabled] = useState(!!address);
   return (
     <fieldset>
       <legend>Billing address</legend>
       <label>
         <input
-          name="separateBillingAddress"
+          name={sameAsService ? 'billingSameAsService' : 'separateBillingAddress'}
           type="checkbox"
-          checked={enabled}
-          onChange={(e) => setEnabled(e.target.checked)}
+          checked={sameAsService ? !enabled : enabled}
+          onChange={(e) => setEnabled(sameAsService ? !e.target.checked : e.target.checked)}
         />{' '}
-        Use a separate mailing address
+        {sameAsService ? 'Billing same as service' : 'Use a separate mailing address'}
       </label>
+      {sameAsService && enabled && <input type="hidden" name="separateBillingAddress" value="1"/>}
       {enabled &&
         fields.map(([key, label, autocomplete]) => (
           <label key={key}>

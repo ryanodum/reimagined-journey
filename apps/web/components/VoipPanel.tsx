@@ -134,7 +134,7 @@ function CallControls({
     </span>
   );
 }
-export default function VoipPanel() {
+export default function VoipPanel({initialCall}:{initialCall?:string}) {
   const { t } = useWebLocale();
   const [data, setData] = useState<Workspace>(),
     [screen, setScreen] = useState<Screen>(),
@@ -169,6 +169,9 @@ export default function VoipPanel() {
       ),
     [],
   );
+  useEffect(() => {
+    if(initialCall) void show(initialCall).catch(e=>setErr(message(e)));
+  },[initialCall,show]);
   const load = useCallback(async () => {
     const w = (await graph<{ voipWorkspace: Workspace }>('{voipWorkspace}')).voipWorkspace;
     setData(w);

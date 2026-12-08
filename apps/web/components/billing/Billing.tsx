@@ -1,4 +1,7 @@
 'use client';
+import { CatalogItemPicker } from '../CatalogItemPicker';
+import { major } from '../quotes/model';
+import { InvoiceFocus, InvoiceLines, type Preview } from './InvoiceFocus';
 import { RecordBusinessUnit } from '../BusinessUnitsPanel';
 import { RecordCustomFields } from '../RecordCustomFields';
 import '../operations.css';
@@ -104,7 +107,7 @@ export default function Billing({ initial }: { initial: BillingLink }) {
     try {
       await fn();
       setRev((v) => v + 1);
-      setOk(m);
+      setOk(typeof m==='function' ? m() : m);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -188,8 +191,21 @@ function Invoices({
   const { t, systemValue } = useWebLocale();
   const cashDrafts = useRef(new Map<string, CashDraft>());
   const [source, setSource] = useState('manual');
-  const [lines, setLines] = useState([{ description: '', quantity: '1', price: '', taxable: false, fixedDiscount:'', percentDiscount:'' }]);
+  const blankLine = { description:'', quantity:'1', price:'', catalogItemId:undefined as string|undefined, taxable:undefined as boolean|undefined, fixedDiscount:'', percentDiscount:'' };
+  const [lines, setLines] = useState([blankLine]);
+  const [review,setReview] = useState<{preview:Preview; signature:string}>();
+  useEffect(()=>setReview(undefined),[lines,source,createClient.id]);
+  const [sendId,setSendId] = useState('');
+  const gateway = useBillingRead<{card:boolean;status:string}>('{result:officePaymentStatus}',{},0);
+  const canAcceptCard = gateway?.data?.status === 'active' && gateway.data.card;
+  const taxes = useBillingRead<{profiles:{isDefault:boolean}[]}>('{result:taxSettings}',{},0);
+  const defaultTaxable = !!taxes?.data?.profiles.some(p=>p.isDefault);
   const searchParams = useSearchParams();
+  const clientParam=searchParams.get('client');
+  const prefilled=useRef('');
+  useEffect(()=>{
+    if(clientParam && prefilled.current!==clientParam){prefilled.current=clientParam;createClient.select(clientParam);}
+  },[clientParam,createClient.select]);
   const linkedId = searchParams.get('new') === 'job' ? searchParams.get('job') : null;
   const linked = useBillingRead<{ items: BillingJob[] }>(
     'query($i:BillingChoiceInput!){result:financialChoices(input:$i)}',
@@ -345,6 +361,8 @@ function Invoices({
               </select>
             </label>
           </div>
+          {!page.loading && page.data && !filtered.length && !link.search && link.status==='all' && <p>
+            {t('Create your first invoice to start tracking payments.')} <a href="#new-invoice">{t('New invoice')}</a></p>}
           {filtered.length ? (
             <div className="wf-scroll">
               <table>
@@ -423,6 +441,8 @@ function Invoices({
               <dt>{t('Outstanding')}</dt>
               <dd>{amount(invoice.outstandingMinor, invoice.currency)}</dd>
             </dl>
+            <InvoiceFocus key={invoice.id} invoice={invoice} revision={revision} run={run}
+              open={sendId===invoice.id} setOpen={open=>setSendId(open?invoice.id:'')}/>
       <RecordBusinessUnit kind="invoice" id={invoice.id}/>
       <RecordCustomFields entityKind="invoice" entityId={invoice.id}/>
             <InvoiceHistory key={invoice.id} invoice={invoice} today={h.today} run={run} refresh={revision} onPaymentChanged={onPaymentChanged} />
@@ -498,13 +518,14 @@ function Invoices({
       )}
       {!createClient.error && (
         <form
-          id="new-invoice"
+          id="new-invoice" onChange={()=>setReview(undefined)}
           className="wf-card"
           onSubmit={(e) => {
             e.preventDefault();
             const f = new FormData(e.currentTarget);
+            let issuedInvoice=false;
             void run(async () => {
-              await mutate('issueFinancialInvoice', 'FinancialIssue', {
+              const input = {
                 clientId: client,
                 ...(source === 'job' && { jobId: createJob.id, requireUnbilledJob: true }),
                 issuedOn: val(f, 'issued'),
@@ -530,13 +551,24 @@ function Invoices({
                         unitPriceMinor: minor(l.price, invoiceCurrency),
                         discountMinor:l.fixedDiscount ? minor(l.fixedDiscount,invoiceCurrency) : undefined,
                         discountBps:l.percentDiscount ? Math.round(Number(l.percentDiscount)*100) : undefined,
-                        taxable: l.taxable,
+                        catalogItemId:l.catalogItemId, taxable: l.taxable ?? defaultTaxable,
                       }))
                     : undefined,
-              });
+              };
+              const signature=JSON.stringify(input);
+              if (!review || review.signature !== signature) {
+                const preview=await mutate<Preview>('previewOfficeInvoice','FinancialIssue',input);
+                setReview({preview,signature});
+                return;
+              }
+              const issued=await mutate<{id:string}>('issueFinancialInvoice','FinancialIssue',input);
+              issuedInvoice=true;
+              changed({invoice:issued.id,search:'',status:'all'});
+              setSendId(issued.id);setReview(undefined);
               if (source === 'job') createJob.select('');
-              setLines([{ description: '', quantity: '1', price: '', taxable: false, fixedDiscount:'', percentDiscount:'' }]);
-            }, t('Invoice issued.'));
+              setLines([blankLine]);
+            }, () => issuedInvoice ? t('Invoice issued.') : t('Review the invoice before issuing.'));
+
           }}
         >
           <h2>{t('New invoice')}</h2>
@@ -563,6 +595,11 @@ function Invoices({
           </div>
           {source === 'manual' && (
             <>
+              <CatalogItemPicker invoice clientId={client} currency={invoiceCurrency} onAdd={item=>{
+                setReview(undefined);
+                setLines(rows=>[...(rows.length===1 && !rows[0].description && !rows[0].price ? [] : rows),
+                  {...blankLine,description:item.name,catalogItemId:item.id,price:major(item.unitPriceMinor,invoiceCurrency),taxable:item.taxable}]);
+              }}/>
               {lines.map((l, n) => (
                 <div className="wf-fields" key={n}>
                   <label>
@@ -608,7 +645,7 @@ function Invoices({
                   <label>
                     <input
                       type="checkbox"
-                      checked={l.taxable}
+                      checked={l.taxable ?? defaultTaxable}
                       onChange={(e) =>
                         setLines(lines.map((x, k) => (k === n ? { ...x, taxable: e.target.checked } : x)))
                       }
@@ -624,7 +661,7 @@ function Invoices({
               ))}
               <button
                 type="button"
-                onClick={() => setLines([...lines, { description: '', quantity: '1', price: '', taxable: false, fixedDiscount:'', percentDiscount:'' }])}
+                onClick={() => setLines([...lines, blankLine])}
               >
                 {t('Add line')}
               </button>
@@ -662,8 +699,9 @@ function Invoices({
           </div>
           <div className="wf-fields">
             <label>
-              <input name="card" type="checkbox" defaultChecked />
+              <input key={String(canAcceptCard)} name="card" type="checkbox" disabled={!canAcceptCard} defaultChecked={canAcceptCard} />
               {t(' Allow card payment')}
+              {!canAcceptCard && <small><Link href="/settings/payments">{t('Activate a payment gateway to accept cards.')}</Link></small>}
             </label>
             <label>
               <input name="ach" type="checkbox" />
@@ -674,8 +712,13 @@ function Invoices({
               {t(' Allow customer partial payments')}
             </label>
           </div>
-          <button aria-label={t('Issue invoice')} aria-description={createClient.selected?.name} disabled={!createClient.selected || (source === 'job' && !createJob.selected)}>
-            {createClient.selected ? t('Issue invoice to') + ' ' + createClient.selected.name : t('Issue invoice')}
+          {review && <section><h3>{t('Review & Preview')}</h3>
+            <InvoiceLines lines={review.preview.lines} currency={invoiceCurrency}/>
+            <dl>{([['Subtotal','subtotalMinor'],['Discount','discountMinor'],['Tax','taxMinor'],['Deposits applied','depositMinor'],['Grand total','totalMinor'],['Amount due','outstandingMinor']] as const)
+              .map(([label,key])=><div key={key}><dt>{t(label)}</dt><dd>{amount(review.preview[key],invoiceCurrency)}</dd></div>)}</dl>
+          </section>}
+          <button disabled={!createClient.selected || (source === 'job' && !createJob.selected)}>
+            {review ? t('Issue invoice to') + ' ' + createClient.selected?.name : t('Review & Preview')}
           </button>
         </form>
       )}

@@ -711,5 +711,8 @@
   "Your role needs permission to view this workspace.": "Tu rol necesita permiso para ver este espacio de trabajo.",
   "Budget": "Presupuesto",
   "Scheduled value": "Valor programado",
-  "Stored materials this period": "Materiales almacenados este período"
+  "Stored materials this period": "Materiales almacenados este período",
+  "Assignment": "Asignación",
+  "Replace assignment": "Reemplazar asignación",
+  "Add as helper": "Añadir como ayudante"
 }

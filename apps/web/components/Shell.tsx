@@ -189,11 +189,11 @@ export function Shell({
   tool(access?.marketingAvailable, '/marketing', 'Marketing');
   tool(access?.automationAvailable, '/automations', 'Automations');
   tool(access?.websiteAccess, '/website', 'Website');
-  tool(access?.communicationAccess.history, '/communications', 'Communications');
-  tool(access?.communicationAccess.human, '/messages', 'Message center');
+  tool(access?.communicationAccess.history || access?.communicationAccess.human,
+    access?.communicationAccess.human ? '/messages' : '/communications', 'Inbox');
   tool(access?.communicationAccess.receptionist, '/receptionist', 'Receptionist');
   tool(admin, '/marketplace', 'App Marketplace');
-  tool(true, '/developers', 'Developer applications');
+  tool(card?.tools.includes('developer'), '/developers', 'Developer applications');
   tool(true, '/activity', 'Account activity');
   tool(admin, '/forms', 'Booking forms');
   tool(admin, '/settings/team', 'Team invitations', 'team');
@@ -209,11 +209,11 @@ export function Shell({
   tool(true, '/settings/language', 'Language');
   tool(true, '/accounts', 'Switch workspace');
   tool(true, '/support', 'Support and onboarding', 'help');
-  tool(has('quotes'),'/pricebook','Pricebook','quotes');
+  tool(card?.tools.includes('catalogAdmin'),'/pricebook','Pricebook','quotes');
   tool(has('jobs'),'/inventory','Inventory','jobs');
   tool(card?.tools.includes('replenishment'),'/inventory/replenishment','Replenishment','jobs');
   tool(admin || role==='manager','/workforce/business-units','Business units','team');
-  tool(has('schedule'),'/workforce/dispatch-pro','Dispatch Pro','schedule');
+  tool(card?.tools.includes('dispatchPro'),'/workforce/dispatch-pro','Dispatch Pro','schedule');
   tool(card?.tools.includes('projects'),'/projects','Commercial projects','jobs');
   tool(card?.tools.includes('commissions'),'/workforce/commissions','Commissions','team');
   tool(admin,'/bookkeeping','Bookkeeping','invoices');
@@ -236,6 +236,8 @@ export function Shell({
   if (card?.actions.includes('quotes'))
     create.push({ href: '/quotes/new', label: 'New quote', icon: 'quotes' });
   if (card?.actions.includes('jobs')) create.push({ href: '/jobs/new', label: 'New job', icon: 'jobs' });
+  if (card?.actions.includes('requests')) create.push({href:'/requests/new',label:'New request',icon:'requests'});
+  if (card?.actions.includes('invoices')) create.push({href:'/billing#new-invoice',label:'New invoice',icon:'invoices'});
   const gate = gatedPages[path.startsWith('/reports/custom/') ? '/reports/custom' : path] ??
     (path.startsWith('/reports/') && path!=='/reports/salesperson' ? gatedPages['/reports'] : undefined);
   const accessDecision = card && gate && checkedPath === path ? gate.allow(card) : undefined;
@@ -251,7 +253,7 @@ export function Shell({
       >
         <OfficeIcon name={p.icon} />
         <span>{t(p.label)}</span>
-        {p.href === '/communications' && unread > 0 && (
+        {p.label === 'Inbox' && unread > 0 && (
           <b aria-label={unread + ' unread conversations'}>{unread}</b>
         )}
       </Link>

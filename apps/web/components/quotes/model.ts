@@ -1,10 +1,9 @@
-import { graph } from '../../lib/staff';
 import type {
   PublicQuote,
   QuoteDraftInput,
   QuoteSummary,
   StaffQuote
-} from '../../../../packages/contracts/src/quote-editor';
+} from '../../../../packages/contracts/src/quote-editor.ts';
 export type { PublicQuote, QuoteDraftInput, QuoteSummary, StaffQuote };
 export const benefitsQuery = 'query($id:ID!,$lines:[QuoteBenefitLine!]!){result:quoteDraftBenefits(quoteId:$id,lines:$lines)}';
 export const financingQuery = 'query($id:ID!,$amount:String!){result:quoteFinancingEstimate(quoteId:$id,amountMinor:$amount){eligible minMinor maxMinor plans{months aprBps monthlyMinor}}}';
@@ -84,6 +83,7 @@ export async function uploadAsset(quote: string, kind: string, file: File) {
   return data.assetId;
 }
 export async function previewQuote(id: string, selectedIds?: string[],selectedOptionId?:string) {
+  const { graph } = await import('../../lib/staff.ts');
   return (
     await graph<{ previewQuote: PublicQuote }>(
       `query($id:ID!,$selected:[ID!],$tier:ID){previewQuote(id:$id,selectedIds:$selected,selectedOptionId:$tier){${publicFields}}}`,

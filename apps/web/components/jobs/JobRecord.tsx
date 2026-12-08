@@ -12,6 +12,8 @@ import { RecordCustomFields } from '../RecordCustomFields';
 import { major, minor } from '../quotes/model';
 import { readJob, writeJob, localDate, cadence, today, type Job } from './model';
 import { ChangeOrdersPanel } from './ChangeOrdersPanel';
+import { CatalogItemPicker } from '../CatalogItemPicker';
+import { useStaffRead } from '../../lib/use-staff-read';
 import { JobProfitability } from '../workforce/CostPanel';
 import JobOverview from './JobOverview';
 import './jobs.css';
@@ -19,6 +21,7 @@ import './jobs.css';
 type Save = (op: string, type: string, data: object) => Promise<void>;
 function Dates({ job, save }: { job: Job; save: Save }) {
   const { t, locale } = useWebLocale();
+  const team=useStaffRead<{id:string;name:string}[]>('{result:jobTeamChoices{id name}}',{},0,job.kind==='one_off');
   const p = job.pattern,
     r = cadence(p?.rrule),
     start = p?.startsOn ?? job.startsOn ?? today();
@@ -169,6 +172,7 @@ function Dates({ job, save }: { job: Job; save: Save }) {
             const f = new FormData(e.currentTarget);
             void save('addOneOffVisit', 'AddOneOffVisitInput', {
               visit: {
+                ...(f.get('technician') ? {memberIds:[f.get('technician')]} : {}),
                 day: f.get('day') || null,
                 localTime: f.get('clock') || null,
                 tzid: job.tzid,
@@ -177,7 +181,9 @@ function Dates({ job, save }: { job: Job; save: Save }) {
             });
           }}
         >
-          <h2>{t('Add a visit')}</h2>
+          <h2 id="first-visit">{job.visits.length ? t('Add a visit') : t('Schedule first visit')}</h2>
+          <label>{t('Technician')}<select name="technician"><option value="">{t('Use job team')}</option>
+            {team?.data?.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
           <div className="job-fields">
             <label>
               {t('Service date')}
@@ -312,6 +318,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
     [lines, setLines] = useState(
       job.lines.map((l) => ({
         id: l.id,
+        catalogItemId: undefined as string | undefined,
         description: l.description,
         quantity: l.quantity,
         rate:String((l.discountBps ?? 0)/100),fixed:major(l.discountFixedMinor,job.currency),
@@ -364,6 +371,7 @@ function Basics({ job, save }: { job: Job; save: Save }) {
               ? {
                   lines: lines.map((l) => ({
                     id: l.id || undefined,
+                    catalogItemId: l.catalogItemId,
                     description: l.description,
                     quantity: l.quantity,
                     ...(job.canPrice ? { unitPriceMinor: minor(l.price || '0', job.currency),discountBps:Math.round(Number(l.rate||'0')*100),discountFixedMinor:minor(l.fixed||'0',job.currency) } : {}),
@@ -507,11 +515,17 @@ function Basics({ job, save }: { job: Job; save: Save }) {
               </button>
             </div>
           ))}
+          {job.canPrice && <CatalogItemPicker jobId={job.id} currency={job.currency} costs={job.canCost}
+            onAdd={item => {
+              setLines(rows => [...rows, { id: '', catalogItemId:item.id, description: item.name, quantity: '1', price: major(item.unitPriceMinor, job.currency),
+                cost: major(item.unitCostMinor, job.currency), rate: '', fixed: '' }]);
+              setChanged(true);
+            }}/>}
           <button
             className="secondary"
             type="button"
             onClick={() => {
-              setLines([...lines, { id: '', description: '', quantity: '1', price: '0', cost: '0',fixed:'',rate:'' }]);
+              setLines([...lines, { id: '', catalogItemId:undefined, description: '', quantity: '1', price: '0', cost: '0',fixed:'',rate:'' }]);
               setChanged(true);
             }}
           >
@@ -708,7 +722,7 @@ export function JobRecord({ id, section = 'details' }: { id: string; section?: s
                   <h2>{t('Visits')}</h2>
                   {!job.visits.length && <p>{t('No visits scheduled.')}</p>}
                   {job.visits.map((v) => (
-                    <div className="visit-row" key={v.id}>
+                    <div className="visit-row" key={v.id} id={v.id}>
                       <strong>
                         {localDate(v.day)}
                         {v.startsAt

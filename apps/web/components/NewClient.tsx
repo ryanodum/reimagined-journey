@@ -1,4 +1,6 @@
 'use client';
+import { ServiceAddress } from './ServiceAddress';
+import { readServiceAddress } from '../lib/service-address';
 import { BillingAddress, readBillingAddress } from './BillingAddress';
 import { LeadSourcePicker } from './RecordEditors';
 import Link from 'next/link';
@@ -22,10 +24,12 @@ export function NewClient({fromQuote=false, initialName=''}:{fromQuote?:boolean;
       email = text('email'),
       phone = text('phone'),
       contact = text('contact');
+    const serviceAddress=readServiceAddress(f);
     const data = {
+      serviceAddress,
       displayName: name,
       kind: text('kind'),
-      billingAddress: readBillingAddress(f),
+      billingAddress: f.has('billingSameAsService') ? serviceAddress : readBillingAddress(f),
       lifecycle: text('lifecycle'),
       leadSourceId: text('leadSource') || null,
       ...(email || phone || contact
@@ -103,7 +107,8 @@ export function NewClient({fromQuote=false, initialName=''}:{fromQuote?:boolean;
         </div>
         <Alert>{error}</Alert>
         <LeadSourcePicker />
-        <BillingAddress />
+        <ServiceAddress/>
+        <BillingAddress sameAsService/>
         <div className="actions">
           <button className="primary" disabled={busy}>
             {busy ? 'Saving…' : 'Create client'}

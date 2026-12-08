@@ -9,6 +9,9 @@ import { RecordForm, value } from './RecordForm';
 import { MembershipsPanel } from './MembershipsPanel';
 import { EquipmentPanel } from './EquipmentPanel';
 import { RecordCustomFields } from './RecordCustomFields';
+import { ClientBalances } from './ClientBalances';
+import { useOffice } from './workspace/OfficeContext';
+import { useStaffRead } from '../lib/use-staff-read';
 import { CustomerHistory } from './CustomerHistory';
 import { useWorkspace } from './WorkspaceContext';
 import { Alert, Feedback, Icon, Monogram } from './ui';
@@ -22,6 +25,8 @@ export function ClientRecord({ id }: { id: string }) {
     [notice, setNotice] = useState(''),
     [refresh, reload] = useState(0),
     [edit, setEdit] = useState<Edit | null>(null);
+  const {card}=useOffice();
+  const summary=useStaffRead<{nextVisit:string|null;lastService:string|null;openQuotes:number|null}>('query($id:ID!){result:officeClientSummary(clientId:$id)}',{id},refresh)?.data;
   const { portalOrigin } = useWorkspace();
   const [mediaAvailable,setMediaAvailable]=useState(false);
   const [insightLinks, setInsightLinks] = useState<string[]>([]);
@@ -192,15 +197,19 @@ export function ClientRecord({ id }: { id: string }) {
               Edit client
             </button>
           )}
-          {actions.includes('recordInquiry') && (
-            <button className="secondary" onClick={() => begin({ kind: 'inquiry' })}>
-              Record request
-            </button>
-          )}
+          {card?.actions.includes('quotes') && <Link href={'/quotes/new?client='+id}>New quote</Link>}
+          {card?.actions.includes('jobs') && <Link href={'/jobs/new?client='+id}>New job</Link>}
+          {card?.actions.includes('invoices') && <Link href={'/billing?client='+id+'#new-invoice'}>New invoice</Link>}
+          {actions.includes('recordInquiry') && <Link href={'/requests/new?client='+id}>Record request</Link>}
         </div>
       </header>
       <Alert>{error}</Alert>
       <Feedback>{notice}</Feedback>
+      <section className="panel cols"><ClientBalances clientId={id} summary/>
+        {summary && <dl><dt>Next upcoming visit</dt><dd>{summary.nextVisit?new Date(summary.nextVisit).toLocaleString():'—'}</dd>
+          {summary.openQuotes!==null && <><dt>Open quotes</dt><dd>{summary.openQuotes}</dd></>}
+          <dt>Last service</dt><dd>{summary.lastService?new Date(summary.lastService).toLocaleDateString():'—'}</dd></dl>}
+      </section>
       <div ref={editor}>
         {edit?.kind === 'client' && (
           <ClientEditor
@@ -404,7 +413,7 @@ export function ClientRecord({ id }: { id: string }) {
                   </p>
                   {c.methods.map((m) => (
                     <small key={m.id}>
-                      {m.value}
+                      {m.kind==='email' ? <a href={'mailto:'+m.value}>{m.value}</a> : <><a href={'tel:'+m.value}>{m.value}</a> · <a href={'sms:'+m.value}>SMS</a></>}
                       {m.label ? ' · ' + m.label : ''}
                     </small>
                   ))}
@@ -504,13 +513,13 @@ export function ClientRecord({ id }: { id: string }) {
     </>
   );
 }
-function Inquiry({
+export function Inquiry({
   client,
   onSaved,
   onCancel,
 }: {
   client: Client;
-  onSaved: () => void;
+  onSaved: (id:string) => void;
   onCancel: () => void;
 }) {
   const [busy, setBusy] = useState(false),
@@ -532,10 +541,10 @@ function Inquiry({
         const signature = JSON.stringify(input);
         if (key.current?.signature !== signature) key.current = { signature, id: crypto.randomUUID() };
         try {
-          await graph('mutation Inquiry($input:RecordInquiryInput!){recordInquiry(input:$input){id}}', {
+          const result=await graph<{recordInquiry:{id:string}}>('mutation Inquiry($input:RecordInquiryInput!){recordInquiry(input:$input){id}}', {
             input: { ...input, commandId: key.current.id },
           });
-          onSaved();
+          onSaved(result.recordInquiry.id);
         } catch (e) {
           setError(message(e));
         } finally {

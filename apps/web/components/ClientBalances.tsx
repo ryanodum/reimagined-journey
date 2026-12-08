@@ -6,7 +6,7 @@ interface Context {
   balances: { currency: string; balanceMinor: string }[] | null;
   methods: { type: string; brand: string | null; lastFour: string | null; isDefault: boolean }[] | null;
 }
-export function ClientBalances({ clientId }: { clientId: string }) {
+export function ClientBalances({ clientId,summary=false }: { clientId: string;summary?:boolean }) {
   const [value, setValue] = useState<Context | null>(null),
     [error, setError] = useState('');
   useEffect(() => {
@@ -30,7 +30,7 @@ export function ClientBalances({ clientId }: { clientId: string }) {
       {error && <p role="alert">{error}</p>}
       {value?.balances && (
         <section>
-          <h3>Account balance</h3>
+          <h3>{summary?'Balance owed':'Account balance'}</h3>
           {value.balances.length ? (
             value.balances.map((row) => (
               <p key={row.currency}>{formatMinor(row.balanceMinor, row.currency)}</p>
@@ -40,7 +40,7 @@ export function ClientBalances({ clientId }: { clientId: string }) {
           )}
         </section>
       )}
-      {value?.methods && (
+      {!summary && value?.methods && (
         <section>
           <h3>Saved payment methods</h3>
           {value.methods.length ? (

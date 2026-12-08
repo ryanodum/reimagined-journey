@@ -241,6 +241,22 @@ export async function savePricebookItem(db: PoolClient, a: TeamActor, i: SaveIte
   const hash = digest({ kind: 'catalog', input: i });
   return (await receipt(db, a, i.commandId, hash)) ?? (await store(db, a, i, hash));
 }
+export type CatalogImportRow = Pick<SaveItem, 'kind' | 'name' | 'sku' | 'description' | 'taxable' | 'currency' | 'unitPriceMinor' | 'unitCostMinor'>;
+export async function importCatalogCsv(db: PoolClient, actor: TeamActor, input: {commandId: string; rows: CatalogImportRow[]}) {
+  await pricingAdmin(db, actor, true);
+  const hash = digest({operation: 'importCatalogCsv', input});
+  const previous = await receipt<{count: number}>(db, actor, input.commandId, hash);
+  if (previous) return previous;
+  if (!input.rows.length || input.rows.length > 500) bad('Import between 1 and 500 catalog items.');
+  for (const row of input.rows) {
+    if (!['service', 'material', 'labor'].includes(row.kind)) bad('Unsupported catalog item kind.');
+    await store(db, actor, {...row, commandId: randomUUID()}, digest(row));
+  }
+  const result = {count: input.rows.length};
+  await db.query('INSERT INTO pricebook_commands(tenant_id,id,actor_id,digest,result) VALUES($1,$2,$3,$4,$5)',
+    [actor.tenantId, input.commandId, actor.memberId, hash, JSON.stringify(result)]);
+  return result;
+}
 interface CatalogCategory {
   id: string;
   parentId: string | null;

@@ -11,10 +11,11 @@ type Item = {
   state: string;
   occurredAt: string | null;
   sourceClientId: string;
+  href: string | null;
 };
 export function CustomerHistory({ clientId }: { clientId: string }) {
   const [mode, setMode] = useState<'clientTimeline' | 'clientCommunications'>('clientTimeline');
-  const [open, setOpen] = useState(false),
+  const [open, setOpen] = useState(true),
     [offset, setOffset] = useState(0),
     [rows, setRows] = useState<Item[]>([]),
     [more, setMore] = useState(false);
@@ -28,7 +29,7 @@ export function CustomerHistory({ clientId }: { clientId: string }) {
     graph<Record<string, Item[]>>(
       'query History($id:ID!,$offset:Int!){' +
         mode +
-        '(clientId:$id,limit:21,offset:$offset){id kind label state occurredAt sourceClientId}}',
+        '(clientId:$id,limit:21,offset:$offset){id kind label state occurredAt sourceClientId href}}',
       { id: clientId, offset },
     )
       .then((r) => {
@@ -83,9 +84,9 @@ export function CustomerHistory({ clientId }: { clientId: string }) {
               {rows.map((r) => (
                 <li className="detail-row" key={r.kind + r.id}>
                   <div className="row-content">
-                    <strong>
-                      {titleCase(r.kind)} · {r.label}
-                    </strong>
+                    {r.href ? <a href={r.href}><strong>{titleCase(r.kind)} · {r.label}</strong></a> :
+                      <details><summary>{titleCase(r.kind)} · {r.label}</summary>
+                        <p>Record ID {r.id}</p><p>{titleCase(r.state)}</p></details>}
                     <p>
                       {titleCase(r.state)}
                       {r.occurredAt ? ' · ' + new Date(r.occurredAt).toLocaleString() : ''}

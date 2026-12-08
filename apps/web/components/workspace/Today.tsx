@@ -86,7 +86,7 @@ const setupSteps: { key: keyof Setup; name: string; href: string; description: s
   {
     key: 'payments',
     name: 'Turn on card payments',
-    href: '/settings/field-terminals',
+    href: '/settings/payments',
     description: 'Review your payment connection and field terminals.',
     action: 'Field terminals',
   },
@@ -298,7 +298,7 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
       title:
         w.late + ' ' + t(w.late === 1 ? 'visit past its scheduled end' : 'visits past their scheduled end'),
       detail: t('These visits are still open on the schedule.'),
-      href: '/schedule',
+      href: '/schedule?view=day&date='+data.day,
       action: t('Review schedule'),
     });
   if (data.requests)
@@ -307,7 +307,7 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
       tone: 'blue',
       title: data.requests + ' ' + t(data.requests === 1 ? 'new request' : 'new requests'),
       detail: t('Review incoming service requests.'),
-      href: '/requests',
+      href: '/requests?bucket=open',
       action: t('Review'),
     });
   if (data.quotes)
@@ -317,7 +317,7 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
       title:
         data.quotes + ' ' + t(data.quotes === 1 ? 'quote awaiting a response' : 'quotes awaiting a response'),
       detail: t('Check the quotes you have sent.'),
-      href: '/quotes',
+      href: '/quotes?status=awaiting_response',
       action: t('Follow up'),
     });
   if (data.overdue)
@@ -326,7 +326,7 @@ export function Today({ setupOnly = false, showWork = false }: { setupOnly?: boo
       tone: 'red',
       title: data.overdue + ' ' + t(data.overdue === 1 ? 'overdue invoice' : 'overdue invoices'),
       detail: t('Review outstanding balances and payment history.'),
-      href: '/billing',
+      href: '/billing?status=past%20due',
       action: t('View invoices'),
     });
   if (data.timesheets)

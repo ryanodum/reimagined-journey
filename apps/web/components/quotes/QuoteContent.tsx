@@ -10,6 +10,7 @@ import type {
 import { markedUpPrice } from '../../../../packages/domains/src/quote-pricing';
 import { graph, message } from '../../lib/staff';
 import { ClientGalleryPicker } from './ClientGalleryPicker';
+import { CatalogItemPicker } from '../CatalogItemPicker';
 import { assetUrl, major, minor, uploadAsset, type CatalogItem } from './model';
 
 export type Line = QuoteLineInput & {
@@ -118,11 +119,9 @@ export function QuoteItems({
   priced: boolean;
   problem: (m: string) => void;
 }) {
-  const [search,setSearch]=useState(''),[category,setCategory]=useState('');
-  const [catalogMessage, setCatalogMessage] = useState('');
-  const [catalog, setCatalog] = useState<CatalogItem[] | null>(null);
   const {t}=useWebLocale();
-  const matches=(catalog ?? []).filter(c=>(!category || category===c.categoryName) && (c.name+' '+(c.sku ?? '')).toLowerCase().includes(search.toLowerCase()));
+  const [catalogMessage, setCatalogMessage] = useState('');
+
   function change(i: number, patch: Partial<Line>) {
     update(lines.map((l, n) => (n === i ? { ...l, ...patch } : l)));
   }
@@ -356,41 +355,9 @@ export function QuoteItems({
         >
           Add custom item
         </button>
-        <button
-          type="button"
-          className="secondary"
-          onClick={async () => {
-            try {
-              const d = await graph<{ quoteCatalogChoices: CatalogItem[] }>(
-                'query($client:ID!){quoteCatalogChoices(clientId:$client){id name kind sku categoryName imageAssetId description taxable unitPriceMinor currency ' +
-                  (costs ? 'unitCostMinor' : '') +
-                  '}}',
-                { client: clientId }
-              );
-              setCatalog(d.quoteCatalogChoices.filter((c) => c.currency === currency));
-            } catch (e) {
-              problem(message(e));
-            }
-          }}
-        >
-          Choose from pricebook
-        </button>
+        <CatalogItemPicker clientId={clientId} currency={currency} costs={costs}
+          disabled={lines.length >= 100 || !priced} onAdd={add}/>
       </div>
-      {catalog && (
-        <>
-          <label>Search pricebook<input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
-          <label>Category<select value={category} onChange={e=>setCategory(e.target.value)}>
-            <option value="">All categories</option>{Array.from(new Set(catalog.map(c=>c.categoryName).filter(Boolean))).map(c=><option key={c} value={c!}>{c}</option>)}
-          </select></label>
-          <label>Pricebook item<select value="" onChange={e=>{const item=catalog.find(c=>c.id===e.target.value);if(item){add(item);setCatalog(null);}}}>
-            <option value="">Select an item</option>{matches.map(c=><option key={c.id} value={c.id}>{c.name} · {c.kind}</option>)}</select></label>
-          {matches.filter(c=>c.imageAssetId).map(c=>
-            <button key={c.id} type="button" onClick={()=>{add(c);setCatalog(null);}}>
-              {c.imageAssetId && <img alt="" width="44" src={'/api/pricebook/photos/'+c.imageAssetId+'?client='+clientId}/>} {c.name} · {c.categoryName ?? c.kind}
-            </button>)}
-          {!catalog.length && <Link href="/pricebook">Create a pricebook item</Link>}
-        </>
-      )}
     </section>
   );
 }

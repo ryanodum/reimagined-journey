@@ -28,6 +28,8 @@ export function RoutePanel({
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
+  const [proposal,setProposal]=useState<{order:string;signature:string}>();
+  const [comparison,setComparison]=useState<{label:string;before:string;after:string}[]>([]);
   const [rebalanceDays, setRebalance] = useState(false);
   const [depot, setDepot] = useState(() => ({ startLat: String(resources.routeDepot?.latitude ?? ''), startLon: String(resources.routeDepot?.longitude ?? ''), endLat: '', endLon: '', address: resources.routeDepot?.address ?? '' }));
   const point = (lat: string, lon: string) =>
@@ -61,22 +63,39 @@ export function RoutePanel({
           input,
           'day stops{visitId position pin}'
         );
-      else
-        await dispatchCommand(
-          'optimizeAnytimeRoutes',
-          'DispatchOptimizeInput',
-          input,
-          'day stops{visitId position pin}'
-        );
+      else {
+        const signature=JSON.stringify(body);
+        const expected=proposal?.signature===signature ? proposal.order : null;
+        const {review}=await graph<{review:{routes:Route[];order:string}}>(
+          'mutation($i:DispatchOptimizeInput!,$order:String){review:reviewOfficeRoutes(input:$i,expectedOrder:$order){order routes{memberId day stops{itemId visitId position pin}}}}',
+          {i:input,order:expected});
+        const optimized=review.routes;
+        const title=(id:string)=>items.find(i=>i.id===id)?.title ?? id;
+        setComparison(optimized.map(result=>{
+          const before=routes.find(r=>r.memberId===result.memberId && r.day===result.day)?.stops.map(s=>s.itemId)
+            ?? items.filter(i=>i.visitId && i.day===result.day && !i.startsAt && i.state==='open' && i.memberIds.includes(result.memberId)).map(i=>i.id);
+          return {label:result.day+' · '+(resources.members.find(m=>m.id===result.memberId)?.name || ''),
+            before:before.map(title).join(' → ') || '—',after:result.stops.map(s=>title(s.itemId)).join(' → ') || '—'};
+        }));
+        if (!expected) {
+          setProposal({signature,order:review.order});
+          setNotice(optimized.length ? 'Review the stop order before saving.' : 'No eligible stops for this selection.');
+          return;
+        }
+      }
+      setProposal(undefined);
       await refresh();
       setNotice(op === 'pin' ? 'Route endpoint saved.' : 'Route order saved.');
       key.current = { id: '', payload: '' };
     } catch (e) {
+      setProposal(undefined);
       setError(message(e));
     } finally {
       setBusy(false);
     }
   }
+  const routeInput={memberId:member||null,fromDay:day,days,startPoint,endPoint,rebalanceDays};
+  const reviewed=proposal?.signature===JSON.stringify(routeInput);
   return (
     <Panel title="Route planning" close={close}>
       <Alert>{error}</Alert>
@@ -153,6 +172,8 @@ export function RoutePanel({
         )}
         <fieldset>
           <legend>Route endpoints</legend>
+          <label>Default depot address<input value={depot.address} onChange={e=>setDepot({...depot,address:e.target.value,startLat:'',startLon:''})}/></label>
+          <details><summary>Coordinate overrides</summary>
           {(
             [
               ['startLat', 'Start latitude'],
@@ -171,21 +192,21 @@ export function RoutePanel({
               />
             </label>
           ))}
-          <label>
-            Default depot address{' '}
-            <input value={depot.address} onChange={(e) => setDepot({ ...depot, address: e.target.value })} />
-          </label>
+          </details>
           <button
             type="button"
-            disabled={!depot.address.trim() || !startPoint}
+            disabled={!depot.address.trim() || incomplete}
             onClick={async () => {
               if (busy) return;
               setBusy(true);
               setError('');
               try {
+                const resolved=startPoint ?? (await graph<{depotCoordinates:{latitude:number;longitude:number}}>(
+                  'query($address:String!){depotCoordinates(address:$address)}',{address:depot.address})).depotCoordinates;
                 await graph('mutation($i:DispatchDepotInput!){setRouteDepot(input:$i)}', {
-                  i: { commandId: crypto.randomUUID(), address: depot.address, point: startPoint },
+                  i: { commandId: crypto.randomUUID(), address: depot.address.trim(), point: resolved },
                 });
+                setDepot({...depot,startLat:String(resolved.latitude),startLon:String(resolved.longitude)});
                 setNotice('Default depot saved.');
                 await refresh();
               } catch (e) {
@@ -198,22 +219,17 @@ export function RoutePanel({
         </fieldset>
         <button
           className="primary"
-          disabled={!resources.members.length || incomplete}
+          disabled={!resources.members.length || incomplete || (reviewed && !comparison.length)}
           type="button"
           onClick={() =>
-            perform('optimize', {
-              memberId: member || null,
-              fromDay: day,
-              days,
-              startPoint,
-              endPoint,
-              rebalanceDays,
-            })
+            perform('optimize', routeInput)
           }
         >
-          {member ? 'Optimize route' : 'Optimize team routes'}
+          {reviewed ? 'Save reviewed routes' : 'Preview optimized routes'}
         </button>
       </fieldset>
+      {comparison.length>0 && <section><h3>Route changes</h3>{comparison.map(r=><div key={r.label}><strong>{r.label}</strong>
+        <p>Before · {r.before}</p><p>After · {r.after}</p></div>)}</section>}
       {member && <MasterRoute memberId={member} day={day} items={items} refresh={refresh} />}
     </Panel>
   );

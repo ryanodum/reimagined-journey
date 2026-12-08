@@ -71,6 +71,7 @@ function payload(draft: Draft, quote: StaffQuote): QuoteDraftInput {
   };
 }
 export function QuoteEditor({ id }: { id: string }) {
+  const [sendOpen,setSendOpen]=useState(false);
   const { t } = useWebLocale();
   const { role } = useWorkspace(),
     admin = ['owner', 'admin'].includes(role),
@@ -250,6 +251,7 @@ export function QuoteEditor({ id }: { id: string }) {
           <p>{quote.clientName}</p>
         </div>
         <div>
+          {editable && <button className="primary" disabled={dirty || busy} onClick={()=>{setSendOpen(true);requestAnimationFrame(()=>document.getElementById('quote-send')?.scrollIntoView());}}>Send quote</button>}
           {editable && quote.canEditPrices && (
             <Link
               className="secondary"
@@ -605,7 +607,7 @@ export function QuoteEditor({ id }: { id: string }) {
               <Alert>{benefits?.error || financing?.error}</Alert>
             </section>
           )}
-          <QuoteActions quote={quote} dirty={dirty} reload={load} notify={setNotice} problem={setError} />
+          <QuoteActions sendOpen={sendOpen} setSendOpen={setSendOpen} quote={quote} dirty={dirty} reload={load} notify={setNotice} problem={setError} />
         </aside>
       </div>
     </section>
