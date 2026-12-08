@@ -22,6 +22,7 @@
     "test:policy": "node --test packages/policy/test/*.test.mjs",
     "test:worker": "bash tools/core-database.sh worker-test",
     "check:core": "npm run typecheck:core && npm run test:policy && npm run test:core && npm run test:worker",
+    "dev:demo": "bash tools/core-database.sh demo",
     "dev:workspace": "bash tools/core-database.sh workspace",
     "test:browser": "bash tools/core-database.sh browser-test",
     "test:service-lifecycle": "bash tools/core-database.sh browser-test lifecycle",

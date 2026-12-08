@@ -247,6 +247,23 @@ export async function issueStage(
     net = money(s.amount_minor) - tax;
   const d = day(when),
     due = s.due_day ?? d;
+  // Earlier invoices retain their snapshots. The final net installment absorbs
+  // the rounding residual, including adjustments to the underlying job cost.
+  const allocation = (await db.query(`SELECT p.material::text,
+      coalesce(sum(round(l.quantity*l.unit_cost_minor)),0)::text used_cost,
+      coalesce(sum(l.net_minor),0)::text used_net
+    FROM fsm.one_off_profit($1,$2,$3) p
+    LEFT JOIN progress_stages earlier ON earlier.tenant_id=$1 AND earlier.contract_id=$4 AND earlier.id<>$5
+    LEFT JOIN invoices i ON i.tenant_id=$1 AND i.progress_stage_id=earlier.id AND i.state<>'void'
+    LEFT JOIN invoice_lines l ON l.tenant_id=$1 AND l.invoice_id=i.id GROUP BY p.material`,
+    [t,job,d,r.id,s.id])).rows[0];
+  const contractTax = (r.tax_snapshot as TaxPart[]).reduce((sum, part) => sum + BigInt(part.minor), 0n);
+  const contractNet = BigInt(r.scope_total_minor) - contractTax;
+  const remainingNet = contractNet - BigInt(allocation.used_net);
+  const remainingCost = BigInt(allocation.material) - BigInt(allocation.used_cost);
+  const proportionalCost = contractNet > 0n ? (BigInt(allocation.material) * net + contractNet / 2n) / contractNet : 0n;
+  const stageCost = remainingCost <= 0n ? 0n :
+    remainingNet === net || proportionalCost > remainingCost ? remainingCost : proportionalCost;
   const inv = await issueInvoiceDocument(db, {
     tenantId: t,
     clientId: j.client_id,
@@ -261,7 +278,7 @@ export async function issueStage(
     progressStageId: s.id,
     taxProfileId: r.tax_profile_id,
     allowPartial: false,
-    lines: [{ description: s.label, quantity: '1', unitPriceMinor: net.toString(), taxable: tax !== 0n }],
+    lines: [{ description: s.label, quantity: '1', unitPriceMinor: net.toString(), unitCostMinor: stageCost.toString(), taxable: tax !== 0n }],
   });
   if (s.target_credit_id) await applyDeposit(db, t, inv, s.target_credit_id, job, actor, d);
   if (!s.issued_at) await db.query('UPDATE progress_stages SET issued_at=now() WHERE tenant_id=$1 AND id=$2', [t, s.id]);

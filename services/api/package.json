@@ -8,6 +8,7 @@
     "@fsm/contracts": "workspace:*",
     "@fsm/policy": "workspace:*",
     "@fsm/domains": "workspace:*",
+    "ioredis": "^5.11.1",
     "fastify": "^5",
     "graphql-yoga": "^5",
     "graphql": "^16",

@@ -160,7 +160,8 @@ export async function divisionalPnlReport(
   return (
     await db.query(
       `WITH units AS (
-    SELECT * FROM business_units WHERE tenant_id=$1 AND ($4::uuid IS NULL OR id=$4)
+    SELECT id,name,currency,monthly_revenue_goal_minor FROM business_units WHERE tenant_id=$1 AND ($4::uuid IS NULL OR id=$4)
+    UNION ALL SELECT NULL::uuid,'Unassigned',currency,NULL FROM tenants WHERE id=$1 AND $4 IS NULL
   ), postings AS (
     SELECT i.id invoice,i.business_unit_id unit,i.currency,e.id entry,CASE WHEN e.id=i.issue_entry_id THEN 1 ELSE -1 END sign
       ,e.id=i.issue_entry_id AND NOT EXISTS (SELECT FROM journal_entries rev WHERE rev.tenant_id=i.tenant_id
@@ -216,17 +217,17 @@ export async function divisionalPnlReport(
         WHERE $6 AND e.tenant_id=$1 AND e.expense_on BETWEEN $2 AND $3 GROUP BY 1,2
     ) amounts GROUP BY 1,2
   ), currencies AS (
-    SELECT id unit,currency FROM units UNION SELECT unit,currency FROM sales UNION SELECT unit,currency FROM cash
+    SELECT id unit,currency FROM units WHERE id IS NOT NULL UNION SELECT unit,currency FROM sales UNION SELECT unit,currency FROM cash
     UNION SELECT unit,currency FROM quotes_kpi UNION SELECT unit,currency FROM costs
   ), totals AS (
     SELECT u.id,u.name,k.currency,coalesce(s.revenue,0) revenue,coalesce(c.collected,0) collected,
       coalesce(costs.material,0) material,coalesce(costs.labor,0) labor,coalesce(costs.expenses,0) expenses,
       q.conversion,round(s.issued/nullif(s.tickets,0)) ticket,
       CASE WHEN k.currency=u.currency THEN u.monthly_revenue_goal_minor END goal
-    FROM currencies k JOIN units u ON u.id=k.unit LEFT JOIN sales s ON (s.unit,s.currency)=(k.unit,k.currency)
-    LEFT JOIN cash c ON (c.unit,c.currency)=(k.unit,k.currency) LEFT JOIN costs ON (costs.unit,costs.currency)=(k.unit,k.currency)
-    LEFT JOIN quotes_kpi q ON (q.unit,q.currency)=(k.unit,k.currency)
-  ) SELECT id "businessUnitId",name,currency,revenue::text "invoicedRevenueMinor",collected::text "collectedRevenueMinor",
+    FROM currencies k JOIN units u ON u.id IS NOT DISTINCT FROM k.unit LEFT JOIN sales s ON s.unit IS NOT DISTINCT FROM k.unit AND s.currency=k.currency
+    LEFT JOIN cash c ON c.unit IS NOT DISTINCT FROM k.unit AND c.currency=k.currency LEFT JOIN costs ON costs.unit IS NOT DISTINCT FROM k.unit AND costs.currency=k.currency
+    LEFT JOIN quotes_kpi q ON q.unit IS NOT DISTINCT FROM k.unit AND q.currency=k.currency
+  ) SELECT coalesce(id::text,'unassigned') "businessUnitId",name,currency,revenue::text "invoicedRevenueMinor",collected::text "collectedRevenueMinor",
     CASE WHEN $6 THEN material::text END "materialCostMinor",CASE WHEN $6 THEN labor::text END "laborCostMinor",
     CASE WHEN $6 THEN expenses::text END "expensesMinor",CASE WHEN $6 THEN (revenue-material-labor-expenses)::text END "grossProfitMinor",
     CASE WHEN $6 THEN round(100*(revenue-material-labor-expenses)/nullif(revenue,0),2)::float8 END "grossMarginPct",

@@ -1,3 +1,4 @@
+import { writeFile, rename, rm } from 'node:fs/promises';
 import { recurringTransaction } from '../../../packages/domains/src/recurring-transaction.ts';
 import { processReplenishment } from './replenishment.ts';
 import { processMemberships } from './memberships.ts';
@@ -286,6 +287,8 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
   }
 }
 
+// Orchestrators compare mtime with twice the configured discovery interval.
+const heartbeat = process.env.FSM_WORKER_HEARTBEAT_FILE;
 const assignments = new Map<string, () => Promise<void>>();
 try {
   const interval = Number(process.env.FSM_WORKER_DISCOVERY_INTERVAL_MS ?? 30000);
@@ -313,10 +316,18 @@ try {
       }
       for (const id of desired) if (!assignments.has(id)) assignments.set(id,assign(id));
     }
+    if (heartbeat && desired) {
+      try {
+        await pool.query('SELECT 1');
+        await writeFile(heartbeat + '.' + process.pid, JSON.stringify({pid:process.pid, tenants:assignments.size, at:new Date()}), {mode:0o600});
+        await rename(heartbeat + '.' + process.pid, heartbeat);
+      } catch { console.error('Worker readiness heartbeat unavailable'); }
+    }
     await delay(interval,undefined,{signal:stop.signal}).catch(() => {});
   } while (!stop.signal.aborted);
 } finally {
   stop.abort();
+  if (heartbeat) await rm(heartbeat, {force:true}).catch(() => {});
   await Promise.all([...assignments.values()].map(release => release()));
   queueConnections.close();
   await pool.end();

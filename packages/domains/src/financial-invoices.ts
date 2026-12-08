@@ -30,6 +30,7 @@ export interface InvoiceLine {
   discountBps?: number;
 }
 export interface IssueInput {
+  businessUnitId?: string | null;
   projectBilling?: 'progress' | 'release';
   appliedTerm?: {id:string|null;label:string};
   draftOnly?: boolean;
@@ -411,8 +412,8 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
   await db.query(
     `INSERT INTO invoices(tenant_id,id,number,client_id,property_id,progress_stage_id,state,currency,issued_on,due_on,tax_profile_id,discount_order,subtotal_minor,discount_minor,tax_minor,allow_card,allow_ach,allow_customer_partial,member_discount,financial_source_key,issue_hash,created_by,billing_schedule_id,billing_cycle_on,import_id,billing_terms_id,applied_term_label,replaces_invoice_id,business_unit_id)
  VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$27,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-   (SELECT (array_agg(DISTINCT j.business_unit_id))[1] FROM jobs j WHERE j.tenant_id=$1 AND j.id=ANY($28::uuid[])
-    HAVING count(DISTINCT j.business_unit_id)=1 AND count(j.business_unit_id)=count(*)))`,
+   coalesce($29::uuid,(SELECT (array_agg(DISTINCT j.business_unit_id))[1] FROM jobs j WHERE j.tenant_id=$1 AND j.id=ANY($28::uuid[])
+    HAVING count(DISTINCT j.business_unit_id)=1 AND count(j.business_unit_id)=count(*))))`,
     [
       t,
       invoice,
@@ -439,6 +440,7 @@ export async function issueInvoiceDocument(db: PoolClient, i: IssueInput): Promi
       i.importId ?? null,
       i.appliedTerm?.id ?? null, i.appliedTerm?.label ?? null, i.replacesInvoiceId ?? null, appliedMembership ? JSON.stringify(appliedMembership) : null,
       i.consolidatedJobIds ?? (i.jobId ? [i.jobId] : []),
+      i.businessUnitId ?? null,
     ]
   );
   for (const source of i.consolidatedJobIds ?? (i.jobId ? [i.jobId] : []))

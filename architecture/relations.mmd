@@ -714,6 +714,7 @@ erDiagram
   business_sites ||..o{ site_visits : "tenant_id,site_id"
   business_units ||..o{ capacity_buckets : "tenant_id,business_unit_id"
   business_units |o..o{ clients : "tenant_id,business_unit_id"
+  business_units |o..o{ commercial_projects : "tenant_id,business_unit_id"
   business_units |o..o{ invoices : "tenant_id,business_unit_id"
   business_units |o..o{ jobs : "tenant_id,business_unit_id"
   business_units |o..o{ members : "tenant_id,business_unit_id"

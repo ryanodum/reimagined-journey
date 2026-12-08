@@ -553,7 +553,7 @@ class LiveBooks implements BookRail {
   }
   private async pullPage(db: PoolClient, c: BookConnection, cursor: string | null, since: Date) {
     // A continuation freezes the search window across worker restarts.
-    const resume = cursor?.startsWith('{') ? JSON.parse(cursor) as {start:string;until:string;entity:number;page:number} : undefined;
+    const resume = cursor?.startsWith('{') ? JSON.parse(cursor) as {start:string;until:string;entity:number;page:number;position?:number;boundary?:number;seen?:string[]} : undefined;
     const start = resume?.start ?? new Date(cursor ?? since).toISOString();
     const until = resume?.until ?? new Date().toISOString();
     const changes: RemoteChange[] = [];
@@ -590,21 +590,46 @@ class LiveBooks implements BookRail {
         Authorization: 'Bearer ' + c.access,
         Accept: 'application/json',
       };
+      let position = resume?.entity === index ? resume.position : undefined;
+      const boundary = resume?.entity === index ? resume.boundary : undefined;
+      const seen = new Set(resume?.entity === index ? resume.seen : []);
       if (qbo) {
         const activeFilter = kind === 'customer' || kind === 'item' ? ' AND Active IN (true,false)' : '';
-        url.searchParams.set(
-          'query',
-          `SELECT * FROM ${entity} WHERE Metadata.LastUpdatedTime >= '${start}' AND Metadata.LastUpdatedTime <= '${until}'${activeFilter} ORDERBY Metadata.LastUpdatedTime STARTPOSITION ${1 + (page - 1) * 500} MAXRESULTS 500`,
-        );
+        const condition = `FROM ${entity} WHERE MetaData.LastUpdatedTime >= '${start}' AND MetaData.LastUpdatedTime <= '${until}'${activeFilter}`;
+        // Read the fixed window backwards. Edits leaving it can only shift an
+        // unread record towards a smaller offset, which we have yet to visit.
+        if (position === undefined) {
+          url.searchParams.set('query', 'SELECT COUNT(*) ' + condition);
+          const count = (await jsonFetch(url, {headers})).QueryResponse?.totalCount;
+          if (!Number.isSafeInteger(count) || count < 0) throw new BookError('temporary', 'Invalid provider change count.');
+          position = 1 + Math.max(0, count - 500);
+        }
+        url.searchParams.set('query', `SELECT * ${condition} ORDERBY MetaData.LastUpdatedTime, Id STARTPOSITION ${position} MAXRESULTS 500`);
       } else {
         headers['Xero-tenant-id'] = c.account;
         headers['If-Modified-Since'] = start.replace('T', ' ').slice(0, 19);
         if (kind !== 'item') url.searchParams.set('page', String(page));
       }
       const response = await jsonFetch(url, { headers });
+      if (qbo && (!response.QueryResponse || typeof response.QueryResponse !== 'object'))
+        throw new BookError('temporary', 'Invalid QuickBooks query response.');
       const rows: Json[] = qbo ? (response.QueryResponse?.[entity] ?? []) : response[collection];
       if (!Array.isArray(rows)) throw new BookError('temporary', 'Invalid provider change page.');
+      let nextBoundary = boundary;
+      let nextSeen = new Set(seen);
       for (const r of rows) {
+        if (qbo) {
+          const time = Date.parse(r.MetaData?.LastUpdatedTime);
+          if (!Number.isFinite(time) || !r.Id || r.SyncToken == null)
+            throw new BookError('temporary', 'Invalid QuickBooks change watermark.');
+          const key = JSON.stringify([String(r.Id),String(r.SyncToken)]);
+          if (nextBoundary === undefined || time < nextBoundary) {
+            nextBoundary = time;
+            nextSeen = new Set();
+          }
+          if (time === nextBoundary) nextSeen.add(key);
+          if (boundary !== undefined && (time > boundary || time === boundary && seen.has(key))) continue;
+        }
         if (
           !qbo &&
           ((kind === 'invoice' && r.Type !== 'ACCREC') ||
@@ -649,13 +674,16 @@ class LiveBooks implements BookRail {
           raw: r,
         });
       }
-      const fullPage=(qbo || kind!=='item') && rows.length >= (qbo ? 500 : 100);
+      const fullPage=qbo ? position! > 1 : kind!=='item' && rows.length >= 100;
       const nextEntity=fullPage ? index : index+1;
       if (nextEntity<entities.length) return {
-        cursor:JSON.stringify({start,until,entity:nextEntity,page:fullPage ? page+1 : 1}),changes,more:true,
+        cursor:JSON.stringify({start,until,entity:nextEntity,page:fullPage ? page+1 : 1,
+          ...(qbo && fullPage ? {position:Math.max(1,position!-499),boundary:nextBoundary,seen:[...nextSeen]} : {})}),changes,more:true,
       };
     }
-    return { cursor: until, changes };
+    // QBO timestamps have second resolution. Re-read the boundary second on
+    // the next pull; reconciliation already keys acknowledgments by Id and SyncToken.
+    return { cursor: qbo ? until.slice(0,19) + 'Z' : until, changes };
   }
   async directory(_db: PoolClient, c: BookConnection, kind: 'customer' | 'item', offset?: number) {
     if (c.provider !== 'qbo') throw new BookError('validation', 'Xero has no initial directory import.');
@@ -663,7 +691,7 @@ class LiveBooks implements BookRail {
       result: DirectoryEntry[] = [];
     for (let start = 1 + (offset ?? 0); ; start += 500) {
       const url = new URL(qboBase(c.account) + 'query');
-      url.searchParams.set('query', 'SELECT * FROM ' + name + ' STARTPOSITION ' + start + ' MAXRESULTS 500');
+      url.searchParams.set('query', 'SELECT * FROM ' + name + ' ORDERBY Id STARTPOSITION ' + start + ' MAXRESULTS 500');
       const r = await jsonFetch(url, {
         headers: { Authorization: 'Bearer ' + c.access, Accept: 'application/json' },
       });

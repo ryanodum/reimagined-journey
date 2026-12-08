@@ -42,7 +42,7 @@ async function proxy(req: NextRequest, { params }: { params: Promise<{ path: str
   const credential = req.cookies.get(name)?.value;
   if (action !== 'login' && !credential)
     return NextResponse.json({ error: { message: 'Sign in as an assigned bookkeeper.' } }, { status: 401 });
-  const origin = new URL(process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4100');
+  const origin = new URL(process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:4000');
   const target = new URL('/v1/bookkeepers/' + action, origin);
   const r = await proxyFetch(target, {
     method: req.method,

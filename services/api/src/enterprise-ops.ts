@@ -28,7 +28,7 @@ export function registerProjectDownloads(
 }
 export const enterpriseOpsSchema = `
   type CommercialProject {
-    id:ID!, projectNumber:String!, name:String!, description:String, clientId:ID!, propertyId:ID, status:String!,
+    id:ID!, projectNumber:String!, businessUnitId:ID, name:String!, description:String, clientId:ID!, propertyId:ID, status:String!,
     currency:String!, contractValueMinor:String!, retainageBps:Int!, startOn:String, targetEndOn:String, phases:[CommercialProjectPhase!]!
   }
   type CommercialProjectPhase {jobId:ID!, phaseName:String!, phasePosition:Int!, budgetMinor:String!}
@@ -48,9 +48,9 @@ export const enterpriseOpsSchema = `
   extend type Query {sovWorkspace(input:CommercialProjectKey!):Answers!}
   extend type Mutation {saveSovLine(input:SovLineInput!):WaveRecord!,deleteSovLine(input:DeleteSovInput!):WaveRecord!,sendLienWaiver(input:SendLienInput!):WaveRecord!}
   input CommercialProjectKey {projectId:ID!}
-  input CommercialProjectInput {commandId:ID!, projectNumber:String!, clientId:ID!, propertyId:ID, name:String!, description:String, status:String,
+  input CommercialProjectInput {businessUnitId:ID, commandId:ID!, projectNumber:String!, clientId:ID!, propertyId:ID, name:String!, description:String, status:String,
     currency:String!, contractValueMinor:String!, retainageBps:Int, startOn:String, targetEndOn:String}
-  input CommercialProjectUpdate {commandId:ID!, projectId:ID!, name:String, description:String, status:String,
+  input CommercialProjectUpdate {businessUnitId:ID, commandId:ID!, projectId:ID!, name:String, description:String, status:String,
     contractValueMinor:String, retainageBps:Int, startOn:String, targetEndOn:String}
   input CommercialPhaseInput {commandId:ID!, projectId:ID!, jobId:ID!, phaseName:String!, phasePosition:Int, budgetMinor:String}
   input ProjectProgressInput {commandId:ID!, projectId:ID!, useSov:Boolean, amountMinor:String, issuedOn:String!, dueOn:String!}

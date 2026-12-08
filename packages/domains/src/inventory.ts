@@ -298,9 +298,17 @@ async function post(db: Db, c: Context, i: Posting, kind: string, delta: string)
     [t, key, allocation ? '0' : delta, allocation ? delta : '0'],
   );
   if (!r.rowCount) return conflict('Insufficient available stock or allocation.');
+  let unitCostMinor = i.unitCostMinor;
+  if (kind === 'deduct' && i.jobId) {
+    const item = (await db.query(`SELECT c.unit_cost_minor FROM catalog_items c
+      JOIN jobs j ON j.tenant_id=c.tenant_id AND j.currency=c.currency
+      WHERE c.tenant_id=$1 AND c.id=$2 AND j.id=$3 FOR SHARE OF c`, [t, i.catalogItemId, i.jobId])).rows[0];
+    if (!item) return conflict('Catalog and job currencies must match.');
+    unitCostMinor = item.unit_cost_minor;
+  }
   const movement = await db.query(
-    `INSERT INTO inventory_movements(tenant_id,location_id,counterparty_location_id,catalog_item_id,kind,quantity_delta,unit_cost_minor,job_id,visit_id,purchase_order_id,notes,created_by)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+    `INSERT INTO inventory_movements(tenant_id,location_id,counterparty_location_id,catalog_item_id,kind,quantity_delta,unit_cost_minor,job_id,visit_id,purchase_order_id,notes,created_by,cost_only)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
     [
       t,
       i.locationId,
@@ -308,12 +316,13 @@ async function post(db: Db, c: Context, i: Posting, kind: string, delta: string)
       i.catalogItemId,
       kind,
       delta,
-      i.unitCostMinor,
+      unitCostMinor,
       i.jobId,
       i.visitId,
       i.orderId,
       i.notes,
       c.actor.memberId,
+      kind === 'deduct' && !!i.jobId && i.billToJob === false,
     ],
   );
   if (kind === 'deduct' && i.jobId && (i.billToJob ?? true)) {

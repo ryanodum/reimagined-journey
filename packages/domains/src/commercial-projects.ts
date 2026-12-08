@@ -23,6 +23,7 @@ type Context = WorkContext;
 type Command = { commandId: string };
 type ProjectKey = { projectId: string };
 type Terms = {
+  businessUnitId?: string | null;
   name: string;
   description?: string | null;
   status?: string;
@@ -57,10 +58,11 @@ function terms(i: Terms) {
     i.retainageBps ?? 0,
     i.startOn ? day(i.startOn) : null,
     i.targetEndOn ? day(i.targetEndOn) : null,
+    i.businessUnitId ? id(i.businessUnitId) : null,
   ];
 }
 
-const projectFields = `p.id,p.project_number "projectNumber",p.client_id "clientId",p.property_id "propertyId",
+const projectFields = `p.id,p.business_unit_id "businessUnitId",p.project_number "projectNumber",p.client_id "clientId",p.property_id "propertyId",
   p.name,p.description,p.status,p.currency,p.contract_value_minor::text "contractValueMinor",p.retainage_bps "retainageBps",
   p.start_on::text "startOn",p.target_end_on::text "targetEndOn"`;
 
@@ -110,8 +112,8 @@ export async function createCommercialProject(
       (
         await db.query(
           `INSERT INTO commercial_projects(tenant_id,project_number,client_id,property_id,currency,created_by,
-        name,description,status,contract_value_minor,retainage_bps,start_on,target_end_on)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(tenant_id,project_number) DO NOTHING RETURNING id`,
+        name,description,status,contract_value_minor,retainage_bps,start_on,target_end_on,business_unit_id)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT(tenant_id,project_number) DO NOTHING RETURNING id`,
           [
             c.actor.tenantId,
             required(i.projectNumber, 120),
@@ -133,7 +135,7 @@ export async function updateCommercialProject(db: Db, c: Context, i: Command & P
     return (
       await db.query(
         `UPDATE commercial_projects SET name=$3,description=$4,status=$5,contract_value_minor=$6,
-      retainage_bps=$7,start_on=$8,target_end_on=$9,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING id`,
+      retainage_bps=$7,start_on=$8,target_end_on=$9,business_unit_id=$10,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING id`,
         [c.actor.tenantId, current.id, ...terms({ ...current, ...i } as Terms)],
       )
     ).rows[0];
@@ -273,6 +275,7 @@ export async function issueProjectProgressInvoice(
       clientId: p.clientId,
       propertyId: p.propertyId,
       memberId: c.actor.memberId,
+      businessUnitId: p.businessUnitId,
       projectBilling: 'progress',
       sourceKey: 'project/draw/' + i.commandId,
       issuedOn: day(i.issuedOn),
@@ -358,6 +361,7 @@ export async function releaseProjectRetainage(
       propertyId: p.propertyId,
       memberId: c.actor.memberId,
       sourceKey: 'project/release/' + i.commandId,
+      businessUnitId: p.businessUnitId,
       projectBilling: 'release',
       issuedOn: i.issuedOn,
       dueOn: day(i.dueOn),

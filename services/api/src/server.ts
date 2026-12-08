@@ -31,6 +31,7 @@ import {recurringBillingSchema,recurringBillingResolvers,registerRecurringHubRou
 import {mediaLibrarySchema,mediaLibraryResolvers,registerMediaLibraryRoutes} from './media-library.ts';
 import {invoiceImportSchema,invoiceImportResolvers,registerInvoiceImports} from './invoice-imports.ts';
 import {financialSchema,financialResolvers} from './financial.ts';
+import { registerHealth } from './health.ts';
 import {registerInvoiceCheckout,InvoiceRailError} from './invoice-checkout.ts';
 import { CrmError } from '../../../packages/domains/src/crm.ts';
 import {WorkError} from '../../../packages/domains/src/workforce-access.ts';
@@ -277,7 +278,8 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   const tls = (request: FastifyRequest) => ('encrypted' in request.raw.socket && request.raw.socket.encrypted === true) || secureProxy(request);
   app.addHook('onRequest', async (request, reply) => {
     reply.header('cache-control','no-store').header('x-content-type-options','nosniff');
-    if ((options.requireTls ?? process.env.NODE_ENV==='production') && !tls(request)) {
+    const probe = request.method === 'GET' && ['/health','/ready'].includes(request.routeOptions.url ?? '');
+    if (!probe && (options.requireTls ?? process.env.NODE_ENV==='production') && !tls(request)) {
       return failure(reply,403,'tls_required','Secure transport is required.');
     }
   });
@@ -336,7 +338,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   registerHubQuotes(app,publicPool);
   registerWalletRoutes(app,publicPool);
   registerCustomerBanks(app,publicPool);
-  registerInvoiceCheckout(app,publicPool);
+  registerHealth(app, appPool);
   registerRecurringHubRoutes(app,publicPool);
   async function staffActor(request: FastifyRequest) {
     const actor = await authenticate(identityPool, bearer(request));
@@ -347,6 +349,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     return actor;
   }
   const staffSession=async(request:FastifyRequest):Promise<ApiContext>=>({actor:await staffActor(request),appPool,transport:tls(request)?'tls':'authenticated_service'});
+  registerInvoiceCheckout(app,publicPool,staffSession);
   registerQuoteMedia(app,staffSession);
   registerFieldSync(app,staffSession);
   registerStaffInvitations(app,publicPool,identityPool,staffSession);
