@@ -314,10 +314,10 @@ export class FieldDayStore {
     await this.cleanup();
   }
   // Store navigation with the already tenant/member-specific database, including offline restarts.
-  async preference(key: 'tab' | 'search' | `terminal:${string}`) {
+  async preference(key: 'tab' | 'search' | 'treatment.choices' | `terminal:${string}`) {
     return (await this.sql.all<{ v: string }>('SELECT v FROM installation WHERE k=?', key))[0]?.v ?? '';
   }
-  setPreference(key: 'tab' | 'search' | `terminal:${string}`,  value: string) {
+  setPreference(key: 'tab' | 'search' | 'treatment.choices' | `terminal:${string}`,  value: string) {
     return this.tx(() => this.sql.run('INSERT OR REPLACE INTO installation VALUES(?,?)', key, value));
   }
   async reserveTerminal(visitId: string, invoiceId: string, serverKey?: string) {

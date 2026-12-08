@@ -74,9 +74,10 @@ export function Draft({
   q,
   page,
   adopt,
-  dirtyChanged,
+  dirtyChanged, present,
   admin,
 }: {
+  present: () => void;
   admin: boolean;
   q: StaffQuote;
   page: Page;
@@ -219,6 +220,7 @@ export function Draft({
     <View style={s.section}>
       <Notice text={error} error />
       <Notice text={notice} />
+      <Button disabled={busy || changed.length>0} variant="primary" onPress={present}>{t('Present to customer')}</Button>
       {page === 'Details' && (
         <>
           <Heading small>{t('Quote details')}</Heading>
@@ -429,7 +431,7 @@ export function Draft({
               }}>{t('Remove option')}</Button>
             </View>)}
             <Button disabled={busy || options.length>=10} onPress={()=>{touch('options');setOptions([...options,{
-              id:commandId(),name:['Good','Better','Best'][options.length]??t('New option'),summary:'',position:options.length+1,isRecommended:false}]);}}>{t('Add proposal option')}</Button>
+              id:commandId(),name:['Good','Better','Best'][options.length]??t('New option'),summary:'',position:options.length+1,isRecommended:options.length===1 && !options.some(o=>o.isRecommended)}]);}}>{t('Add proposal option')}</Button>
             <MobilePricebookPicker clientId={q.clientId} currency={q.currency} costs={q.canEditCosts} onSelect={item=>{
               const l={...emptyLine(),catalogItemId:item.id,name:item.name,description:item.description??'',
                 price:minorText(item.unitPriceMinor,q.currency),cost:minorText(item.unitCostMinor??null,q.currency),useDocumentTax:item.taxable,taxBps:0};

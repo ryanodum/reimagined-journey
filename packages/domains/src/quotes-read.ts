@@ -197,6 +197,9 @@ export function presentSnapshot(
     depositBps: showTotal ? snapshot.depositBps : null,
     globalDiscountFixedMinor: showTotal ? snapshot.globalDiscountFixedMinor ?? '0' : null,
     globalDiscountBps: showTotal ? snapshot.globalDiscountBps : 0,
+    subtotalMinor: showTotal ? price.subtotalMinor : null,
+    taxMinor: showTotal ? price.taxMinor : null,
+    discountMinor: showTotal ? price.discountMinor : null,
     totalMinor: showTotal ? price.totalMinor : null,
     depositMinor: showTotal ? price.depositMinor : null,
     lines: snapshot.lines.map((l, i) => ({

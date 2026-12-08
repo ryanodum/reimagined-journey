@@ -3,9 +3,11 @@ import { View } from 'react-native';
 import type { DayVisit } from '../../../../packages/contracts/src/field-offline';
 import { FieldText as Text } from '../FieldText';
 import { Button, Heading, Input, Notice, s } from '../ui';
-import { describe, graph } from '../transport';
+import { describe, graph, request, type Viewer } from '../transport';
 import { t } from '../locale';
 import { money, fromMoney, minorText, reusableCommand } from '../quotes';
+import { LocalDateTime, localNow } from './LocalDateTime';
+import { fieldStorage } from './local';
 import { MobilePricebookPicker } from '../QuotePickers';
 
 type Choice = { id: string; name: string };
@@ -109,19 +111,25 @@ const jobFields =
 const tabs = ['Job billing', 'Equipment', 'Memberships', 'Treatments'] as const;
 export function VisitServices({
   visit,
-  memberId,
+  viewer,newQuote,
   pendingParts,
   checkBilling,
 }: {
   visit: DayVisit;
-  memberId: string;
+  viewer:Viewer;newQuote:(client:string,property:string|null)=>Promise<void>;
   pendingParts: boolean;
   checkBilling: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<(typeof tabs)[number] | null>(null);
+  const quoteAction=useAction();
   return (
     <View style={s.panel}>
       <Heading small>{t('Visit services')}</Heading>
+      <Button onPress={()=>void quoteAction.run(async()=>{
+        const {job}=await graph<{job:Job}>('query($id:ID!){job(id:$id){clientId propertyId}}',{id:visit.jobId});
+        await newQuote(job.clientId,job.propertyId);
+      },'')} disabled={quoteAction.busy}>{t('New quote for client')}</Button>
+      {quoteAction.feedback}
       <View style={s.row}>
         {tabs.map((v) => (
           <Button
@@ -138,7 +146,7 @@ export function VisitServices({
           key={tab}
           tab={tab}
           visit={visit}
-          memberId={memberId}
+          viewer={viewer}
           pendingParts={pendingParts}
           checkBilling={checkBilling}
         />
@@ -146,16 +154,16 @@ export function VisitServices({
     </View>
   );
 }
-function VisitService({
+export function VisitService({
   tab,
   visit,
-  memberId,
+  viewer,onIssued,
   pendingParts,
   checkBilling,
 }: {
   tab: (typeof tabs)[number];
   visit: DayVisit;
-  memberId: string;
+  viewer:Viewer; onIssued?:(id:string)=>void;
   pendingParts: boolean;
   checkBilling: () => Promise<void>;
 }) {
@@ -168,7 +176,7 @@ function VisitService({
     case 'Job billing':
       return (
         <JobBilling
-          initial={data.job}
+          initial={data.job} onIssued={onIssued}
           day={visit.localDay}
           pendingParts={pendingParts}
           checkBilling={checkBilling}
@@ -179,12 +187,12 @@ function VisitService({
     case 'Memberships':
       return <Memberships client={data.job.clientId} day={visit.localDay} />;
     case 'Treatments':
-      return <Treatment job={visit.jobId} member={memberId} />;
+      return <Treatment job={visit.jobId} viewer={viewer} />;
   }
 }
-function JobBilling({ initial, day,pendingParts,checkBilling }: { initial: Job; day: string; pendingParts:boolean;checkBilling:()=>Promise<void> }) {
+function JobBilling({ initial, day,pendingParts,checkBilling,onIssued }: { onIssued?:(id:string)=>void; initial: Job; day: string; pendingParts:boolean;checkBilling:()=>Promise<void> }) {
   const [job, setJob] = useState(initial),
-    [lines, setLines] = useState(initial.lines),
+    [lines, setLines] = useState<(Line & {draftKey?: number})[]>(initial.lines),
     [invoice, setInvoice] = useState('');
   const action = useAction(),
     dirty = lines !== job.lines;
@@ -193,14 +201,30 @@ function JobBilling({ initial, day,pendingParts,checkBilling }: { initial: Job; 
     job.id,
   );
   const billing = permission.data?.financialChoices.items.find(item => item.id === job.id);
+  type Totals={version:number;subtotalMinor:string;discountMinor:string;taxMinor:string;totalMinor:string};
+  const [preview,setPreview]=useState<Totals|null>(null), [previewError,setPreviewError]=useState('');
+  const [round,refresh]=useState(0);
+  const previewUrl='/v1/field/jobs/'+job.id+'/invoice-preview?day='+day;
+  useEffect(()=>{
+    let live=true;setPreview(null);setPreviewError('');
+    if (billing && !billing.invoiceState && !dirty && job.lines.length) {
+      request<Totals>(previewUrl,'GET').then(r=>{if(live)setPreview(r);}).catch(e=>{if(live)setPreviewError(describe(e));});
+    }
+    return ()=>{live=false;};
+  },[billing?.id,billing?.invoiceState,dirty,job.version,previewUrl,round]);
   const edit = job.canEdit && job.canPrice;
+  const nextDraftKey = useRef(0);
+  function addLine(line: Line) {
+    const draftKey = ++nextDraftKey.current;
+    setLines(previous => [...previous, {...line, draftKey}]);
+  }
   function change(index: number, patch: Partial<Line>) {
     setLines(lines.map((l, i) => (i === index ? { ...l, ...patch } : l)));
   }
   return (
     <View style={s.stack}>
       {lines.map((l, i) => (
-        <View key={l.id ?? i} style={s.panel}>
+        <View key={l.id ?? 'draft-' + l.draftKey} style={s.panel}>
           <Input
             label={t('Description')}
             value={l.description}
@@ -214,6 +238,7 @@ function JobBilling({ initial, day,pendingParts,checkBilling }: { initial: Job; 
             keyboardType="decimal-pad"
             onChangeText={(quantity) => change(i, { quantity })}
           />
+          {!l.id && edit && <Button onPress={()=>setLines(lines.filter((_,n)=>n!==i))}>{t('Remove line')}</Button>}
           {job.canPrice && (
             <LinePrice
               minor={l.unitPriceMinor ?? '0'}
@@ -226,22 +251,23 @@ function JobBilling({ initial, day,pendingParts,checkBilling }: { initial: Job; 
       ))}
       {edit && (
         <>
+          <Button onPress={() => addLine({description: '', quantity: '1', unitPriceMinor: '0'})}>
+            {t('Add line')}
+          </Button>
           <MobilePricebookPicker
             jobId={job.id}
             clientId={job.clientId}
             currency={job.currency}
             onSelect={(i) =>
-              setLines([
-                ...lines,
-                { catalogItemId: i.id, description: i.name, quantity: '1', unitPriceMinor: i.unitPriceMinor },
-              ])
+              addLine({catalogItemId: i.id, description: i.name, quantity: '1', unitPriceMinor: i.unitPriceMinor})
             }
           />
           <Button
             disabled={action.busy || !dirty}
             onPress={() =>
               void action.run(async () => {
-                const input = { jobId: job.id, expectedVersion: job.version, lines };
+                const input = { jobId: job.id, expectedVersion: job.version,
+                  lines: lines.map(({draftKey: _draft, ...line}) => line) };
                 const r = await graph<{ reviseJob: Job }>(
                   'mutation($input:ReviseJobInput!){reviseJob(input:$input){' + jobFields + '}}',
                   { input: { ...input, requestId: action.key.current(input) } },
@@ -266,9 +292,17 @@ function JobBilling({ initial, day,pendingParts,checkBilling }: { initial: Job; 
         />
       )}
       {pendingParts && <Notice text={t('Sync queued parts first')} />}
+      <Notice error text={previewError}/>
+      {previewError && <Button onPress={()=>refresh(n=>n+1)}>{t('Refresh invoice preview')}</Button>}
+      {preview && !dirty && <View style={s.panel}><Heading small>{t('Invoice preview')}</Heading>
+        <Text>{t('Subtotal')+' · '+money(preview.subtotalMinor,job.currency)}</Text>
+        {Number(preview.discountMinor)>0 && <Text>{t('Discount')+' · '+money(preview.discountMinor,job.currency)}</Text>}
+        <Text>{t('Tax')+' · '+money(preview.taxMinor,job.currency)}</Text>
+        <Text style={s.strong}>{t('Grand total')+' · '+money(preview.totalMinor,job.currency)}</Text>
+      </View>}
       {billing && !billing.invoiceState && (
         <Button
-          disabled={action.busy || dirty || pendingParts || !!invoice || !lines.length}
+          disabled={action.busy || dirty || !preview || pendingParts || !!invoice || !lines.length}
           onPress={() =>
             void action.run(async () => {
               await checkBilling();
@@ -283,6 +317,12 @@ function JobBilling({ initial, day,pendingParts,checkBilling }: { initial: Job; 
                 setLines(fresh.job.lines);
                 throw new Error(t('Job lines changed. Review the refreshed lines before issuing.'));
               }
+              if (preview) {
+                const latest=await request<Totals>(previewUrl,'GET');
+                if (JSON.stringify(latest)!==JSON.stringify(preview)) {
+                  setPreview(latest);throw Error(t('Invoice totals changed. Review the updated amounts.'));
+                }
+              }
               await checkBilling();
               const input = {
                 requireUnbilledJob: true,
@@ -291,11 +331,11 @@ function JobBilling({ initial, day,pendingParts,checkBilling }: { initial: Job; 
                 issuedOn: day,
                 currency: job.currency,
               };
-              const r = await graph<{ issueFinancialInvoice: { number: string } }>(
+              const r = await graph<{ issueFinancialInvoice: { id:string;number: string } }>(
                 'mutation($input:FinancialIssue!){issueFinancialInvoice(input:$input)}',
                 { input: { ...input, commandId: action.key.current(input) } },
               );
-              setInvoice(r.issueFinancialInvoice.number);
+              setInvoice(r.issueFinancialInvoice.number);onIssued?.(r.issueFinancialInvoice.id);
             }, 'Invoice issued')
           }
         >
@@ -348,6 +388,8 @@ function Equipment({ job, visit }: { job: Job; visit: DayVisit }) {
     [kind, setKind] = useState('maintenance'),
     [description, setDescription] = useState('');
   const action = useAction();
+  const empty={equipmentType:'',manufacturer:'',model:'',serialNumber:'',year:'',warranty:''};
+  const [adding,setAdding]=useState(false), [unit,setUnit]=useState(empty);
   type Unit = {
     id: string;
     model: string;
@@ -367,12 +409,29 @@ function Equipment({ job, visit }: { job: Job; visit: DayVisit }) {
           label={t('Property equipment')}
           items={data.listPropertyEquipment.map((u) => ({
             id: u.id,
-            name: u.model + ' / ' + u.serialNumber,
+            name: [u.model, u.serialNumber].filter(Boolean).join(' / '),
           }))}
           value={chosen}
           onChange={setChosen}
         />
       )}
+      {data?.propertyEquipmentEditable && <>
+        <Button onPress={()=>setAdding(!adding)}>{t(adding?'Cancel':'Add equipment')}</Button>
+        {adding && <View style={s.panel}>
+          {([['equipmentType','Equipment type'],['manufacturer','Make'],['model','Model'],['serialNumber','Serial number'],['year','Install year']] as const).map(([key,label])=>
+            <Input key={key} label={t(label)} value={unit[key]} keyboardType={key==='year'?'number-pad':'default'} onChangeText={v=>setUnit({...unit,[key]:v})}/>)}
+          <LocalDateTime label={t('Warranty end')} value={unit.warranty} onChange={warranty=>setUnit({...unit,warranty})}/>
+          <Button disabled={action.busy || !unit.model.trim()} onPress={()=>void action.run(async()=>{
+            if (unit.year && !/^[1-9]\d{3}$/.test(unit.year)) throw Error(t('Enter a four-digit install year.'));
+            const input={propertyId:job.propertyId,model:unit.model.trim(),manufacturer:unit.manufacturer.trim() || null,
+              equipmentType:unit.equipmentType.trim() || null,serialNumber:unit.serialNumber.trim() || null,
+              installedOn:unit.year ? unit.year+'-01-01' : null,warrantyExpiresOn:unit.warranty || null};
+            const r=await graph<{createPropertyEquipment:{id:string}}>('mutation($input:CreatePropertyEquipmentInput!){createPropertyEquipment(input:$input){id}}',
+              {input:{...input,requestId:action.key.current(input)}});
+            setChosen(r.createPropertyEquipment.id);setUnit(empty);setAdding(false);setRevision(n=>n+1);
+          },'Equipment saved')}>{t('Save equipment')}</Button>
+        </View>}
+      </>}
       {data?.listPropertyEquipment
         .find((u) => u.id === chosen)
         ?.history.map((h) => (
@@ -486,7 +545,8 @@ function Memberships({ client, day }: { client: string; day: string }) {
     </View>
   );
 }
-function Treatment({ job, member }: { job: string; member: string }) {
+function Treatment({ job, viewer }: { job: string; viewer:Viewer }) {
+  const member=viewer.memberId;
   const { data, error } = useQuery<{
     treatmentChoices: {
       mixtures: Choice[];
@@ -503,7 +563,18 @@ function Treatment({ job, member }: { job: string; member: string }) {
     [weather, setWeather] = useState(''),
     [method, setMethod] = useState(''),
     [area, setArea] = useState(''),
-    [time, setTime] = useState(() => new Date().toISOString());
+    [time, setTime] = useState(() => localNow());
+  useEffect(()=>{
+    let live=true;
+    if (data) fieldStorage(viewer).then(async({store})=>{
+      const stored=await store.preference('treatment.choices');
+      if (!stored || !live) return;
+      const last=JSON.parse(stored);
+      if (data.treatmentChoices.mixtures.some(m=>m.id===last.mix)) setMix(current=>current || last.mix);
+      if (data.treatmentChoices.licenses.some(l=>l.id===last.license && (!l.memberId || l.memberId===member))) setLicense(current=>current || last.license);
+    }).catch(()=>{});
+    return ()=>{live=false;};
+  },[data,viewer.tenantId,member]);
   const action = useAction();
   return (
     <View style={s.stack}>
@@ -524,16 +595,16 @@ function Treatment({ job, member }: { job: string; member: string }) {
             value={license}
             onChange={setLicense}
           />
-          <Input label={t('Applied at (ISO date and time)')} value={time} onChangeText={setTime} />
+          <LocalDateTime withTime label={t('Applied at')} value={time} onChange={setTime} />
           <Input
             label={t('Amount applied')}
             value={quantity}
             onChangeText={setQuantity}
             keyboardType="decimal-pad"
           />
-          <Input label={t('Unit')} value={unit} onChangeText={setUnit} />
-          <Input label={t('Weather conditions')} value={weather} onChangeText={setWeather} />
-          <Input label={t('Application method')} value={method} onChangeText={setMethod} />
+          <Choices label="Unit" items={options(['gal','L','oz','lb','kg','mL'])} value={unit} onChange={setUnit}/>
+          <Choices label="Weather conditions" items={options(['Clear','Cloudy','Windy','Rain','Indoors'])} value={weather} onChange={setWeather}/>
+          <Choices label="Application method" items={options(['Spray','Broadcast','Injection','Spot treatment','Hand application'])} value={method} onChange={setMethod}/>
           <Input label={t('Treated area and details')} value={area} onChangeText={setArea} />
           <Button
             disabled={
@@ -547,7 +618,7 @@ function Treatment({ job, member }: { job: string; member: string }) {
                   applicatorId: member,
                   mixtureId: mix,
                   licenseId: license,
-                  appliedAt: time,
+                  appliedAt: new Date(time).toISOString(),
                   quantity,
                   unit,
                   weather,
@@ -560,7 +631,8 @@ function Treatment({ job, member }: { job: string; member: string }) {
                 );
                 setQuantity('');
                 setArea('');
-                setTime(new Date().toISOString());
+                setTime(localNow());
+                void fieldStorage(viewer).then(({store})=>store.setPreference('treatment.choices',JSON.stringify({mix,license}))).catch(()=>{});
               }, 'Treatment recorded')
             }
           >
@@ -599,3 +671,5 @@ export function MyCommissions({ memberId }: { memberId: string }) {
     </View>
   );
 }
+
+function options(values:string[]) {return values.map(id=>({id,name:t(id)}));}

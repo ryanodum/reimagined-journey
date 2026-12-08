@@ -1,6 +1,7 @@
 """Phone regression for ambiguous money writes and acknowledged writes with a failed readback."""
 from datetime import date, timedelta
 import os
+import re
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -34,7 +35,7 @@ def check_cash(pw):
             page.goto(os.environ["FSM_MOBILE_ORIGIN"])
             # A persistent profile may keep the authenticated cookie across relaunch.
             more = page.get_by_role("tab", name="More", exact=True)
-            user = page.get_by_label("Workspace ID", exact=True)
+            user = page.get_by_label("Email", exact=True)
             expect(user.or_(more).first).to_be_visible()
             if user.is_visible():
                 login(page, os.environ["FSM_MOBILE_ORIGIN"], True)
@@ -77,14 +78,14 @@ def check_cash(pw):
                 return page.get_by_role("button", name=label, exact=True)
             def invoice_view():
                 button("Invoices").click()
-                button(invoice["number"]).click()
+                page.get_by_role("button", name=re.compile("^"+re.escape(invoice["number"])+" · ")).click()
             def second_form():
                 other = context.new_page()
                 other.route("**/mobile-api/api/graphql/**", intercept)
                 other.goto(os.environ["FSM_MOBILE_ORIGIN"])
                 other.get_by_role("tab", name="More",exact=True).click()
                 for name in ("Invoices", invoice["number"], "Record a received payment"):
-                    other.get_by_role("button", name=name, exact=True).click()
+                    other.get_by_role("button", name=re.compile("^"+re.escape(name)+" · ") if name==invoice["number"] else name, exact=name!=invoice["number"]).click()
                 other.get_by_label("Amount",exact=True).fill("35.00")
                 other.get_by_label("Reference",exact=True).fill("Cash desk 35")
                 return other

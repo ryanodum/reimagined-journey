@@ -14,12 +14,12 @@ with sync_playwright() as pw:
         setTimeout(()=>{this.dispatchEvent(event);this.dispatchEvent(new Event('end'));},100);}
         abort(){this.dispatchEvent(new Event('end'));}stop(){this.abort();}
     } window.SpeechRecognition=LocalSpeech;window.webkitSpeechRecognition=LocalSpeech;""" % repr(name))
-    page.goto(os.environ['FSM_MOBILE_ORIGIN']);page.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT']);page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL']);page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
+    page.goto(os.environ['FSM_MOBILE_ORIGIN']);page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL']);page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     page.get_by_role('button',name='Sign in').click();page.get_by_role('tab',name='More',exact=True).click();page.get_by_role('button',name='Assistant',exact=True).click()
     page.get_by_role('button',name='Create client',exact=True).click();page.get_by_role('button',name='Dictate').click()
     expect(page.get_by_label('Customer name')).to_have_value(name)
     page.get_by_role('button',name='Review command').click();expect(page.get_by_role('button',name='Confirm command')).to_be_visible()
-    page.get_by_role('button',name='Confirm command').click();expect(page.get_by_text(re.compile('Saved record [0-9a-f-]+'))).to_be_visible()
+    page.get_by_role('button',name='Confirm command').click();expect(page.get_by_text('Changes saved.',exact=True)).to_be_visible()
     page.get_by_role('button',name='Edit client',exact=True).click()
     page.get_by_role('textbox',name='Find customer',exact=True).fill(name)
     page.get_by_role('button',name='Find customer',exact=True).click()
@@ -27,14 +27,14 @@ with sync_playwright() as pw:
     page.get_by_label('Customer name').fill(name+' updated')
     page.get_by_role('button',name='Review command',exact=True).click()
     page.get_by_role('button',name='Confirm command',exact=True).click()
-    expect(page.get_by_text(re.compile('Saved record [0-9a-f-]+'))).to_be_visible()
+    expect(page.get_by_text('Changes saved.',exact=True)).to_be_visible()
     page.get_by_label('Customer name').fill(name+' updated again')
     page.get_by_role('button',name='Review command',exact=True).click()
     with page.expect_response(lambda r: 'executeMobileVoiceCommand' in (r.request.post_data or '')) as confirmation:
         page.get_by_role('button',name='Confirm command',exact=True).click()
     response=confirmation.value.json()
     assert 'errors' not in response and response['data']['executeMobileVoiceCommand']['id'], response
-    expect(page.get_by_text(re.compile('Saved record [0-9a-f-]+'))).to_be_visible()
+    expect(page.get_by_text('Changes saved.',exact=True)).to_be_visible()
     page.get_by_role('button',name='Business assistant',exact=True).click()
     page.get_by_role('button',name='employees',exact=True).click()
     expect(page.get_by_role('textbox',name='Filter records')).to_have_value('')

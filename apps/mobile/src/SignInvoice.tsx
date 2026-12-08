@@ -4,14 +4,14 @@ import {useFieldConnection} from './field/connection';
 import { FieldText as Text } from './FieldText';
 import { TextInput, Switch, View, ScrollView } from 'react-native';
 import * as Crypto from 'expo-crypto';
-import { graph, describe, type Viewer } from './transport';
+import { graph, request, describe, type Viewer } from './transport';
 import { Button, Heading, Input, Loading, s } from './ui';
 import { SignaturePad, type Point } from './Signature';
-import {money} from './quotes';
+import {money,reusableCommand} from './quotes';
 import { useLanguage } from './locale';
 type Invoice = {
   id: string;
-  number: string;
+  number: string; clientName?:string|null; outstandingMinor:string;
   revision: number;
   state: string;
   currency: string;
@@ -21,7 +21,9 @@ type Invoice = {
 };
 type InvoicePage = { items: Invoice[]; nextCursor: string | null; today: string };
 const invoicePage = 'query SignableInvoices($input:BillingInvoicePageInput!){page:financialInvoicePage(input:$input)}';
-export function SignInvoice({viewer}: {viewer: Viewer}) {
+type SignedLine={description:string;quantity:string;netMinor:string};
+type Review={invoice:Invoice;lines:SignedLine[];today:string};
+export function SignInvoice({viewer,jobId,issuedId,onSigned,drawingChanged}: {viewer: Viewer;jobId?:string;issuedId?:string;onSigned?:(id:string)=>void;drawingChanged?:(ink:boolean)=>void}) {
   const { language } = useLanguage(),
     es = language === 'es',
     tx = (en: string, sp: string) => (es ? sp : en),
@@ -35,6 +37,8 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
     [busy, setBusy] = useState(false),
     [status, setStatus] = useState(''),
     [key, setKey] = useState(Crypto.randomUUID);
+  const [review,setReview]=useState<Review|null>(null), [paidStep,setPaidStep]=useState(false);
+  const [detailRound,refreshDetail]=useState(0);
   const online = useFieldConnection();
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
@@ -57,7 +61,7 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
     }
     try {
       const { page } = await graph<{ page: InvoicePage }>(invoicePage, {
-        input: { status: 'signable', first: 30, search: term, after },
+        input: { jobId,status: 'signable', first: 30, search: term, after },
       });
       if (generation.current !== current) return;
       setToday(page.today);
@@ -81,43 +85,42 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
     }
   }
   useEffect(() => {
-    let live = true;
     if (!online) {
       setLoading(false);
       setCheckingInvoice(false);
     } else {
       void loadPage(appliedSearch);
-      const selected = currentInvoice.current;
-      if (selected) {
-        // Signing requires the current revision. Keep offline strokes only when
-        // the selected invoice remains visible, eligible and unchanged.
-        setCheckingInvoice(true);
-        void graph<{ row: Invoice | null }>('query SignableInvoice($id:ID!){row:financialInvoiceDetail(invoiceId:$id)}', {id:selected.id})
-          .then(({row}) => {
-            if (!live || currentInvoice.current?.id !== selected.id) return;
-            if (!row || !['issued','paid'].includes(row.state) || row.revision !== selected.revision) {
-              setSigner(''); setStrokes([]); setConsent(false); setKey(Crypto.randomUUID());
-              setStatus(tx('Review the current invoice before signing.', 'Revisa la factura actual antes de firmar.'));
-            }
-            setInvoice(row && ['issued','paid'].includes(row.state) ? row : undefined);
-          })
-          .catch((error) => {
-            if (live && currentInvoice.current?.id === selected.id) {
-              setInvoice(undefined); setSigner(''); setStrokes([]); setConsent(false);
-              setStatus(describe(error));
-            }
-          })
-          .finally(() => { if (live) setCheckingInvoice(false); });
-      }
     }
-    return () => { live = false; generation.current++; };
+    return () => { generation.current++; };
   }, [online]);
+  const reviewId=invoice?.id ?? issuedId;
+  useEffect(()=>{
+    let live=true;
+    if (!online || !reviewId) return;
+    setCheckingInvoice(true);
+    request<Review>('/v1/field/invoices/'+reviewId+'/signature-review','GET').then(r=>{
+      if (!live) return;
+      if (currentInvoice.current && r.invoice.revision!==currentInvoice.current.revision) {
+        setStrokes([]);setSigner('');setConsent(false);setKey(Crypto.randomUUID());
+      }
+      setReview(r);setInvoice(r.invoice);setToday(r.today);
+    }).catch(e=>{
+      if (!live) return;
+      setReview(null);
+      if (['NOT_FOUND','FORBIDDEN','403','404'].includes(e?.code)) {
+        setInvoice(undefined);setStrokes([]);setConsent(false);setSigner('');setPaidStep(false);
+        setStatus(tx('Review the current invoice before signing.', 'Revisa la factura actual antes de firmar.'));
+      } else setStatus(describe(e));
+    })
+      .finally(()=>{if(live)setCheckingInvoice(false);});
+    return ()=>{live=false;};
+  },[online,reviewId,detailRound]);
   function change() {
     setKey(Crypto.randomUUID());
     setStatus('');
   }
   async function sign() {
-    if (!invoice || !online || checkingInvoice) return;
+    if (!invoice || !online || checkingInvoice || review?.invoice.id!==invoice.id || review.invoice.revision!==invoice.revision) return;
     setBusy(true);
     try {
       await graph('mutation($i:InvoiceSignInput!){signInvoiceOnDevice(input:$i)}', {
@@ -131,7 +134,7 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
           language: es ? 'es' : 'en',
         },
       });
-      setInvoice(undefined);
+      if (jobId) {setPaidStep(true);onSigned?.(invoice.id);refreshDetail(n=>n+1);} else {setInvoice(undefined);setReview(null);}
       setStatus(
         tx('Signed PDF saved to the invoice notes.', 'PDF firmado guardado en las notas de la factura.')
       );
@@ -143,10 +146,10 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
   }
   return (
     <ScrollView scrollEnabled={!drawing} contentContainerStyle={{ padding: 12, gap: 12 }}>
-      <Heading>{tx('Sign an invoice', 'Firmar una factura')}</Heading>
+      <Heading>{jobId ? paidStep ? tx('Pay','Pagar') : tx('Customer sign','Firma del cliente') : tx('Sign an invoice', 'Firmar una factura')}</Heading>
       {!!status && <Text accessibilityLiveRegion="polite">{status}</Text>}
       {!online && <Text accessibilityLiveRegion="polite">{tx('Connect to view current invoices or submit a signature.', 'Conéctate para ver las facturas actuales o enviar una firma.')}</Text>}
-      {!invoice ? (
+      {!invoice && issuedId ? <Button onPress={()=>refreshDetail(n=>n+1)}>{tx('Load invoice','Cargar factura')}</Button> : !invoice ? (
         <View style={s.stack}>
           <Input label={tx('Invoice number or client', 'Número de factura o cliente')} value={search} onChangeText={setSearch} />
           <Button disabled={!online} onPress={() => void loadPage(search.trim())}>
@@ -169,10 +172,10 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
               setSigner('');
               setConsent(false);
               setStrokes([]);
-              setInvoice(i);
+              setPaidStep(false);setReview(null);setInvoice(i);
             }}
           >
-            {i.number}
+            {[i.number,i.clientName,money(i.outstandingMinor,i.currency)].filter(Boolean).join(' · ')}
           </Button>
         ))}
           {nextCursor && <Button disabled={!online || loading} onPress={() => void loadPage(appliedSearch, nextCursor)}>
@@ -182,7 +185,7 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
       ) : (
         <View style={{ gap: 12 }}>
           <Heading small>{invoice.number}</Heading>
-          {online && !checkingInvoice && <RecordedPayment key={viewer.tenantId + viewer.memberId + invoice.id} viewer={viewer} invoice={invoice} today={today}
+          {online && review?.invoice.id===invoice.id && !checkingInvoice && (!jobId || paidStep) && <RecordedPayment quickMethods={!!jobId} key={viewer.tenantId + viewer.memberId + invoice.id} viewer={viewer} invoice={invoice} today={today}
             onRecorded={next => {
               setInvoice(current => current?.id === invoice.id ? {...current, ...next} : current);
               setInvoices(list => list.map(row => row.id === invoice.id ? {...row, ...next} : row));
@@ -199,6 +202,10 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
               ' ' +
               money(invoice.totalMinor, invoice.currency)}
           </Text>
+          {review?.invoice.id===invoice.id && review.lines.map((l,i)=><Text key={i}>{l.quantity+' × '+l.description+' · '+money(l.netMinor,invoice.currency)}</Text>)}
+          {!checkingInvoice && !review && <Button onPress={()=>refreshDetail(n=>n+1)}>{tx('Load invoice lines','Cargar partidas')}</Button>}
+          {review?.invoice.id===invoice.id && (!jobId || paidStep) && online && invoice.state==='issued' && <PayLink invoice={invoice}/>}
+          {!paidStep && <>
           <Text>{tx('Customer name', 'Nombre del cliente')}</Text>
           <TextInput
             accessibilityLabel={tx('Customer name', 'Nombre del cliente')}
@@ -215,7 +222,7 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
               change();
               setStrokes(v);
             }}
-            active={setDrawing}
+            active={v=>{setDrawing(v);drawingChanged?.(v);}}
           />
           <Button
             variant="text"
@@ -240,14 +247,39 @@ export function SignInvoice({viewer}: {viewer: Viewer}) {
               setConsent(v);
             }}
           />
-          <Button disabled={!online || checkingInvoice || busy || !consent || !signer.trim() || !strokes.length} onPress={() => void sign()}>
+          <Button disabled={!online || !review || review.invoice.id!==invoice.id || review.invoice.revision!==invoice.revision || checkingInvoice || busy || !consent || !signer.trim() || !strokes.length} onPress={() => void sign()}>
             {tx('Save signed invoice', 'Guardar factura firmada')}
           </Button>
-          <Button onPress={() => setInvoice(undefined)} variant="text">
+          </>}
+          {!issuedId && <Button onPress={() => {setInvoice(undefined);setPaidStep(false);setReview(null);}} variant="text">
             {tx('Back', 'Volver')}
-          </Button>
+          </Button>}
         </View>
       )}
     </ScrollView>
   );
+}
+
+function PayLink({invoice}:{invoice:Invoice}) {
+  const {language}=useLanguage(), es=language==='es';
+  const [recipients,setRecipients]=useState<{id:string;name:string;channel:string}[]|null>(null),
+    [notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+  const key=useRef(reusableCommand());
+  return <View style={s.stack}><Button disabled={busy} onPress={async()=>{
+    setBusy(true);setNotice('');
+    try {
+      const {invoiceDeliveryWorkspace:r}=await graph<{invoiceDeliveryWorkspace:{recipients:{id:string;name:string;channel:string}[]}}>(
+        'query($id:ID){invoiceDeliveryWorkspace(invoiceId:$id)}',{id:invoice.id});
+      setRecipients(r.recipients);
+      if (!r.recipients.length) setNotice(es?'No hay destinatarios disponibles.':'No eligible billing contacts.');
+    } catch(e){setNotice(describe(e));} finally {setBusy(false);}
+  }}>{es?'Enviar enlace de pago':'Send pay link'}</Button>
+  {recipients?.map(r=><Button key={r.id+r.channel} disabled={busy} onPress={async()=>{
+    setBusy(true);setNotice('');
+    try {const input={invoiceId:invoice.id,expectedRevision:invoice.revision,contactId:r.id,channel:r.channel,includePdf:false};
+      await graph('mutation($i:SendInvoiceInput!){deliverInvoice(input:$i)}',{i:{...input,commandId:key.current(input)}});
+      setRecipients(null);setNotice(es?'Enlace de pago en cola.':'Pay link queued.');
+    } catch(e){setNotice(describe(e));} finally {setBusy(false);}
+  }}>{(r.channel==='sms'?'SMS':'Email')+' · '+r.name}</Button>)}
+  {!!notice && <Text accessibilityLiveRegion="polite">{notice}</Text>}</View>;
 }

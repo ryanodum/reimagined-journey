@@ -49,7 +49,7 @@ import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createSchema, createYoga } from 'graphql-yoga';
 import type { Pool } from 'pg';
-import { authenticate, IdentityError, login, revokeSession } from '../../../packages/domains/src/identity.ts';
+import { authenticate, IdentityError, login, loginWorkspaces, revokeSession } from '../../../packages/domains/src/identity.ts';
 import { admit, DocumentLimit, documentCost, GRAPHQL_PATH } from './budget.ts';
 import type { BudgetKind, GraphBody } from './budget.ts';
 import { resolvers, typeDefs } from './team-api.ts';
@@ -126,7 +126,7 @@ const poolTimeoutCategory = new Map([
 ]);
 
 const loginSchema = {
-  type:'object',additionalProperties:false,required:['tenantId','email','password'],
+  type:'object',additionalProperties:false,required:['email','password'],
   properties:{
     tenantId:{type:'string',pattern:'^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$'},
     email:{type:'string',minLength:1,maxLength:320},password:{type:'string',minLength:1,maxLength:1024},
@@ -383,28 +383,36 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   registerMediaLibraryRoutes(app,staffSession);
   registerStaffAttachmentsAndNotices(app,staffSession);
   type LoginInput = Parameters<typeof login>[1];
-  app.post<{Body:LoginInput}>('/v1/session/login',{schema:{body:loginSchema}},async (request,reply) => {
-    const {email,tenantId} = request.body;
-    // Reject at the source limit before allocating additional buckets for guessed addresses.
-    const source = await admitRequest(request,'login_source',requestSource(request),1);
-    if (!source.allowed) {
-      reply.header('retry-after',source.wait_seconds);
-      return failure(reply,429,'rate_limited','Too many login attempts.');
-    }
-    const account = await admitRequest(request,'login_account',staffLoginAccount(tenantId,email,requestSource(request)),1);
-    if (!account.allowed) {
-      reply.header('retry-after',account.wait_seconds);
-      return failure(reply,429,'rate_limited','Too many login attempts.');
-    }
-    let issued;
-    try {issued=await login(identityPool,request.body);}
-    catch(e){if(e instanceof IdentityError)throw e;return ownerFailure(reply,e);}
-    let session;
-    try {session=await protectOwnerLogin(publicPool, identityPool, issued, String(request.headers['x-fieldwork-device-trust'] ?? ''));}
-    catch(e){await revokeSession(identityPool,issued.accessToken).catch(()=>{});return ownerFailure(reply,e);}
-    if ('verificationRequired' in session) reply.code(202);
-    return 'verificationRequired' in session ? session : {...session, serverNow: new Date().toISOString()};
-  });
+  for (const path of ['/v1/session/login','/v1/session/workspaces']) {
+    app.post<{Body:LoginInput}>(path,{schema:{body:loginSchema}},async (request,reply) => {
+      reply.header('cache-control','no-store');
+      const {email,tenantId} = request.body;
+      // Reject at the source limit before allocating additional buckets for guessed addresses.
+      const source = await admitRequest(request,'login_source',requestSource(request),1);
+      if (!source.allowed) {
+        reply.header('retry-after',source.wait_seconds);
+        return failure(reply,429,'rate_limited','Too many login attempts.');
+      }
+      const workspace = path === '/v1/session/workspaces' ? '' : tenantId ?? '';
+      const account = await admitRequest(request,'login_account',staffLoginAccount(workspace,email,requestSource(request)),1);
+      if (!account.allowed) {
+        reply.header('retry-after',account.wait_seconds);
+        return failure(reply,429,'rate_limited','Too many login attempts.');
+      }
+      let issued;
+      try {
+        if (path.endsWith('/workspaces')) return { workspaces: await loginWorkspaces(identityPool, request.body) };
+        issued = await login(identityPool,request.body);
+        if ('requiresWorkspaceSelection' in issued) return reply.code(202).send(issued);
+      }
+      catch(e){if(e instanceof IdentityError)throw e;return ownerFailure(reply,e);}
+      let session;
+      try {session=await protectOwnerLogin(publicPool, identityPool, issued, String(request.headers['x-fieldwork-device-trust'] ?? ''));}
+      catch(e){await revokeSession(identityPool,issued.accessToken).catch(()=>{});return ownerFailure(reply,e);}
+      if ('verificationRequired' in session) reply.code(202);
+      return 'verificationRequired' in session ? session : {...session, serverNow: new Date().toISOString()};
+    });
+  }
   app.get('/v1/me',async request => authenticate(identityPool,bearer(request)));
   app.post('/v1/session/logout',async (request,reply) => {
     if (request.body != null && (typeof request.body!=='object' || Object.keys(request.body).length!==0 || Array.isArray(request.body))) {

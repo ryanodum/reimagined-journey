@@ -51,6 +51,41 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
       h.close();
     }
   }
+  async function openPreview(hash:string, signal?:AbortSignal) {
+      const enc = new File(dir, hash),
+        plain = new File(staging, randomUUID());
+      plain.create();
+      const source = enc.open(FileMode.ReadOnly),
+        dest = plain.open(FileMode.WriteOnly);
+      const verify = sha256.create();
+      try {
+        try {
+          while (true) {
+            if (signal?.aborted) throw new Error(t('Connection interrupted.'));
+            const head = await source.readBytes(4);
+            if (!head.length) break;
+            if (head.length !== 4) throw new Error(t("Corrupted local photo."));
+            const n = new DataView(head.buffer, head.byteOffset, 4).getUint32(0);
+            if (n > chunk + 64 || n < 29) throw new Error(t("Invalid local photo block."));
+            const data = await source.readBytes(n);
+            if (data.length !== n) throw new Error(t("Truncated local photo."));
+            const decrypted = await aesDecryptAsync(AESSealedData.fromCombined(data), key, {
+              output: 'bytes',
+            });
+            verify.update(decrypted);
+            await dest.writeBytes(decrypted);
+          }
+        } finally {
+          source.close();
+          dest.close();
+        }
+        if (bytesToHex(verify.digest()) !== hash) throw new Error(t("Photo integrity check failed."));
+        return plain;
+      } catch (error) {
+        if (plain.exists) plain.delete();
+        throw error;
+      }
+  }
   return {
     close() {
       pending.clear();
@@ -96,35 +131,13 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
       const f = new File(dir, hash);
       if (f.exists) f.delete();
     },
+    async preview(hash) {
+      const file=await openPreview(hash);
+      return {uri:file.uri,release:()=>{if(file.exists) file.delete();}};
+    },
     async upload(url, headers, hash, signal) {
-      const enc = new File(dir, hash),
-        plain = new File(staging, randomUUID());
-      plain.create();
-      const source = enc.open(FileMode.ReadOnly),
-        dest = plain.open(FileMode.WriteOnly);
-      const verify = sha256.create();
+      const plain=await openPreview(hash,signal);
       try {
-        try {
-          while (true) {
-            if (signal?.aborted) throw new Error(t('Connection interrupted.'));
-            const head = await source.readBytes(4);
-            if (!head.length) break;
-            if (head.length !== 4) throw new Error(t("Corrupted local photo."));
-            const n = new DataView(head.buffer, head.byteOffset, 4).getUint32(0);
-            if (n > chunk + 64 || n < 29) throw new Error(t("Invalid local photo block."));
-            const data = await source.readBytes(n);
-            if (data.length !== n) throw new Error(t("Truncated local photo."));
-            const decrypted = await aesDecryptAsync(AESSealedData.fromCombined(data), key, {
-              output: 'bytes',
-            });
-            verify.update(decrypted);
-            await dest.writeBytes(decrypted);
-          }
-        } finally {
-          source.close();
-          dest.close();
-        }
-        if (bytesToHex(verify.digest()) !== hash) throw new Error(t("Photo integrity check failed."));
         let idle: ReturnType<typeof setTimeout>;
         let settled = false;
         let interrupted!: () => void;

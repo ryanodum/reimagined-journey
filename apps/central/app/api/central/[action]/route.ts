@@ -50,7 +50,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
   const out =
     data === null
       ? new NextResponse(null, { status: upstream.status, headers: cache })
-      : NextResponse.json(cred?.accessToken ? { ok: true } : data, {
+      : NextResponse.json(cred?.accessToken ? { ok: true, workspaceId: cred.accessToken.split('.')[1] } : data, {
           status: upstream.status,
           headers: cache,
         });

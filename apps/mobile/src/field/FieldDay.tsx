@@ -2,10 +2,10 @@ import { DayOverview } from './DayOverview';
 import { FieldTimesheet } from './FieldTimesheet';
 import { f, FieldBack, FieldDock, FieldIcon, readableDay, SyncBadge, type FieldTab } from './FieldChrome';
 import { Directions, WorkspaceSearch } from './WorkspaceSearch';
-import { t, stateLabel } from '../locale';
+import { t } from '../locale';
 import { useCallback, useEffect, useRef, useState, type ReactNode, type ComponentRef } from 'react';
 import { FieldText as Text } from '../FieldText';
-import { AppState, Platform, ScrollView, View } from 'react-native';
+import { AppState, Image, Platform, ScrollView, View } from 'react-native';
 import { useFieldConnection } from './connection';
 import { CachedRecords } from './CachedRecords';
 import { randomUUID } from 'expo-crypto';
@@ -26,11 +26,13 @@ import type { QueueEntry, QueuedNoteReview, StoredPhoto } from '../../../../pack
 import { dayAt, currentVisitTimer } from '../../../../packages/domains/src/field-sync-store';
 import { fieldStorage } from './local';
 import { snapshot, transport, collectible, collect, type CollectibleInvoice } from './field-api';
-import { photo } from './photo';
+import { pickPhotos } from './photo';
+import type { DeviceSpool } from './spool.types';
 import { ChecklistForm, checklistValues } from './ChecklistForm';
 import { JobReceipt } from '../Expenses';
 import { TruckStock } from './TruckStock';
-import { VisitServices } from './VisitServices';
+import { SignInvoice } from '../SignInvoice';
+import { VisitService, VisitServices } from './VisitServices';
 import { VisitRecords } from './VisitRecords';
 import { CrewClock } from './CrewClock';
 import { VehicleControls } from '../vehicle/VehicleControls';
@@ -80,11 +82,12 @@ export function FieldDay({
   viewer,
   drawing,
   tools,
-  initialTab,manualSync=0,
+  initialTab,manualSync=0,newQuote,
 }: {
   viewer: Viewer;
   drawing: (v: boolean) => void;
   tools: ReactNode;
+  newQuote: (client:string,property:string|null)=>Promise<void>;
   initialTab?: FieldTab;
   manualSync?:number;
 }) {
@@ -149,7 +152,6 @@ export function FieldDay({
   const [cache, setCache] = useState<Cache | null>(null),
     [snap, setSnap] = useState<FieldSnapshot | null>(null),
     [ops, setOps] = useState<QueueEntry[]>([]),
-    [used, setUsed] = useState(0),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
@@ -159,6 +161,12 @@ export function FieldDay({
   const [freshness, setFreshness] = useState<'checking' | 'current' | 'stale'>('checking');
   const active = useRef(online);
   active.current = online;
+  const writeReady = useRef(false);
+  writeReady.current = online && freshness === 'current';
+  useEffect(() => {
+    writeReady.current = online && freshness === 'current';
+    return () => { writeReady.current = false; };
+  }, [online, freshness]);
   const [syncRound, setSyncRound] = useState(0);
   const rerun = useRef(false);
   const lastWire = useRef<ValidatedFieldDay | undefined>(undefined);
@@ -193,10 +201,9 @@ export function FieldDay({
   }, [viewer.tenantId, viewer.memberId]);
   const reload = useCallback(async () => {
     if (!cache) return;
-    const [sn, o, bytes] = await Promise.all([
+    const [sn, o] = await Promise.all([
       cache.store.snapshot(),
       cache.store.queue(),
-      cache.store.cacheUsage(),
     ]);
     const reviews: Record<string, string[]> = {};
     for (const v of sn?.visits ?? [])
@@ -204,7 +211,6 @@ export function FieldDay({
     setEarlier(reviews);
     setSnap(sn);
     setOps(o);
-    setUsed(bytes);
     return sn;
   }, [cache]);
   const synchronize = useCallback(
@@ -397,33 +403,14 @@ export function FieldDay({
   const next = visits.find((v) => !completed.has(v.id));
   const day = dayAt(now,snap?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
   const badge = <SyncBadge online={online} pending={pending} busy={busy} freshness={freshness} onPress={queuePage} />;
-  const visibleVisit = useRef<string | null>(null);
-  if (!visit || showQueue) visibleVisit.current = null;
   const checking = online && freshness !== 'current';
-  if (visit && checking && visibleVisit.current !== visit.id && !showQueue) {
-    return (
-      <View style={[f.canvas, f.body]}>
-        <FieldBack
-          label={t('Back to assigned visits')}
-          title={t('Today')}
-          onPress={() => setSelected(null)}
-        />
-        <Heading>{visit.title}</Heading>
-        <Text style={s.p}>{visit.clientName}</Text>
-        <Text style={s.small}>{visit.address}</Text>
-        {badge}
-        <Notice text={error} error />
-        {!busy && <Button onPress={() => void synchronize(true)}>{t('Try again')}</Button>}
-      </View>
-    );
-  }
   if (visit && cache && snap && !showQueue) {
-    visibleVisit.current = visit.id;
     return (
       <View style={f.canvas}>
         <Visit
           key={visit.id}
-          memberId={viewer.memberId}
+          viewer={viewer} newQuote={newQuote}
+          checking={checking} retrySync={()=>void synchronize(true)} syncBusy={busy}
           pendingParts={ops.some(
             (o) =>
               o.body.kind === 'deduct_stock' &&
@@ -437,7 +424,7 @@ export function FieldDay({
           ops={ops.filter((o) => o.visitId === visit.id)}
           deviceId={snap.deviceId}
           online={online && !checking}
-          connected={() => active.current && freshness === 'current'}
+          connected={() => writeReady.current}
           cache={cache}
           queue={queue}
           drawing={(v) => {
@@ -470,6 +457,7 @@ export function FieldDay({
           </View>
           {!showQueue && tab === 'Today' && badge}
         </View>
+        {snap && !showQueue && tab==='Today' && <LocationControls viewer={viewer} deviceId={snap.deviceId} online={online} indicator/>}
         <Notice text={error} error />
         {online && freshness === 'stale' && !showQueue && tab === 'Today' &&
           <Button disabled={busy} onPress={() => void synchronize(true)}>{t('Try again')}</Button>}
@@ -501,8 +489,7 @@ export function FieldDay({
             <Text style={s.p}>{t('Saved changes send when your connection returns.')}</Text>
             <Text style={s.small}>
               {pending}
-              {t(' pending ·')} {Math.ceil(used / 1000)}
-              {t(' KB of 500 MB')}
+              {t(' pending')}
             </Text>
             {Object.entries(earlier).filter(([,details])=>details.length).map(([id,details])=>
               <View key={id} style={s.panel}><Heading small>{snap?.visits.find(v=>v.id===id)?.title}</Heading>
@@ -536,7 +523,7 @@ export function FieldDay({
                           ? t('Synced')
                           : o.status === 'superseded'
                             ? t('Discarded')
-                            : stateLabel(o.status)}
+                            : t(o.status==='conflict'?'Needs review':o.status==='retry'?'Waiting for connection':'Waiting to send')}
                       </Text>
                     </View>
                     {!!o.error && <Text style={s.small}>{t(o.error)}</Text>}
@@ -583,7 +570,7 @@ export function FieldDay({
                             }
                           }}
                         >
-                          {review?.notes[0].id === o.id ? t('Retry this note only') : t('Retry against current visit')}
+                          {review?.notes[0].id === o.id ? t('Send this note') : t('Apply to updated visit')}
                         </Button>}
                         {review?.notes[0].id === o.id && (
                           <View style={s.stack}>
@@ -606,7 +593,7 @@ export function FieldDay({
                                 await reload();
                                 setError(describe(e));
                               }
-                            }}>{t('Retry all reviewed notes')}</Button>
+                            }}>{t('Send reviewed notes')}</Button>
                             <Button onPress={() => setNoteReview(null)}>{t('Cancel')}</Button>
                           </View>
                         )}
@@ -723,7 +710,7 @@ export function FieldDay({
 }
 
 function Visit({
-  memberId,v,shiftTimer,pendingParts,
+  viewer,v,shiftTimer,pendingParts,checking,retrySync,syncBusy,newQuote,
   truckStock,
   ops,
   deviceId,
@@ -743,7 +730,9 @@ function Visit({
   badge: ReactNode;
   initiallyNotify: boolean;
   outerNotice: string;
-  memberId:string;
+  viewer:Viewer;
+  newQuote:(client:string,property:string|null)=>Promise<void>;
+  checking:boolean; retrySync:()=>void; syncBusy:boolean;
   shiftTimer:boolean;
   pendingParts:boolean;
   v: DayVisit;
@@ -756,6 +745,8 @@ function Visit({
   queue: (id: string, b: FieldCommandBody, f?: StoredPhoto[]) => Promise<void>;
   drawing: (v: boolean) => void;
 }) {
+  const memberId=viewer.memberId;
+  const [issuedId,setIssuedId]=useState<string>(),[signedId,setSignedId]=useState<string>();
   const [wrap, setWrap] = useState(false);
   const [note, setNote] = useState(''),
     [files, setFiles] = useState<StoredPhoto[]>([]),
@@ -806,10 +797,11 @@ function Visit({
   };
   async function addPhoto(camera = false) {
     if (files.length >= fieldAttachmentLimit) throw new Error(t('A note can include up to 25 attachments.'));
-    const photo = await pick(camera);
-    if (!photo) return;
-    await cache.store.saveDraft(v.id, text.current, photo);
-    setFiles((previous) => [...previous.filter((f) => f.hash !== photo.hash), photo]);
+    for (const source of await pickPhotos(camera,'note',fieldAttachmentLimit-files.length)) {
+      const file=await cache.spool.prepare(source);
+      await cache.store.saveDraft(v.id,text.current,file);
+      setFiles(previous=>[...previous.filter(f=>f.hash!==file.hash),file]);
+    }
   }
   const [draftWarning, setDraftWarning] = useState(false);
   const dirtyForms = useRef(new Set<string>());
@@ -876,10 +868,6 @@ function Visit({
       setBusy(false);
     }
   }
-  async function pick(camera = false, purpose: 'note'|'checklist'='note') {
-    const src = await photo(camera,purpose);
-    return src ? cache.spool.prepare(src) : null;
-  }
   const readableStatus = completed
     ? v.completed
       ? t('Visit completed')
@@ -914,6 +902,9 @@ function Visit({
         </View>
         <Notice text={error} error />
         <Notice text={outerNotice} />
+        {checking && <View style={f.lightInset}><Text>{t(syncBusy?'Showing saved copy · syncing…':'Showing saved copy · waiting for connection')}</Text>
+          {!syncBusy && <Button onPress={retrySync}>{t('Try again')}</Button>}
+        </View>}
         <View style={wrap ? {display:'none'} : s.stack}>
             {!!v.instructions && (
               <View style={f.lightInset}>
@@ -929,8 +920,8 @@ function Visit({
                 store={cache.store} visitId={v.id}
                 form={form}
                 ops={ops}
-                pick={()=>pick(false,'checklist')}
-                disabled={completed}
+                pick={async(camera,limit)=>Promise.all((await pickPhotos(camera,'checklist',limit)).map(p=>cache.spool.prepare(p)))}
+                disabled={completed || checking}
                 drawing={drawing}
                 save={(answers, photos) =>
                   queue(
@@ -942,7 +933,7 @@ function Visit({
               />
             ))}
             {shiftTimer && !timer && <Notice text={t('End your shift timer in Timesheet before starting a visit timer.')} />}
-            {showTimer && (
+            {showTimer && !checking && (
               <Button
                 disabled={busy || (!timer && shiftTimer)}
                 onPress={() =>
@@ -960,7 +951,8 @@ function Visit({
                 {timer ? t('Stop timer') : t('Start timer')}
               </Button>
             )}
-            {v.allowNotes && (
+            {checking && note.trim() && <Text style={s.p}>{note}</Text>}
+            {v.allowNotes && !checking && (
               <View style={s.panel}>
                 <Input
                   label={t('Visit note')}
@@ -969,10 +961,11 @@ function Visit({
                   value={note}
                   onChangeText={updateNote}
                 />
-                {files.map(file => (
-                  <Input
-                    key={file.hash}
-                    label={t('Photo annotation') + ' · ' + file.name}
+                <View style={s.row}>{files.map(file => (
+                  <View key={file.hash} style={{width:'47%',gap:4}}>
+                  <SavedThumbnail spool={cache.spool} file={file}/>
+                  {file.mimeType === 'image/webp' ? <Text>{file.name}</Text> : <Input
+                    label={t('Caption') + ' · ' + file.name}
                     value={captions[file.hash] ?? ''}
                     editable={!completed && !busy}
                     maxLength={250}
@@ -980,8 +973,9 @@ function Visit({
                       setCaptions(previous => ({ ...previous, [file.hash]: value }));
                       void cache.store.saveCaption(v.id,file.hash,value).catch(e=>setError(describe(e)));
                     }}
-                  />
-                ))}
+                  />}
+                  </View>
+                ))}</View>
                 {oversizedNote && <Notice text={t(fieldNoteLimitMessage)} error />}
                 <Text style={s.small}>
                   {files.length}
@@ -998,9 +992,9 @@ function Visit({
                   >
                     {t('Add photo')}
                   </Button>
-                  {Platform.OS !== 'web' && (
-                    <Button
-                      disabled={busy || completed || files.length >= fieldAttachmentLimit}
+                  {(
+                    <Button variant="primary"
+                      disabled={!draftReady || busy || completed || files.length >= fieldAttachmentLimit}
                       onPress={() =>
                         run(async () => {
                           await addPhoto(true);
@@ -1042,12 +1036,12 @@ function Visit({
               </View>
             )}
             <CachedRecords visit={v} online={online} store={cache.store}/>
-            {!completed && truckStock.length > 0 && <TruckStock levels={truckStock} record={(level, quantity) =>
-              queue(v.id, { kind: 'deduct_stock', locationId: level.locationId, catalogItemId: level.catalogItemId, quantity })} />}
+            {!checking && !completed && truckStock.length > 0 && <TruckStock levels={truckStock} record={(level, quantity, billToJob) =>
+              queue(v.id, { kind: 'deduct_stock', locationId: level.locationId, catalogItemId: level.catalogItemId, quantity, billToJob })} />}
             <Directions stop={v} />
             {online && (
               <>
-                <VisitServices visit={v} memberId={memberId} pendingParts={pendingParts} checkBilling={checkBilling}/>
+                <VisitServices visit={v} viewer={viewer} newQuote={newQuote} pendingParts={pendingParts} checkBilling={checkBilling}/>
                 <VisitRecords visitId={v.id} online={online} />
                 <JobReceipt jobId={v.jobId} />
                 {!initiallyNotify && !completed && <NoticeControls visitId={v.id} online={online} />}
@@ -1085,7 +1079,7 @@ function Visit({
                 ))}
               <Text style={s.small}>
                 {t(
-                  timer ? 'Stop the running timer before completing this visit.' : 'No visit timer running.',
+                  timer ? 'Your timer will stop when you complete this visit.' : 'No visit timer running.',
                 )}
               </Text>
             </View>
@@ -1107,7 +1101,13 @@ function Visit({
         )}
         {wrap && (
           <View style={s.stack}>
-            <Heading small>{t('Payment')}</Heading>
+            <Heading small>{t('Review & Invoice')}</Heading>
+            {online && <>
+              {!issuedId && <VisitService tab="Job billing" visit={v} viewer={viewer} pendingParts={pendingParts} checkBilling={checkBilling}
+                onIssued={id=>{setIssuedId(id);setInvoiceLookupRound(n=>n+1);}}/>}
+              {!pendingParts && <SignInvoice key={issuedId ?? v.jobId} jobId={v.jobId} viewer={viewer} issuedId={issuedId}
+                drawingChanged={drawing} onSigned={id=>{setSignedId(id);setInvoiceLookupRound(n=>n+1);}}/>}
+            </>}
             {!online && (
               <Text style={s.small}>
                 {t('Connect to check for an issued invoice. The office can review billing after you complete the visit.')}
@@ -1116,6 +1116,7 @@ function Visit({
           </View>
         )}
         {pendingParts && <Notice text={t('Sync queued parts first')} />}
+        {!wrap && (completed || !v.allowComplete) && <Button disabled={!online} onPress={()=>setWrap(true)}>{t('Review & Invoice')}</Button>}
         {!wrap && (
           <Button disabled={!online || busy || pendingParts} onPress={() => run(async () => {
             const available = await collectible(v.id, deviceId, connected);
@@ -1138,7 +1139,7 @@ function Visit({
               : t('Payment collection is unavailable on this device or for your role. The office can review billing.')
             }</Text>
           ) : (
-            invoices.map((inv) => (
+            invoices.filter(inv=>!wrap || inv.id===signedId).map((inv) => (
               <Button
                 key={inv.id}
                 disabled={busy || pendingParts}
@@ -1178,7 +1179,7 @@ function Visit({
                   })
                 }
               >
-                {t(inv.collectionId ? 'Resume terminal attempt' : 'Collect ') + ' ' + money(inv.balanceMinor, inv.currency) + ' · ' + inv.number}
+                {t(inv.collectionId ? 'Resume terminal attempt' : 'Tap to Pay / Card') + ' ' + money(inv.balanceMinor, inv.currency) + ' · ' + inv.number}
               </Button>
             ))
           ))}
@@ -1224,25 +1225,38 @@ function Visit({
           await cache.store.discardDrafts(v.id);dirtyForms.current.clear();setDraftEpoch(n=>n+1);setNote('');text.current='';setFiles([]);setCaptions({});setDraftWarning(false);
         })}>{t('Discard unsaved drafts')}</Button>
       </View>}
-      {v.allowComplete && !completed && (
+      {v.allowComplete && !completed && !checking && (
         <View style={f.bottom}>
           <Button
             variant={wrap ? 'accent' : 'primary'}
-            disabled={busy || (wrap && (!!timer || (unanswered.length > 0 && !warn)))}
+            disabled={busy || (wrap && ((!!timer && !v.allowTimer) || (unanswered.length > 0 && !warn)))}
             onPress={() =>
               wrap
                 ? void run(async () => {
                     if (note.trim() || files.length || dirtyForms.current.size) {setDraftWarning(true);return;}
+                    if (timer) await queue(v.id,{kind:'timer_event',action:'stop',timerId:timer,instant:new Date().toISOString()});
                     try { await queue(v.id,{kind:'complete_visit',acceptWarnings:warn}); }
                     catch(e){if ((e as {code?:string}).code==='UNSAVED_DRAFTS') setDraftWarning(true);else throw e;}
                   })
                 : setWrap(true)
             }
           >
-            {t(wrap ? 'Complete visit' : 'Finish visit')}
+            {t(wrap ? timer ? 'Stop timer & complete' : 'Complete visit' : 'Finish visit')}
           </Button>
         </View>
       )}
     </>
   );
+}
+
+function SavedThumbnail({spool,file}:{spool:DeviceSpool;file:StoredPhoto}) {
+  const [uri,setUri]=useState('');
+  useEffect(()=>{
+    let mounted=true,release:(()=>void)|undefined;
+    spool.preview(file.hash).then(preview=>{
+      if (mounted) {release=preview.release;setUri(preview.uri);} else preview.release();
+    }).catch(()=>{});
+    return ()=>{mounted=false;release?.();};
+  },[spool,file.hash]);
+  return uri ? <Image source={{uri}} accessibilityLabel={file.name} style={{width:'100%',height:100,borderRadius:6}}/> : null;
 }

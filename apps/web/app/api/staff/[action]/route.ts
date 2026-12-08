@@ -5,6 +5,7 @@ import { apiOrigin, graphPath, staffCookie } from '../../../../lib/origin';
 
 const paths: Record<string, string> = {
   login: '/v1/session/login',
+  workspaces: '/v1/session/workspaces',
   beginOwnership: '/v1/team/ownership/begin',
   confirmOwnership: '/v1/team/ownership/confirm',
   enrollTotp: '/v1/security/totp/enroll',
@@ -52,7 +53,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
     return error('Send a JSON request.', 415);
 
   const token = request.cookies.get(staffCookie)?.value;
-  const publicAction=['login','confirmLogin','recover','recoverPhone','confirmRecoveredPhone','resetPassword','invitationPreview','invitationAccept'].includes(action);
+  const publicAction=['login','workspaces','confirmLogin','recover','recoverPhone','confirmRecoveredPhone','resetPassword','invitationPreview','invitationAccept'].includes(action);
   if (!publicAction && !token) return error('Sign in to continue.', 401);
   const headers = new Headers({ ...signedIngressHeaders(request.headers, 'POST', paths[action]), 'content-type': 'application/json' });
   const expectedActor = request.headers.get(expectedWorkspaceHeader);
@@ -124,7 +125,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
   if((action==='login'||action==='switchLocation')&&result.status===202)return NextResponse.json(await result.json(),{status:202,headers:cacheHeaders});
   if ((action === 'login'||action==='confirmLogin'||action==='switchLocation'||action==='invitationAccept') && result.ok) {
     const { accessToken, expiresAt,deviceProof } = (await result.json()) as { accessToken: string; expiresAt: string;deviceProof?:string };
-    const response = NextResponse.json({ ok: true }, { headers: cacheHeaders });
+    const response = NextResponse.json({ ok: true, workspaceId: accessToken.split('.')[1] }, { headers: cacheHeaders });
     if(deviceProof)response.cookies.set('fw_owner_device',deviceProof,{path:'/api/staff',maxAge:2592000,httpOnly:true,sameSite:'strict',secure:request.nextUrl.protocol==='https:'});
     response.cookies.set(staffCookie, accessToken, {
       path: '/',

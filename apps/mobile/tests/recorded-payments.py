@@ -48,7 +48,7 @@ def main():
         login(mobile, os.environ["FSM_MOBILE_ORIGIN"], True)
         button = lambda page, name: page.get_by_role("button", name=name, exact=True)
         for name in ["Invoices", invoice["number"], "Record a received payment", "Venmo"]:
-            button(mobile, name).click()
+            mobile.get_by_role("button",name=re.compile("^"+re.escape(name)+" · ") if name==invoice["number"] else name,exact=name!=invoice["number"]).click()
         mobile.get_by_label("Amount", exact=True).fill("20.00")
         mobile.get_by_label("Reference", exact=True).fill("VENMO-756")
         button(mobile, "Record payment").click()

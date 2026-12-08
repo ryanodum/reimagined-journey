@@ -55,6 +55,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   );
   const allowed = new Map([
     ['/v1/session/login', 'POST'],
+    ['/hub/access/request', 'POST'],
     ['/v1/security/confirm-login', 'POST'],
     ['/v1/credential/recover', 'POST'],
     ['/v1/credential/reset', 'POST'],
@@ -78,6 +79,11 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   const messageUpload=/^\/v1\/messages\/[a-f0-9-]{36}\/uploads\/[a-f0-9-]{36}$/i.test(path);
   if(messageMedia)allowed.set(path,'GET');if(messageUpload)allowed.set(path,'POST');
   const forward=new URL(path,target);if(messageMedia && query.get('history')==='1')forward.searchParams.set('history','1');if(fieldAsset)forward.searchParams.set('purpose',query.get('purpose')??'note');if(fieldInvoice)forward.searchParams.set('deviceId',query.get('deviceId')??'');
+  if (/^\/v1\/field\/jobs\/[a-f0-9-]{36}\/invoice-preview$/i.test(path)) {
+    allowed.set(path,'GET');
+    forward.searchParams.set('day',query.get('day') ?? '');
+  }
+  if (/^\/v1\/field\/invoices\/[a-f0-9-]{36}\/signature-review$/i.test(path)) allowed.set(path,'GET');
   if (path === '/v1/field/snapshot' && query.has('contentHash')) {
     forward.searchParams.set('contentHash', query.get('contentHash')!);
   }

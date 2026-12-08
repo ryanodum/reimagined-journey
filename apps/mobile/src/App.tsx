@@ -7,6 +7,8 @@ import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { FieldText as Text } from './FieldText';
 import {
   AppState,
+  BackHandler,
+  Linking,
   Alert,
   KeyboardAvoidingView,
   Platform,
@@ -30,7 +32,7 @@ import {useFieldConnection} from './field/connection';
 import { MyCommissions } from './field/VisitServices';
 import { FieldDay } from './field/FieldDay';
 import { Draft, type Page } from './Draft';
-import { convert, getAddresses, getQuote, reusableCommand, type Place, type StaffQuote } from './quotes';
+import { createQuote, convert, getAddresses, getQuote, reusableCommand, type Place, type StaffQuote } from './quotes';
 import {
   request,
   graph,
@@ -44,7 +46,7 @@ import {
   UnsyncedWork,
   restore,
   SmsSignIn,
-  confirmSmsLogin,
+  confirmSmsLogin, ChooseWorkspace, lastWorkspace, rememberWorkspace, savePresentation, savedPresentation, type WorkspaceChoice,
   type Viewer,
 } from './transport';
 import { Button, Heading, Input, Loading, Notice, colors, s, serif } from './ui';
@@ -113,8 +115,10 @@ function Frame() {
   useEffect(() => {
     let active = true;
     restore()
-      .then((v) => {
+      .then(async (v) => {
+        const quoteId = v && await savedPresentation(v);
         if (active) {
+          setPresenting(quoteId);
           setViewer(v);
           setStarting(false);
         }
@@ -144,6 +148,23 @@ function Frame() {
     });
     return () => listener.remove();
   }, [viewer]);
+  const [presenting, setPresenting] = useState<string | null>(null);
+  const [presentationAttempt, retryPresentation] = useState(0);
+  useEffect(() => {
+    if (!viewer || !presenting || presenting === quote?.id) return;
+    let active = true;
+    setError('');
+    getQuote(presenting)
+      .then(q => { if (active) setQuote(q); })
+      .catch(() => { if (active) setError(t('Reconnect to open the customer presentation.')); });
+    return () => { active = false; };
+  }, [viewer, presenting, quote?.id, presentationAttempt]);
+  const [confirmExit, setConfirmExit] = useState(false);
+  useEffect(()=>{
+    if (!presenting || Platform.OS!=='android') return;
+    const sub=BackHandler.addEventListener('hardwareBackPress',()=>{setConfirmExit(true);return true;});
+    return ()=>sub.remove();
+  },[presenting]);
   const [showMoney, setShowMoney] = useState(false);
   useEffect(() => {
     let current = true;
@@ -221,6 +242,7 @@ function Frame() {
     }
   }
   function leave() {
+    setPresenting(null); setConfirmExit(false);
     setQuote(null);
     setDirty(false);
     setDismiss(false);
@@ -284,6 +306,26 @@ function Frame() {
     setWorkspace('field');
   }
   if (!fonts && !fontError) return <Loading />;
+  if (viewer && presenting) return (
+    <SafeAreaView style={{flex:1,backgroundColor:colors.paper}}>
+      <ScrollView scrollEnabled={!ink} contentContainerStyle={[s.section,{padding:24,maxWidth:850,width:'100%',alignSelf:'center'}]}>
+        <Notice text={error} error />
+        {quote?.id === presenting ? <Approval key={quote.id + '-' + epoch} q={quote} presentation tenantId={viewer.tenantId} drawing={setInk}
+          reload={async()=>accept(await getQuote(quote.id),'')}
+          approved={async()=>accept(await getQuote(quote.id),'')} />
+          : error ? <Button onPress={()=>retryPresentation(n=>n+1)}>{t('Try again')}</Button> : <Loading />}
+        {confirmExit ? <View style={s.panel}><Text>{t('Return this device to your technician before leaving the presentation.')}</Text>
+          <Button onPress={()=>setConfirmExit(false)}>{t('Stay in presentation')}</Button>
+          <Button onPress={async()=>{
+            try {
+              await savePresentation(viewer, null);
+              setConfirmExit(false); setPresenting(null); setInk(false); setError('');
+            } catch { setError(t('Unable to leave the presentation. Try again.')); }
+          }}>{t('Confirm exit')}</Button>
+        </View> : <Button variant="text" onPress={()=>setConfirmExit(true)}>{t('Exit presentation')}</Button>}
+      </ScrollView>
+    </SafeAreaView>
+  );
   if (viewer && !quote && workspace === 'field')
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.canvas }}>
@@ -293,6 +335,11 @@ function Frame() {
             key={viewer.tenantId + viewer.memberId}
             viewer={viewer}
             drawing={setInk}
+            newQuote={async (clientId,propertyId)=>{
+              const q=await createQuote(clientId,propertyId,key.current([clientId,propertyId]));
+              key.current=reusableCommand();
+              setWorkspace('quotes');await open(q.id,q);
+            }}
             initialTab={fieldStart}
             manualSync={manualSync}
             tools={
@@ -586,6 +633,12 @@ function Frame() {
                 <Draft
                   key={quote.id + '-' + epoch}
                   q={quote}
+                  present={async()=>{
+                    try {
+                      await savePresentation(viewer, quote.id);
+                      setConfirmExit(false); setPresenting(quote.id); setError('');
+                    } catch { setError(t('Unable to start the presentation. Try again.')); }
+                  }}
                   admin={['owner', 'admin'].includes(viewer.roleKey)}
                   page={page}
                   adopt={accept}
@@ -611,23 +664,43 @@ function Login({ signed }: { signed: (v: Viewer) => void }) {
     [remember, setRemember] = useState(false),
     [recovery, recover] = useState(false),
     [requested, setRequested] = useState(false);
-  async function submit() {
+  const [choices, setChoices] = useState<WorkspaceChoice[]>([]);
+  const [company, setCompany] = useState(false);
+  useEffect(()=>{
+    let active=true, linked=false;
+    const apply=(raw?:string|null)=>{
+      if (!active || !raw) return;
+      let link: URL;
+      try { link = new URL(raw); } catch { return; }
+      if (link.protocol==='fieldwork:' ? link.hostname!=='login' : Platform.OS!=='web') return;
+      const code=link.searchParams.get('workspace');
+      if (code) {linked=true;setWorkspace(code);setCompany(true);setChoices([]);}
+    };
+    void lastWorkspace().then(code=>{if (active && !linked && code) setWorkspace(code);}).catch(()=>{});
+    if (Platform.OS==='web') apply(window.location.href);
+    else void Linking.getInitialURL().then(apply).catch(()=>{});
+    const sub=Linking.addEventListener('url',e=>apply(e.url));
+    return ()=>{active=false;sub.remove();};
+  },[]);
+  async function submit(choice?: string) {
     setBusy(true);
     setError('');
     try {
+      const tenantId=choice || (company ? workspace.trim() || undefined : undefined);
+      if (tenantId && !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(tenantId))
+        throw Error(t('Check the company code in your invitation.'));
       if (recovery) {
-        await request('/v1/credential/recover', 'POST', { tenantId: workspace.trim(), email: email.trim() });
+        await request('/v1/credential/recover', 'POST', { tenantId, email: email.trim() });
         setRequested(true);
         return;
       }
-      signed(
-        step
-          ? await confirmSmsLogin(step.handle, digits, remember)
-          : await login(workspace.trim(), email.trim(), password),
-      );
+      const viewer=step ? await confirmSmsLogin(step.handle,digits,remember) : await login(tenantId,email.trim(),password);
+      await rememberWorkspace(viewer.tenantId).catch(()=>{});
+      signed(viewer);
       setPassword('');
     } catch (e) {
-      if (e instanceof SmsSignIn) {
+      if (e instanceof ChooseWorkspace) setChoices(e.choices);
+      else if (e instanceof SmsSignIn) {
         challenge(e);
         setPassword('');
       } else setError(describe(e));
@@ -638,36 +711,37 @@ function Login({ signed }: { signed: (v: Viewer) => void }) {
   return (
     <View style={s.section}>
       <Heading>{t(recovery ? 'Recover account' : step ? 'Verify your sign-in' : 'Sign in')}</Heading>
+      <Notice text={error} error />
       {step && (
         <>
           <Input
-            label={t('Verification code') + ' ' + step.masked}
+            label={step.masked ? t('Verification code') + ' ' + step.masked : t('Authenticator code')}
             value={digits}
             onChangeText={setDigits}
             keyboardType="number-pad"
             autoComplete="one-time-code"
           />
-          <Button onPress={() => setRemember(!remember)}>
+          {!!step.masked && <Button onPress={() => setRemember(!remember)}>
             {t(remember ? 'Remembered for 30 days' : 'Remember this device')}
-          </Button>
+          </Button>}
         </>
       )}
       {requested && <Text>{t('If the account exists, you will receive a recovery email.')}</Text>}
       {!step && (
         <>
           <Text style={s.p}>{t('Open your field workspace.')}</Text>
-          <Notice text={error} error />
-          <Input
-            label={t('Workspace ID')}
+          <Button variant="text" onPress={()=>setCompany(!company)}>{t('Company code')}</Button>
+          {company && <Input
+            label={t('Company code')}
             value={workspace}
             onChangeText={setWorkspace}
             autoCapitalize="none"
             autoCorrect={false}
-          />
+          />}
           <Input
             label={t('Email')}
             value={email}
-            onChangeText={setEmail}
+            onChangeText={v=>{setEmail(v);setChoices([]);}}
             keyboardType="email-address"
             autoComplete="email"
             autoCapitalize="none"
@@ -679,26 +753,29 @@ function Login({ signed }: { signed: (v: Viewer) => void }) {
               onChangeText={setPassword}
               secureTextEntry
               autoComplete="current-password"
-              onSubmitEditing={submit}
+              onSubmitEditing={()=>void submit()}
             />
           )}
         </>
       )}
-      <Button
+      {!step && !recovery && choices.length>0 ? <View style={s.stack}><Heading small>{t('Choose your company')}</Heading>
+        {choices.map(w=><Button key={w.id} disabled={busy} onPress={()=>void submit(w.id)}>{w.displayName}</Button>)}
+      </View> : <Button
         variant="primary"
         disabled={
           busy ||
-          (!step && (!workspace || !email || (!recovery && !password))) ||
+          (!step && (!email || (!recovery && !password))) ||
           (step !== null && digits.length !== 6)
         }
-        onPress={submit}
+        onPress={()=>void submit()}
       >
         {busy ? t('Signing in…') : t(recovery ? 'Request recovery link' : step ? 'Verify code' : 'Sign in')}
-      </Button>
+      </Button>}
+      {step && <Button disabled={busy} onPress={()=>{challenge(null);setChoices([]);setDigits('');setRemember(false);setError('');}}>{t('Start over')}</Button>}
       {!step && (
         <Button
           onPress={() => {
-            recover(!recovery);
+            recover(!recovery);setChoices([]);
             setRequested(false);
             setError('');
           }}

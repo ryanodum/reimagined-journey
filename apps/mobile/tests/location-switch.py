@@ -12,10 +12,10 @@ def sql(query):
     return subprocess.check_output(['docker','exec','-i',container,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-v','head='+tenant,'-v','branch='+branch],input=query,text=True).strip()
 def sign(page,origin):
     page.goto(origin)
-    page.get_by_label('Workspace ID').fill(tenant)
     page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
     page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     page.get_by_role('button',name='Sign in',exact=True).click()
+    page.get_by_role('button',name=sql("SELECT display_name FROM tenants WHERE id=:'head'"),exact=True).click()
 def run():
     sql(r"""
     INSERT INTO tenants(id,display_name,country,currency,channel) VALUES(:'branch','Harbor branch','US','USD','franchise');

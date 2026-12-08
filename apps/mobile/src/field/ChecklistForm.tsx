@@ -1,6 +1,8 @@
 import { t } from '../locale';
 import { useEffect, useRef, useState } from 'react';
 import { FieldText as Text } from '../FieldText';
+import { LocalDateTime } from './LocalDateTime';
+import { describe } from '../transport';
 import { View } from 'react-native';
 import type { FieldChecklist } from '../../../../packages/contracts/src/field-records';
 import type {
@@ -40,7 +42,7 @@ export function ChecklistForm({
   markDirty: (dirty: boolean) => void;
   visitId: string;
   ops: QueueEntry[];
-  pick: () => Promise<StoredPhoto | null>;
+  pick: (camera:boolean,limit:number) => Promise<StoredPhoto[]>;
   save: (answers: { questionId: string; value: unknown }[], photos: StoredPhoto[]) => Promise<void>;
   disabled: boolean;
   drawing: (v: boolean) => void;
@@ -68,7 +70,7 @@ export function ChecklistForm({
         }
         setReady(true);
       })
-      .catch((e) => live && setError(String(e)));
+      .catch((e) => live && setError(describe(e)));
     return () => {
       live = false;
     };
@@ -80,10 +82,15 @@ export function ChecklistForm({
     const base = Object.keys(latest.current).length ? revision : form.revision;
     const next = { ...latest.current, [id]: value };
     markDirty(true);
+    const previous=latest.current;
     latest.current = next;
     setEdits(next);
     setRevision(base);
-    return store.saveChecklistDraft(visitId, form.id, base, next, photo).catch((e) => setError(String(e)));
+    return store.saveChecklistDraft(visitId, form.id, base, next, photo).catch(e=>{
+      if (latest.current===next && photo) {latest.current=previous;setEdits(previous);}
+      setError(describe(e));
+      if (photo) throw e;
+    });
   }
   const locked = disabled || busy || !ready;
   const photoCount = form.questions
@@ -139,26 +146,19 @@ export function ChecklistForm({
                 {list.length}
                 {t(' photos')}
               </Text>
-              <Button
-                disabled={locked || photoCount >= 10}
-                onPress={async () => {
-                  setBusy(true);
+              {[true,false].map(camera=><Button key={String(camera)} variant={camera?'primary':'secondary'}
+                disabled={locked || photoCount>=10} onPress={async()=>{
+                  setBusy(true);setError('');
                   try {
-                    const file = await pick();
-                    if (file) {
-                      if (file.size >= 50000000) throw new Error(t('Checklist photos must be under 50 MB.'));
-                      setPhotos((prev) => [...prev.filter((p) => p.hash !== file.hash), file]);
-                      await set(q.id, [...new Set([...list, 'local:' + file.hash])], file);
+                    let answer=list;
+                    for (const file of await pick(camera,10-photoCount)) {
+                      if (file.size>=50000000) throw Error(t('Checklist photos must be under 50 MB.'));
+                      answer=[...new Set([...answer,'local:'+file.hash])];
+                      await set(q.id,answer,file);
+                      setPhotos(prev=>[...prev.filter(p=>p.hash!==file.hash),file]);
                     }
-                  } catch (e) {
-                    setError(String(e));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                {t('Add checklist photo')}
-              </Button>
+                  } catch(e){setError(describe(e));} finally {setBusy(false);}
+                }}>{t(camera?'Take photo':'Add checklist photo')}</Button>)}
             </View>
           );
         if (q.kind === 'signature') {
@@ -182,12 +182,12 @@ export function ChecklistForm({
             </View>
           );
         }
+        if (q.kind==='date') return <LocalDateTime key={q.id} label={label} value={String(value ?? '')} disabled={locked} onChange={v=>void set(q.id,v)}/>;
         return (
           <Input
             key={q.id}
             label={label}
             editable={!locked}
-            placeholder={q.kind === 'date' ? t('YYYY-MM-DD') : undefined}
             keyboardType={q.kind === 'number' ? 'decimal-pad' : 'default'}
             value={value == null ? '' : String(value)}
             onChangeText={(v) => set(q.id, v)}
@@ -200,7 +200,7 @@ export function ChecklistForm({
           {form.questions
             .filter((q) => dirty.includes(q.id))
             .map((q) => (
-              <Text key={q.id}>{q.prompt + ' · ' + JSON.stringify(start[q.id])}</Text>
+              <Text key={q.id}>{q.prompt + ' · ' + answerLabel(q.kind,start[q.id])}</Text>
             ))}
           <Button
             disabled={locked}
@@ -209,7 +209,7 @@ export function ChecklistForm({
                 await store.saveChecklistDraft(visitId, form.id, form.revision, latest.current);
                 setRevision(form.revision);
               } catch (e) {
-                setError(String(e));
+                setError(describe(e));
               }
             }}
           >
@@ -252,4 +252,12 @@ export function ChecklistForm({
       </Button>
     </View>
   );
+}
+
+function answerLabel(kind:string,value:unknown) {
+  if (value==null || value==='') return t('Unanswered');
+  if (kind==='signature') return (value as {name?:string}).name || t('Unanswered');
+  if (Array.isArray(value)) return kind==='photo' ? value.length+t(' photos') : value.join(', ');
+  if (typeof value==='boolean') return t(value?'Yes':'No');
+  return String(value);
 }

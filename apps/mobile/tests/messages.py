@@ -29,7 +29,7 @@ def run():
         page=browser.new_page(viewport={'width':390,'height':844})
         expect.set_options(timeout=60000)
         page.goto(os.environ['FSM_MOBILE_ORIGIN'])
-        page.get_by_label('Workspace ID').fill(tenant);page.get_by_label('Email',exact=True).fill(email)
+        page.get_by_label('Email',exact=True).fill(email)
         page.get_by_label('Password',exact=True).fill(password)
         button=lambda n:page.get_by_role('button',name=n,exact=True)
         button('Sign in').click()

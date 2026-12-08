@@ -9,31 +9,49 @@ export function Login() {
   const [challenge, setChallenge] = useState<{ handle: string; maskedPhone: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [hydrated, setHydrated] = useState(false);
-  useEffect(() => setHydrated(true), []);
+  const [choices, setChoices] = useState<{id:string; displayName:string}[]>([]);
+  const [company, setCompany] = useState(false);
+  const [code, setCode] = useState('');
+  useEffect(() => {
+    const linked = new URLSearchParams(location.search).get('workspace');
+    setCode(linked ?? localStorage.getItem('fieldwork.workspace') ?? '');
+    setCompany(!!linked);
+    setHydrated(true);
+  }, []);
   const router = useRouter();
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const f = new FormData(event.currentTarget);
+    const f = new FormData(event.currentTarget, (event.nativeEvent as SubmitEvent).submitter);
     setError('');
     setBusy(true);
     try {
       if (challenge) {
-        await staffPost('confirmLogin', {
+        const result = await staffPost<{workspaceId:string}>('confirmLogin', {
           handle: challenge.handle,
           code: f.get('verification'),
           remember: f.get('remember') === 'on',
         });
+        localStorage.setItem('fieldwork.workspace', result.workspaceId);
       } else {
         const result = await staffPost<{
+          workspaceId?: string;
+          requiresWorkspaceSelection?: boolean;
+          workspaces: {id:string;displayName:string}[];
           handle?: string;
           verificationRequired?: boolean;
           maskedPhone?: string;
         }>('login', {
-          tenantId: f.get('workspace'),
+          tenantId: f.get('choice') || (company && code.trim()) || undefined,
           email: f.get('email'),
           password: f.get('password'),
           deviceRef: 'staff-web',
         });
+        if (result.requiresWorkspaceSelection) {
+          setChoices(result.workspaces);
+          setBusy(false);
+          return;
+        }
+        if (result.workspaceId) localStorage.setItem('fieldwork.workspace', result.workspaceId);
         if (result.verificationRequired && result.handle) {
           setChallenge({ handle: result.handle, maskedPhone: result.maskedPhone ?? '' });
           setBusy(false);
@@ -50,7 +68,8 @@ export function Login() {
       router.replace(destination);
       router.refresh();
     } catch (e) {
-      setError(message(e));
+      setError(/pattern/.test(message(e)) ? 'Check the company code in your invitation.'
+        : /workspace ID, email/.test(message(e)) ? 'Check your email and password.' : message(e));
       setBusy(false);
     }
   }
@@ -91,24 +110,25 @@ export function Login() {
             ) : (
               <>
                 <label>
-                  Workspace ID
-                  <input required name="workspace" autoComplete="organization" spellCheck={false} />
-                </label>
-                <label>
                   Email
-                  <input name="email" type="email" autoComplete="username" required />
+                  <input onChange={() => setChoices([])} name="email" type="email" autoComplete="username" required />
                 </label>
                 <label>
                   Password
                   <input type="password" name="password" autoComplete="current-password" required />
                 </label>
+                {choices.length ? <fieldset><legend>Choose your company</legend>
+                  {choices.map(w => <button key={w.id} disabled={busy} name="choice" value={w.id}>{w.displayName}</button>)}
+                </fieldset> : <><button type="button" onClick={() => setCompany(!company)}>Company code</button>
+                  {company && <label>Company code<input name="workspace" value={code} onChange={e=>setCode(e.target.value)} /></label>}</>}
               </>
             )}
             <Alert>{error}</Alert>
-            <button className="primary" disabled={busy || !hydrated}>
+            <button hidden={!!choices.length && !challenge} className="primary" disabled={busy || !hydrated}>
               {busy ? 'Signing in…' : challenge ? 'Verify code' : 'Sign in'}
               <Icon name="arrow" />
             </button>
+            {challenge && <button type="button" onClick={()=>{setChallenge(null);setChoices([]);setError('');}}>Start over</button>}
           </form>
           <p>
             <a href="/account/recover">Forgot your password?</a>{' '}

@@ -61,6 +61,13 @@ async function graph(query: string, variables: object = {}) {
 }
 export default function Workspace({ route }: { route: string }) {
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const [choices,setChoices] = useState<{id:string;displayName:string}[]>([]);
+  const [company,setCompany] = useState(false), [code,setCode] = useState('');
+  useEffect(()=>{
+    const linked=new URLSearchParams(location.search).get('workspace');
+    setCode(linked ?? localStorage.getItem('fieldwork.workspace') ?? '');
+    setCompany(!!linked);
+  },[]);
   const [verify,setVerify]=useState<{handle:string;maskedPhone:string}|null>(null);
   const [signed, setSigned] = useState<boolean | null>(null),
     [model, setModel] = useState<Head | null>(null),
@@ -161,7 +168,7 @@ export default function Workspace({ route }: { route: string }) {
   function onForm(fn: (d: FormData) => Promise<void>) {
     return (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      const v = new FormData(e.currentTarget);
+      const v = new FormData(e.currentTarget, (e.nativeEvent as SubmitEvent).submitter);
       void action(() => fn(v));
     };
   }
@@ -175,21 +182,22 @@ export default function Workspace({ route }: { route: string }) {
       <main className="login">
         <div className="wordmark"><FieldworkWordmark /> <b>Central</b></div>
         <form onSubmit={onForm(async (d) => {
-          await api('confirmLogin', {
+          const result = await api('confirmLogin', {
             handle: verify.handle,
             code: d.get('code'),
             remember: d.get('remember') === 'on',
           });
+          localStorage.setItem('fieldwork.workspace',result.workspaceId);
           location.reload();
         })}>
           <h1>Verify sign-in</h1>
           <label>
-            SMS code sent to {verify.maskedPhone}
+            {verify.maskedPhone ? 'SMS code sent to '+verify.maskedPhone : 'Authenticator code'}
             <input name="code" required pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" />
           </label>
           <label><input type="checkbox" name="remember" />Remember this device</label>
           <button disabled={busy}>Verify code</button>
-          {error && <p role="alert">{error}</p>}
+          {error && <p role="alert">{/pattern/.test(error) ? 'Check the company code in your invitation.' : error}</p>}
         </form>
       </main>
     );
@@ -199,22 +207,28 @@ export default function Workspace({ route }: { route: string }) {
         <div className="wordmark">
           <FieldworkWordmark /> <b>Central</b>
         </div>
-        <form
+        <form onChange={()=>setChoices([])}
           onSubmit={onForm(async (d) => {
             const result=await api('login', {
-              tenantId: d.get('tenant'),
+              tenantId: d.get('choice') || (company && code.trim()) || undefined,
               email: d.get('email'),
               password:d.get('password'),
             });
+            if (result.requiresWorkspaceSelection) {setChoices(result.workspaces);return;}
+            if (result.workspaceId) localStorage.setItem('fieldwork.workspace',result.workspaceId);
             if(result.verificationRequired){setVerify(result);return;}await reload();
           })}
         >
           <h1>Sign in to your location</h1>
-          {field('tenant', 'Workspace ID')}
+
           {field('email', 'Email', 'email')}
           {field('password', 'Password', 'password')}
-          <button disabled={busy}>Sign in</button>
-          {error && <p role="alert">{error}</p>}
+          {choices.length ? <fieldset><legend>Choose your company</legend>
+            {choices.map(w=><button key={w.id} disabled={busy} name="choice" value={w.id}>{w.displayName}</button>)}
+          </fieldset> : <><button type="button" onClick={()=>setCompany(!company)}>Company code</button>
+            {company && <label>Company code<input value={code} onChange={e=>setCode(e.target.value)}/></label>}
+            <button disabled={busy}>Sign in</button></>}
+          {error && <p role="alert">{/pattern/.test(error) ? 'Check the company code in your invitation.' : error}</p>}
         </form>
       </div>
     );

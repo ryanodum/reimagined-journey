@@ -54,7 +54,7 @@ export const quoteSchema = `
   type QuoteReview {id:ID!,author:String!,rating:Int!,text:String!,publishedAt:String!}
   type PublicQuoteLine {${publicLine}}
   type StaffQuoteLine {${publicLine},catalogItemId:ID,unitCostMinor:String,markupRate:String}
-  type PublicQuote {id:ID!,number:String!,currency:String!,status:String!,revision:Int!,${presentation},lines:[PublicQuoteLine!]!}
+  type PublicQuote {subtotalMinor:String,taxMinor:String,discountMinor:String,id:ID!,number:String!,currency:String!,status:String!,revision:Int!,${presentation},lines:[PublicQuoteLine!]!}
   type StaffQuote {documentRateUnits:[Int!]!,availableFeatures:[String!]!,changeRequests:[QuoteChangeRequest!]!,${summary},${presentation},lines:[StaffQuoteLine!]!,canEditPrices:Boolean!,canEditCosts:Boolean!,marginMinor:String,marginBps:Int}
   type QuoteTemplate {id:ID!,name:String!,revision:Int!}
   type QuoteActionResult {id:ID!,status:String!,revision:Int!,totalMinor:String,depositMinor:String}
