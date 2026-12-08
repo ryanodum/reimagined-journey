@@ -33,6 +33,10 @@ const groups: { title: string; settings: Setting[] }[] = [
         access: 'admin',
       },
       {
+        title: 'Payments', detail: 'Manage payment activation and accepted payment methods.',
+        href: '/settings/payments', icon: 'form', access: 'admin',
+      },
+      {
         title: 'Crew phones and card readers',
         detail: 'Pair field devices and manage card readers.',
         href: '/settings/field-terminals',

@@ -61,6 +61,7 @@ export async function expenseCategory(
 export interface ExpenseInput {
   commandId: string;
   jobId?: string | null;
+  currency?: string;
   ocrDocumentId?: string;
   workerId: string;
   categoryId: string;
@@ -77,6 +78,7 @@ export async function logExpense(db: PoolClient, c: WorkContext, i: ExpenseInput
     m = id(i.workerId),
     bs = await memberTarget(db, c, m),
     j = i.jobId ? await workJob(db, c, i.jobId) : {row: {currency:(await config(db,c.actor.tenantId)).currency,client_id:null}};
+  if (i.currency != null && i.currency !== j.row.currency) return bad('Expense currency must match the job currency.');
   access(bs.ctx, 'OPS096', bs.target);
   if (
     !/^-?\d{1,18}$/.test(i.amountMinor) ||
@@ -297,10 +299,20 @@ async function calculate(
   // The workforce estimate includes earned visit or contracted revenue. The job record
   // uses posted invoice lines, including progress bills, as its realized revenue basis.
   const invoicedRevenue = invoiced && (await db.query(
-    `SELECT coalesce(sum(l.net_minor),0)::text revenue FROM invoice_lines l JOIN invoices i
+    `SELECT count(*)::int billed,coalesce(sum(l.net_minor),0)::text revenue FROM invoice_lines l JOIN invoices i
        ON(i.tenant_id,i.id)=(l.tenant_id,l.invoice_id)
      WHERE l.tenant_id=$1 AND l.job_id=$2 AND i.state IN ('issued','paid','written_off')
        AND i.issued_on >= $3 AND i.issued_on < $4`,[t,jobId,start,end])).rows[0];
+  // Count consumed inventory once, using its posted movement or captured job-line cost.
+  const postedMaterial = invoicedRevenue && !invoicedRevenue.billed ? (await db.query(
+    `SELECT coalesce(sum(round(-m.quantity_delta*coalesce(m.unit_cost_minor,l.unit_cost_minor,0))),0)::text AS amount
+       FROM inventory_movements m
+       LEFT JOIN job_lines l ON (l.tenant_id,l.inventory_movement_id)=(m.tenant_id,m.id)
+       JOIN catalog_items c ON (c.tenant_id,c.id)=(m.tenant_id,m.catalog_item_id)
+       JOIN jobs j ON (j.tenant_id,j.id,j.currency)=(m.tenant_id,m.job_id,c.currency)
+       WHERE m.tenant_id=$1 AND m.job_id=$2 AND m.kind='deduct'
+       AND m.created_at >= $3::date::timestamp AT TIME ZONE $5 AND m.created_at < $4::date::timestamp AT TIME ZONE $5`,
+    [t,jobId,start,end,tz])).rows[0].amount : null;
   const revenue = BigInt(invoicedRevenue ? invoicedRevenue.revenue : r.revenue),
     cost = BigInt(r.material) + BigInt(r.labor) + BigInt(r.expenses),
     profit = revenue - cost;
@@ -321,6 +333,9 @@ async function calculate(
   return {
     jobId,
     asOf,
+    postedCostMinor: postedMaterial==null ? null : (BigInt(postedMaterial)+BigInt(r.labor)+BigInt(r.expenses)).toString(),
+    estimatedRevenueMinor: invoicedRevenue && !invoicedRevenue.billed ? (await db.query(
+      'SELECT coalesce(sum(gross-discount),0)::text revenue FROM fsm.job_pricing_lines($1,$2)',[t,jobId])).rows[0].revenue : null,
     revenueMinor: revenue.toString(),
     materialMinor: r.material as string,
     laborMinor: r.labor as string,

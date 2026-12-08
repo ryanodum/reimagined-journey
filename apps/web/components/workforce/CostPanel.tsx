@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { useStaffRead } from '../../lib/use-staff-read';
 import { graph, message } from '../../lib/staff';
 import { Alert } from '../ui';
 import { amount, minor, mutate, today, val, type Action, type Home, type Margin } from './model';
@@ -17,6 +18,7 @@ export default function CostPanel({
     [scope, setScope] = useState('job'),
     [warning, setWarning] = useState('');
   const job = home.jobs.find((j) => j.id === jobId);
+  const currency = useStaffRead<string>('query($id:ID!){result:workJobCurrency(jobId:$id)}',{id:jobId},revision,!!job)?.data;
   return (
     <>
       <section className="wf-card">
@@ -37,10 +39,10 @@ export default function CostPanel({
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
         </div>
-        {job?.canCost && <JobProfitability key={jobId} jobId={jobId} recurring={job.kind==='recurring'} currency={home.currency} date={date} revision={revision}/>}
+        {job?.canCost && currency && <JobProfitability key={jobId} jobId={jobId} recurring={job.kind==='recurring'} currency={currency} date={date} revision={revision}/>}
       </section>
       <div className="wf-grid">
-        {home.canExpense && job && (
+        {home.canExpense && job && currency && (
           <form
             className="wf-card"
             onSubmit={(e) => {
@@ -51,7 +53,7 @@ export default function CostPanel({
                   workerId: val(f, 'worker'),
                   jobId,
                   categoryId: val(f, 'category'),
-                  amountMinor: minor(val(f, 'amount'), home.currency),
+                  currency, amountMinor: minor(val(f, 'amount'), currency),
                   title: val(f, 'title'),
                   supplier: val(f, 'supplier') || undefined,
                   receiptReference: val(f, 'receipt') || undefined,
@@ -68,7 +70,7 @@ export default function CostPanel({
               <input name="title" maxLength={300} required />
             </label>
             <label>
-              Amount ({home.currency})<input name="amount" type="number" step=".01" required />
+              Amount ({currency})<input name="amount" type="number" step="any" required />
             </label>
             <label>
               Expense category
@@ -214,7 +216,7 @@ export function JobProfitability({
     setError('');
     if (date)
       graph<{ workforceJobMargin: Margin }>(
-        'query($j:ID!,$d:String!,$window:ProfitWindow!,$invoiced:Boolean!){workforceJobMargin(jobId:$j,asOf:$d,window:$window,invoiced:$invoiced){asOf revenueMinor materialMinor laborMinor expensesMinor profitMinor marginBps thresholdBps below}}',
+        'query($j:ID!,$d:String!,$window:ProfitWindow!,$invoiced:Boolean!){workforceJobMargin(jobId:$j,asOf:$d,window:$window,invoiced:$invoiced){asOf estimatedRevenueMinor postedCostMinor revenueMinor materialMinor laborMinor expensesMinor profitMinor marginBps thresholdBps below}}',
         { j: jobId, d: date, window, invoiced },
       )
         .then((r) => {
@@ -243,11 +245,15 @@ export function JobProfitability({
         <>
           <dl className="wf-kpis">
             {[
+              ...(margin.estimatedRevenueMinor != null ? [
+                ['Estimated revenue', margin.estimatedRevenueMinor],
+                ['Recorded cost to date', margin.postedCostMinor ?? '0'],
+              ] : []),
               [invoiced ? 'Invoiced revenue' : 'Revenue', margin.revenueMinor],
-              ['Materials', margin.materialMinor],
+              [margin.estimatedRevenueMinor!=null ? 'Estimated materials' : 'Materials', margin.materialMinor],
               ['Labor at historical rates', margin.laborMinor],
               ['Expenses', margin.expensesMinor],
-              ['Gross profit', margin.profitMinor],
+              ...(margin.estimatedRevenueMinor == null ? [['Gross profit', margin.profitMinor]] : []),
             ].map(([k, v]) => (
               <div key={k}>
                 <dt>{k}</dt>

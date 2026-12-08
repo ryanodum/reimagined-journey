@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link';
 import { graph, message, titleCase } from '../lib/staff';
 import { Alert, Feedback, Icon } from './ui';
+import { downloadCsv, parseCsv } from '../lib/import-csv';
 import { QuoteImports } from './QuoteImports';
 import { markedUpPrice, priceAssembly } from '../../../packages/domains/src/quote-pricing';
 import './FormBuilder.css';
@@ -275,6 +276,54 @@ function CategoryEditor({ categories, saved }: { categories: Category[]; saved: 
     </details>
   );
 }
+const catalogColumns = ['name', 'sku', 'kind', 'currency', 'unitPrice', 'unitCost', 'taxable', 'description'];
+function CatalogImport({currency, reload}: {currency: string; reload: () => Promise<void>}) {
+  const [table, setTable] = useState<string[][]>([]), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [busy,setBusy] = useState(false);
+  const intent = useRef(''), version = useRef(0);
+  const [header = [], ...data] = table;
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  if (data.length > 500) problems.push('Import up to 500 rows at a time.');
+  const rows = data.map((values,index) => {
+    try {
+      if (header.length !== values.length) throw Error('Column count differs from header.');
+      const row = Object.fromEntries(header.map((h,i) => [h,values[i]]));
+      if (!row.name || !['service','labor','material'].includes(row.kind)) throw Error('Enter a name and valid kind.');
+      if (row.sku && seen.has(row.sku)) throw Error('Duplicate SKU.');
+      seen.add(row.sku);
+      if (!['true','false',''].includes((row.taxable || '').toLowerCase())) throw Error('Taxable must be true or false.');
+      const code = row.currency || currency, precision = digits(code);
+      return { name: row.name, sku: row.sku || null, description: row.description || null, kind: row.kind,
+        currency: code, taxable: row.taxable?.toLowerCase() !== 'false', unitPriceMinor: minorText(row.unitPrice,precision),
+        unitCostMinor: minorText(row.unitCost || '0', precision) };
+    } catch (e) { problems.push('Row ' + (index+2) + ' · ' + message(e)); }
+  });
+  return <details className="builder-panel"><summary>Import pricebook CSV</summary>
+    <button type="button" onClick={() => downloadCsv('pricebook-template.csv',[catalogColumns,['Inspection','INS','service',currency,'75','0','true','']])}>Download template CSV</button>
+    <label>Pricebook CSV<input type="file" accept=".csv,text/csv" disabled={busy} onChange={async e => {
+      const file=e.target.files?.[0], current=++version.current;
+      setTable([]); setError(''); setNotice('');
+      if (!file) return;
+      try {
+        if (file.size > 1000000) throw Error('Choose a CSV smaller than 1 MB.');
+        const parsed=parseCsv(await file.text());
+        if (!['name','kind','unitPrice'].every(k => parsed[0].includes(k))) throw Error('Include name, kind and unitPrice headers.');
+        if (current===version.current) {intent.current=crypto.randomUUID(); setTable(parsed);}
+      } catch(ex) {if(current===version.current)setError(message(ex));}
+    }}/></label>
+    {header.length > 0 && <table><thead><tr>{header.map(h=><th key={h}>{h}</th>)}</tr></thead>
+      <tbody>{data.slice(0,10).map((row,i)=><tr key={i}>{row.map((v,n)=><td key={n}>{v}</td>)}</tr>)}</tbody></table>}
+    <Alert>{error || problems.slice(0,10).join(' · ')}</Alert><Feedback>{notice}</Feedback>
+    <button disabled={busy || !rows.length || !!problems.length} onClick={async () => {
+      setBusy(true); setError('');
+      try {
+        const result=await graph<{importCatalogCsv:{count:number}}>('mutation($i:CatalogImportInput!){importCatalogCsv(input:$i){count}}',{i:{commandId:intent.current,rows}});
+        setTable([]); setNotice(result.importCatalogCsv.count + ' items imported.'); await reload();
+      } catch(ex) { setError(message(ex)); } finally {setBusy(false);}
+    }}>Import {rows.length} items</button>
+  </details>;
+}
 export function Pricebook() {
   const [access, setAccess] = useState<Access | null>(null);
   const [tab, setTab] = useState<'catalog' | 'imports'>('catalog'),
@@ -380,6 +429,7 @@ export function Pricebook() {
         <>
           <Alert>{error}</Alert>
           <Feedback>{notice}</Feedback>
+          {!draft && (access?.services || access?.assemblies) && <CatalogImport currency={currency} reload={load}/>}
           {draft ? (
             <form className="builder-panel" onSubmit={save}>
               <fieldset disabled={busy}>

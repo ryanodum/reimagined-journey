@@ -1,4 +1,5 @@
 'use client';
+import { AddProperty } from '../ServiceAddress';
 import { useWebLocale } from '../WebLocale';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -9,12 +10,13 @@ import { writeJob } from './model';
 import './jobs.css';
 type Choice = { id: string; displayName: string };
 type Property = { id: string; addressLine: string; city: string };
-export function NewJob() {
+export function NewJob({initialClient=''}:{initialClient?:string}) {
   const { t } = useWebLocale();
   const router = useRouter(),
     [query, setQuery] = useState(''),
     [clients, setClients] = useState<Choice[]>([]),
-    [client, setClient] = useState(''),
+    [client, setClient] = useState(initialClient),
+    [selectedName,setSelectedName]=useState(''),
     [properties, setProperties] = useState<Property[]>([]),
     [property, setProperty] = useState(''),
     [kind, setKind] = useState('one_off'),
@@ -41,12 +43,13 @@ export function NewJob() {
     setProperties([]);
     setProperty('');
     if (client)
-      graph<{ clientDetail: { properties: Property[] } }>(
-        'query($id:ID!){clientDetail(clientId:$id){properties{id addressLine city}}}',
+      graph<{ clientDetail: { displayName:string; properties: Property[] } }>(
+        'query($id:ID!){clientDetail(clientId:$id){displayName properties{id addressLine city}}}',
         { id: client }
       )
         .then((r) => {
           if (live) {
+            setSelectedName(r.clientDetail.displayName);
             setProperties(r.clientDetail.properties);
             setProperty(r.clientDetail.properties[0]?.id ?? '');
           }
@@ -111,6 +114,7 @@ export function NewJob() {
               onChange={(e) => setClient(e.target.value)}
             >
               <option value="">{t('Choose customer')}</option>
+              {client && !clients.some(c=>c.id===client) && <option value={client}>{selectedName}</option>}
               {clients.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.displayName}
@@ -130,6 +134,7 @@ export function NewJob() {
             ))}
           </select>
         </label>
+        {client && !properties.length && <AddProperty key={client} clientId={client} onSaved={p=>{setProperties([p]);setProperty(p.id);}}/>}
         <label>
           {t('Job kind')}
           <select value={kind} onChange={(e) => setKind(e.target.value)}>

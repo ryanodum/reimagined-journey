@@ -1,3 +1,6 @@
+import { crewContext, authorizeAssignment, newJobTarget } from '../../../packages/domains/src/jobs-access.ts';
+import { grantedScope } from '../../../packages/policy/src/facts.ts';
+import { createHash } from 'node:crypto';
 import { postalAddress } from '../../../packages/domains/src/postal-address.ts';
 import { staffClientDirectory } from '../../../packages/domains/src/staff-directory.ts';
 import { GraphQLError } from 'graphql';
@@ -95,6 +98,11 @@ function staff<I extends object,O>(op:Procedure,action:StaffCommand<I,O>) {
             throw new IntakeError('FORBIDDEN','You do not have access to this operation or field.');
           }
         }
+        if(op.named==='createClient' && 'serviceAddress' in input && input.serviceAddress) {
+          const [target]=await targets(db,ctx.actor,'new',input);
+          if(!authorize(currentPolicy,{surface:'api',operation:'write',featureId:'OPS006',target}).allowed)
+            throw new IntakeError('FORBIDDEN','You do not have access to create a service property.');
+        }
         return action(db,ctx.actor,input);
       });
     } catch(error) {
@@ -109,9 +117,59 @@ function op(feature:string,target:Subject,inputs:string[],fields:string[],write=
   return {feature,target,inputs,fields,write,named};
 }
 const resolveAddress = (parent:{billingAddress?: Record<string,string|null>|null}) => postalAddress(parent.billingAddress ?? null);
+export const officeCustomerSchema = `
+ input FirstPropertyInput {addressLine:String!,city:String!,countryCode:String!,region:String,postalCode:String}
+ extend type CrmHistoryRow {href:String}
+ extend input CreateClientInput {serviceAddress:FirstPropertyInput}
+ input OfficeBookingInput {requestId:ID!,commandId:ID!,target:String!,startsAt:String!,memberId:ID!}
+ extend type Mutation {bookOfficeRequest(input:OfficeBookingInput!):BookingConfirmation!}
+ extend type Query {officeClientSummary(clientId:ID!):Answers!}
+`;
 export const customerResolvers={
+  CrmHistoryRow: {
+    href: async (row:{id:string;kind:string},_:unknown,ctx:ApiContext) => {
+      const {id,kind}=row;
+      if(['quote','request','job'].includes(kind)) return '/'+kind+'s/'+id;
+      if(kind==='invoice') return '/billing?invoice='+id;
+      if(kind==='receptionist_call') return '/receptionist/activity/'+id;
+      if(kind==='call') return '/communications/phone?call='+id;
+      return withStaffContext(ctx,false,async(db,p)=>{
+        const params=[ctx.actor.tenantId,id];
+        if(kind==='visit') {
+          const visit=(await db.query('SELECT job_id FROM visits WHERE tenant_id=$1 AND id=$2',params)).rows[0];
+          return visit && '/jobs/'+visit.job_id+'/visits#'+id;
+        }
+        if(kind==='payment' && grantedScope(p.grants,'invoices','read')==='all') {
+          const allocation=(await db.query('SELECT invoice_id FROM payment_allocations WHERE tenant_id=$1 AND payment_id=$2 ORDER BY invoice_id LIMIT 1',params)).rows[0];
+          return allocation && '/billing/payments/'+id+'?invoice='+allocation.invoice_id;
+        }
+        if(kind==='message') {
+          const message=(await db.query('SELECT thread_id FROM communication_messages WHERE tenant_id=$1 AND id=$2',params)).rows[0];
+          return message && '/messages?thread='+message.thread_id+'&message='+id;
+        }
+        return null;
+      });
+    }
+  },
   ClientSummary:{billingAddress:resolveAddress}, ClientDetail:{billingAddress:resolveAddress},
   Query:{
+    officeClientSummary: (_:unknown,{clientId}:{clientId:string},ctx:ApiContext)=>withStaffContext(ctx,false,async(db,p)=>{
+      const policy=(await crewContext(db,{actor:ctx.actor,policy:p})).policy;
+      const [target]=await targets(db,ctx.actor,'client',{clientId});
+      if(!authorize(policy,{featureId:'OPS004',operation:'read',surface:'api',target}).allowed)
+        throw new GraphQLError('Customer history unavailable.',{extensions:{code:'FORBIDDEN'}});
+      const scope=await crm.crmPermission(db,ctx.actor,'clients','read');
+      await crm.requireClientScope(db,ctx.actor,scope,validId(clientId));
+      const can = (resource:string)=>grantedScope(p.grants,resource,'read')==='all';
+      const rows=(await db.query(`SELECT
+        min(h.occurred_at) FILTER(WHERE h.kind='visit' AND h.state NOT IN('completed','cancelled') AND h.occurred_at>=now()) AS "nextVisit",
+        max(h.occurred_at) FILTER(WHERE h.kind='visit' AND h.state='completed') AS "lastService",
+        count(*) FILTER(WHERE h.kind='quote' AND h.state IN('draft','awaiting_response','changes_requested'))::int AS "openQuotes"
+        FROM crm_history_rows h JOIN crm_client_families f ON (f.tenant_id,f.client_id)=(h.tenant_id,h.client_id)
+        WHERE f.tenant_id=$1 AND f.canonical_id=$2 AND h.kind=ANY($3::text[])`,[ctx.actor.tenantId,clientId,
+          [...(can('visits')?['visit']:[]),...(can('quotes')?['quote']:[])]] )).rows[0];
+      return {nextVisit:rows.nextVisit,lastService:rows.lastService,openQuotes:can('quotes')?rows.openQuotes:null};
+    }),
     clientActions:async(_:unknown,{clientId}:{clientId:string},ctx:ApiContext)=>withStaffContext(ctx,false,async(db,policy)=>{
       const [target]=await targets(db,ctx.actor,'client',{clientId});
       const crew=await db.query<{crew_id:string}>('SELECT crew_id FROM fsm.current_crew_memberships WHERE tenant_id=$1 AND member_id=$2',[ctx.actor.tenantId,ctx.actor.memberId]);
@@ -151,7 +209,74 @@ export const customerResolvers={
   Mutation:{
     issueHubInvitation:staff(op('OPS003','client',['clientId','contactId'],['accepted'],true),issueHubInvitation),
     startHubPreview:staff(op('CC-007','client',['clientId','contactId'],['sessionToken','expiresAt','preview'],true),startHubPreview),
-    createClient:staff(op('OPS001','new',['requestId','displayName','kind','lifecycle','contact','leadSourceId','attribution','billingAddress'],summary,true,'createClient'),crm.createClient),
+    bookOfficeRequest: (_:unknown,{input}:{input:{requestId:string;commandId:string;target:string;startsAt:string;memberId:string}},ctx:ApiContext)=>
+      withStaffContext(ctx,true,async(db,policy)=>{
+        const {actor}=ctx, t=actor.tenantId, req=validId(input.requestId), tech=validId(input.memberId);
+        if(!['job','assessment'].includes(input.target) || !Number.isFinite(Date.parse(input.startsAt)) ||
+          !/(Z|[+-]\d{2}:\d{2})$/i.test(input.startsAt)) throw new GraphQLError('Choose a valid appointment.');
+        const context=await crewContext(db,{actor,policy}), target=await intake.requestScopeTarget(db,t,req);
+        const assessment=input.target==='assessment';
+        const decision=authorize(context.policy,{target,featureId:assessment?'OPS035':'OPS034',operation:'write',surface:'api'});
+        if(!decision.allowed) throw new GraphQLError('Request booking unavailable.');
+        await authorizeAssignment(db,context,target,[tech]);
+        const key=validId(input.commandId);
+        const receipt={...input,requestId:key,sourceRequestId:req};
+        return crm.crmMutation(db,actor,'request.office_booking',receipt,'request',req,async()=>{
+          const record=(await db.query(`SELECT r.client_id,r.property_id,r.summary,r.status,t.timezone,
+            ($3::timestamptz AT TIME ZONE t.timezone)::date::text AS day
+            FROM requests r JOIN tenants t ON t.id=r.tenant_id WHERE r.tenant_id=$1 AND r.id=$2 FOR UPDATE OF r`,[t,req,input.startsAt])).rows[0];
+          if(!record?.property_id || !['new','assessed'].includes(record.status)) throw new GraphQLError('Choose an open request with a service property.');
+          if(!(await db.query("SELECT FROM members WHERE tenant_id=$1 AND id=$2 AND state='active'",[t,tech])).rowCount)
+            throw new GraphQLError('Technician unavailable.');
+          const duration=(await db.query(`SELECT coalesce(sum(quantity*unit_duration_minutes),60)::int minutes,
+            coalesce(bool_and(r.currency=t.currency),true) compatible FROM requested_services r
+            JOIN tenants t ON t.id=r.tenant_id WHERE r.tenant_id=$1 AND r.request_id=$2`,[t,req])).rows[0];
+          if(!assessment && !duration.compatible) throw new GraphQLError('Request prices must use the account currency.');
+          const minutes=assessment ? 60 : duration.minutes;
+          const item=(await db.query(`INSERT INTO schedule_items(tenant_id,kind,title,property_id,local_day,starts_at,ends_at,duration_minutes,tzid,state)
+            VALUES($1,$2,$3,$4,$5,$6::timestamptz,$6::timestamptz+make_interval(mins=>$7),$7,$8,'open') RETURNING id`,
+            [t,assessment?'assessment':'visit',record.summary,record.property_id,record.day,input.startsAt,minutes,record.timezone])).rows[0].id;
+          try {
+            await db.query('INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) VALUES($1,$2,$3)',[t,item,tech]);
+          } catch(error) {
+            if ((error as {code?:string}).code==='23P01') throw new GraphQLError('This technician already has an appointment at that time.');
+            throw error;
+          }
+          if(assessment) {
+            await db.query(`INSERT INTO assessments(tenant_id,request_id,assigned_to,starts_at,ends_at,status,schedule_item_id)
+              SELECT tenant_id,$3,$4,starts_at,ends_at,'scheduled',id FROM schedule_items WHERE tenant_id=$1 AND id=$2`,[t,item,req,tech]);
+          } else {
+            await newJobTarget(db,context,record.client_id);
+            await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[t+'/job-number']);
+            const job=(await db.query(`INSERT INTO jobs(tenant_id,client_id,property_id,request_id,created_by,job_number,kind,title,status,currency,starts_on)
+              SELECT id,$2,$3,$4,$5,(SELECT coalesce(max(job_number),0)+1 FROM jobs WHERE tenant_id=$1),'one_off',$6,'active',currency,$7
+              FROM tenants WHERE id=$1 RETURNING id`,[t,record.client_id,record.property_id,req,actor.memberId,record.summary,record.day])).rows[0];
+            await db.query(`INSERT INTO job_lines(tenant_id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor,tax_code)
+              SELECT r.tenant_id,$3,row_number() OVER(ORDER BY s.slot)-1,coalesce(r.service_name,c.name),r.quantity,r.unit_price_minor,
+                c.unit_cost_minor,CASE WHEN c.taxable THEN 'taxable' ELSE 'exempt' END
+              FROM requested_services r JOIN services s ON(s.tenant_id,s.id)=(r.tenant_id,r.service_id)
+              JOIN catalog_items c ON(c.tenant_id,c.id)=(s.tenant_id,s.catalog_item_id) WHERE r.tenant_id=$1 AND r.request_id=$2`,[t,req,job.id]);
+            await db.query('INSERT INTO visits(tenant_id,job_id,schedule_item_id,one_off_slot) VALUES($1,$2,$3,1)',[t,job.id,item]);
+            await db.query(`INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,payload,correlation_id)
+              VALUES($1,'job.created','job',$2,1,$3,$4)`,[t,job.id,{jobId:job.id,clientId:record.client_id,revision:1},key]);
+          }
+          await db.query('UPDATE requests SET status=$3 WHERE tenant_id=$1 AND id=$2',[t,req,assessment?'scheduled':'converted']);
+          const result=await booking.bookingConfirmation(db,t,req);
+          await db.query(`INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,payload,correlation_id)
+            VALUES($1,'booking.confirmed','schedule_item',$2,1,$3,$4)`,[t,result.scheduleItemId,{bookingId:req,itemId:result.scheduleItemId,revision:1},key]);
+          return result;
+        });
+      }),
+    createClient:staff(op('OPS001','new',['requestId','displayName','kind','lifecycle','contact','leadSourceId','attribution','billingAddress','serviceAddress'],summary,true,'createClient'),
+      async(db,actor,input:crm.CreateClientInput & {serviceAddress?:crm.PropertyInput})=>{
+        const result=await crm.createClient(db,actor,input);
+        if(input.serviceAddress) {
+          const hash=createHash('sha256').update('first-property/'+input.requestId).digest('hex');
+          const requestId=[hash.slice(0,8),hash.slice(8,12),hash.slice(12,16),hash.slice(16,20),hash.slice(20,32)].join('-');
+          await crm.createProperty(db,actor,{...input.serviceAddress,clientId:result.id,requestId});
+        }
+        return result;
+      }),
     editClient:staff(op('OPS001','client',['requestId','clientId','expectedRevision','displayName','kind','leadSourceId','billingAddress'],summary,true,'editClient'),crm.editClient),
     createClientContact:staff(op('OPS003','client',['requestId','clientId',...contact.filter(k=>!['id','revision'].includes(k))],contact,true),crm.createClientContact),
     createProperty:staff(op('OPS006','client',['requestId',...property.filter(k=>!['id','archivedAt','revision','contactIds'].includes(k))],property,true),crm.createProperty),

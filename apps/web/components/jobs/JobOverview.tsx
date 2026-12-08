@@ -1,3 +1,4 @@
+import { useStaffRead } from '../../lib/use-staff-read';
 import { BillingPager, useBillingPage, type BillingInvoice } from '../billing/billing-pages';
 import Link from 'next/link';
 import { useWebLocale } from '../WebLocale';
@@ -8,6 +9,7 @@ import { localDate, type Job } from './model';
 export default function JobOverview({ job }: { job: Job }) {
   const { t, locale } = useWebLocale();
   const invoices = useBillingPage<BillingInvoice>('invoices', { jobId: job.id }, job.version, job.canPrice);
+  const team=useStaffRead<{id:string;name:string}[]>('{result:jobTeamChoices{id name}}',{},job.version);
   const path = '/jobs/' + job.id;
   const done = job.visits.filter((v) => v.state === 'completed').length;
   const visits = [...job.visits].sort(
@@ -60,7 +62,7 @@ export default function JobOverview({ job }: { job: Job }) {
                       {t(titleCase(v.state))}
                     </span>
                     <small>
-                      {v.durationMinutes} {t('min')}
+                      {v.durationMinutes} {t('min')} · {v.memberIds.map(id=>team?.data?.find(m=>m.id===id)?.name ?? id).join(', ') || t('Unassigned')}
                     </small>
                   </li>
                 ))}

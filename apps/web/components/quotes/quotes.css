@@ -109,7 +109,7 @@
 }
 .quote-row {
   display: grid;
-  grid-template-columns: 1fr 2fr 1.5fr 1.1fr;
+  grid-template-columns: 1fr 1.5fr 1.25fr 1fr 1fr 1fr;
   gap: 10px;
   align-items: center;
   padding: 15px 18px;

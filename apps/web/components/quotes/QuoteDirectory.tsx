@@ -1,15 +1,16 @@
 'use client';
 import Link from 'next/link';
+import { AddProperty } from '../ServiceAddress';
 import ListInsights from '../ListInsights';
 import { useOffice } from '../workspace/OfficeContext';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { graph, message, titleCase } from '../../lib/staff';
 import { Alert } from '../ui';
-import type { QuoteSummary } from './model';
+import { money, type QuoteSummary } from './model';
 import './quotes.css';
 
-type Summary = QuoteSummary & { clientName: string; createdAt: string };
+type Summary = QuoteSummary & { clientName: string; createdAt: string; expiresOn:string|null; totalMinor:string|null };
 type QuoteNotice = {
   id: string;
   quoteId: string;
@@ -17,7 +18,7 @@ type QuoteNotice = {
   kind: 'approved' | 'changes_requested';
   createdAt: string;
 };
-export function QuoteDirectory() {
+export function QuoteDirectory({initialStatus=''}:{initialStatus?:string}) {
   const router = useRouter(),
     [notices, setNotices] = useState<QuoteNotice[]>([]),
     [canReport,setCanReport]=useState(false);
@@ -30,6 +31,7 @@ export function QuoteDirectory() {
     }
   }
   const [rows, setRows] = useState<Summary[]>([]),
+    [status,setStatus]=useState(initialStatus),[previous,setPrevious]=useState<number[]>([]),[next,setNext]=useState<number|null>(null),
     [offset, setOffset] = useState(0),
     [loading, setLoading] = useState(true),
     [error, setError] = useState('');
@@ -37,13 +39,13 @@ export function QuoteDirectory() {
     let current = true;
     setLoading(true);
     setError('');
-    graph<{ quotes: Summary[]; quoteNotices: QuoteNotice[];sellerConversionAccess:boolean }>(
-      'query($offset:Int!){sellerConversionAccess quoteNotices(unreadOnly:true,limit:20){id quoteId number kind createdAt} quotes(limit:26,offset:$offset){id number status revision clientName createdAt currency}}',
-      { offset }
+    graph<{ officeQuotePage:{items:Summary[];next:number|null}; quoteNotices: QuoteNotice[];sellerConversionAccess:boolean }>(
+      'query($offset:Int!,$status:String){sellerConversionAccess quoteNotices(unreadOnly:true,limit:20){id quoteId number kind createdAt} officeQuotePage(offset:$offset,status:$status)}',
+      { offset,status:status || null }
     )
       .then((r) => {
         if (current) {
-          setRows(r.quotes);
+          setRows(r.officeQuotePage.items);setNext(r.officeQuotePage.next);
           setNotices(r.quoteNotices);setCanReport(r.sellerConversionAccess);
         }
       })
@@ -56,7 +58,7 @@ export function QuoteDirectory() {
     return () => {
       current = false;
     };
-  }, [offset]);
+  }, [offset,status]);
   return (
     <section className="quote-screen">
       <header className="quote-heading">
@@ -72,6 +74,8 @@ export function QuoteDirectory() {
         </div>
       </header>
       {!loading&&!error&&<ListInsights kind="quotes" ids={rows.slice(0,25).map(q=>q.id)}/>}
+      <nav className="wf-tabs" aria-label="Quote status">{['','draft','awaiting_response','changes_requested','approved','converted','archived'].map(k=>
+        <button key={k} aria-pressed={status===k} onClick={()=>{setStatus(k);setOffset(0);setPrevious([]);}}>{k?titleCase(k):'All'}</button>)}</nav>
       {!!notices.length && (
         <section className="quote-panel">
           <h2>Customer responses</h2>
@@ -88,7 +92,7 @@ export function QuoteDirectory() {
       ) : (
         !error &&
         (!rows.length ? (
-          <p className="quote-empty">No quotes yet. Create a quote for a customer to get started.</p>
+          <p className="quote-empty">{status ? 'No quotes with this status.' : 'No quotes yet. Create a quote for a customer to get started.'}</p>
         ) : (
           <>
             <div className="quote-table">
@@ -96,26 +100,26 @@ export function QuoteDirectory() {
                 <span>Quote</span>
                 <span>Customer</span>
                 <span>Status</span>
-                <span>Created</span>
+                <span>Total</span><span>Valid until</span><span>Created</span>
               </div>
               {rows.slice(0, 25).map((q) => (
                 <Link className="quote-row" key={q.id} href={'/quotes/' + q.id}>
                   <strong>{q.number}</strong>
                   <span>{q.clientName}</span>
                   <span>{titleCase(q.status)}</span>
-                  <time dateTime={q.createdAt}>{new Date(q.createdAt).toLocaleDateString()}</time>
+                  <span>{money(q.totalMinor,q.currency)}</span><span>{q.expiresOn || '—'}</span><time dateTime={q.createdAt}>{new Date(q.createdAt).toLocaleDateString()}</time>
                 </Link>
               ))}
             </div>
-            {(offset > 0 || rows.length > 25) && (
+            {(previous.length > 0 || next !== null) && (
               <div className="quote-tools">
-                <button className="secondary" disabled={!offset} onClick={() => setOffset(offset - 25)}>
+                <button className="secondary" disabled={!previous.length} onClick={() => {setOffset(previous.at(-1)!);setPrevious(previous.slice(0,-1));}}>
                   Previous
                 </button>
                 <button
                   className="secondary"
-                  disabled={rows.length <= 25}
-                  onClick={() => setOffset(offset + 25)}
+                  disabled={next===null}
+                  onClick={() => {if(next!==null){setPrevious([...previous,offset]);setOffset(next);}}}
                 >
                   Next
                 </button>
@@ -238,6 +242,7 @@ export function NewQuote({initialClientId,initialSearch=''}:{initialClientId?:st
           <p role="status">No customers found.</p>
           {card?.actions.includes('clients') && <Link href={'/clients/new?from=quote&q='+encodeURIComponent(search)}>Create customer</Link>}
         </div>}
+        {client && !properties.length && <AddProperty key={client.id} clientId={client.id} onSaved={p=>{setProperties([p]);setProperty(p.id);}}/>}
         <label>
           Service property
           <select

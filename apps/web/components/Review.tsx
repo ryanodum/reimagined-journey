@@ -1,4 +1,5 @@
 'use client';
+import { instantAt } from './schedule/model';
 import { useOffice } from './workspace/OfficeContext';
 import { useStaffRead } from '../lib/use-staff-read';
 import Link from 'next/link';
@@ -28,14 +29,17 @@ export function Review({ id, embedded=false, onChange }: { id: string; embedded?
     [start, setStart] = useState(''),
     [candidate, setCandidate] = useState('');
   const timezone = useOffice().card?.timezone;
+  const [suggest,setSuggest]=useState(false),[local,setLocal]=useState(''),[technician,setTechnician]=useState('');
+  const [destination,setDestination]=useState('');
   const [formChoice, chooseForm] = useState('');
   const [day, setDay] = useState('');
   const scheduling = mode === 'job' || mode === 'assessment';
+  const team=useStaffRead<{id:string;name:string}[]>('{result:jobTeamChoices{id name}}',{},revision,scheduling && !suggest);
   const forms = row?.schedulingForms.filter(f => mode === 'assessment' || row.hasServices || f.bookingType !== 'service') ?? [];
   const formId = forms.find(f=>f.id===(formChoice || row?.formId))?.id ?? '';
   const fromDay = day || new Intl.DateTimeFormat('en-CA', { timeZone:timezone, year:'numeric',month:'2-digit',day:'2-digit' }).format(new Date());
   const slots = useStaffRead<string[]>('query($requestId:ID!,$formId:ID!,$fromDay:String!,$assessment:Boolean!){result:requestSchedulingSlots(requestId:$requestId,formId:$formId,fromDay:$fromDay,assessment:$assessment)}',
-    {requestId:id,formId,fromDay,assessment:mode==='assessment'}, revision, scheduling && !!formId);
+    {requestId:id,formId,fromDay,assessment:mode==='assessment'}, revision, scheduling && suggest && !!formId);
   const key = useRef<{ signature: string; id: string } | null>(null);
   useEffect(() => {
     let active = true;
@@ -60,13 +64,25 @@ export function Review({ id, embedded=false, onChange }: { id: string; embedded?
     setError('');
     setNotice('');
     try {
-      if (action === 'assessment' || action === 'job' || action === 'quote') {
+      if ((action==='assessment' || action==='job') && !suggest) {
+        const [date,time]=local.split('T');
+        const input={target:action,requestId:id,memberId:technician,startsAt:instantAt(date,time,timezone || 'UTC')};
+        const signature=JSON.stringify(input);
+        if(key.current?.signature!==signature)key.current={signature,id:crypto.randomUUID()};
+        const r=await graph<{bookOfficeRequest:{jobId:string|null;scheduleItemId:string}}>(
+          'mutation($i:OfficeBookingInput!){bookOfficeRequest(input:$i){jobId scheduleItemId}}',{i:{...input,commandId:key.current.id}});
+        setDestination(r.bookOfficeRequest.jobId ? '/jobs/'+r.bookOfficeRequest.jobId : '/schedule?date='+date+'&item='+r.bookOfficeRequest.scheduleItemId);
+        setNotice(action==='assessment'?'Assessment scheduled.':'Job and first visit created.');
+      } else if (action === 'assessment' || action === 'job' || action === 'quote') {
         if (action !== 'quote' && !slots?.data?.includes(start)) throw new Error('Choose a start date and time.');
         const signature = JSON.stringify([id, action, start, formId]);
         if (key.current?.signature !== signature) key.current = { signature, id: crypto.randomUUID() };
         if (action === 'assessment') {
-          await graph('mutation($input:ScheduleAssessmentInput!){scheduleAssessment(input:$input){status}}',
+          const appointment=await graph<{scheduleAssessment:{scheduleItemId:string;startsAt:string;timezone:string}}>('mutation($input:ScheduleAssessmentInput!){scheduleAssessment(input:$input){scheduleItemId startsAt timezone}}',
             {input:{requestId:id,commandId:key.current.id,formId,startsAt:start}});
+          const booking=appointment.scheduleAssessment;
+          const day=new Intl.DateTimeFormat('en-CA',{timeZone:booking.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(booking.startsAt));
+          setDestination('/schedule?date='+day+'&item='+booking.scheduleItemId);
           setNotice('Assessment scheduled.');
         } else {
         const value = await graph<{ convertRequest: { targetId: string; target: string } }>(
@@ -134,6 +150,7 @@ export function Review({ id, embedded=false, onChange }: { id: string; embedded?
       </header>
       <Alert>{error}</Alert>
       <Feedback>{notice}</Feedback>
+      {destination && <Link href={destination}>Open scheduled work</Link>}
       {row?.conversion && <Link href={(row.conversion.target === 'job' ? '/jobs/' : '/quotes/') + row.conversion.targetId}>
         Open {row.conversion.target}</Link>}
       {row?.propertyId&&<RequestDraftAction id={id}/>}
@@ -205,7 +222,13 @@ export function Review({ id, embedded=false, onChange }: { id: string; embedded?
                     void act(mode);
                   }}
                 >
-                  <label>Booking form
+                  <label><input type="checkbox" checked={suggest} onChange={e=>setSuggest(e.target.checked)}/>Suggest available times</label>
+                  {!suggest ? <>
+                    <label>Start date and time ({timezone})<input type="datetime-local" required value={local} onChange={e=>setLocal(e.target.value)}/></label>
+                    <label>Technician<select required value={technician} onChange={e=>setTechnician(e.target.value)}>
+                      <option value="">Choose a technician</option>{team?.data?.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+                    {team?.error && <Alert>{team.error}</Alert>}
+                  </> : <><label>Booking form
                     <select required value={formId} onChange={e=>{chooseForm(e.target.value);setStart('');}}>
                       <option value="">Choose a published form</option>
                       {forms.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}
@@ -220,7 +243,7 @@ export function Review({ id, embedded=false, onChange }: { id: string; embedded?
                     </select>
                   </label>
                   {slots?.error && <Alert>{slots.error}</Alert>}
-                  {slots?.data?.length === 0 && <p>No appointments available this week.</p>}
+                  {slots?.data?.length === 0 && <p>No appointments available this week.</p>}</>}
                   <div className="actions">
                     <button className="primary" disabled={busy}>
                       {mode === 'job' ? 'Create scheduled job' : 'Schedule assessment'}
@@ -246,7 +269,7 @@ export function Review({ id, embedded=false, onChange }: { id: string; embedded?
                 <div className="actions">
                   {['new', 'pending_assessment'].includes(row.status) && (
                     <button className="primary" disabled={busy} onClick={() => act('approve')}>
-                      Approve request
+                      {row.status==='pending_assessment'?'Confirm assessment':'Mark reviewed'}
                     </button>
                   )}
                   {['new', 'assessed'].includes(row.status) && (

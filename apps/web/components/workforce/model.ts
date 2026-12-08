@@ -47,6 +47,8 @@ export interface Summary extends Period {
   extras: { memberId: string; kind: string; amountMinor: string }[];
 }
 export interface Margin {
+  postedCostMinor?: string | null;
+  estimatedRevenueMinor?: string | null;
   asOf: string;
   revenueMinor: string;
   materialMinor: string;
@@ -88,9 +90,14 @@ export type Action = (work: () => Promise<unknown>, success: string) => Promise<
 export const uid = () => crypto.randomUUID();
 export const today = () => new Date().toLocaleDateString('en-CA');
 export function amount(value: string, currency: string) {
-  const formatter = new Intl.NumberFormat(undefined, { style: 'currency', currency }),
-    digits = formatter.resolvedOptions().maximumFractionDigits ?? 2;
-  const n = BigInt(value),
+  const currencyFormat = new Intl.NumberFormat(undefined, { style: 'currency', currency });
+  const [units, subunits = ''] = value.split('.');
+  const precision = subunits.replace(/0+$/, '');
+  const digits = (currencyFormat.resolvedOptions().maximumFractionDigits ?? 2) + precision.length;
+  const formatter = precision.length ? new Intl.NumberFormat(undefined, {
+    style: 'currency', currency, minimumFractionDigits: digits, maximumFractionDigits: digits,
+  }) : currencyFormat;
+  const n = BigInt(units + precision),
     absolute = n < 0n ? -n : n,
     scale = 10n ** BigInt(digits);
   const parts = formatter.formatToParts(

@@ -1,4 +1,5 @@
 'use client';
+import { CatalogItemPicker } from '../CatalogItemPicker';
 import { ConfirmButton } from '../ConfirmButton';
 import { useCommandIntent } from '../command-intent';
 import { useCallback, useEffect, useState } from 'react';
@@ -15,10 +16,9 @@ type Order = {
 };
 export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () => Promise<void> }) {
   const [orders, setOrders] = useState<Order[]>(),
-    [catalog, setCatalog] = useState<CatalogItem[]>([]),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
-    [items, setItems] = useState([{ key: 'first', action: 'add' }]);
+    [items, setItems] = useState<{key: string; action: string; item?: CatalogItem; edited?:boolean}[]>([{ key: 'first', action: 'add' }]);
   const intent = useCommandIntent();
   const [busy, setBusy] = useState(false);
   const refresh = useCallback(
@@ -36,14 +36,6 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
   useEffect(() => {
     void refresh().catch((e) => setError(message(e)));
   }, [refresh]);
-  useEffect(() => {
-    void graph<{ quoteCatalogChoices: CatalogItem[] }>(
-      'query($id:ID!){quoteCatalogChoices(clientId:$id){id name description currency unitPriceMinor unitCostMinor taxable}}',
-      { id: job.clientId }
-    )
-      .then((r) => setCatalog(r.quoteCatalogChoices.filter((i) => i.currency === job.currency)))
-      .catch(() => setCatalog([]));
-  }, [job.clientId, job.currency]);
   async function save(op: string, type: string, input: object, form?: HTMLFormElement) {
     if (busy) return;
     setBusy(true);
@@ -203,43 +195,18 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
             Scope change
             <textarea name="scope" required />
           </label>
-          {items.map(({ key, action }) => (
-            <fieldset key={key}>
+          <CatalogItemPicker jobId={job.id} currency={job.currency} costs={job.canCost}
+            onAdd={item => setItems(rows => [...(rows.length === 1 && rows[0].key === 'first' &&
+              !rows[0].edited ? [] : rows),
+              {key: crypto.randomUUID(), action: 'add', item}])}/>
+          {items.map(({ key, action, item }) => (
+            <fieldset key={key} onChange={()=>setItems(rows=>rows.map(row=>row.key===key ? {...row,edited:true} : row))}>
               <legend>Scope item</legend>
-              {action !== 'remove' && (
-                <label>
-                  Pricebook item{' '}
-                  <select
-                    name={key + 'catalog'}
-                    onChange={(e) => {
-                      const item = catalog.find((i) => i.id === e.target.value),
-                        form = e.target.form;
-                      if (!item || !form) return;
-                      for (const [suffix, val] of Object.entries({
-                        description: item.name,
-                        price: major(item.unitPriceMinor, job.currency),
-                        cost: major(item.unitCostMinor, job.currency),
-                        tax: item.taxable ? 'taxable' : 'exempt',
-                      })) {
-                        const field = form.elements.namedItem(key + suffix);
-                        if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement)
-                          field.value = val;
-                      }
-                    }}
-                  >
-                    <option value="">Custom item</option>
-                    {catalog.map((i) => (
-                      <option key={i.id} value={i.id}>
-                        {i.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+              {item && action !== 'remove' && <input type="hidden" name={key + 'catalog'} value={item.id}/>}
               {job.canCost && action !== 'remove' && (
                 <label>
                   Internal unit cost
-                  <input name={key + 'cost'} type="number" min="0" step="any" />
+                  <input name={key + 'cost'} defaultValue={major(item?.unitCostMinor, job.currency)} type="number" min="0" step="any" />
                 </label>
               )}
               <label>
@@ -290,7 +257,7 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
                 <>
                   <label>
                     Description
-                    <input name={key + 'description'} required />
+                    <input name={key + 'description'} defaultValue={item?.name} required />
                   </label>
                   <label>
                     Quantity
@@ -305,11 +272,11 @@ export function ChangeOrdersPanel({ job, reloadJob }: { job: Job; reloadJob: () 
                   </label>
                   <label>
                     Unit price ({job.currency})
-                    <input name={key + 'price'} type="number" min="0" step="any" defaultValue="0" required />
+                    <input name={key + 'price'} type="number" min="0" step="any" defaultValue={major(item?.unitPriceMinor, job.currency) || '0'} required />
                   </label>
                   <label>
                     Tax
-                    <select name={key + 'tax'}>
+                    <select name={key + 'tax'} defaultValue={item?.taxable === false ? 'exempt' : 'taxable'}>
                       <option>taxable</option>
                       <option>exempt</option>
                     </select>

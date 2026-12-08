@@ -89,6 +89,7 @@ export function DispatchProPanel({
   const [targetDay, setDay] = useState(''),
     [visitId, selectVisit] = useState(''),
     [rankedVisit, setRankedVisit] = useState<OpenVisit>(),
+    [assignmentMode, setAssignmentMode] = useState('replace'),
     [override, setOverride] = useState(false);
   const [job, setJob] = useState(''),
     [requirements, setRequirements] = useState<Requirement[]>(),
@@ -370,6 +371,10 @@ export function DispatchProPanel({
             </form>
           </>
         )}
+        {rankedVisit && candidates && office && <label>{t('Assignment')}
+          <select value={assignmentMode} onChange={e => setAssignmentMode(e.target.value)}>
+            <option value="replace">{t('Replace assignment')}</option><option value="helper">{t('Add as helper')}</option>
+          </select></label>}
         {rankedVisit && candidates && office && (
           <label>
             <input type="checkbox" checked={override} onChange={(e) => setOverride(e.target.checked)} />
@@ -413,12 +418,12 @@ export function DispatchProPanel({
                         onClick={() =>
                           run(async () => {
                             await mutate(
-                              'assignWorkers',
+                              assignmentMode === 'replace' ? 'replaceOfficeWorker' : 'assignWorkers',
                               'DispatchAssignInput',
                               {
                                 itemId: rankedVisit.itemId,
                                 expectedVersion: rankedVisit.version,
-                                memberIds: Array.from(new Set([...rankedVisit.directMemberIds, r.memberId])),
+                                memberIds: assignmentMode === 'replace' ? [r.memberId] : Array.from(new Set([...rankedVisit.directMemberIds, r.memberId])),
                                 overrideSkillCheck: override,
                               },
                               'id',

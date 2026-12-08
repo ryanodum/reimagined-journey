@@ -71,4 +71,4 @@ export interface Statement {
   currency: string;
   lines: { id: string; date: string; event: string; memo: string; changeMinor: string; balanceMinor: string }[];
 }
-export type Run = (work: () => Promise<unknown>, msg: string) => Promise<void>;
+export type Run = (work: () => Promise<unknown>, msg: string | (()=>string)) => Promise<void>;

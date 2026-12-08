@@ -1,3 +1,4 @@
+import {financialViewer,financialPermission,financialClientTarget,financialPreview} from '../../../packages/domains/src/financial-staff.ts';
 import { storeCatalogPhoto } from '../../../packages/domains/src/quote-media.ts';
 import { staffQuoteContext, requireFeature } from '../../../packages/domains/src/quotes-access.ts';
 import { crewContext, jobTarget, priceAccess, permit } from '../../../packages/domains/src/jobs-access.ts';
@@ -6,7 +7,7 @@ import { GraphQLError } from 'graphql';
 import { authorize, authorizeNamed, commercialFacts } from '../../../packages/policy/src/index.ts';
 import type { TrustedPolicyContext, PolicyRequest } from '../../../packages/policy/src/types.ts';
 import {
-  catalogItems,
+  catalogItems, importCatalogCsv, type CatalogImportRow,
   archiveCatalogCategory,
   listCatalogCategories,
   saveCatalogCategory,
@@ -38,10 +39,14 @@ export const pricebookSchema = `
  input SavePricebookItemInput{imageAssetId:ID,commandId:ID!,id:ID,expectedRevision:Int,kind:String!,sku:String,name:String!,description:String,categoryId:ID,taxable:Boolean,currency:String!,unitCostMinor:String,unitPriceMinor:String,markupBps:Int,components:[PricebookComponentInput!]}
  input SaveQuoteCatalogInput{commandId:ID!,quoteId:ID!,lineId:ID!,sku:String}
  input StageQuoteCsvInput{commandId:ID!,csv:String!}
+ input CatalogImportRow{kind:String!,name:String!,sku:String,description:String,taxable:Boolean!,currency:String!,unitPriceMinor:String!,unitCostMinor:String}
+ input CatalogImportInput{commandId:ID!,rows:[CatalogImportRow!]!}
+ type CatalogImportResult{count:Int!}
  input QuoteImportActionInput{transferId:ID!}
  type PricebookCapabilities{currency:String!,catalog:Boolean!,services:Boolean!,assemblies:Boolean!,imports:Boolean!}
- extend type Query{listCatalogCategories(includeArchived:Boolean=false):[CatalogCategory!]!,pricebookCapabilities:PricebookCapabilities!,pricebookCatalog:[PricebookItem!]!,quoteCatalogChoices(clientId:ID!):[PricebookItem!]!,jobCatalogChoices(jobId:ID!):[PricebookItem!]!,quoteImportHistory:[QuoteImportResult!]!}
+ extend type Query{listCatalogCategories(includeArchived:Boolean=false):[CatalogCategory!]!,pricebookCapabilities:PricebookCapabilities!,pricebookCatalog:[PricebookItem!]!,invoiceCatalogChoices(clientId:ID!):[PricebookItem!]!,quoteCatalogChoices(clientId:ID!):[PricebookItem!]!,jobCatalogChoices(jobId:ID!):[PricebookItem!]!,quoteImportHistory:[QuoteImportResult!]!}
  extend type Mutation{
+   importCatalogCsv(input:CatalogImportInput!):CatalogImportResult!
    saveCatalogCategory(input:SaveCatalogCategoryInput!):CatalogCategory!
    archiveCatalogCategory(input:ArchiveCatalogCategoryInput!):CatalogCategory!
    savePricebookItem(input:SavePricebookItemInput!):PricebookItem!
@@ -185,6 +190,11 @@ export const pricebookResolvers = {
           );
         })
       ),
+    invoiceCatalogChoices: (_:unknown,{clientId}:{clientId:string},ctx:ApiContext)=>withStaffContext(ctx,false,async(db,policy)=>{
+      const viewer=await financialViewer(db,{actor:ctx.actor,policy});
+      financialPermission(financialPreview(viewer),'FIN-028',await financialClientTarget(db,viewer,quoteUuid(clientId)),true);
+      return (await catalogItems(db,ctx.actor.tenantId)).map(item=>({...item,unitCostMinor:null,markupBps:null,components:[]}));
+    }),
     jobCatalogChoices: (_:unknown,{jobId}:{jobId:string},ctx:ApiContext)=>safe(()=>withStaffContext(ctx,false,async(db,policy)=>{
       const c=await crewContext(db,{actor:ctx.actor,policy}), target=await jobTarget(db,ctx.actor.tenantId,quoteUuid(jobId));
       permit(c,target,'OPS059','read');
@@ -220,6 +230,14 @@ export const pricebookResolvers = {
       )
   },
   Mutation: {
+    importCatalogCsv: (_:unknown, {input}:{input:{commandId:string;rows:CatalogImportRow[]}}, ctx:ApiContext) =>
+      safe(() => withStaffContext(ctx,true,async(db,policy) => {
+        for (const row of input.rows) {
+          const feature = row.kind === 'service' ? 'FIN-020' : 'GAP-001';
+          ensure(authorize(policy,req(ctx,feature,true,Object.keys(row),allowedInputs[feature])));
+        }
+        return importCatalogCsv(db,ctx.actor,input);
+      })),
     saveCatalogCategory: command('GAP-001',saveCatalogCategory),
     archiveCatalogCategory: command('GAP-001',archiveCatalogCategory),
     savePricebookItem: command(

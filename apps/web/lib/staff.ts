@@ -1,4 +1,4 @@
-import { expectedWorkspaceHeader } from '../../../packages/contracts/src/workspace-actor';
+import { expectedWorkspaceHeader } from '../../../packages/contracts/src/workspace-actor.ts';
 export class StaffTransportError extends Error {
   constructor(message: string, readonly status: number, readonly retryAfterMs = 0) { super(message); }
 }

@@ -95,10 +95,16 @@ export function DispatchBoard() {
     returnToEditorOrigin.current = false;
   }, [panel, loading]);
 
+  const linkedItem=useRef<string|null>(null);
+  useEffect(()=>{
+    const selected=items.find(i=>i.id===linkedItem.current);
+    if(selected){linkedItem.current=null;openEditor([selected]);}
+  },[items]);
   const routeView = useRef<CalendarLayout | 'team' | null>(null);
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
     setShowCompactTools(['preferences', 'calendar-feeds', 'day-sheet'].includes(q.get('tools') ?? ''));
+    linkedItem.current=q.get('item');
     const requestedDate = q.get('date') ?? '';
     const parsed = new Date(requestedDate + 'T12:00:00Z');
     if (
@@ -284,6 +290,8 @@ export function DispatchBoard() {
         c.startsAt = action.minutes === null ? null : instantAt(action.day, clock(action.minutes), zone);
       }
       await save([c], crypto.randomUUID());
+      if (action.memberId && (i.crewIds.length || i.memberIds.length > 1))
+        setNotice('Time updated — edit crew/multi-tech assignments in Job Team');
     } catch (e) {
       setError(message(e));
     }

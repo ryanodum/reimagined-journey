@@ -49,10 +49,10 @@ export function CommunicationsLanding() {
     </>
   );
 }
-export function CommunicationInbox({ human }: { human: boolean }) {
+export function CommunicationInbox({ human, initialThread, initialMessage }: { human: boolean; initialThread?:string; initialMessage?:string }) {
   const [query, setQuery] = useState(''),
     [threads, setThreads] = useState<Thread[]>([]),
-    [id, setId] = useState<string | null>(null),
+    [id, setId] = useState<string | null>(initialThread ?? null),
     [messages, setMessages] = useState<Message[]>([]),
     [draft, setDraft] = useState(''),
     [error, setError] = useState(''),
@@ -134,6 +134,13 @@ export function CommunicationInbox({ human }: { human: boolean }) {
     window.addEventListener('workspace-sms',refresh);
     return ()=>window.removeEventListener('workspace-sms',refresh);
   },[list,read]);
+  const located = useRef(false);
+  useEffect(()=>{
+    if (!initialMessage || id!==initialThread || located.current || !messages.length) return;
+    const node=document.getElementById(initialMessage);
+    if (node) {located.current=true; node.scrollIntoView({block:'center'});}
+    else if (older) void read(messages[0].id).catch(e=>setError(message(e)));
+  },[initialMessage,initialThread,id,messages,older,read]);
   const manage = async (input: { client?: string; unread?: boolean; archived?: boolean }) => {
     if (!id) return;
     try {
@@ -328,7 +335,7 @@ export function CommunicationInbox({ human }: { human: boolean }) {
               )}
               <ol className="voice-turns">
                 {messages.map((m) => (
-                  <li key={m.id}>
+                  <li key={m.id} id={m.id}>
                     <strong>{m.author ?? (m.direction === 'inbound' ? 'Customer' : 'Office')}</strong>
                     <span>
                       {m.body}

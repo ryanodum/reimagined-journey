@@ -1,4 +1,5 @@
 {
+  "Refine the search to see more items.": "Afina la búsqueda para ver más artículos.",
   "Name, street, phone or email": "Nombre, calle, teléfono o correo",
   "All": "Todos",
   "Work booked": "Con trabajo reservado",
@@ -83,5 +84,8 @@
   "Connected application": "Aplicación conectada",
   "Unknown actor": "Autor desconocido",
   "Type": "Tipo",
-  "Time": "Hora"
+  "Time": "Hora",
+  "Inbox": "Bandeja de entrada",
+  "New request": "Nueva solicitud",
+  "+ New request": "+ Nueva solicitud"
 }
