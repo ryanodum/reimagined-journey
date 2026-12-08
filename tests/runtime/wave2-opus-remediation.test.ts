@@ -461,6 +461,83 @@ test("office commands, signature evidence and customer balances use the live app
       assert.equal(r.statusCode, 403);
     },
   );
+
+  await suite.test(
+    "multi-invoice gross-profit commissions scale cost-only warranty stock by invoice share",
+    async () => {
+      const splitJob = id(),
+        part = id(),
+        rule = id(),
+        inv1 = id(),
+        inv2 = id(),
+        wh = id();
+      await sql(
+        "INSERT INTO catalog_items(tenant_id,id,kind,name,sku,taxable,currency,unit_price_minor,unit_cost_minor) VALUES($1,$2,'material','Warranty relay','WR-269',false,'USD',0,1000)",
+        part,
+      );
+      await sql(
+        "INSERT INTO inventory_locations(tenant_id,id,name,kind) VALUES($1,$2,'Main truck','warehouse')",
+        wh,
+      );
+      await sql(
+        "INSERT INTO jobs(tenant_id,id,client_id,property_id,job_number,kind,title,status,currency,salesperson_id) VALUES($1,$2,$3,$4,269,'one_off','Split warranty job','closed','USD',$5)",
+        splitJob,
+        client,
+        property,
+        owner,
+      );
+      await sql(
+        "INSERT INTO job_lines(tenant_id,id,job_id,position,description,quantity,unit_price_minor,unit_cost_minor) VALUES($1,$2,$3,0,'Install',1,10000,0)",
+        id(),
+        splitJob,
+      );
+      await sql(
+        "INSERT INTO inventory_movements(tenant_id,id,location_id,catalog_item_id,kind,quantity_delta,unit_cost_minor,job_id,cost_only,created_by) VALUES($1,$2,$3,$4,'deduct',-2,1000,$5,true,$6)",
+        id(),
+        wh,
+        part,
+        splitJob,
+        owner,
+      );
+      await sql(
+        "INSERT INTO commission_rules(tenant_id,id,name,trigger_event,mode,rate_bps,split_mode,active) VALUES($1,$2,'Invoice GP 10%','invoice_paid','percent_gross_profit',1000,'salesperson',true)",
+        rule,
+      );
+      for (const [n, inv] of [
+        ["INV-2691", inv1],
+        ["INV-2692", inv2],
+      ] as const) {
+        await sql(
+          "INSERT INTO invoices(tenant_id,id,number,client_id,state,currency,subtotal_minor,discount_minor,tax_minor,salesperson_id,issued_on) VALUES($1,$2,$3,$4,'paid','USD',5000,0,0,$5,$6)",
+          inv,
+          n,
+          client,
+          owner,
+          today,
+        );
+        await sql(
+          "INSERT INTO invoice_lines(tenant_id,id,invoice_id,sequence,description,quantity,unit_price_minor,unit_cost_minor,taxable,net_minor,job_id) VALUES($1,$2,$3,1,'Stage',1,5000,0,false,5000,$4)",
+          id(),
+          inv,
+          splitJob,
+        );
+        await sql("SELECT fsm.earn_commissions($1,NULL,$2,$3)", inv, today);
+      }
+      const rows = (
+        await sql(
+          "SELECT invoice_id,basis_amount_minor::text AS basis,commission_amount_minor::text AS comm,calculation_detail->>'materialMinor' AS mat FROM commission_entries WHERE tenant_id=$1 AND rule_id=$2 ORDER BY invoice_id",
+          rule,
+        )
+      ).rows;
+      assert.equal(rows.length, 2);
+      for (const row of rows) {
+        assert.deepEqual(
+          [row.mat, row.basis, row.comm],
+          ["1000", "4000", "400"],
+        );
+      }
+    },
+  );
 });
 
 test("incomplete customer-filtered Stripe pages leave the reservation held after ten pages", async (ctx) => {
@@ -563,5 +640,21 @@ test("commercial and portal display contracts", () => {
   assert.match(
     source("packages/domains/src/membership-billing.ts"),
     /\[t, id, issuedOn\]/,
+  );
+  assert.match(
+    source("packages/domains/src/saved-invoice.ts"),
+    /interval '50 minutes'.*stale_dispatch/s,
+  );
+  assert.match(
+    source("apps/sites/app/v1/hub/brand/logo/route.ts"),
+    /\/v1\/hub\/brand\/logo/,
+  );
+  assert.match(
+    source("apps/sites/proxy.ts"),
+    /book\/\|refer\/\|v1\//,
+  );
+  assert.match(
+    source("services/api/src/hub-routes.ts"),
+    /'site_visit','hub-brand-logo\|'/,
   );
 });

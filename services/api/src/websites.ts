@@ -119,11 +119,12 @@ export const websiteResolvers = {
     setPrimarySiteDomain: (_:unknown,{id,commandId}:{id:string;commandId:string},ctx:ApiContext)=>staff(ctx,true,async(db,p)=>{
       const tenant=p.account.id;
       const row=(await db.query(`SELECT b.id,EXISTS(SELECT FROM site_releases r WHERE (r.tenant_id,r.site_id)=(b.tenant_id,b.id)
-        AND r.state='live') live FROM business_sites b JOIN site_domains d ON(d.tenant_id,d.site_id)=(b.tenant_id,b.id)
-        WHERE d.tenant_id=$1 AND d.id=$2 AND d.state='active' FOR UPDATE OF b`,[tenant,id])).rows[0];
+        AND r.state='live') live,d.state FROM business_sites b JOIN site_domains d ON(d.tenant_id,d.site_id)=(b.tenant_id,b.id)
+        WHERE d.tenant_id=$1 AND d.id=$2 FOR UPDATE OF b`,[tenant,id])).rows[0];
       if (!row) W.rejectSite('NOT_FOUND','Choose an active hostname.');
       W.siteDecision(p,tenant,'AP-009',true,{publishedSite:row.live});
       return W.siteCommand(db,p,commandId,'primary_domain',{id},async()=>{
+        if (row.state !== 'active') W.rejectSite('NOT_FOUND','Choose an active hostname.');
         await db.query('UPDATE site_domains SET is_primary=false WHERE tenant_id=$1 AND site_id=$2 AND is_primary',[tenant,row.id]);
         const changed=await db.query("UPDATE site_domains SET is_primary=true WHERE tenant_id=$1 AND id=$2 AND state='active'",[tenant,id]);
         if (!changed.rowCount) W.rejectSite('CONFLICT','The hostname has changed.');

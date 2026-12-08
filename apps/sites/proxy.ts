@@ -32,5 +32,5 @@ export function proxy(request: NextRequest) {
   return NextResponse.rewrite(u, forwarded);
 }
 export const config = {
-  matcher: ['/((?!api/|_next/|book/|refer/|favicon.ico).*)']
+  matcher: ['/((?!api/|_next/|book/|refer/|v1/|favicon.ico).*)']
 };

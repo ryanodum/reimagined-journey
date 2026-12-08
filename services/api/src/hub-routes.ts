@@ -31,6 +31,8 @@ export function registerHubRoutes(app:FastifyInstance,pool:Pool) {
   app.get<{Querystring:{tenant:string;v:string}}>('/v1/hub/brand/logo',{
     schema:{querystring:object({tenant:id,v:{type:'string',pattern:'^[0-9a-f]{64}$'}},['tenant','v'])}
   }, async (req,reply)=>{
+    const budget = await admit(pool,'site_visit','hub-brand-logo|'+requestSource(req),1);
+    if (!budget.allowed) throw new PublicLimit(budget.wait_seconds);
     const image = await hub.readPublicBrandLogo(pool,req.query.tenant,req.query.v);
     if (!image) return reply.code(404).send();
     return reply.header('Cache-Control','public, max-age=3600, immutable').type('image/png').send(image);

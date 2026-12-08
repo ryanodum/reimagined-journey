@@ -128,7 +128,8 @@ export async function readSavedInvoice(pool: Pool, token: string, invoice: strin
     await verifyBankAccess(db, c, 'FIN-053');
     const s = (
       await db.query(
-        'SELECT * FROM saved_invoice_charges WHERE tenant_id=$1 AND attempt_id=$2 AND contact_id=$3 AND client_id=$4 FOR UPDATE',
+        `SELECT *, (send_started_at < now() - interval '50 minutes') AS stale_dispatch
+         FROM saved_invoice_charges WHERE tenant_id=$1 AND attempt_id=$2 AND contact_id=$3 AND client_id=$4 FOR UPDATE`,
         [c.tenantId, attempt, c.contactId, c.clientId]
       )
     ).rows[0];
@@ -144,7 +145,7 @@ export async function readSavedInvoice(pool: Pool, token: string, invoice: strin
       actionUrl = s.action_url;
     if (o.providerRef) result = await rail.retrieveIntent(db, o, o.providerRef);
     else {
-      if (o.old) throw new HubError('CONFLICT', 'This payment requires processor reconciliation.');
+      if (o.old || s.stale_dispatch) throw new HubError('CONFLICT', 'This payment requires processor reconciliation.');
       const m = (await methods(db, c.tenantId, c.clientId, c.contactId, s.method_id))[0];
       if (!m || !s.send_started_at)
         throw new HubError('CONFLICT','This payment requires processor reconciliation.');

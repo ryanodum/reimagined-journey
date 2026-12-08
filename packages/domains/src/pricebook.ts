@@ -255,8 +255,13 @@ export async function importCatalogCsv(db: PoolClient, actor: TeamActor, input: 
     } catch (error) {
       if (error instanceof QuotePricingError)
         throw new QuotePricingError(error.code, 'Row '+(index+2)+': '+error.message);
-      if ((error as {code?:string}).code === '23505')
-        throw new QuotePricingError('CONFLICT','Row '+(index+2)+': Another item uses this SKU.');
+      if ((error as {code?:string;constraint?:string}).code === '23505') {
+        const constraint = (error as {constraint?:string}).constraint ?? '';
+        const detail = constraint.includes('sku')
+          ? 'Another item uses this SKU.'
+          : 'A duplicate pricebook record already exists.';
+        throw new QuotePricingError('CONFLICT','Row '+(index+2)+': '+detail);
+      }
       throw error;
     }
   }
