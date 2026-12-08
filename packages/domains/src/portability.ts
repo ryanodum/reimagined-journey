@@ -191,6 +191,7 @@ export async function requestDataExport(db: PoolClient, c: CentralContext, input
     const encryption = await cipherKey(db, t, key),
       digest = createHash('sha256');
     let part = 0;
+    await db.query('DROP TABLE IF EXISTS pg_temp.archive_parts');
     await db.query('CREATE TEMP TABLE archive_parts(part integer PRIMARY KEY, bytes bytea NOT NULL)');
     await sessionTransaction(db,async () => {
       const zip = new PortableZip(async (bytes) => {

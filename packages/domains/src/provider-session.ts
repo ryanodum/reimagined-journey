@@ -23,22 +23,27 @@ export async function providerSession<T>(
   await caller.query('COMMIT');
   const baseline = (await caller.query(scopeSql)).rows[0];
   let locked = false;
+  let failed = false;
   try {
     await setScope(scope, false);
     await caller.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [lease]);
     locked = true;
     return await work(caller);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     try {
       if (caller.getTransactionStatus() !== 'I') await caller.query('ROLLBACK');
       if (locked) await caller.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [lease]);
+      await caller.query('DISCARD TEMP');
       await setScope(baseline, false);
       await caller.query('BEGIN');
       await setScope(scope, true);
     } catch (error) {
-      // A connection whose role or lease could not be reset cannot be reused.
+      // A connection whose role, temp state, or lease could not be reset cannot be reused.
       await caller.end().catch(() => {});
-      throw error;
+      if (!failed) throw error;
     }
   }
 }

@@ -177,12 +177,9 @@ export function registerArrivalReports(
     },
     async (req, rep) =>
       result(rep, async () => {
-        for (const [kind, subject] of [
-          ['arrival_source', requestSource(req)], ['arrival_share', req.params.tenant + '/' + req.params.share],
-        ] as const) {
-          const budget = await admit(pool, kind, subject, 1);
-          if (!budget.allowed) return rep.header('retry-after', budget.wait_seconds).code(429).send();
-        }
+        const sourceBudget = await admit(pool, 'arrival_source', requestSource(req), 1);
+        if (!sourceBudget.allowed)
+          return rep.header('retry-after', sourceBudget.wait_seconds).code(429).send();
         const key = String(req.headers.authorization ?? '').match(/^Arrival ([a-f0-9]{64})$/)?.[1];
         if (!key) return rep.code(403).send();
         const db = await pool.connect();
@@ -201,6 +198,13 @@ export function registerArrivalReports(
               [req.params.tenant, req.params.share, createHash('sha256').update(key).digest()],
             )
           ).rows;
+          if (row) {
+            const shareBudget = await admit(pool, 'arrival_share', req.params.tenant + '/' + req.params.share, 1);
+            if (!shareBudget.allowed) {
+              await db.query('ROLLBACK');
+              return rep.header('retry-after', shareBudget.wait_seconds).code(429).send();
+            }
+          }
           const active =
             !!row &&
             (await reportTechnicianLocation(

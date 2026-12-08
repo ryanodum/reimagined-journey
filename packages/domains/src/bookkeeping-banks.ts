@@ -292,7 +292,15 @@ async function syncBankPages(db:PoolClient,t:string,item:string) {
     });
     const classifier=bookClassifier();
     for (const {id,change} of classify) {
-      const suggestion=await classifier.suggest({memo: note(change.memo, 1000), category: note(change.category ?? '', 80), amountMinor: change.amountMinor}, chart).catch(()=>null);
+      let suggestion: Awaited<ReturnType<typeof classifier.suggest>> | null = null;
+      try {
+        suggestion = await classifier.suggest(
+          { memo: note(change.memo, 1000), category: note(change.category ?? '', 80), amountMinor: change.amountMinor },
+          chart,
+        );
+      } catch {
+        suggestion = null;
+      }
       if (!suggestion) continue;
       await db.query(`UPDATE bank_transactions SET suggested_category_id=$3,model_version=$4,confidence=$5,
         state=CASE WHEN state='imported' AND $3::uuid IS NOT NULL AND $5::numeric>=0.85 THEN 'suggested' ELSE state END

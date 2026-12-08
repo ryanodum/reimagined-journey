@@ -552,4 +552,27 @@ test('office forms, signed waivers, field clocks and legacy billing recovery', a
       );
     },
   );
+  await suite.test(
+    'sequential workspace exports with distinct command IDs reuse pooled connections cleanly',
+    async () => {
+      const firstId = id(),
+        secondId = id();
+      const first = await command(
+        'requestDataExport',
+        'DataExportInput',
+        { commandId: firstId },
+        'id digest filename',
+      );
+      const second = await command(
+        'requestDataExport',
+        'DataExportInput',
+        { commandId: secondId },
+        'id digest filename',
+      );
+      assert.equal(first.id, firstId);
+      assert.equal(second.id, secondId);
+      assert.match(first.digest, /^[a-f0-9]{64}$/);
+      assert.match(second.digest, /^[a-f0-9]{64}$/);
+    },
+  );
 });
