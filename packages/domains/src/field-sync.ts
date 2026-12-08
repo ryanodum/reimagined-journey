@@ -1,3 +1,10 @@
+import { financialViewer, financialPermission, financialPreview } from './financial-staff.ts';
+import { financialInvoicePage } from './financial-pages.ts';
+import { jobTarget } from './jobs-access.ts';
+import { priceInvoice, priceInvoiceSnapshot } from './financial-invoices.ts';
+import { projectLines } from './financial-progress.ts';
+import { computeActiveMemberDiscount } from './membership-discounts.ts';
+import { memberSavings } from './quote-pricing.ts';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { authorize, authorizeNamed } from '../../policy/src/index.ts';
@@ -187,10 +194,24 @@ export async function fieldDaySnapshot(
   }
   const checklists = await listDayChecklists(db, ctx, permitted);
   const notes = await listDayNotes(db, ctx, permitted);
+  const assetIds = [...notes.values()].flatMap(rows => rows.flatMap(note => note.assets.map(a => a.id)));
+  const captions = new Map<string, string>();
+  if (assetIds.length) {
+    // Only return text already visible on the rendered images attached to authorized notes.
+    const { rows } = await db.query<{id:string; caption:string}>(
+      `SELECT rendered_asset_id AS id, string_agg(mark->>'text', ' · ' ORDER BY n) AS caption
+       FROM media_annotations CROSS JOIN LATERAL jsonb_array_elements(drawing) WITH ORDINALITY entry(mark,n)
+       WHERE tenant_id=$1 AND rendered_asset_id=ANY($2::uuid[]) AND mark->>'kind'='text'
+       GROUP BY rendered_asset_id`, [t, assetIds]
+    );
+    for (const row of rows) captions.set(row.id, row.caption);
+  }
   for (const visit of visits) {
     const itemId = parents.get(visit.id)!.itemId;
     visit.checklists = itemId ? checklists.get(itemId) ?? [] : [];
-    visit.notes = notes.get(visit.id) ?? [];
+    visit.notes = (notes.get(visit.id) ?? []).map(note => ({
+      ...note, assets: note.assets.map(a => captions.has(a.id) ? {...a, caption: captions.get(a.id)} : a)
+    }));
   }
   return {
     tenantId: t,
@@ -413,4 +434,34 @@ export async function replayFieldCommand(
     [t, deviceId, op, body.kind, hash, JSON.stringify(result)]
   );
   return { ...result, appliedAt: receipt.rows[0].appliedAt };
+}
+
+export async function fieldInvoicePreview(db: PoolClient, ctx: FieldRecordContext, jobId:string, day:string) {
+  const actor=await financialViewer(db,ctx), t=ctx.actor.tenantId;
+  const target=await jobTarget(db,t,jobId);
+  financialPermission(actor,'OPS059',target,false);
+  financialPermission(financialPreview(actor),'FIN-028',target,true);
+  const job=(await db.query('SELECT client_id,property_id,currency,quote_id,version FROM jobs WHERE tenant_id=$1 AND id=$2',[t,jobId])).rows[0];
+  const lines=await projectLines(db,t,jobId);
+  const input={tenantId:t,clientId:job.client_id,jobId,propertyId:job.property_id,currency:job.currency,
+    issuedOn:day,dueOn:day,sourceKey:'staff/preview',lines};
+  let price=await priceInvoice(db,input);
+  if (!job.quote_id) {
+    const rules=await computeActiveMemberDiscount(db,t,job.client_id,lines.map((l,i)=>({...l,id:String(i)})),job.currency);
+    const savings=memberSavings(price.lines.map((l,i)=>({id:String(i),gross:l.gross,eligible:!l.item.discountBps && !l.lineDiscount})),rules);
+    if (savings.membershipId) price=priceInvoiceSnapshot({...input,lines:lines.map((l,i)=>savings.memberAmounts[i]
+      ? {...l,discountMinor:String(savings.memberAmounts[i])} : l)},price.taxSnapshot);
+  }
+  return {version:job.version,subtotalMinor:String(price.subtotal),discountMinor:String(price.discount),
+    taxMinor:String(price.tax),totalMinor:String(price.total)};
+}
+
+export async function fieldInvoiceLines(db:PoolClient,ctx:FieldRecordContext,invoiceId:string) {
+  const viewer=await financialViewer(db,ctx);
+  const page=await financialInvoicePage(db,viewer,{first:1,status:'signable'},invoiceId);
+  const invoice=page.items[0];
+  if (!invoice) return fail('NOT_FOUND','Invoice unavailable.');
+  const {rows}=await db.query(`SELECT description,quantity::text,net_minor::text AS "netMinor"
+    FROM invoice_lines WHERE tenant_id=$1 AND invoice_id=$2 ORDER BY sequence`,[ctx.actor.tenantId,invoiceId]);
+  return {invoice,lines:rows,today:page.today};
 }

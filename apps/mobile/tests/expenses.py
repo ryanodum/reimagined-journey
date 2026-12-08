@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright,expect
 ROOT=Path(__file__).resolve().parents[3]
 def login(page,url,mobile):
     page.goto(url)
-    page.get_by_label('Workspace ID',exact=True).fill(os.environ['FSM_TEST_TENANT'])
+
     page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
     page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     page.get_by_role('button',name='Sign in',exact=True).click()

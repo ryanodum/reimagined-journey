@@ -140,7 +140,7 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
   app.post<{Body:{handle:string;code:string}}>('/v1/security/confirm-recovered-phone',async(req,r)=>{
     try {const result=await sec.confirmRecoveredPhone(publicPool,req.body);if('denied' in result)return ownerFailure(r,new IdentityError());return r.header('cache-control','no-store').send(result);}catch(e){return ownerFailure(r,e);}
   });
-  app.post<{ Body: { tenantId: string; email: string } }>('/v1/credential/recover', async (req, r) => {
+  app.post<{ Body: { tenantId?: string; email: string } }>('/v1/credential/recover', async (req, r) => {
     const b = req.body ?? {},
       email = String(b.email ?? '')
         .trim()
@@ -152,6 +152,10 @@ export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:P
         .header('retry-after', rate.wait_seconds)
         .code(429)
         .send({ error: { message: 'Try again later.' } });
+    if (b.tenantId === undefined) {
+      await identity.query('SELECT fsm.queue_email_recovery($1)', [email]);
+      return r.code(202).send({ accepted: true });
+    }
     let t: string;
     try {
       t = uuid(b.tenantId);

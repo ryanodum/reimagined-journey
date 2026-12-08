@@ -91,7 +91,7 @@ export async function request<T>(
     if (revoke) await revoke;
   }
   const version = sessionVersion;
-  if (web && !login && localStorage.getItem(key + '.signed-out'))
+  if (web && !login && path !== '/v1/credential/recover' && localStorage.getItem(key + '.signed-out'))
     throw new SignInRequired(t('Your session has expired. Sign in again.'));
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
@@ -126,6 +126,7 @@ export async function request<T>(
     if (!response.ok) {
       throw new SyncIssue(
         response.status === 413 ? '413' : (output.error?.code ?? String(response.status)),
+        login && response.status === 400 ? t('Check your sign-in information and try again.') :
         translateError(
           output.error?.message ?? 'The server could not complete this request.',
           output.error?.code ?? String(response.status),
@@ -333,13 +334,42 @@ export async function backgroundViewer() {
 export function fieldUploadHeaders(){return !web&&bearer?{authorization:'Bearer '+bearer}:{} as Record<string,string>;}
 export class SmsSignIn extends Error {handle:string;masked:string;constructor(handle:string,masked:string){super('Verify your sign-in by SMS.');this.handle=handle;this.masked=masked;}}
 export async function confirmSmsLogin(handle:string,code:string,remember:boolean){const data=await request<{accessToken?:string;expiresAt:string;deviceProof?:string}>('/v1/security/confirm-login','POST',{handle,code,remember});if(!web&&data.deviceProof)await SecureStore.setItemAsync(key+'.device',data.deviceProof,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});return installSession(data);}
-export async function login(tenantId: string, email: string, password: string) {
-  const data = await request<{ accessToken?: string;expiresAt:string;verificationRequired?:boolean;handle?:string;maskedPhone?:string }>('/v1/session/login', 'POST', {
+export type WorkspaceChoice = {id:string; displayName:string};
+export class ChooseWorkspace extends Error {
+  choices: WorkspaceChoice[];
+  constructor(choices: WorkspaceChoice[]) { super('Choose your company'); this.choices = choices; }
+}
+function presentationKey(viewer: Viewer) {
+  return key + '.presentation.' + viewer.tenantId + '.' + viewer.memberId;
+}
+export async function savedPresentation(viewer: Viewer) {
+  const name = presentationKey(viewer);
+  return web ? sessionStorage.getItem(name) : SecureStore.getItemAsync(name);
+}
+export async function savePresentation(viewer: Viewer, quoteId: string | null) {
+  const name = presentationKey(viewer);
+  if (web) {
+    if (quoteId) sessionStorage.setItem(name, quoteId);
+    else sessionStorage.removeItem(name);
+  } else if (quoteId) {
+    await SecureStore.setItemAsync(name, quoteId, {keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+  } else await SecureStore.deleteItemAsync(name);
+}
+export function lastWorkspace() {
+  return web ? Promise.resolve(localStorage.getItem(key+'.workspace')) : SecureStore.getItemAsync(key+'.workspace');
+}
+export async function rememberWorkspace(id:string) {
+  if (web) localStorage.setItem(key+'.workspace',id);
+  else await SecureStore.setItemAsync(key+'.workspace',id);
+}
+export async function login(tenantId: string | undefined, email: string, password: string) {
+  const data = await request<{ accessToken?: string;expiresAt:string;requiresWorkspaceSelection?:boolean;workspaces?:WorkspaceChoice[];verificationRequired?:boolean;handle?:string;maskedPhone?:string }>('/v1/session/login', 'POST', {
     tenantId,
     email,
     password,
     deviceRef: 'fieldwork-' + Platform.OS,
   });
+  if (data.requiresWorkspaceSelection && data.workspaces) throw new ChooseWorkspace(data.workspaces);
   if(data.verificationRequired&&data.handle)throw new SmsSignIn(data.handle,data.maskedPhone??'');
   return installSession(data);
 }
@@ -442,7 +472,8 @@ async function installSession(
 }
 export async function switchLocation(tenantId:string, {confirmDiscardUnsynced = false} = {}){
   await guardUnsynced(confirmDiscardUnsynced);
-  const data=await request<{accessToken?:string;expiresAt:string;viewer:Viewer;verificationRequired?:boolean;handle?:string;maskedPhone?:string}>('/v1/session/switch-location','POST',{tenantId});
+  const data=await request<{accessToken?:string;expiresAt:string;viewer:Viewer;requiresWorkspaceSelection?:boolean;workspaces?:WorkspaceChoice[];verificationRequired?:boolean;handle?:string;maskedPhone?:string}>('/v1/session/switch-location','POST',{tenantId});
+  if (data.requiresWorkspaceSelection && data.workspaces) throw new ChooseWorkspace(data.workspaces);
   if(data.verificationRequired&&data.handle)throw new SmsSignIn(data.handle,data.maskedPhone??'');
   return installSession(data, confirmDiscardUnsynced);
 }

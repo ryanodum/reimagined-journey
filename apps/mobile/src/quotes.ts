@@ -110,7 +110,7 @@ export async function reviewChoices(id: string) {
 export async function preview(id: string, selectedIds: string[], selectedOptionId: string | null) {
   return (
     await graph<{ previewQuote: PublicQuote }>(
-      `query Preview($id:ID!,$selected:[ID!],$tier:ID){previewQuote(id:$id,selectedIds:$selected,selectedOptionId:$tier){id number revision status currency ${publicFields} ${sections} lines{${lineFields}}}}`,
+      `query Preview($id:ID!,$selected:[ID!],$tier:ID){previewQuote(id:$id,selectedIds:$selected,selectedOptionId:$tier){id number revision status currency subtotalMinor taxMinor discountMinor ${publicFields} ${sections} lines{${lineFields}}}}`,
       { id, selected: selectedIds, tier: selectedOptionId }
     )
   ).previewQuote;
@@ -122,7 +122,7 @@ export type Signature = {
   strokes?: { x: number; y: number }[][];
 };
 export async function sign(
-  q: StaffQuote,
+  q: Pick<StaffQuote, 'id' | 'revision'>,
   selectedIds: string[],
   selectedOptionId: string | null,
   signature: Signature | null,

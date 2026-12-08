@@ -62,6 +62,12 @@ export async function openSpool(scope: string): Promise<DeviceSpool> {
     async keys() {
       return (await call(db.transaction('photos').objectStore('photos').getAllKeys())).map(String);
     },
+    async preview(hash) {
+      const blob=await call<Blob>(db.transaction('photos').objectStore('photos').get(hash));
+      if (!blob) throw new Error(t('The saved photo is missing.'));
+      const uri=URL.createObjectURL(blob);
+      return {uri,release:()=>URL.revokeObjectURL(uri)};
+    },
     async upload(url, headers, hash, signal) {
       const blob = await call<Blob>(db.transaction('photos').objectStore('photos').get(hash));
       if (!blob) throw new Error(t("The saved photo is missing."));

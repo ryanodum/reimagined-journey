@@ -39,11 +39,12 @@ def main():
         page.on('request', capture)
         login(page,os.environ['FSM_MOBILE_ORIGIN'],True)
         button=lambda name:page.get_by_role('button',name=name,exact=True)
+        invoice_button=lambda number:page.get_by_role('button',name=re.compile('^'+re.escape(number)+' · '))
         button('Invoices').click()
         expect(button('Load more invoices')).to_be_visible()
-        expect(button(invoice['number'])).to_have_count(0)
+        expect(invoice_button(invoice['number'])).to_have_count(0)
         button('Load more invoices').click()
-        expect(button(invoice['number'])).to_be_visible()
+        expect(invoice_button(invoice['number'])).to_be_visible()
         term = page.get_by_label('Invoice number or client', exact=True)
         term.fill('No matching service customer ' + uuid4().hex)
         button('Search invoices').click()
@@ -54,7 +55,7 @@ def main():
         # its form on reconnect and keep it out of subsequent search results.
         term.fill(additional['number'])
         button('Search invoices').click()
-        button(additional['number']).click()
+        invoice_button(additional['number']).click()
         page.get_by_label('Customer name', exact=True).fill('Unsubmitted draft')
         page.context.set_offline(True)
         detail = graph('query($id:ID!){financialInvoiceDetail(invoiceId:$id)}', {'id': additional['id']})['financialInvoiceDetail']
@@ -68,7 +69,7 @@ def main():
         expect(page.get_by_text('No invoices match this view.', exact=True)).to_be_visible()
         term.fill(invoice['number'])
         button('Search invoices').click()
-        button(invoice['number']).click()
+        invoice_button(invoice['number']).click()
         page.get_by_label('Customer name',exact=True).fill('Avery Morgan')
         pad=page.get_by_test_id('signature-surface')
         pad.scroll_into_view_if_needed()
@@ -87,8 +88,7 @@ def main():
         expect(button('Save signed invoice')).to_be_disabled()
         assert not any('signInvoiceOnDevice' in req.get('query', '') for req in queries)
         with page.expect_response(lambda response: (
-            response.request.method == 'POST' and response.url.endswith('/api/graphql/2026-11-01')
-            and 'financialInvoiceDetail' in (response.request.post_data_json or {}).get('query', '')
+            response.request.method == 'GET' and response.url.endswith('/signature-review')
         )):
             page.context.set_offline(False)
         expect(button('Save signed invoice')).to_be_enabled()

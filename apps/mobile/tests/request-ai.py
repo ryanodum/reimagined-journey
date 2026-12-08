@@ -10,7 +10,7 @@ def run():
         browser = driver.chromium.launch(executable_path=os.environ.get('FSM_CHROMIUM'))
         page = browser.new_page(viewport={'width': 390, 'height': 844})
         page.goto(os.environ['FSM_MOBILE_ORIGIN'])
-        page.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT'])
+
         page.get_by_label('Email', exact=True).fill(os.environ['FSM_TEST_EMAIL'])
         page.get_by_label('Password', exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
         def button(name):

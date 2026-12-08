@@ -8,6 +8,8 @@ import {
 } from '../../../packages/contracts/src/recorded-payments';
 import { paymentIntents } from './payment-intents';
 import type { ReceiptSlot } from './receipt-store';
+import { minorText } from './quotes';
+import { LocalDateTime } from './field/LocalDateTime';
 import { formatMinorMoney } from './locale-text';
 import { graph, describe, type Viewer } from './transport';
 import { useLanguage } from './locale';
@@ -33,13 +35,13 @@ const spanish: Record<RecordedPaymentMethod, string> = {
 export function RecordedPayment({
   viewer,
   invoice,
-  today,
+  today,quickMethods=false,
   onRecorded,
   refreshInvoice,
 }: {
   viewer: Viewer;
   invoice: Invoice;
-  today: string;
+  today: string;quickMethods?:boolean;
   onRecorded: (p: { state: string; availableMinor: string }) => void;
   refreshInvoice: () => Promise<void>;
 }) {
@@ -277,16 +279,12 @@ export function RecordedPayment({
         canStart &&
         !needsRefresh &&
         (!open ? (
-          <Button
-            disabled={busy}
-            onPress={() => {
-              setOpen(true);
-              setStatus('');
-              setError('');
-            }}
-          >
-            {tr('Record a received payment', 'Registrar un pago recibido')}
-          </Button>
+          <View style={s.row}>{(quickMethods ? ['cash','check'] as const : ['other'] as const).map(k=>
+            <Button key={k} disabled={busy} onPress={()=>{
+              choose(k==='other'?'cash':k);
+              setValue(minorText(invoice.availableMinor,invoice.currency));setDate(today);setRef('');
+              setOpen(true);setStatus('');setError('');
+            }}>{k==='cash'?tr('Cash','Efectivo'):k==='check'?tr('Check','Cheque'):tr('Record a received payment', 'Registrar un pago recibido')}</Button>)}</View>
         ) : (
           <>
             <Heading small>{tr('Record a received payment', 'Registrar un pago recibido')}</Heading>
@@ -306,14 +304,14 @@ export function RecordedPayment({
             {(
               [
                 [tr('Amount', 'Importe'), value, setValue, 20],
-                [tr('Received on (YYYY-MM-DD)', 'Fecha de cobro (AAAA-MM-DD)'), date, setDate, 10],
-                [tr('Reference', 'Referencia'), reference, setRef, 200],
+                [method==='check' ? tr('Check #','N.º de cheque') : tr('Reference', 'Referencia'), reference, setRef, 200],
               ] as const
             ).map(([label, v, update, maxLength]) => (
               <View key={label}>
                 <Text>{label}</Text>
                 <TextInput
                   editable={!busy}
+                  keyboardType={update===setValue?'decimal-pad':'default'}
                   accessibilityLabel={label}
                   style={s.input}
                   value={v}
@@ -322,6 +320,7 @@ export function RecordedPayment({
                 />
               </View>
             ))}
+            <LocalDateTime label={tr('Received on','Fecha de cobro')} value={date} onChange={setDate} disabled={busy}/>
             <Button disabled={busy} variant="primary" onPress={() => void record()}>
               {tr('Record payment', 'Registrar pago')}
             </Button>

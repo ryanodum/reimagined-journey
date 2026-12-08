@@ -77,6 +77,7 @@ export interface QuoteInstallment {
 }
 
 export interface PublicQuote {
+  subtotalMinor?:string|null; taxMinor?:string|null; discountMinor?:string|null;
   memberDiscountName?:string|null; memberDiscountMinor?:string|null;
   options?: PricedQuoteOption[]; selectedOptionId?: string | null; financingPreview?: FinancingPreview | null;
   installmentTerms?: QuoteInstallment[];

@@ -105,23 +105,46 @@ async function transaction<T>(
   }
 }
 
-export async function login(
-  identityPool: Pool,
-  input: { email: string; password: string; tenantId: string; deviceRef?: string },
-): Promise<{ accessToken: string; expiresAt: Date }> {
-  if (typeof input.tenantId !== 'string' || !tenantFormat.test(input.tenantId) || !validPasswordLength(input.password)) {
-    throw new IdentityError();
-  }
-  const device = input.deviceRef ?? 'browser';
-  if (typeof device !== 'string' || !device.length || device.length > 256) throw new IdentityError();
-  const account = input.tenantId.toLowerCase();
-  const email = normalizedEmail(input.email);
-  const credentials = await identityPool.query<{ id: string; password_hash: string | null }>(
-    'SELECT id,password_hash FROM identities WHERE email=$1', [email],
+export type WorkspaceChoice = { id: string; displayName: string };
+export type LoginInput = { email: string; password: string; tenantId?: string; deviceRef?: string };
+type IssuedSession = { accessToken: string; expiresAt: Date };
+type Selection = { requiresWorkspaceSelection: true; workspaces: WorkspaceChoice[] };
+
+async function verifyCredentials(pool: Pool, input: LoginInput) {
+  if (!validPasswordLength(input.password)) throw new IdentityError();
+  const credentials = await pool.query<{ id: string; password_hash: string | null }>(
+    'SELECT id,password_hash FROM identities WHERE email=$1', [normalizedEmail(input.email)],
   );
   const identity = credentials.rows[0];
   const verified = await verifyPassword(input.password, identity?.password_hash ?? null);
   if (!verified || !identity) throw new IdentityError();
+  return identity;
+}
+
+async function workspaces(pool: Pool, identity: {id: string; password_hash: string | null}) {
+  const result = await pool.query<WorkspaceChoice>('SELECT * FROM fsm.password_workspaces($1,$2)',
+    [identity.id, identity.password_hash]);
+  if (!result.rowCount) throw new IdentityError();
+  return result.rows;
+}
+
+export async function loginWorkspaces(pool: Pool, input: LoginInput) {
+  return workspaces(pool, await verifyCredentials(pool,input));
+}
+
+export function login(pool: Pool, input: LoginInput & {tenantId:string}): Promise<IssuedSession>;
+export function login(pool: Pool, input: LoginInput): Promise<IssuedSession | Selection>;
+export async function login(identityPool: Pool, input: LoginInput): Promise<IssuedSession | Selection> {
+  if (input.tenantId !== undefined && (typeof input.tenantId !== 'string' || !tenantFormat.test(input.tenantId))) throw new IdentityError();
+  const device = input.deviceRef ?? 'browser';
+  if (typeof device !== 'string' || !device.length || device.length > 256) throw new IdentityError();
+  const identity = await verifyCredentials(identityPool,input);
+  let account = input.tenantId?.toLowerCase();
+  if (!account) {
+    const choices = await workspaces(identityPool,identity);
+    if (choices.length > 1) return { requiresWorkspaceSelection: true, workspaces: choices };
+    account = choices[0]!.id;
+  }
 
   // The public tenant prefix selects the RLS partition. The hash covers the
   // entire bearer, so changing that prefix invalidates even multi-tenant users.

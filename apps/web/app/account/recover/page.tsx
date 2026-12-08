@@ -7,7 +7,11 @@ export default function Recover() {
     [done, setDone] = useState(false),
     [error, fail] = useState(''),
     [busy, wait] = useState(false);
+  const [company, setCompany] = useState(false), [code,setCode] = useState('');
   useEffect(() => {
+    const linked = new URLSearchParams(location.search).get('workspace');
+    setCode(linked ?? localStorage.getItem('fieldwork.workspace') ?? '');
+    setCompany(!!linked);
     const t = new URLSearchParams(location.hash.slice(1)).get('reset');
     if (t) {
       secret(t);
@@ -34,7 +38,7 @@ export default function Recover() {
               fail('');
               try {
                 if (token) await staffPost('resetPassword', { token, password: d.get('password') });
-                else await staffPost('recover', { tenantId: d.get('tenant'), email: d.get('email') });
+                else await staffPost('recover', { tenantId: company ? code.trim() || undefined : undefined, email: d.get('email') });
                 setDone(true);
               } catch (v) {
                 fail(message(v));
@@ -50,10 +54,8 @@ export default function Recover() {
               </label>
             ) : (
               <>
-                <label>
-                  Workspace ID
-                  <input name="tenant" required />
-                </label>
+                <button type="button" onClick={()=>setCompany(!company)}>Company code</button>
+                {company && <label>Company code<input value={code} onChange={e=>setCode(e.target.value)}/></label>}
                 <label>
                   Email
                   <input name="email" type="email" required />

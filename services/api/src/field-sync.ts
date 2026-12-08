@@ -11,7 +11,7 @@ import type {
   UnchangedFieldDay,
 } from '../../../packages/contracts/src/field-offline.ts';
 import {
-  fieldDaySnapshot,
+  fieldDaySnapshot, fieldInvoicePreview, fieldInvoiceLines,
   pendingFieldCaptions,
   replayFieldCommand,
 } from '../../../packages/domains/src/field-sync.ts';
@@ -227,6 +227,17 @@ export function registerFieldSync(
   app: FastifyInstance,
   session: (req: FastifyRequest) => Promise<ApiContext>,
 ) {
+  app.get<{Params:{job:string};Querystring:{day:string}}>('/v1/field/jobs/:job/invoice-preview',
+    {schema:{params:shape({job:id}),querystring:shape({day:{type:'string',format:'date'}})}},
+    async(req,rep)=>result(rep,async()=>{
+      const ctx=await session(req);
+      return withStaffContext(ctx,'read-snapshot',(db,policy)=>fieldInvoicePreview(db,{actor:ctx.actor,policy},req.params.job,req.query.day));
+    }));
+  app.get<{Params:{invoice:string}}>('/v1/field/invoices/:invoice/signature-review',
+    {schema:{params:shape({invoice:id})}},async(req,rep)=>result(rep,async()=>{
+      const ctx=await session(req);
+      return withStaffContext(ctx,'read-snapshot',(db,policy)=>fieldInvoiceLines(db,{actor:ctx.actor,policy},req.params.invoice));
+    }));
   app.get('/v1/field/session-expiry', async (req, rep) =>
     result(rep, async () => {
       const ctx = await session(req);

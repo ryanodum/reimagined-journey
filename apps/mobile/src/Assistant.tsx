@@ -4,7 +4,8 @@ import { TextInput, View } from 'react-native';
 import * as Speech from 'expo-speech';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { Button, Heading, Notice, s } from './ui';
-import { graph, type Viewer } from './transport';
+import { fromMoney } from './quotes';
+import { graph, describe, type Viewer } from './transport';
 import { fieldStorage } from './field/local';
 import { snapshot } from './field/field-api';
 import { t, currentLanguage } from './locale';
@@ -66,7 +67,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
       const snap = await snapshot(await store.installKey());
       if (active) setDevice(snap.deviceId);
     })().catch((e) => {
-      if (active) report(String(e.message));
+      if (active) report(describe(e));
     });
     return () => {
       active = false;
@@ -90,7 +91,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
           }
         })
         .catch((e) => {
-          if (live) report(String(e.message));
+          if (live) report(describe(e));
         });
     }
     return () => {
@@ -116,7 +117,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
     try {
       await f();
     } catch (e) {
-      report(e instanceof Error ? e.message : String(e));
+      report(describe(e));
     } finally {
       lock(false);
     }
@@ -126,6 +127,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
       <Text style={s.p}>{t(label)}</Text>
       <TextInput
         accessibilityLabel={t(label)}
+        keyboardType={label === 'Unit price' ? 'decimal-pad' : 'default'}
         value={v}
         onChangeText={(x) => {
           set(x);
@@ -265,7 +267,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
                 {item.addressLine}
               </Button>
             ))}
-          {op === 'createQuote' && input('Unit price in minor units', price, setPrice)}
+          {op === 'createQuote' && input('Unit price', price, setPrice)}
           {['createProperty', 'updateProperty'].includes(op) && (
             <>
               {input('City', city, setCity)}
@@ -412,7 +414,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
                         : op === 'createQuote'
                           ? {
                               clientId: client,
-                              lines: [{ name: text, quantity: '1', unitPriceMinor: price }],
+                              lines: [{ name: text, quantity: '1', unitPriceMinor: fromMoney(price) }],
                             }
                           : { clientId: client, summary: text };
             const answer = await graph<{ previewMobileVoiceCommand: Preview }>(
@@ -436,11 +438,11 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
             disabled={busy}
             onPress={() =>
               void run(async () => {
-                const value = await graph<{ executeMobileVoiceCommand: { id: string } }>(
+                await graph<{ executeMobileVoiceCommand: { id: string } }>(
                   'mutation($i:VoiceConfirmation!){executeMobileVoiceCommand(input:$i)}',
                   { i: { deviceId: device, previewId: preview.previewId, confirm: true } }
                 );
-                reply(t('Saved record') + ' ' + value.executeMobileVoiceCommand.id);
+                reply(t('Changes saved.'));
                 if (op === 'editClient' || op === 'updateProperty') refreshRecord((n) => n + 1);
                 setPreview(null);
               })
@@ -453,7 +455,7 @@ export function MobileAssistant({ viewer }: { viewer: Viewer }) {
       <Notice text={error} error />
       <Notice text={result} />
       {result && spoken && mode === 'support' ? (
-        <Button onPress={() => void Speech.stop().catch((e) => report(String(e.message)))}>
+        <Button onPress={() => void Speech.stop().catch((e) => report(describe(e)))}>
           {t('Stop reading aloud')}
         </Button>
       ) : null}

@@ -17,7 +17,7 @@ def run():
         web=os.environ['FSM_WEB_ORIGIN']; mobile=os.environ['FSM_MOBILE_ORIGIN']
         owner=browser.new_context(locale='en-US'); page=owner.new_page()
         page.goto(web+'/login')
-        page.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT'])
+
         page.get_by_label('Email',exact=True).fill(os.environ['FSM_TEST_EMAIL'])
         page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
         page.get_by_role('button',name='Sign in',exact=True).click()
@@ -47,7 +47,7 @@ def run():
         assert len(cookies)==1 and cookies[0]['httpOnly']
         assert join.url.startswith(web+'/schedule')
         app=worker.new_page();app.goto(mobile)
-        app.get_by_label('Workspace ID').fill(os.environ['FSM_TEST_TENANT'])
+
         app.get_by_label('Email',exact=True).fill(email)
         app.get_by_label('Password',exact=True).fill(password)
         app.get_by_role('button',name='Sign in',exact=True).click()

@@ -87,7 +87,7 @@ def main():
         button('Confirmar descarte').click()
         expect(text('Descartado')).to_be_visible()
         button('Sincronizar ahora').click()
-        button('Reintentar con la visita actual').click()
+        button('Aplicar a la visita actualizada').click()
         expect(page.get_by_text('0 pendientes', exact=False)).to_be_visible()
         tab('Hoy').click()
         button('Abrir Valve follow-up').click()

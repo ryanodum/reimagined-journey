@@ -4,24 +4,26 @@ import { FieldText as Text } from '../FieldText';
 import { AppState, Platform, View } from 'react-native';
 import { Button, Heading, Notice, s } from '../ui';
 import { describe, type Viewer } from '../transport';
-import { changeLocationConsent, reconcileLocation } from './location-driver';
+import { activeArrivalVisit, changeLocationConsent, reconcileLocation } from './location-driver';
 import type { Consent, LocationSettings } from './location';
 
 export function LocationControls({
   viewer,
   deviceId,
-  online,
+  online,indicator=false,
 }: {
   viewer: Viewer;
   deviceId: string;
-  online: boolean;
+  online: boolean;indicator?:boolean;
 }) {
   const [settings, setSettings] = useState<(LocationSettings & { armed: number }) | null>(null),
+    [arrival,setArrival]=useState(false),
     [open, setOpen] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
   const refresh = useCallback(
     async (want?: Consent) => {
+      if (indicator) setArrival(!!(await activeArrivalVisit().catch(()=>null)));
       if (!online) return;
       setBusy(true);
       setError('');
@@ -36,7 +38,7 @@ export function LocationControls({
         setBusy(false);
       }
     },
-    [viewer.tenantId, viewer.memberId, deviceId, online]
+    [viewer.tenantId, viewer.memberId, deviceId, online, indicator]
   );
   useEffect(() => {
     void refresh();
@@ -45,6 +47,7 @@ export function LocationControls({
     });
     return () => sub.remove();
   }, [refresh]);
+  if (indicator) return !arrival && (!settings || settings.consent==='none') ? null : <Text style={s.small}>{t('Location sharing ON')}</Text>;
   if (!settings) return null;
   return (
     <View style={s.panel}>
@@ -55,7 +58,7 @@ export function LocationControls({
         <>
           <Heading small>{t("Visit location")}</Heading>
           <Text style={s.small}>
-            {t("Account timer mode · ") + t(settings.mode) + t("\nDevice permission · ") + t(settings.consent)}
+            {t({off:'Manual visit timers',remind:'Visit timer reminders',automatic:'Automatic visit timers'}[settings.mode]) + ' · ' + t({none:'Location off',foreground:'While using the app',background:'Background location on'}[settings.consent])}
           </Text>
           {settings.consent === 'background' && (
             <Text style={s.small}>

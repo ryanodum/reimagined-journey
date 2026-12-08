@@ -20,7 +20,7 @@ with sync_playwright() as pw:
       abort(){}stop(){}} window.SpeechRecognition=LocalSpeech;window.webkitSpeechRecognition=LocalSpeech;
       window.__heard=[];window.speechSynthesis.speak=u=>window.__heard.push(u.text);window.speechSynthesis.cancel=()=>{};""")
     page.goto(os.environ['FSM_MOBILE_ORIGIN'])
-    page.get_by_label('Workspace ID').fill(tenant);page.get_by_label('Email',exact=True).fill(email);page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
+    page.get_by_label('Email',exact=True).fill(email);page.get_by_label('Password',exact=True).fill(os.environ['FSM_TEST_PASSWORD'])
     button=lambda name:page.get_by_role('button',name=name,exact=True)
     button('Sign in').click();page.get_by_role('tab',name='More',exact=True).click();button('Assistant').click()
     expect(button('Business command')).to_have_count(0)
