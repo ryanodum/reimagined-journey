@@ -1,7 +1,7 @@
-import enterprise from './es-enterprise.json';
-import office from './es-office.json';
-import operations from './es-operations.json';
-import shell from './es-workspace-shell.json';
+import enterprise from './es-enterprise.json' with { type: 'json' };
+import office from './es-office.json' with { type: 'json' };
+import operations from './es-operations.json' with { type: 'json' };
+import shell from './es-workspace-shell.json' with { type: 'json' };
 /** Translate application labels only. Customer, job and custom field content retain the author's language. */
 export const spanish: Readonly<Record<string,string>> = {
   ...enterprise,
@@ -26,7 +26,15 @@ export const spanish: Readonly<Record<string,string>> = {
   'Account security requires administrator access.':'La seguridad de la cuenta requiere acceso de administrador.',
   'Business insights requires access to payments, invoices, requests, quotes and jobs.':'Los indicadores del negocio requieren acceso a pagos, facturas, solicitudes, presupuestos y trabajos.',
   'The revenue map requires access to invoice amounts and reporting.':'El mapa de ingresos requiere acceso a los importes de las facturas y a los informes.',
-  'Scheduled report emails require access to the report scheduler in the App Marketplace.':'El envío programado de informes requiere acceso al programador de informes en la tienda de aplicaciones.',
+  'Scheduled report emails require reporting schedule permissions.':'Necesitas permiso para programar el envío de informes por correo electrónico.',
+  'Help & support':'Ayuda y soporte',
+  'Bookkeeping':'Contabilidad',
+  'Financial services':'Servicios financieros',
+  'Commercial projects':'Proyectos comerciales',
+  'Business units':'Unidades de negocio',
+  'Replenishment':'Reposición',
+  'Dispatch Pro':'Despacho Pro',
+  'This module is not enabled in Fieldwork.':'Este módulo no está habilitado en Fieldwork.',
   'Custom reports require access to the report builder and its source records.':'Los informes personalizados requieren acceso al generador de informes y a los registros de origen.',
   'Analyze latest 40 loaded records':'Analizar los últimos 40 registros cargados','Analyze visible records':'Analizar registros visibles','List insights':'Análisis de la lista','Summarize the selected records and suggest a next action.':'Resume los registros seleccionados y sugiere la siguiente acción.',
   'Workspace navigation':'Navegación del espacio de trabajo','Workspace':'Espacio de trabajo','Customers':'Clientes','Clients':'Clientes','Requests':'Solicitudes',

@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { apiOrigin, staffCookie } from '../../lib/origin';
 import { WorkspaceActorProvider } from '../../components/WorkspaceActor';
 import { workspaceActorKey } from '../../../../packages/contracts/src/workspace-actor';
+import { legacyModulesEnabled } from '../../../../packages/contracts/src/launch-scope.ts';
 import {WebLocaleProvider} from '../../components/WebLocale';
 import { Shell } from '../../components/Shell';
 export const dynamic = 'force-dynamic';
@@ -20,7 +21,7 @@ export default async function Workspace({ children }: { children: ReactNode }) {
   const viewer = (await response.json()) as { roleKey: string; preferredLocale:string; tenantId:string; memberId:string };
   const portalOrigin = new URL(process.env.FSM_PORTAL_ORIGIN ?? 'http://127.0.0.1:3102').origin;
   return (
-    <WebLocaleProvider initial={viewer.preferredLocale==='es'?'es':'en'}><Shell role={viewer.roleKey} portalOrigin={portalOrigin}>
+    <WebLocaleProvider initial={viewer.preferredLocale==='es'?'es':'en'}><Shell role={viewer.roleKey} portalOrigin={portalOrigin} legacyModules={legacyModulesEnabled()}>
       <WorkspaceActorProvider actor={workspaceActorKey(viewer)}>{children}</WorkspaceActorProvider>
     </Shell></WebLocaleProvider>
   );

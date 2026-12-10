@@ -16,7 +16,9 @@ export interface CompletionInput {
   evidence: readonly { label: string; value: string }[];
   history?: readonly { role: 'user' | 'assistant'; text: string }[];
 }
+export const MAX_ASSISTANT_INPUT_CHARS = 16_000;
 export interface Completion {
+  usage: { inputTokens: number; outputTokens: number; totalTokens: number };
   text: string;
   model: string;
 }
@@ -24,7 +26,15 @@ export interface TextRail {
   complete(input: CompletionInput): Promise<Completion>;
 }
 export class AssistantProviderError extends Error {}
-function validate(i: CompletionInput) {
+function tokenCount(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+export function inputChars(i: CompletionInput): number {
+  return i.instructions.length + i.prompt.length +
+    i.evidence.reduce((n, e) => n + e.label.length + e.value.length, 0) +
+    (i.history ?? []).reduce((n, h) => n + h.text.length, 0);
+}
+export function validateAssistantInput(i: CompletionInput) {
   if (
     !i.tenantId ||
     !i.requestId ||
@@ -34,14 +44,15 @@ function validate(i: CompletionInput) {
     i.evidence.length > 40 ||
     i.evidence.some((e) => e.label.length > 140 || e.value.length > 1600) ||
     (i.history?.length ?? 0) > 12 ||
-    i.history?.some((v) => v.text.length > 8000)
+    i.history?.some((v) => v.text.length > 8000) ||
+    inputChars(i) > MAX_ASSISTANT_INPUT_CHARS
   )
     throw new AssistantProviderError('The assistant input exceeds its allowed context.');
 }
 export function assistantTextRail(provider: AssistantProvider): TextRail {
   return {
     async complete(i: CompletionInput) {
-      validate(i);
+      validateAssistantInput(i);
       if (provider === 'simulator') {
         if (process.env.NODE_ENV === 'production')
           throw new AssistantProviderError('Select a configured text provider.');
@@ -66,7 +77,7 @@ export function assistantTextRail(provider: AssistantProvider): TextRail {
           const subject=/maintenance|season/i.test(i.prompt)?'Plan your next maintenance visit':'Book your next service visit';
           text=`Subject: ${subject}\n\nHi [first name],\nIs there work you would like us to take care of? Reply with a description or choose a time using [booking link]. We can confirm the scope and provide a quote before scheduling.\n\n[Business name]`;
         }
-        return { text, model: 'fieldwork-local-text-v1' };
+        return { text, model: 'fieldwork-local-text-v1', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
       }
       const providers = {
         openai: { key: 'FSM_OPENAI_API_KEY', model: process.env.FSM_OPENAI_TEXT_MODEL ?? 'gpt-4.1-mini' },
@@ -146,7 +157,22 @@ export function assistantTextRail(provider: AssistantProvider): TextRail {
               : data.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? '').join('');
       if (typeof text !== 'string' || !text.trim() || text.length > 40000)
         throw new AssistantProviderError('Text provider returned no usable answer.');
-      return { text, model };
+      let inputTokens: number, outputTokens: number, totalTokens: number;
+      if (provider === 'anthropic') {
+        inputTokens = tokenCount(data.usage?.input_tokens);
+        outputTokens = tokenCount(data.usage?.output_tokens);
+        totalTokens = tokenCount(data.usage?.total_tokens);
+      } else if (provider === 'gemini') {
+        inputTokens = tokenCount(data.usageMetadata?.promptTokenCount);
+        outputTokens = tokenCount(data.usageMetadata?.candidatesTokenCount);
+        totalTokens = tokenCount(data.usageMetadata?.totalTokenCount);
+      } else {
+        inputTokens = tokenCount(data.usage?.prompt_tokens);
+        outputTokens = tokenCount(data.usage?.completion_tokens);
+        totalTokens = tokenCount(data.usage?.total_tokens);
+      }
+      if (totalTokens === 0) totalTokens = inputTokens + outputTokens;
+      return { text, model, usage: { inputTokens, outputTokens, totalTokens } };
     },
   };
 }

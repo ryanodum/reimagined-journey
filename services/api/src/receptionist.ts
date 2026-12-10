@@ -22,7 +22,7 @@ import { GraphQLError } from 'graphql';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
 import {
-  currentCycle,
+  currentCycle, receptionistAllowance,
   fail,
   phone,
   reveal,
@@ -282,17 +282,17 @@ export const receptionistResolvers = {
         const t = p.account.id,
           tier = p.account.subscription?.customAgreement?.basePlan ?? p.account.subscription?.plan ?? '',
           r = (
-            await db.query<{ used: number; cost: number; pause: boolean }>(
-              `SELECT c.used_count used,coalesce((SELECT sum(x.amount_minor)::int FROM receptionist_charges x WHERE x.tenant_id=c.tenant_id AND x.cycle_id=c.id),0) cost,coalesce(s.pause_at_cap,true) pause FROM receptionist_cycles c LEFT JOIN receptionist_settings s ON s.tenant_id=c.tenant_id WHERE c.tenant_id=$1 AND now()>=starts_at AND now()<ends_at ORDER BY starts_at DESC LIMIT 1`,
+            await db.query<{ used: number; cost: number; pause: boolean; allowance: number | null }>(
+              `SELECT c.used_count used,c.included_count allowance,coalesce((SELECT sum(x.amount_minor)::int FROM receptionist_charges x WHERE x.tenant_id=c.tenant_id AND x.cycle_id=c.id),0) cost,coalesce(s.pause_at_cap,true) pause FROM receptionist_cycles c LEFT JOIN receptionist_settings s ON s.tenant_id=c.tenant_id WHERE c.tenant_id=$1 AND now()>=starts_at AND now()<ends_at ORDER BY starts_at DESC LIMIT 1`,
               [t],
             )
           ).rows[0];
         return {
           used: r?.used ?? 0,
-          allowance: tier === 'Plus' ? null : 100,
+          allowance: r?.allowance ?? receptionistAllowance(tier),
           overageMinor: r?.cost ?? 0,
           pauseAtCap: r?.pause ?? true,
-          unlimited: tier === 'Plus',
+          unlimited: false,
         };
       }),
     receptionistConfiguration: (_: unknown, _a: unknown, ctx: ApiContext) =>
@@ -661,7 +661,7 @@ export const receptionistResolvers = {
           'UPDATE receptionist_settings SET cancel_enabled=coalesce($2,cancel_enabled),reschedule_enabled=coalesce($3,reschedule_enabled),record_calls=coalesce($4,record_calls) WHERE tenant_id=$1',
           [t, i.allowCancel ?? null, i.allowReschedule ?? null, i.recordCalls ?? null],
         );
-        await currentCycle(db, t, p.account.subscription?.plan ?? '');
+        await currentCycle(db, t, p.account.subscription?.customAgreement?.basePlan ?? p.account.subscription?.plan ?? '');
         return (await db.query(cfgSql, [t])).rows[0];
       }),
     configureGreetingMenu: (

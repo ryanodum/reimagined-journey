@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { parseEnv } from 'node:util';
+import type { Pool } from 'pg';
+import Fastify from '../../services/api/node_modules/fastify/fastify.js';
+import { mediaEmbeddings, embeddingDimensions } from '../../packages/connectors/src/media-embeddings.ts';
+import { requireProductionRuntime } from '../../packages/contracts/src/production-guards.ts';
+
+const production = {
+  NODE_ENV: 'production',
+  FSM_STORAGE_MODE: 's3',
+  FSM_STORAGE_ENDPOINT: 'https://storage.example.com',
+  FSM_STORAGE_BUCKET: 'fieldwork',
+  FSM_STORAGE_REGION: 'auto',
+  FSM_STORAGE_ACCESS_KEY_ID: 'example-id',
+  FSM_STORAGE_SECRET_ACCESS_KEY: 'test-value-only',
+  FSM_ROUTES_MODE: 'google',
+  FSM_VEHICLE_SMS_MODE: 'production',
+  FSM_QUOTE_MESSAGES_MODE: 'production',
+  FSM_TELEPHONY_MODE: 'production',
+  FSM_WORKFORCE_MAIL_MODE: 'production',
+  FSM_HUB_MAIL_MODE: 'production',
+  FSM_MEDIA_EMBEDDINGS_MODE: 'production',
+};
+
+test('development, test and unspecified environments permit local rails', () => {
+  for (const NODE_ENV of [undefined, 'development', 'test']) {
+    requireProductionRuntime({ NODE_ENV, FSM_STORAGE_MODE: 'postgres', FSM_ROUTES_MODE: 'simulator' }, { role: 'worker' });
+  }
+});
+
+test('production requires external object storage', () => {
+  for (const mode of [undefined, 'postgres', 'simulator']) {
+    assert.throws(() => requireProductionRuntime({ ...production, FSM_STORAGE_MODE: mode }), /FSM_STORAGE_MODE/);
+  }
+});
+
+for (const name of [
+  'FSM_STORAGE_ENDPOINT', 'FSM_STORAGE_BUCKET', 'FSM_STORAGE_REGION',
+  'FSM_STORAGE_ACCESS_KEY_ID', 'FSM_STORAGE_SECRET_ACCESS_KEY',
+]) {
+  test(`production requires a nonblank ${name}`, () => {
+    for (const value of [undefined, '', '  ']) {
+      assert.throws(() => requireProductionRuntime({ ...production, [name]: value }), new RegExp(name));
+    }
+  });
+}
+
+for (const name of ['FSM_ROUTES_MODE', 'FSM_VEHICLE_SMS_MODE', 'FSM_QUOTE_MESSAGES_MODE', 'FSM_TELEPHONY_MODE',
+  'FSM_HUB_MAIL_MODE', 'FSM_WORKFORCE_MAIL_MODE']) {
+  test(`production requires an explicit live ${name}`, () => {
+    for (const value of [undefined, '', 'simulator', 'misspelled']) {
+      assert.throws(() => requireProductionRuntime({ ...production, [name]: value }), new RegExp(name));
+    }
+  });
+}
+
+for (const name of ['FSM_FIELD_PUSH_MODE', 'FSM_PLACES_MODE', 'FSM_PROPERTY_MODE', 'FSM_ASSISTANT_PROVIDER', 'FSM_REQUEST_AI_PROVIDER']) {
+  test(`production rejects explicit ${name} simulator overrides`, () => {
+    assert.throws(() => requireProductionRuntime({ ...production, [name]: 'simulator' }), new RegExp(name));
+  });
+}
+
+test('production requires an explicit supported embeddings mode', () => {
+  for (const mode of [undefined, '', 'simulator', 'openai', 'misspelled']) {
+    assert.throws(() => requireProductionRuntime({ ...production, FSM_MEDIA_EMBEDDINGS_MODE: mode }), /FSM_MEDIA_EMBEDDINGS_MODE/);
+  }
+  for (const mode of ['disabled', 'production']) {
+    requireProductionRuntime({ ...production, FSM_MEDIA_EMBEDDINGS_MODE: mode });
+  }
+});
+
+test('disabled production embeddings return zero vectors without calling the provider', async (t) => {
+  for (const [name, value] of Object.entries({ NODE_ENV: 'production', FSM_MEDIA_EMBEDDINGS_MODE: 'disabled' })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected provider call'); });
+  const adapter = mediaEmbeddings();
+  assert.equal(adapter.revision, 'disabled');
+  const expected = Array<number>(embeddingDimensions).fill(0);
+  assert.deepEqual(await adapter.embedQuery('tenant', 'roof'), expected);
+  assert.deepEqual(await adapter.embedPhoto('tenant', { jpeg: Buffer.alloc(0), rgb227: new Uint8Array() }), expected);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('the command timeout hook supports injected Fastify requests', async (t) => {
+  const { extendCommandTimeout } = await import('../../services/api/src/server.ts');
+  const app = Fastify();
+  t.after(() => app.close());
+  app.get('/', async (request) => {
+    extendCommandTimeout(request);
+    return 'ok';
+  });
+  assert.equal((await app.inject('/')).statusCode, 200);
+});
+
+test('example production settings satisfy the API and worker boot guards', () => {
+  const env = parseEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'));
+  assert.equal(env.NODE_ENV, 'production');
+  for (const role of ['api', 'worker'] as const) requireProductionRuntime(env, { role });
+});
+
+test('reports independent violations together without disclosing credential values', () => {
+  assert.throws(
+    () => requireProductionRuntime({ NODE_ENV: 'production', FSM_STORAGE_ACCESS_KEY_ID: 'sensitive-example' }, { role: 'worker' }),
+    (error: Error) => {
+      for (const name of Object.keys(production).filter(name => !['NODE_ENV', 'FSM_STORAGE_ACCESS_KEY_ID'].includes(name))) {
+        assert.ok(error.message.includes(name), name);
+      }
+      assert.match(error.message, /FSM_REDIS_URL/);
+      assert.doesNotMatch(error.message, /sensitive-example/);
+      return true;
+    },
+  );
+});
+
+test('Redis is required by workers and API Redis readiness probes', () => {
+  requireProductionRuntime(production, { role: 'api' });
+  assert.throws(() => requireProductionRuntime(production, { role: 'worker' }), /FSM_REDIS_URL/);
+  assert.throws(() => requireProductionRuntime({ ...production, FSM_READY_CHECK_REDIS: '1' }, { role: 'api' }), /FSM_REDIS_URL/);
+  const env = { ...production, FSM_FIELD_PUSH_MODE: 'expo', FSM_PLACES_MODE: 'production',
+    FSM_ASSISTANT_PROVIDER: 'openai', FSM_READY_CHECK_REDIS: '1', FSM_REDIS_URL: 'rediss://redis.example.com' };
+  for (const role of ['api', 'worker'] as const) requireProductionRuntime(env, { role });
+});
+
+test('request AI and enabled media indexing use the tenant subsystem retry loop', () => {
+  const source = readFileSync(new URL('../../services/worker/src/main.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /await\s+(drainRequestAi|drainMediaIndex)\s*\(/);
+  const retryLoop = source.slice(source.indexOf('for (const [name, processTenant]'));
+  assert.match(retryLoop, /\['Request quote drafting and cleanup',\s*drainRequestAi\]/);
+  assert.match(retryLoop, /\['Media index update',\s*drainMediaIndex\]/);
+  assert.match(retryLoop, /processTenant === drainMediaIndex\)\s*\{\s*if \(process.env.FSM_MEDIA_EMBEDDINGS_MODE === 'disabled'\) continue/);
+  assert.match(retryLoop, /subsystemRetries\.get\(key\)[\s\S]+await processTenant\(pool, tenantId\)[\s\S]+subsystemRetries\.set\(key,/);
+});
+
+test('API request logs omit raw URLs and redact credentials with an explicit logger', async () => {
+  const { buildServer } = await import('../../services/api/src/server.ts');
+  const pool = {
+    options: {},
+    query: async (sql: string) => ({ rows: sql.includes('pg_has_role') ? [{ valid: true }] : [] }),
+  } as unknown as Pool;
+  let output = '';
+  const server = await buildServer({ appPool: pool, identityPool: pool,
+    logger: { level: 'info', stream: { write: (line: string) => { output += line; } } },
+  });
+  try {
+    const redacted = '[Redacted]';
+    const privateValue = 'sensitive-example';
+    const fields = { password: privateValue, apiKey: privateValue, authorization: privateValue };
+    const cycle: { self?: unknown; token: string } = { token: privateValue };
+    cycle.self = cycle;
+    server.log.child({ binding: { passcode: privateValue } }).info({
+      ...fields, token: privateValue, secret: privateValue, fields,
+      a: { b: { c: { password: privateValue, secret: privateValue } } },
+      items: [{ access_token: privateValue, refreshToken: privateValue, API_KEY: privateValue,
+        Cookie: privateValue, 'set-cookie': privateValue, 'x-fsm-source-proof': privateValue }],
+      cycle, visible: 'public',
+    });
+    const entry = JSON.parse(output.trim());
+    for (const key of ['password', 'token', 'secret', 'apiKey', 'authorization']) assert.equal(entry[key], redacted, key);
+    assert.deepEqual(entry.fields, { password: redacted, apiKey: redacted, authorization: redacted });
+    assert.deepEqual(entry.a.b.c, { password: redacted, secret: redacted });
+    assert.deepEqual(entry.items, [{ access_token: redacted, refreshToken: redacted, API_KEY: redacted,
+      Cookie: redacted, 'set-cookie': redacted, 'x-fsm-source-proof': redacted }]);
+    assert.equal(entry.binding.passcode, redacted);
+    assert.equal(entry.cycle.token, redacted);
+    assert.equal(entry.visible, 'public');
+    assert.equal(fields.password, privateValue);
+    await server.inject({ url: '/health?token=sensitive-example',
+      headers: { authorization: 'sensitive-example', cookie: 'sensitive-example', 'x-fsm-source-proof': 'sensitive-example' } });
+    await server.inject('/missing/sensitive-example');
+    assert.match(output, /\[Redacted\]/);
+    assert.match(output, /"route":"\/health"/);
+    assert.doesNotMatch(output, /sensitive-example/);
+  } finally {
+    await server.close();
+  }
+});

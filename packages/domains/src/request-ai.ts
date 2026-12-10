@@ -11,7 +11,7 @@ import {
 import { retentionGuard, serviceMember, retentionClock, retentionNow } from './retention-core.ts';
 import { grantedScope } from '../../policy/src/facts.ts';
 import { minor } from './quote-pricing.ts';
-import { makeRequestDraft } from './request-ai-draft.ts';
+import { makeRequestDraft, prepareRequestDraft } from './request-ai-draft.ts';
 type Config = {
   id: string;
   revision: number;
@@ -43,18 +43,31 @@ async function visibleDraftOrigins(db: PoolClient, c: FieldScopeContext, sources
   }
   return out;
 }
+type DraftInput = { commandId: string; requestId: string; templateId?: string | null };
+export async function prepareOneOff(db: PoolClient, c: FieldRecordContext, input: DraftInput) {
+  const receipt = await db.query('SELECT FROM field_record_commands WHERE tenant_id=$1 AND id=$2',
+    [c.actor.tenantId, uuid(input.commandId)]);
+  if (receipt.rowCount) {
+    const result = await draftOneOff(db, c, input, async () => fail('CONFLICT', 'Draft receipt unavailable.'));
+    return { result } as const;
+  }
+  const data = await prepareRequestDraft(db, c, input.requestId, 'one_off', input.commandId, input.templateId);
+  if (!data.facts) {
+    const result = await draftOneOff(db, c, input, async () => data.existing);
+    return { result } as const;
+  }
+  return { facts: data.facts } as const;
+}
+
 export async function draftOneOff(
-  db: PoolClient,
-  c: FieldRecordContext,
-  i: { commandId: string; requestId: string; templateId?: string | null }
+  db: PoolClient, c: FieldRecordContext, i: DraftInput,
+  build = () => makeRequestDraft(db, c, i.requestId, 'one_off', i.commandId, i.templateId)
 ) {
   const request = await fieldParent(db, c, { kind: 'request', id: uuid(i.requestId) });
   retentionGuard({ ...c, policy: request.policy }, 'AP-091', 'write', request.target);
   if (!grantedScope(c.policy.grants, 'pricing', 'read'))
     fail('FORBIDDEN', 'Quote drafting requires pricing access.');
-  const result = await fieldCommand(db, c, i.commandId, 'ai.request_quote', i, () =>
-    makeRequestDraft(db, c, i.requestId, 'one_off', i.commandId, i.templateId)
-  );
+  const result = await fieldCommand(db, c, i.commandId, 'ai.request_quote', i, build);
   await fieldParent(db, c, { kind: 'quote', id: result.quoteId });
   return { ...result, sources: await visibleDraftOrigins(db, c, result.sources) };
 }

@@ -53,6 +53,12 @@ import {
   message,
   smsConsent
 } from '../../../packages/domains/src/communications.ts';
+export const MAX_VOICE_SESSION_MS = 15 * 60_000;
+export const VOICE_INACTIVITY_TIMEOUT_MS = 60_000;
+// Twilio streams mu-law frames throughout silence. Ignore near-zero samples on both signs.
+export function hasVoiceActivity(bytes: Buffer) {
+  return bytes.some(sample => (sample & 0x7f) < 100);
+}
 const validId = (s: string) => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(s);
 const xml = (r: FastifyReply, s: string) =>
   r
@@ -582,11 +588,16 @@ export function registerReceptionist(
         const guard = setTimeout(() => {
           if (!stream) stop();
         }, 6000);
-        const expiry = setTimeout(stop, 60 * 60_000);
+        let expiry = setTimeout(stop, MAX_VOICE_SESSION_MS);
+        const idle = setTimeout(stop, VOICE_INACTIVITY_TIMEOUT_MS);
+        const noteAudio = (bytes: Buffer) => {
+          if (!ended && hasVoiceActivity(bytes)) idle.refresh();
+        };
         socket.on('close', () => {
           recording.finish().catch(() => {});
           clearTimeout(guard);
           clearTimeout(expiry);
+          clearTimeout(idle);
           ended = true;
           agent?.close();
         });
@@ -630,34 +641,46 @@ export function registerReceptionist(
                     )
                   ).rows[0]?.definition;
                   return {
+                    startedAt: c.started_at.getTime(),
                     recording: settings.record_calls,
                     voice: c.voice_settings.voice,
                     ambient: c.voice_settings.ambient,
                     instructions: `You are the business receptionist. Obtain the caller’s own contact details, street address and postal code. Only use the available tools. Do not disclose historical customer details. Never claim a booking before the tool succeeds. Offer callback if input is missing. Approved intake questions: ${JSON.stringify(data?.pages ?? []).slice(0, 6000)}. Published services: ${JSON.stringify((data?.services ?? []).map((x: { name: string }) => x.name)).slice(0, 3000)}.`
                   };
                 });
+                const remaining = info.startedAt + MAX_VOICE_SESSION_MS - Date.now();
+                if (ended || remaining <= 0) return stop();
+                clearTimeout(expiry);
+                expiry = setTimeout(stop, Math.min(remaining, MAX_VOICE_SESSION_MS));
                 stream = s.streamSid;
                 call = s.callSid;
                 agent = await voiceAgent(
                   {
                     audio: (payload) => {
-                      recording.push('outbound', Buffer.from(payload, 'base64'));
+                      if (ended) return;
+                      const bytes = Buffer.from(payload, 'base64');
+                      noteAudio(bytes);
+                      recording.push('outbound', bytes);
                       if (!ended && socket.readyState === 1 && socket.bufferedAmount < 1024 * 1024)
                         socket.send(
                           JSON.stringify({ event: 'media', streamSid: stream, media: { payload } })
                         );
                     },
-                    transcript: (key, speaker, words) =>
-                      txn(pool, t, async (db) => {
+                    transcript: (key, speaker, words) => {
+                      if (ended) return Promise.resolve();
+                      if (words.trim()) idle.refresh();
+                      return txn(pool, t, async (db) => {
                         const c = await conv(db, t, id);
                         if (speaker === 'caller') await engage(db, t, c);
                         await appendTurn(db, t, id, key, speaker, words);
-                      }),
+                      });
+                    },
                     tool: (key, kind, input) => runTool(pool, t, id, key, kind, input),
                     error: stop
                   },
                   { ...info, stream }
                 );
+                if (ended) agent.close();
                 return;
               }
               if (!agent || event.streamSid !== stream) fail('FORBIDDEN', 'Stream identity mismatch.');
@@ -671,11 +694,13 @@ export function registerReceptionist(
                 const bytes = Buffer.from(event.media.payload, 'base64');
                 if (!bytes.length || bytes.toString('base64') !== event.media.payload)
                   fail('INVALID_INPUT', 'Invalid audio encoding.');
+                noteAudio(bytes);
                 recording.push('inbound', bytes);
                 await agent.append(bytes);
               } else if (event.event === 'dtmf') {
                 const digit = event.dtmf?.digit;
                 if (!/^[0-9*#]$/.test(digit)) fail('INVALID_INPUT', 'Invalid keypad digit.');
+                idle.refresh();
                 const option = await txn(pool, t, async (db) => {
                   const c = await conv(db, t, id);
                   await engage(db, t, c);

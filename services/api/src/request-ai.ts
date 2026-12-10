@@ -1,3 +1,4 @@
+import { commitRequestDraft, selectDraft } from '../../../packages/domains/src/request-ai-draft.ts';
 import { GraphQLError } from 'graphql';
 import type { PoolClient } from 'pg';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
@@ -5,7 +6,7 @@ import { type FieldRecordContext } from '../../../packages/domains/src/field-rec
 import {
   requestAiAvailable,
   recentRequestAiWork,
-  draftOneOff,
+  draftOneOff, prepareOneOff,
   draftRequestStatus,
   requestAiSetup,
   quoteAiMembers,
@@ -38,7 +39,7 @@ async function tx<T>(
     );
   } catch (e) {
     const code = (e as { code?: string }).code;
-    if (code && ['FORBIDDEN', 'CONFLICT', 'INVALID_INPUT', 'NOT_FOUND'].includes(code))
+    if (code && ['FORBIDDEN', 'CONFLICT', 'INVALID_INPUT', 'NOT_FOUND', 'QUOTA_EXCEEDED'].includes(code))
       throw new GraphQLError((e as Error).message, { extensions: { code } });
     throw e;
   }
@@ -55,8 +56,14 @@ export const requestAiResolvers = {
       tx(c, false, (db, p) => draftRequestStatus(db, p, i.requestId))
   },
   Mutation: {
-    draftQuoteFromRequest: (_: unknown, i: { input: Parameters<typeof draftOneOff>[2] }, c: ApiContext) =>
-      tx(c, true, (db, p) => draftOneOff(db, p, i.input)),
+    draftQuoteFromRequest: async (_: unknown, { input }: { input: Parameters<typeof draftOneOff>[2] }, c: ApiContext) => {
+      const prepared = await tx(c, true, (db, p) => prepareOneOff(db, p, input));
+      if (!prepared.facts) return prepared.result;
+      c.extendCommandTimeout?.();
+      const outcome = await selectDraft(prepared.facts);
+      return tx(c, true, (db, p) => draftOneOff(db, p, input, () =>
+        commitRequestDraft(db, p, prepared.facts, outcome, 'one_off', input.commandId)));
+    },
     configureRequestAi: (_: unknown, i: { input: RequestAiSettings }, c: ApiContext) =>
       tx(c, true, (db, p) => setRequestAi(db, p, i.input)),
     markQuoteValueAlertRead: (_: unknown, i: { id: string }, c: ApiContext) =>

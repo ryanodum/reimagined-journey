@@ -1,1 +1,8 @@
+/db/*.sql text eol=lf
+/tools/*.sh text eol=lf
+/tests/**/*.sh text eol=lf
+/architecture/*.md text eol=lf
+/architecture/*.json text eol=lf
+/architecture/*.tsv text eol=lf
+/architecture/sources/*.md text eol=lf
 /architecture/relations.mmd text eol=lf

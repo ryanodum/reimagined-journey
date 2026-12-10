@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { HelpSupportLabel } from '../../../../components/SupportWorkspace';
 import { supportGuides, type SupportTopic } from '../../../../../../packages/domains/src/support-guides';
 export default async function Guide({ params }: { params: Promise<{ topic: string }> }) {
   const { topic } = await params;
@@ -7,7 +8,7 @@ export default async function Guide({ params }: { params: Promise<{ topic: strin
   const guide = supportGuides[topic as SupportTopic];
   return (
     <main>
-      <Link href="/support">Support and onboarding</Link>
+      <Link href="/support"><HelpSupportLabel /></Link>
       <header className="pagehead">
         <h1>{guide.heading}</h1>
       </header>

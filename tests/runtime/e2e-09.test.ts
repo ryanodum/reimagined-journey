@@ -226,7 +226,7 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     const [a, b, c] = await Promise.all([
       seed(1, 'Core', 99, true),
       seed(2, 'Core', 100, false),
-      seed(3, 'Plus', 101, false, undefined, answeringNumber)
+      seed(3, 'Plus', 299, false, undefined, answeringNumber)
     ]);
     const offer = (a: Account, from = a.from, sid = callSid()) =>
       offerVoice(a.tenant, a.key, a.number, from, sid);
@@ -316,9 +316,11 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
     );
     assert.equal((await usage(b)).used, 102);
     assert.equal((await usage(b)).overageMinor, 158);
-    assert.equal((await usage(c)).used, 103);
-    assert.equal((await usage(c)).overageMinor, 0);
-    assert.equal((await usage(c)).unlimited, true);
+    const plusUsage = await usage(c);
+    assert.equal(plusUsage.used, 301);
+    assert.equal(plusUsage.allowance, 300);
+    assert.equal(plusUsage.overageMinor, 79);
+    assert.equal(plusUsage.unlimited, false);
     const connected = await offer(c);
     const humanCall = await streamSandbox(c.tenant, c.key, connected);
     await humanCall.say('human');
@@ -365,9 +367,9 @@ test('E2E-09 after-hours voice booking, transfer, concurrent allowance, signed c
       ).rowCount,
       0
     );
-    assert.equal((await usage(c)).used, 104);
+    assert.equal((await usage(c)).used, 302);
     testContext.diagnostic(
-      'Concurrent calls and duplicate terminal callbacks preserved the pause, overage and unlimited subscription boundaries.'
+      'Concurrent calls and duplicate terminal callbacks preserved the Core and Plus pause and overage rules.'
     );
     async function missed(addr: string) {
       const x = await offer(b, addr);

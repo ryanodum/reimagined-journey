@@ -1,7 +1,7 @@
 'use client';
 import type { DiscountRule } from '../../../../packages/domains/src/membership-discounts';
 import { useStaffRead } from '../../lib/use-staff-read';
-import { benefitsQuery, financingQuery } from './model';
+import { benefitsQuery } from './model';
 import { RecordBusinessUnit } from '../BusinessUnitsPanel';
 import { RecordCustomFields } from '../RecordCustomFields';
 import { useWebLocale } from '../WebLocale';
@@ -150,14 +150,6 @@ export function QuoteEditor({ id }: { id: string }) {
     }
   const savedOption = quote?.options?.find((option) => option.id === previewTier);
   const amount = prices?.totalMinor ?? (!dirty ? (savedOption?.totalMinor ?? quote?.totalMinor) : null);
-  const financing = useStaffRead<StaffQuote['financingPreview']>(
-    financingQuery,
-    { id, amount },
-    quote?.revision ?? 0,
-    amount != null && quote?.currency === 'USD',
-    undefined,
-    250
-  );
   if (!quote || !draft)
     return (
       <section className="quote-screen">
@@ -168,33 +160,10 @@ export function QuoteEditor({ id }: { id: string }) {
   const features = quote.availableFeatures;
   const memberName = prices ? prices.memberName : !dirty ? quote.memberDiscountName : null;
   const memberAmount = prices?.memberDiscountMinor ?? quote.memberDiscountMinor;
-  const financingPreview = financing?.data;
-  const benefitsSummary = (
-    <>
-      {memberName && memberAmount && (
-        <p>
-          {t('Member savings')}: {memberName} −{money(memberAmount, quote.currency)}
-        </p>
-      )}
-      {financingPreview && (
-        <div>
-          <strong>{t('Financing estimate')}</strong>
-          {financingPreview.eligible ? (
-            financingPreview.plans.map((p) => (
-              <p key={p.months}>
-                {money(p.monthlyMinor, quote.currency)} / {t('month')} · {p.months} {t('months')} ·{' '}
-                {p.aprBps / 100}% APR
-              </p>
-            ))
-          ) : (
-            <p>
-              {t('Eligible amount range')} {money(financingPreview.minMinor, quote.currency)} –{' '}
-              {money(financingPreview.maxMinor, quote.currency)}
-            </p>
-          )}
-        </div>
-      )}
-    </>
+  const benefitsSummary = memberName && memberAmount && (
+    <p>
+      {t('Member savings')}: {memberName} −{money(memberAmount, quote.currency)}
+    </p>
   );
   const comparison=latest?reconcileDraft(initial(quote),draft,initial(latest),choices):null;
   const canReapply=latest?.availableFeatures.includes('FIN-002') && latest.canEditPrices===quote.canEditPrices && latest.canEditCosts===quote.canEditCosts;
@@ -604,7 +573,7 @@ export function QuoteEditor({ id }: { id: string }) {
                 )}
               </dl>
               {benefitsSummary}
-              <Alert>{benefits?.error || financing?.error}</Alert>
+              <Alert>{benefits?.error}</Alert>
             </section>
           )}
           <QuoteActions sendOpen={sendOpen} setSendOpen={setSendOpen} quote={quote} dirty={dirty} reload={load} notify={setNotice} problem={setError} />

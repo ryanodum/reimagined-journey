@@ -95,6 +95,7 @@ export interface ApiOptions {
   publicPool?: Pool;
   requireTls?: boolean;
   trustLoopbackTlsProxy?: boolean;
+  logger?: boolean | object;
 }
 
 function failure(reply: FastifyReply, status: number, code: string, message: string) {
@@ -102,6 +103,10 @@ function failure(reply: FastifyReply, status: number, code: string, message: str
   return reply.code(status).send({error:{code,message}});
 }
 class WorkspaceChanged extends Error {}
+
+export function extendCommandTimeout(request: FastifyRequest): void {
+  request.raw.setTimeout?.(120000);
+}
 
 function bearer(request: FastifyRequest): string {
   const match = /^Bearer ([A-Za-z0-9._-]{1,160})$/i.exec(request.headers.authorization ?? '');
@@ -143,12 +148,49 @@ function isLoopback(address: string|undefined) {
   return address === '::1' || address === '127.0.0.1' || address === '::ffff:127.0.0.1';
 }
 
+class ApiLogController extends Fastify.LogController {
+  override routeNotFound(request: FastifyRequest) {
+    // Fastify's default message includes the complete unmatched URL.
+    request.log.info('Route not found');
+  }
+}
+
+const sensitiveLogKey = /^(password|passcode|token|access_?token|refresh_?token|secret|api_?key|authorization|cookie|set-cookie|x-fsm-source-proof)$/i;
+
+function redactLogFields(record: Record<string, unknown>, depth: number): void {
+  for (const key of Object.keys(record)) {
+    const value = record[key];
+    if (sensitiveLogKey.test(key)) record[key] = '[Redacted]';
+    else if (value !== null && typeof value === 'object') {
+      if (depth >= 64) record[key] = '[Truncated]';
+      else redactLogFields(value as Record<string, unknown>, depth + 1);
+    }
+  }
+}
+
+function sanitizeLogLine(line: string): string {
+  // Pino has already handled circular references, request/error serializers and child bindings.
+  const record = JSON.parse(line);
+  redactLogFields(record, 0);
+  return JSON.stringify(record) + '\n';
+}
+
 export async function buildServer(options: ApiOptions): Promise<FastifyInstance> {
   const { appPool, identityPool, publicPool = appPool } = options;
   if (publicPool !== appPool) await verifyPool(publicPool,'fsm_app_runtime','fsm_identity_runtime');
   await Promise.all([verifyPool(appPool,'fsm_app_runtime','fsm_identity_runtime'),verifyPool(identityPool,'fsm_identity_runtime','fsm_app_runtime')]);
+  const loggingEnabled = process.env.NODE_ENV !== 'test' &&
+    (process.env.NODE_ENV === 'production' || process.env.FSM_LOG_LEVEL !== undefined);
+  const logger = (options.logger ?? loggingEnabled) && {
+    level: process.env.FSM_LOG_LEVEL ?? 'info',
+    // Hub and callback URLs carry customer credentials in both paths and queries.
+    serializers: { req: (req: FastifyRequest) => ({ method: req.method, route: req.routeOptions?.url }) },
+    ...(typeof options.logger === 'object' && options.logger),
+    hooks: { streamWrite: sanitizeLogLine },
+  };
   const app = Fastify({bodyLimit:65536,requestTimeout:15000,connectionTimeout:15000,
-    ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger:false});
+    logController: new ApiLogController(),
+    ajv:{customOptions:{removeAdditional:false,coerceTypes:false}}, logger});
   const schema = createSchema<ApiContext>({
       typeDefs: [
         typeDefs,
@@ -450,7 +492,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     const result=await yoga.fetch('http://api.local'+GRAPHQL_PATH,{
       method:'POST',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify(request.body)
     },{actor,appPool,transport:tls(request)?'tls':'authenticated_service',
-        extendCommandTimeout:()=>request.raw.setTimeout(120000)});
+        extendCommandTimeout:()=>extendCommandTimeout(request)});
     const retryAfter=result.headers.get('retry-after');
     if (retryAfter) reply.header('retry-after',retryAfter);
     return reply.code(result.status).type('application/json').send(await result.text());

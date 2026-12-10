@@ -154,14 +154,14 @@ const groups: { title: string; settings: Setting[] }[] = [
 ];
 export default function SettingsDirectory() {
   const { card } = useOffice();
-  const { role } = useWorkspace(),
+  const { role, legacyModules } = useWorkspace(),
     { t } = useWebLocale(),
     [filter, search] = useState(''),
     [terminal, setTerminal] = useState(false);
   const admin = ['owner', 'admin'].includes(role);
   useEffect(() => {
     let active = true;
-    if (admin)
+    if (admin && legacyModules)
       graph<{ terminalEnrollmentAccess: boolean }>('{terminalEnrollmentAccess}')
         .then((d) => {
           if (active) setTerminal(d.terminalEnrollmentAccess);
@@ -172,7 +172,7 @@ export default function SettingsDirectory() {
     return () => {
       active = false;
     };
-  }, [admin]);
+  }, [admin, legacyModules]);
   const needle = filter.toLocaleLowerCase().trim();
   const visible = groups
     .map((g) => ({
@@ -181,7 +181,7 @@ export default function SettingsDirectory() {
         (x) =>
           (x.href !== '/settings/security' || card?.tools.includes('accountSecurity')) &&
           (x.href !== '/settings/exports' || card?.tools.includes('workspaceExport')) &&
-          (!x.access || (admin && (x.access !== 'terminal' || terminal) && (x.access !== 'owner' || role==='owner'))) &&
+          (!x.access || (admin && (x.access !== 'terminal' || (legacyModules && terminal)) && (x.access !== 'owner' || role==='owner'))) &&
           [g.title, x.title, x.detail].some((text) => t(text).toLocaleLowerCase().includes(needle)),
       ),
     }))

@@ -2,8 +2,10 @@ import { apiDatabasePool } from './database-pool.ts';
 import { buildServer } from './server.ts';
 
 import { requireProductionIngress } from '../../../packages/contracts/src/ingress.ts';
+import { requireProductionRuntime } from '../../../packages/contracts/src/production-guards.ts';
 
 requireProductionIngress(process.env);
+requireProductionRuntime(process.env, { role: 'api' });
 const appUrl = process.env.FSM_DATABASE_URL;
 const identityUrl = process.env.FSM_IDENTITY_DATABASE_URL;
 if (!appUrl || !identityUrl || appUrl === identityUrl) {
@@ -29,7 +31,8 @@ try {
   process.once('SIGTERM',stop);
   process.once('SIGINT',stop);
   const address=await server.listen({host,port});
-  console.log('Field service API listening at '+address);
+  if (process.env.NODE_ENV !== 'production' && !process.env.FSM_LOG_LEVEL)
+    console.log('Field service API listening at '+address);
 } catch (error) {
   await Promise.allSettled([appPool.end(),identityPool.end(),publicPool.end()]);
   throw error;

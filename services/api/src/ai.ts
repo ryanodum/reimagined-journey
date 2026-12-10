@@ -1,3 +1,5 @@
+import { assistantTextRail } from '../../../packages/connectors/src/assistant-llm.ts';
+import { AiQuotaError, recordAiUsageLog } from '../../../packages/domains/src/ai-metering.ts';
 import { GraphQLError } from 'graphql';
 import type { PoolClient } from 'pg';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
@@ -16,15 +18,22 @@ export const aiSchema = `
 `;
 function run<T>(c: ApiContext, write: boolean, fn: (db: PoolClient, p: TrustedPolicyContext) => Promise<T>) {
   return withStaffContext(c, write, (db, p) => fn(db, { ...p, transaction: db })).catch((e) => {
-    if (e instanceof DeveloperError || e instanceof VoiceError || e instanceof CrmError)
+    if (e instanceof AiQuotaError || e instanceof DeveloperError || e instanceof VoiceError || e instanceof CrmError)
       throw new GraphQLError(e.message, { extensions: { code: e.code.toUpperCase() } });
     throw e;
   });
 }
-const ask =
-  (mode: Parameters<typeof a.answer>[4]) =>
-  (_: unknown, { input }: { input: Parameters<typeof a.answer>[3] }, c: ApiContext) =>
-    run(c, true, (db, p) => a.answer(db, p, c.actor, input, mode));
+type Question = Parameters<typeof a.prepareAnswer>[3];
+type Purpose = Parameters<typeof a.prepareAnswer>[4];
+async function answer(c: ApiContext, input: Question, mode: Purpose, deviceId?: string) {
+  const prepared = await run(c, true, (db, p) => a.prepareAnswer(db, p, c.actor, input, mode, deviceId));
+  c.extendCommandTimeout?.();
+  const result = await assistantTextRail(prepared.model).complete(prepared.completionInput);
+  recordAiUsageLog({ tenantId: c.actor.tenantId, purpose: mode, model: result.model, ...result.usage });
+  return run(c, true, (db, p) => a.commitAnswer(db, p, c.actor, prepared, result));
+}
+const ask = (mode: Purpose) => (_: unknown, { input }: { input: Question }, c: ApiContext) =>
+  answer(c, input, mode);
 export const aiResolvers = {
   Query: {
     contextualBusinessInsights: ask('summary'),
@@ -33,9 +42,9 @@ export const aiResolvers = {
   Mutation: {
     openSupportVoice: (
       _: unknown,
-      { input }: { input: Parameters<typeof a.supportVoice>[3] },
+      { input }: { input: { deviceId: string; prompt: string; sessionId?: string } },
       c: ApiContext,
-    ) => run(c, true, (db, p) => a.supportVoice(db, p, c.actor, input)),
+    ) => answer(c, input, 'support', input.deviceId),
     askBusinessAssistant: ask('business'),
     askProductSupport: ask('support'),
     requestBusinessCoaching: ask('coaching'),

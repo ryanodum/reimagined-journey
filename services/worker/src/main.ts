@@ -1,4 +1,5 @@
 import { writeFile, rename, rm } from 'node:fs/promises';
+import { requireProductionRuntime } from '../../../packages/contracts/src/production-guards.ts';
 import { recurringTransaction } from '../../../packages/domains/src/recurring-transaction.ts';
 import { processReplenishment } from './replenishment.ts';
 import { processMemberships } from './memberships.ts';
@@ -53,6 +54,7 @@ function required(name: string): string {
   if (!value) throw new Error(`Missing ${name}`);
   return value;
 }
+requireProductionRuntime(process.env, { role: 'worker' });
 const pinned = process.env.FSM_WORKER_TENANTS ? readTenants(process.env.FSM_WORKER_TENANTS) : undefined;
 const tenants = new Set<string>();
 const externalStorage = storageDriver() !== 'postgres';
@@ -161,7 +163,8 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
         console.error('Developer export processing failed', tenantId);
       }
     }
-    if (await batchReady(pool, tenantId, 'engagement')) {
+    const engagementReady = await batchReady(pool, tenantId, 'engagement');
+    if (engagementReady) {
       try {
         await drainRetention(pool, tenantId);
       } catch {
@@ -171,11 +174,6 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
         await drainReportExport(pool, tenantId);
       } catch {
         console.error('Report export delivery failed', tenantId);
-      }
-      try {
-        await drainRequestAi(pool,tenantId);
-      } catch {
-        console.error('Request quote drafting or cleanup failed',tenantId);
       }
       try {
         await drainMarketing(pool, tenantId);
@@ -190,6 +188,8 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
     }
     const integrationsReady = await batchReady(pool, tenantId, 'integrations');
     for (const [name, processTenant] of [
+      ['Request quote drafting and cleanup', drainRequestAi],
+      ['Media index update', drainMediaIndex],
       ['Inventory replenishment',processReplenishment],
       ['Membership renewals',drainMembershipRenewals],
       ['Membership billing and benefits',processMemberships],
@@ -208,7 +208,11 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
       ['Appointment notifications', drainServiceNotices],
     ] as const) {
       // Central cleanup has its own narrow database privilege and expiry index.
-      if (!integrationsReady && processTenant !== pruneCentralExports && processTenant !== processReplenishment) continue;
+      if (processTenant === drainRequestAi) {
+        if (!engagementReady) continue;
+      } else if (processTenant === drainMediaIndex) {
+        if (process.env.FSM_MEDIA_EMBEDDINGS_MODE === 'disabled') continue;
+      } else if (!integrationsReady && processTenant !== pruneCentralExports && processTenant !== processReplenishment) continue;
       const key=tenantId+'/'+name,previous=subsystemRetries.get(key);
       if(previous&&previous.after>Date.now())continue;
       try { await processTenant(pool, tenantId); subsystemRetries.delete(key); }
@@ -220,11 +224,6 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
     }
     try { await offloadMedia(pool, tenantId, !externalStorage); }
     catch { console.error('Media offload failed', tenantId); }
-    try {
-      await drainMediaIndex(pool, tenantId);
-    } catch {
-      console.error('Media index update failed', tenantId);
-    }
     if (await batchReady(pool, tenantId, 'finance')) {
       try {
         await drainAccountingPull(pool, tenantId);

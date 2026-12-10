@@ -1,4 +1,5 @@
 import { formatMinor } from '../../../packages/domains/src/quote-pdf.ts';
+import { appendSmsOptOutFooter } from '../../../packages/domains/src/sms-opt-out.ts';
 import { requireHubOrigin } from '../../../packages/domains/src/hub-origin.ts';
 import { submitDelivery } from './delivery-submission.ts';
 import type { Pool, PoolClient } from 'pg';
@@ -176,7 +177,8 @@ async function notice(db: PoolClient, t: string, e: Execution, d: Document, a: A
         : [t, e.quote_id ?? e.invoice_id],
     )
   ).rows;
-  for (const r of recipients)
+  for (const r of recipients) {
+    const body = render(a.action_payload?.body ?? a.body, d);
     await db.query(
       'INSERT INTO automation_notices(tenant_id,execution_id,action_id,client_id,channel,recipient,subject,body) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING',
       [
@@ -187,9 +189,10 @@ async function notice(db: PoolClient, t: string, e: Execution, d: Document, a: A
         r.channel,
         r.recipient,
         render(a.subject ?? '', d),
-        render(a.action_payload?.body ?? a.body, d),
+        r.channel === 'sms' ? appendSmsOptOutFooter(body) : body,
       ],
     );
+  }
   return recipients.length;
 }
 export async function drainAutomation(pool: Pool, t: string, at?: Date) {

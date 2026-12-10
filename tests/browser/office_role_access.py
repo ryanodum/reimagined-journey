@@ -57,7 +57,7 @@ try:
                        page.get_by_role('button', name='Apply filters'))
                 denied('/reports/custom', 'Custom reports require access to the report builder and its source records.',
                        page.get_by_role('button', name='Generate'))
-                denied('/reports/schedules', 'Scheduled report emails require access to the report scheduler in the App Marketplace.',
+                denied('/reports/schedules', 'Scheduled report emails require reporting schedule permissions.',
                        page.get_by_label('Schedule name'))
             else:
                 denied('/quotes/new', 'Creating quotes requires quote creation permission.',

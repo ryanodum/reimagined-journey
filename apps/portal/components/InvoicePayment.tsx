@@ -12,7 +12,6 @@ type SavedResult = {
 };
 type Options = {
   revision:number; requiresManualPayment?:boolean;
-  financingPreview?: import('../../../packages/contracts/src/quote-proposal').FinancingPreview;
   currency: string;
   outstandingMinor: string;
   availableMinor: string;
@@ -315,7 +314,6 @@ export function InvoicePayment({
   return (
     <div className="invoice-pay">
       {options?.requiresManualPayment && <p role="status">This invoice exceeds your automatic payment authorization. Review the total and pay manually.</p>}
-      {options?.financingPreview?.eligible && <section><h3>Estimated financing payments</h3>{options.financingPreview.plans.map(p=><p key={p.months}>{cash(p.monthlyMinor,options.currency)}/month for {p.months} months at {p.aprBps/100}% APR</p>)}</section>}
       {error && (
         <p className="feedback" role="alert">
           {error}

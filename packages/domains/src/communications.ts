@@ -1,4 +1,5 @@
 import { clientPolicyTarget } from './crm.ts';
+import { classifySmsConsentReply } from './sms-opt-out.ts';
 import { bindTextImages } from './message-images.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -202,10 +203,9 @@ export async function inboundStop(
   ).rows[0];
   if (!n) fail('NOT_FOUND', 'Unknown recipient.');
   const addr = phone(from);
-  const cmd = body.trim().toUpperCase();
-  if (!['STOP', 'STOPALL', 'CANCEL', 'UNSUBSCRIBE', 'END', 'QUIT', 'START', 'UNSTOP'].includes(cmd))
-    return false;
-  if (['START', 'UNSTOP'].includes(cmd))
+  const consent = classifySmsConsentReply(body);
+  if (consent === 'none') return false;
+  if (consent === 'opt_in')
     await db.query(
       "UPDATE channel_suppressions SET resumed_at=now() WHERE tenant_id=$1 AND address=$2 AND channel='sms' AND scope='all' AND resumed_at IS NULL",
       [t, addr]

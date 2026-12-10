@@ -14,7 +14,7 @@ The API and workers share a PostgreSQL 16 primary. Each business location is a t
 | apps/mobile | Expo React Native, SQLite, durable file cache and OS keychain. Native modules handle geofences, vehicle UI, card-present SDKs, image markup, OCR and signature capture. |
 | services/api | Fastify + GraphQL Yoga. Staff, customer, public intake and operator schemas expose typed domain commands and projections. Public integrations use a pinned date-versioned schema. |
 | services/worker | BullMQ with Redis for due work and leased delivery. PostgreSQL stores the recoverable outbox, due times, handler receipts and financial postings. |
-| services/gateway | REST endpoints terminate provider webhooks, voice streams, OAuth and scoped MCP. Resolve a verified connection to a tenant before dispatch. |
+| services/api (integration routes) | REST endpoints terminate provider webhooks, voice streams, OAuth and scoped MCP. Resolve a verified connection to a tenant before dispatch. |
 | packages/policy | Entitlements, role grants, resource predicates, field masks, support/preview and AI scope decisions. Imported by UI, API and workers. |
 | packages/domains | Platform, CRM, intake, quoting, dispatch, workforce, AR, accounting, engagement, AI, reporting and Central modules. A command owns its local transaction. |
 | packages/connectors | Ports grouped by business contract. Production and simulator implementations share schemas, error types, idempotency and callback verification. |

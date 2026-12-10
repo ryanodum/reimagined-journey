@@ -4,7 +4,9 @@ import { useState } from 'react';
 import { useStaffRead } from '../../../../lib/use-staff-read';
 import { graph, message } from '../../../../lib/staff';
 import { useWebLocale } from '../../../../components/WebLocale';
+import { useWorkspace } from '../../../../components/WorkspaceContext';
 export default function PaymentsSettings() {
+  const { legacyModules } = useWorkspace();
   const {t} = useWebLocale();
   const data = useStaffRead<{status:string;card:boolean;ach:boolean;tap:boolean}>('{result:officePaymentStatus}',{},0);
   const [busy,setBusy]=useState(false), [sent,setSent]=useState(false), [error,setError]=useState('');
@@ -19,6 +21,6 @@ export default function PaymentsSettings() {
         catch(ex){setError(message(ex));} finally {setBusy(false);}
       }}>{t(sent?'Activation request sent':'Request payments activation')}</button>}</>}
     {error && <p role="alert">{error}</p>}
-    <Link href="/settings/field-terminals">{t('Field terminals')}</Link>
+    {legacyModules && <Link href="/settings/field-terminals">{t('Field terminals')}</Link>}
   </section>;
 }

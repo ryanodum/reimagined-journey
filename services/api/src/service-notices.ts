@@ -5,6 +5,7 @@ import { withCurrentCrews } from '../../../packages/domains/src/dispatch-read.ts
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
 import * as N from '../../../packages/domains/src/service-notices.ts';
+import { classifySmsConsentReply } from '../../../packages/domains/src/sms-opt-out.ts';
 import { vehicleTransaction as tx } from './vehicle.ts';
 import {
   quoteWebhookOrigin,
@@ -227,12 +228,27 @@ export async function registerServiceNoticeRoutes(app: FastifyInstance, pool: Po
                 ? await providerVerified(db, t, url, vals, signature)
                 : verifyNoticeInbound(t, url, vals, signature);
             if (!verified) return false;
-            if (/^STOP$/i.test(text.trim()))
+            const consent = classifySmsConsentReply(text);
+            if (consent === 'none') {
+              await N.yesReply(db, t, remote, sid, text, to);
+              return true;
+            }
+            // A redelivered START or STOP must not reverse a newer consent decision.
+            const receipt = await db.query(
+              'INSERT INTO notice_sms_answers(tenant_id,provider_id,remote_address,accepted) VALUES($1,$2,$3,false) ON CONFLICT DO NOTHING',
+              [t, sid, remote]
+            );
+            if (!receipt.rowCount) return true;
+            if (consent === 'opt_out')
               await db.query(
-                "INSERT INTO channel_suppressions(tenant_id,channel,address,scope,suppressed_at,reason) SELECT $1,'sms',$2,'all',now(),'reply' WHERE NOT EXISTS(SELECT FROM channel_suppressions WHERE tenant_id=$1 AND address=$2 AND channel='sms' AND scope='all' AND resumed_at IS NULL)",
+                "INSERT INTO channel_suppressions(tenant_id,channel,address,scope,suppressed_at,reason) VALUES($1,'sms',$2,'all',now(),'reply') ON CONFLICT (tenant_id,address,channel,scope) WHERE resumed_at IS NULL DO NOTHING",
                 [t, remote]
               );
-            else await N.yesReply(db, t, remote, sid, text, to);
+            else
+              await db.query(
+                "UPDATE channel_suppressions SET resumed_at=now() WHERE tenant_id=$1 AND address=$2 AND channel='sms' AND scope='all' AND resumed_at IS NULL",
+                [t, remote]
+              );
             return true;
           });
           if (!ok) return rep.code(403).send();

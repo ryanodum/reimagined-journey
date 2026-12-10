@@ -9,6 +9,7 @@ import type { TrustedPolicyContext } from '../../policy/src/types.ts';
 import { checkCustomCatalog, compileCustomReport } from './custom-report-query.ts';
 import { command, conflict, WorkError, id, lost, note, type WorkContext } from './workforce-access.ts';
 import { digest } from './intake-validation.ts';
+import { reserveAiCredit } from './ai-metering.ts';
 export const reportRecord =
   'id,title,owner_id AS "ownerId",visibility,revision,published_revision AS "publishedRevision",invalidated_at AS "invalidatedAt"';
 type RecordRow = CustomReportRecord & { invalidatedAt: Date | null };
@@ -208,6 +209,14 @@ async function saveSnapshot(
     ],
   );
 }
+export async function reserveCustomDraft(db: PoolClient, c: WorkContext, commandId: string) {
+  const tenant = c.actor.tenantId, revisionId = randomUUID(), sub = c.policy.account.subscription;
+  await db.query('SELECT fsm.lock_ai_business($1)', [tenant]);
+  const reservedAt = await reserveAiCredit(db, tenant, c.actor.memberId,
+    sub?.customAgreement?.basePlan ?? sub?.plan ?? '', 'report', revisionId, commandId);
+  return { revisionId, reservedAt };
+}
+
 export async function storeCustomDraft(
   db: PoolClient,
   c: WorkContext,
@@ -216,6 +225,7 @@ export async function storeCustomDraft(
   plan: CustomReportPlan,
   model: string,
   calc: Calculated,
+  reservation: { revisionId: string; reservedAt: Date },
 ) {
   const checked = await compileCustomReport(db, c.policy, plan, key, 'OPS119', true),
     t = c.actor.tenantId;
@@ -244,9 +254,9 @@ export async function storeCustomDraft(
         "INSERT INTO custom_reports(tenant_id,id,title,owner_id,visibility,revision) VALUES($1,$2,$3,$4,'private',1)",
         [t, key, title, c.actor.memberId],
       );
-    const rev = randomUUID();
+    const rev = reservation.revisionId;
     await db.query(
-      'INSERT INTO report_revisions(tenant_id,id,report_id,revision,author_id,instruction,validated_select,chart_spec,referenced_columns,plan,model,title) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+      'INSERT INTO report_revisions(tenant_id,id,report_id,revision,author_id,instruction,validated_select,chart_spec,referenced_columns,plan,model,title,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
       [
         t,
         rev,
@@ -266,7 +276,14 @@ export async function storeCustomDraft(
         plan,
         model,
         title,
+        reservation.reservedAt,
       ],
+    );
+    // The revision now accounts for the reserved credit in its original billing month.
+    await db.query(
+      `INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,request_id)
+       VALUES($1,$2,'member','ai.report.committed','ai_operation',$3,$4)`,
+      [t, c.actor.memberId, rev, i.commandId],
     );
     await saveSnapshot(db, c, rev, i.commandId, calc);
     return { id: key, revision };

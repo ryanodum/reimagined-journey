@@ -18,18 +18,11 @@ import { financialCommand, financeTenant, id, day, money, bad, lost, conflict } 
 import { deny, type WorkContext } from './workforce-access.ts';
 import { projectLines } from './financial-progress.ts';
 import { priceInvoice, readInvoiceMoney, type IssueInput } from './financial-invoices.ts';
-/** Monthly amortization, rounded once to the nearest minor unit. */
-export function estimateFinancingOptions(amountMinor: string, currency: string, tenantEnabled: boolean) {
-  const principal = BigInt(amountMinor);
-  const eligible = tenantEnabled && currency === 'USD' && principal >= 50000n && principal <= 6500000n;
-  const plans = eligible ? [[6, 0], [12, 799], [36, 999]].map(([months, aprBps]) => {
-    const n = BigInt(months), rate = BigInt(aprBps), base = 120000n;
-    const growth = (base + rate) ** n;
-    const numerator = rate ? principal * rate * growth : principal;
-    const denominator = rate ? base * (growth - base ** n) : n;
-    return { months, aprBps, monthlyMinor: ((numerator + denominator / 2n) / denominator).toString() };
-  }) : [];
-  return { eligible, minMinor: '50000', maxMinor: '6500000', plans };
+import type { FinancingPreview } from '../../contracts/src/quote-proposal.ts';
+
+/** Fabricated APR disclosures violate TILA/Regulation Z. Only a contracted lender's live offer API may supply plans. */
+export function estimateFinancingOptions(amountMinor: string, currency: string, tenantEnabled: boolean): FinancingPreview {
+  return { eligible: false, minMinor: '50000', maxMinor: '6500000', plans: [] };
 }
 export async function financingEnabled(db: PoolClient, tenant: string, client: string) {
   return (await db.query<{ enabled: boolean }>(`SELECT EXISTS(SELECT FROM financial_service_agreements a

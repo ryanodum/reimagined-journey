@@ -6,6 +6,7 @@ import { RecordBusinessUnit } from '../BusinessUnitsPanel';
 import { RecordCustomFields } from '../RecordCustomFields';
 import '../operations.css';
 import { useWebLocale } from '../WebLocale';
+import { useWorkspace } from '../WorkspaceContext';
 import { InvoiceTaxSelect } from '../TaxSettings';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -58,6 +59,7 @@ function updateLink(changes: Partial<BillingLink>) {
 }
 export default function Billing({ initial }: { initial: BillingLink }) {
   const { t } = useWebLocale();
+  const { legacyModules } = useWorkspace();
   const requested = useSearchParams().get('section') ?? 'invoices';
   const selected = Object.hasOwn(billingSections, requested) ? requested as BillingSection : 'invoices';
   const section = billingSections[selected];
@@ -129,7 +131,7 @@ export default function Billing({ initial }: { initial: BillingLink }) {
       {
         <>
           <nav className="wf-tabs" aria-label={t('Billing sections')}>
-            <a href="/financial-services">{t('Financial services')}</a>
+            {legacyModules && <a href="/financial-services">{t('Financial services')}</a>}
             <a href="/billing/payouts">{t('Payouts')}</a>
             <a href="/invoice-content">{t('Invoice attachments')}</a>
             <a href="/invoice-delivery">{t('Delivery and payment terms')}</a>

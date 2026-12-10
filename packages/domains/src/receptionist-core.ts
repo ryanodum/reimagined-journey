@@ -64,6 +64,7 @@ export interface Binding {
   greeting_id: string | null;
   stream_hash: Buffer | null;
   stream_expires: Date;
+  started_at: Date;
   booking_visit_id: string | null;
   intake_request_id: string | null;
   is_test: boolean;
@@ -188,22 +189,32 @@ export async function appendTurn(
     [t, id, speaker, await seal(db, t, id, text), offset ?? null, key]
   );
 }
+export const receptionistAllowance = (tier: string) => tier === 'Plus' ? 300 : 100;
+
 export async function currentCycle(db: PoolClient, t: string, plan: string) {
+  const allowance = receptionistAllowance(plan);
   let cycle = (
-    await db.query<{ id: string; used_count: number }>(
-      'SELECT id,used_count FROM receptionist_cycles WHERE tenant_id=$1 AND starts_at<=now() AND ends_at>now() ORDER BY starts_at DESC LIMIT 1 FOR UPDATE',
+    await db.query<{ id: string; used_count: number; included_count: number | null }>(
+      'SELECT id,used_count,included_count FROM receptionist_cycles WHERE tenant_id=$1 AND starts_at<=now() AND ends_at>now() ORDER BY starts_at DESC LIMIT 1 FOR UPDATE',
       [t]
     )
   ).rows[0];
-  if (cycle) return cycle;
+  if (cycle) {
+    if (cycle.included_count === null) {
+      await db.query('UPDATE receptionist_cycles SET included_count=$3 WHERE tenant_id=$1 AND id=$2',
+        [t, cycle.id, allowance]);
+      cycle.included_count = allowance;
+    }
+    return { ...cycle, included_count: cycle.included_count };
+  }
   cycle = (
-    await db.query<{ id: string; used_count: number }>(
-      `WITH a AS (SELECT lower(s.valid_during) anchor FROM subscriptions s WHERE s.tenant_id=$1 AND s.valid_during @> now()), i AS (SELECT b.* FROM a CROSS JOIN LATERAL fsm.receptionist_cycle_bounds(a.anchor,now()) b) INSERT INTO receptionist_cycles(tenant_id,starts_at,ends_at,included_count,overage_minor,currency) SELECT $1,starts_at,ends_at,CASE WHEN $2='Plus' THEN NULL ELSE 100 END,79,'USD' FROM i ON CONFLICT(tenant_id,starts_at) DO UPDATE SET starts_at=excluded.starts_at RETURNING id,used_count`,
-      [t, plan]
+    await db.query<{ id: string; used_count: number; included_count: number }>(
+      `WITH a AS (SELECT lower(s.valid_during) anchor FROM subscriptions s WHERE s.tenant_id=$1 AND s.valid_during @> now()), i AS (SELECT b.* FROM a CROSS JOIN LATERAL fsm.receptionist_cycle_bounds(a.anchor,now()) b) INSERT INTO receptionist_cycles(tenant_id,starts_at,ends_at,included_count,overage_minor,currency) SELECT $1,starts_at,ends_at,$2,79,'USD' FROM i ON CONFLICT(tenant_id,starts_at) DO UPDATE SET included_count=coalesce(receptionist_cycles.included_count,excluded.included_count) RETURNING id,used_count,included_count`,
+      [t, allowance]
     )
   ).rows[0];
   if (!cycle) fail('FORBIDDEN', 'Billing cycle unavailable.');
-  return cycle;
+  return { ...cycle, included_count: cycle.included_count ?? allowance };
 }
 export async function startCall(
   db: PoolClient,
@@ -278,7 +289,7 @@ export async function startCall(
     )
   ).rows[0].n;
   const paused =
-    !isTest && tier !== 'Plus' && settings.pause_at_cap && cycle.used_count + reserved >= 100;
+    !isTest && settings.pause_at_cap && cycle.used_count + reserved >= cycle.included_count;
   await agentPolicy(db, t, id, 'AP-072', 'offered');
   const contacts = (
     await db.query<{ id: string; client_id: string }>(
@@ -345,7 +356,7 @@ export async function engage(db: PoolClient, t: string, c: Binding) {
   if (!c.is_test) {
     const liveCycle = await currentCycle(db, t, tier ?? '');
     const settings = await configuration(db, t);
-    if (tier !== 'Plus' && settings.pause_at_cap && liveCycle.used_count >= 100)
+    if (settings.pause_at_cap && liveCycle.used_count >= liveCycle.included_count)
       fail('CONFLICT', 'The conversation allowance has been reached.');
     if (c.cycle_id !== liveCycle.id) {
       await db.query('UPDATE receptionist_conversations SET cycle_id=$3 WHERE tenant_id=$1 AND id=$2', [
@@ -363,7 +374,7 @@ export async function engage(db: PoolClient, t: string, c: Binding) {
     ).rows[0];
     await db.query(
       'INSERT INTO receptionist_charges(tenant_id,conversation_id,cycle_id,billable_index,amount_minor,recorded_at) VALUES($1,$2,$3,$4,$5,now())',
-      [t, c.id, c.cycle_id, r.used_count, tier === 'Plus' || r.used_count <= 100 ? 0 : 79]
+      [t, c.id, c.cycle_id, r.used_count, r.used_count <= liveCycle.included_count ? 0 : 79]
     );
   }
   await db.query(

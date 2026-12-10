@@ -16,6 +16,7 @@ import {
   publishCustomReport,
   receiptReplay,
   remaining,
+  reserveCustomDraft,
   reportRevision,
   setDeadline,
   storeCustomDraft,
@@ -46,6 +47,7 @@ async function respond(rep: FastifyReply, fn: () => Promise<unknown>) {
       NOT_FOUND: 404,
       CONFLICT: 409,
       INVALID_INPUT: 422,
+      QUOTA_EXCEEDED: 429,
       UNAUTHENTICATED: 401,
     };
     if (status[code])
@@ -212,18 +214,21 @@ async function generateCustom(ctx: ApiContext, i: DraftCustomInput) {
     key = i.id ?? randomUUID();
   if (Boolean(i.id) !== Boolean(i.expectedRevision))
     return bad('An existing report requires its revision.');
-  const prep = await beforeDeadline(ctx, until, false, async (db, c) => {
+  if (!i.prompt.trim() || i.prompt.length > 4000) return bad('Describe the report in 1–4,000 characters.');
+  const prep = await beforeDeadline(ctx, until, true, async (db, c) => {
     const catalog = await checkCustomCatalog(db, c.policy),
       replay = await receiptReplay(db, c, 'custom-report.draft', i);
     if (replay) {
       await getReportRecord(db, c, replay.id, true);
       return { catalog, replay };
     }
-    if (!i.id) return { catalog };
-    const r = await getReportRecord(db, c, i.id, true);
-    if (r.revision !== i.expectedRevision) return conflict('A newer draft exists.');
-    const prior = await getCustomReport(db, c, r.id, 'draft', 1);
-    return { catalog, prior: prior.plan };
+    let prior: CustomReportPlan | undefined;
+    if (i.id) {
+      const r = await getReportRecord(db, c, i.id, true);
+      if (r.revision !== i.expectedRevision) return conflict('A newer draft exists.');
+      prior = (await getCustomReport(db, c, r.id, 'draft', 1)).plan;
+    }
+    return { catalog, prior, reservation: await reserveCustomDraft(db, c, i.commandId) };
   });
   if (prep.replay) return prep.replay;
   const generated = await generateReportPlan(
@@ -236,7 +241,7 @@ async function generateCustom(ctx: ApiContext, i: DraftCustomInput) {
   remaining(until);
   const calc = await runSnapshot(ctx, generated.plan, key, 'OPS119', until);
   return beforeDeadline(ctx, until, true, async (db, c) => {
-    return storeCustomDraft(db, c, i, key, generated.plan, generated.model, calc);
+    return storeCustomDraft(db, c, i, key, generated.plan, generated.model, calc, prep.reservation);
   });
 }
 async function refreshCustom(ctx: ApiContext, i: RefreshCustomInput) {
@@ -291,7 +296,7 @@ async function gql<T>(task: () => Promise<T>) {
     return await task();
   } catch (e) {
     const err = e as { code?: string; message: string };
-    if (['TIMEOUT', 'FORBIDDEN', 'INVALID_INPUT', 'CONFLICT', 'NOT_FOUND'].includes(err.code ?? ''))
+    if (['TIMEOUT', 'FORBIDDEN', 'INVALID_INPUT', 'CONFLICT', 'NOT_FOUND', 'QUOTA_EXCEEDED'].includes(err.code ?? ''))
       throw new GraphQLError(err.message, { extensions: { code: err.code } });
     throw e;
   }

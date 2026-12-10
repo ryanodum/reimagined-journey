@@ -6,6 +6,7 @@ import type {
 } from '../../contracts/src/custom-reports.ts';
 import { assistantTextRail, type AssistantProvider } from '../../connectors/src/assistant-llm.ts';
 import { bad, day } from './workforce-access.ts';
+import { recordAiUsageLog } from './ai-metering.ts';
 function object(value: unknown, keys: string[]): Record<string, unknown> {
   if (
     !value ||
@@ -277,10 +278,10 @@ export async function generateReportPlan(
   if (!prompt.trim() || prompt.length > 4000) return bad('Describe the report in 1–4,000 characters.');
   if (provider === 'simulator') {
     if (process.env.NODE_ENV === 'production') throw Error('Configure the report planner model.');
-    return {
-      plan: validateReportPlan(localPlan(prompt, catalog, prior), catalog),
-      model: 'local-semantic-report-v1',
-    };
+    const model = 'local-semantic-report-v1';
+    const plan = validateReportPlan(localPlan(prompt, catalog, prior), catalog);
+    recordAiUsageLog({ tenantId: tenant, purpose: 'custom_report', model, inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+    return { plan, model };
   }
   if (!['openai', 'gemini', 'anthropic'].includes(provider)) throw Error('Unsupported report planner.');
   const completion = await assistantTextRail(provider).complete({
@@ -296,6 +297,7 @@ export async function generateReportPlan(
     })),
     history: prior ? [{ role: 'assistant', text: JSON.stringify(prior) }] : [],
   });
+  recordAiUsageLog({ tenantId: tenant, purpose: 'custom_report', model: completion.model, ...completion.usage });
   let value: unknown;
   try {
     value = JSON.parse(completion.text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''));

@@ -206,6 +206,10 @@ export class GeminiMediaEmbeddings implements MediaEmbeddings {
 }
 export function mediaEmbeddings(): MediaEmbeddings {
   const mode = process.env.FSM_MEDIA_EMBEDDINGS_MODE ?? 'simulator';
+  if (mode === 'disabled') {
+    const zeroVector = async () => Array<number>(embeddingDimensions).fill(0);
+    return { revision: 'disabled', embedPhoto: zeroVector, embedQuery: zeroVector };
+  }
   if (mode === 'production') return new GeminiMediaEmbeddings();
   if (mode === 'simulator' && process.env.NODE_ENV !== 'production') return new LocalMediaEmbeddings();
   throw new Error('Select a configured media embeddings mode.');

@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { disabledLaunchRoute, isLaunchHrefEnabled } from '../../../packages/contracts/src/launch-scope.ts';
 import { graph, message, staffPost, titleCase } from '../lib/staff';
 import { LiveCommsBanner } from './LiveCommsBanner';
 import { WorkspaceContext } from './WorkspaceContext';
@@ -25,7 +26,7 @@ const gatedPages: Record<string, Gate> = {
   '/settings/security': { title: 'Account security', reason: 'Account security requires administrator access.', allow: c => c.tools.includes('accountSecurity') },
   '/reports/insights': { title: 'Business insights', reason: 'Business insights requires access to payments, invoices, requests, quotes and jobs.', allow: c => c.reportTools?.insights },
   '/reports/geography': { title: 'Revenue by postal area', reason: 'The revenue map requires access to invoice amounts and reporting.', allow: c => c.reportTools?.geography },
-  '/reports/schedules': { title: 'Scheduled report emails', reason: 'Scheduled report emails require access to the report scheduler in the App Marketplace.', allow: c => c.reportTools?.schedules },
+  '/reports/schedules': { title: 'Scheduled report emails', reason: 'Scheduled report emails require reporting schedule permissions.', allow: c => c.reportTools?.schedules },
   '/reports/custom': { title: 'Custom reports', reason: 'Custom reports require access to the report builder and its source records.', allow: c => c.reportTools?.custom },
 };
 const primary: Page[] = [
@@ -57,10 +58,12 @@ type ClientHit = { id: string; displayName: string };
 export function Shell({
   role: initialRole,
   portalOrigin,
+  legacyModules = false,
   children,
 }: {
   role: string;
   portalOrigin: string;
+  legacyModules?: boolean;
   children: ReactNode;
 }) {
   const { t } = useWebLocale(),
@@ -177,9 +180,12 @@ export function Shell({
     };
   }, [search, card, panel]);
   const admin = role === 'owner' || role === 'admin';
+  const launchEnv = { FSM_ENABLE_LEGACY_MODULES: String(legacyModules) };
+  const disabled = disabledLaunchRoute(path, launchEnv);
+  const canSwitchWorkspace = isLaunchHrefEnabled('/accounts', launchEnv);
   const more: Page[] = [];
   function tool(enabled: unknown, href: string, label: string, icon: OfficeGlyph = 'settings') {
-    if (enabled) more.push({ href, label, icon });
+    if (enabled && isLaunchHrefEnabled(href, launchEnv)) more.push({ href, label, icon });
   }
   tool(true, '/ai', 'Assistant');
   tool(card?.tools.includes('memberships'), '/memberships', 'Memberships & plans', 'clients');
@@ -208,7 +214,7 @@ export function Shell({
   tool(admin, '/settings/documents', 'Document settings');
   tool(true, '/settings/language', 'Language');
   tool(true, '/accounts', 'Switch workspace');
-  tool(true, '/support', 'Support and onboarding', 'help');
+  tool(true, '/support', 'Help & support', 'help');
   tool(card?.tools.includes('catalogAdmin'),'/pricebook','Pricebook','quotes');
   tool(has('jobs'),'/inventory','Inventory','jobs');
   tool(card?.tools.includes('replenishment'),'/inventory/replenishment','Replenishment','jobs');
@@ -218,7 +224,8 @@ export function Shell({
   tool(card?.tools.includes('commissions'),'/workforce/commissions','Commissions','team');
   tool(admin,'/bookkeeping','Bookkeeping','invoices');
   tool(admin,'/financial-services','Financial services','invoices');
-  const pages = [...primary, ...work, ...business, settings, ...more].filter((p) => has(p.area));
+  const corePages = [...primary, ...work, ...business].filter((p) => has(p.area));
+  const pages = [...corePages, settings, ...more];
   const groupFor=(href:string)=>{
     if(['/requests','/quotes','/clients','/pipeline','/pricebook','/memberships','/forms'].includes(href))return 'Sales';
     if(['/billing','/expenses','/reports','/financial-services','/bookkeeping'].includes(href))return 'Finance';
@@ -285,8 +292,19 @@ export function Shell({
           : panel === 'account'
             ? 'Your account'
             : 'Workspace tools';
+  const company = (
+    <>
+      <span className="office-company-icon">
+        {card ? initials(card.businessName) : <OfficeIcon name="jobs" />}
+      </span>
+      <span>
+        <strong>{card?.businessName ?? t('Workspace')}</strong>
+        {card && <small>{card.region}</small>}
+      </span>
+    </>
+  );
   return (
-    <WorkspaceContext.Provider value={{ role, portalOrigin }}>
+    <WorkspaceContext.Provider value={{ role, portalOrigin, legacyModules }}>
       <officeContext.Provider value={{ card, openNew: () => open('new') }}>
         <div className="office-shell">
           <a className="office-skip" href="#office-main">
@@ -296,16 +314,12 @@ export function Shell({
             <Link href="/today" className="office-wordmark" aria-label={t('Fieldwork home')}>
               <OfficeBrand />
             </Link>
-            <Link href="/accounts" className="office-company">
-              <span className="office-company-icon">
-                {card ? initials(card.businessName) : <OfficeIcon name="jobs" />}
-              </span>
-              <span>
-                <strong>{card?.businessName ?? t('Workspace')}</strong>
-                {card && <small>{card.region}</small>}
-              </span>
-              <OfficeIcon name="switch" size={15} />
-            </Link>
+            {canSwitchWorkspace ? (
+              <Link href="/accounts" className="office-company">
+                {company}
+                <OfficeIcon name="switch" size={15} />
+              </Link>
+            ) : <div className="office-company">{company}</div>}
             <div className="office-quick">
               <button onClick={() => open('new')} disabled={!create.length}>
                 <OfficeIcon name="plus" />
@@ -317,10 +331,10 @@ export function Shell({
               </button>
             </div>
             <nav className="office-primary" aria-label={t('Workspace navigation')}>
-              {['Operations','Sales','Finance','Workforce','Marketing','Settings'].map(group=>{
+              {legacyModules ? ['Operations','Sales','Finance','Workforce','Marketing','Settings'].map(group=>{
                 const entries=pages.filter(p=>groupFor(p.href)===group);
                 return entries.length>0 && <Fragment key={group}><small>{t(group)}</small>{entries.map(link)}</Fragment>;
-              })}
+              }) : corePages.map(link)}
               <button data-office-tools onClick={() => open('tools')}>
                 <OfficeIcon name="more" />
                 {t('Workspace tools')}
@@ -344,7 +358,13 @@ export function Shell({
             id="office-main"
           >
             <LiveCommsBanner onUnread={setUnread} />
-            {gate && accessDecision !== true ? (
+            {disabled ? (
+              <section className="wf-page">
+                <h1>{t(disabled.title)}</h1>
+                <p role="status">{t(disabled.reason)}</p>
+                <Link href="/today">{t('Back to Today')}</Link>
+              </section>
+            ) : gate && accessDecision !== true ? (
               <section className="wf-page">
                 <h1>{t(gate.title)}</h1>
                 {accessDecision === false ? <>
@@ -439,7 +459,7 @@ export function Shell({
                 </>
               ) : panel === 'account' ? (
                 <>
-                  {link({ href: '/accounts', label: 'Switch workspace', icon: 'switch' })}
+                  {canSwitchWorkspace && link({ href: '/accounts', label: 'Switch workspace', icon: 'switch' })}
                   {link({ href: '/settings/language', label: 'Language', icon: 'settings' })}
                   <button onClick={signout} disabled={busy}>
                     {t('Sign out')}

@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { graph, message } from '../lib/staff';
 import { Alert } from './ui';
+import { useWebLocale } from './WebLocale';
 type Hub = {
   plan: string;
   live: boolean;
@@ -40,6 +41,10 @@ type Detail = {
     completedAt: string | null;
   }[];
 };
+export function HelpSupportLabel() {
+  return useWebLocale().t('Help & support');
+}
+
 export function SupportWorkspace() {
   const [hub, setHub] = useState<Hub | null>(null),
     [record, setRecord] = useState<Detail | null>(null),
@@ -94,7 +99,7 @@ export function SupportWorkspace() {
   }
   return (
     <section className="ab">
-      <h1>Support and onboarding</h1>
+      <h1><HelpSupportLabel /></h1>
       <Alert>{error}</Alert>
       {hub && (
         <>

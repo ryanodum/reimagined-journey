@@ -1,0 +1,170 @@
+name: fieldwork
+
+x-backend-env: &backend-env
+  NODE_ENV: production
+  FSM_STORAGE_MODE:
+  FSM_STORAGE_ENDPOINT:
+  FSM_STORAGE_BUCKET:
+  FSM_STORAGE_REGION:
+  FSM_STORAGE_ACCESS_KEY_ID:
+  FSM_STORAGE_SECRET_ACCESS_KEY:
+  FSM_ROUTES_MODE:
+  GOOGLE_ROUTES_API_KEY:
+  FSM_PLACES_MODE:
+  FSM_PROPERTY_MODE:
+  GOOGLE_PLACES_API_KEY:
+  FSM_GOOGLE_PLACES_API_KEY:
+  FSM_VEHICLE_SMS_MODE:
+  FSM_TWILIO_ACCOUNTS:
+  FSM_TELEPHONY_MODE:
+  FSM_FIELD_PUSH_MODE:
+  EXPO_ACCESS_TOKEN:
+  FSM_QUOTE_MESSAGES_MODE:
+  FSM_QUOTE_MESSAGING_ACCOUNTS:
+  FSM_HUB_MAIL_MODE:
+  FSM_WORKFORCE_MAIL_MODE:
+  FSM_HUB_MAIL_KEY:
+  FSM_HUB_FROM_EMAIL:
+  RESEND_API_KEY:
+  FSM_OWNER_TWILIO_ACCOUNT_SID:
+  FSM_OWNER_TWILIO_AUTH_TOKEN:
+  FSM_SECURITY_SMS_FROM:
+  FSM_SECURITY_KEY:
+  FSM_COMMS_VAULT_KEY:
+  FSM_EXPORT_ENCRYPTION_KEY:
+  FSM_DEVELOPER_HOOK_KEY:
+  FSM_ASSISTANT_PROVIDER:
+  FSM_REQUEST_AI_PROVIDER:
+  FSM_OPENAI_API_KEY:
+  FSM_OPENAI_TEXT_MODEL:
+  FSM_ANTHROPIC_API_KEY:
+  FSM_ANTHROPIC_TEXT_MODEL:
+  FSM_GEMINI_API_KEY:
+  FSM_GEMINI_TEXT_MODEL:
+  FSM_AI_HISTORY_KEY:
+  FSM_EXPENSE_OCR_MODE:
+  FSM_AZURE_DOCUMENT_ENDPOINT:
+  FSM_AZURE_DOCUMENT_KEY:
+  FSM_MEDIA_EMBEDDINGS_MODE:
+  FSM_MEDIA_EMBEDDING_KEYS:
+  FSM_STRIPE_SECRET_KEY:
+  FSM_STRIPE_INVOICE_WEBHOOK_SECRETS:
+  FSM_STRIPE_TERMINAL_WEBHOOK_SECRETS:
+  FSM_PROCESSOR_SETTLEMENT_WEBHOOK_SECRET:
+  FSM_QBO_SANDBOX:
+  FSM_QBO_CLIENT_ID:
+  FSM_QBO_CLIENT_SECRET:
+  FSM_QBO_WEBHOOK_VERIFIER:
+  FSM_ACCOUNTING_REDIRECT_URI:
+  FSM_ACCOUNTING_VAULT_KEY:
+  FSM_API_ORIGIN:
+  FSM_PUBLIC_API_ORIGIN:
+  FSM_PUBLIC_WEBHOOK_ORIGIN:
+  FSM_QUOTE_WEBHOOK_ORIGIN:
+  FSM_WEB_ORIGIN:
+  FSM_PUBLIC_WEB_ORIGIN:
+  FSM_PORTAL_ORIGIN:
+  FSM_HUB_ORIGIN:
+  FSM_SITES_ORIGIN:
+  FSM_PUBLIC_SITES_ORIGIN:
+  FSM_SITE_SUFFIX:
+  FSM_ENABLE_LEGACY_MODULES:
+  FSM_REDIS_URL:
+
+x-frontend: &frontend
+  restart: unless-stopped
+  environment:
+    FSM_API_ORIGIN:
+    FSM_INGRESS_HMAC_KEY:
+    FSM_TRUST_INGRESS_CLIENT_HEADER:
+    FSM_WEB_ORIGIN:
+    FSM_PORTAL_ORIGIN:
+    FSM_SITES_ORIGIN:
+    FSM_ENABLE_LEGACY_MODULES:
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: infra/api/Dockerfile
+    # The API authenticates TLS forwarding only from a loopback peer.
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      FSM_HOST: 127.0.0.1
+      FSM_PORT: 4000
+      FSM_DATABASE_URL:
+      FSM_IDENTITY_DATABASE_URL:
+      FSM_READY_CHECK_REDIS:
+      FSM_TRUST_LOOPBACK_TLS_PROXY:
+      FSM_TRUSTED_BFF_IPS:
+      FSM_TRUST_INGRESS_CLIENT_HEADER:
+      FSM_INGRESS_HMAC_KEY:
+      FSM_LOG_LEVEL:
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infra/worker/Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      FSM_WORKER_DATABASE_URL:
+      FSM_WORKER_HEARTBEAT_FILE: /tmp/fieldwork-heartbeat
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(Date.now() - require('node:fs').statSync('/tmp/fieldwork-heartbeat').mtimeMs < 60000 ? 0 : 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  hub-mail:
+    build:
+      context: ..
+      dockerfile: infra/worker/Dockerfile
+    command: ["node", "packages/domains/src/client-hub-mail.ts"]
+    restart: unless-stopped
+    environment:
+      FSM_HUB_MAIL_DATABASE_URL:
+      FSM_WORKER_TENANTS: ${FSM_MAIL_TENANTS}
+      FSM_HUB_MAIL_KEY:
+      FSM_HUB_MAIL_PREVIOUS_KEYS:
+      FSM_HUB_FROM_EMAIL:
+      RESEND_API_KEY:
+
+  web:
+    <<: *frontend
+    build:
+      context: ..
+      dockerfile: infra/web/Dockerfile
+      args:
+        APP_NAME: web
+        NEXT_PUBLIC_FSM_MAP_TILE_URL: ${NEXT_PUBLIC_FSM_MAP_TILE_URL:-}
+        NEXT_PUBLIC_FSM_MAP_ATTRIBUTION: ${NEXT_PUBLIC_FSM_MAP_ATTRIBUTION:-}
+        NEXT_PUBLIC_FSM_ENABLE_LEGACY_MODULES: ${NEXT_PUBLIC_FSM_ENABLE_LEGACY_MODULES:-false}
+    ports: ["127.0.0.1:3000:3000"]
+
+  sites:
+    <<: *frontend
+    build:
+      context: ..
+      dockerfile: infra/web/Dockerfile
+      args:
+        APP_NAME: sites
+        NEXT_PUBLIC_FSM_ENABLE_LEGACY_MODULES: ${NEXT_PUBLIC_FSM_ENABLE_LEGACY_MODULES:-false}
+    ports: ["127.0.0.1:3101:3000"]
+
+  portal:
+    <<: *frontend
+    build:
+      context: ..
+      dockerfile: infra/web/Dockerfile
+      args:
+        APP_NAME: portal
+        NEXT_PUBLIC_FSM_ENABLE_LEGACY_MODULES: ${NEXT_PUBLIC_FSM_ENABLE_LEGACY_MODULES:-false}
+    ports: ["127.0.0.1:3102:3000"]

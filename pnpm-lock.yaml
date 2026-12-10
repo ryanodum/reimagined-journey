@@ -417,21 +417,6 @@ importers:
         specifier: ^8.18.0
         version: 8.18.2
 
-  services/gateway:
-    dependencies:
-      '@fsm/connectors':
-        specifier: workspace:*
-        version: link:../../packages/connectors
-      '@fsm/contracts':
-        specifier: workspace:*
-        version: link:../../packages/contracts
-      '@fsm/domains':
-        specifier: workspace:*
-        version: link:../../packages/domains
-      '@fsm/policy':
-        specifier: workspace:*
-        version: link:../../packages/policy
-
   services/worker:
     dependencies:
       '@fsm/connectors':

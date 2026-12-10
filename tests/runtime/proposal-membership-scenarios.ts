@@ -111,7 +111,8 @@ export async function verifySalesLifecycle(
         );
         assert.equal(opportunity.rows[0].value_minor, q.options[1].totalMinor);
         assert(
-          q.options.every((o: { financingPreview: { eligible: boolean } }) => o.financingPreview.eligible),
+          q.options.every(({ financingPreview }: { financingPreview: { eligible: boolean; plans: unknown[] } }) =>
+            financingPreview.eligible === false && financingPreview.plans.length === 0),
         );
         await command(
           'sendQuote',
@@ -613,8 +614,8 @@ export async function verifySalesLifecycle(
         ).issueFinancialInvoice;
         assert.equal(invoice.totalMinor, '90000');
         const checkout = await rest('/hub/invoices/' + invoice.id + '/payment-options', undefined, hub);
-        assert(checkout.financingPreview.eligible);
-        assert.equal(checkout.financingPreview.plans[0].monthlyMinor, '15000');
+        assert.equal(checkout.financingPreview.eligible, false);
+        assert.equal(checkout.financingPreview.plans.length, 0);
         const memberDiscount = (
           await admin.query('SELECT member_discount FROM invoices WHERE tenant_id=$1 AND id=$2', [
             t,

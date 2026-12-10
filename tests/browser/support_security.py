@@ -32,10 +32,10 @@ def check_account_access(page):
     dialog.get_by_role('button', name='Close', exact=True).click()
 
 with sync_playwright() as pw:
-    b=pw.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'));cust=b.new_context(viewport={'width':1260,'height':900});page=cust.new_page();signin(page);page.locator('[data-office-tools]:visible').click();page.get_by_role('link',name='Support and onboarding').click()
+    b=pw.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'));cust=b.new_context(viewport={'width':1260,'height':900});page=cust.new_page();signin(page);page.locator('[data-office-tools]:visible').click();page.get_by_role('link',name='Help & support').click()
     page.get_by_text('Help resources',exact=True).click();page.get_by_role('link',name='Customer records',exact=True).click();expect(page.get_by_role('heading',name='Find and update a customer')).to_be_visible()
     video=page.locator('video');expect(video).to_be_visible();assert page.request.get(web+'/help/client-directory.mp4').ok
-    page.locator('[data-office-tools]:visible').click();page.get_by_role('link',name='Support and onboarding').last.click()
+    page.locator('[data-office-tools]:visible').click();page.get_by_role('link',name='Help & support').last.click()
     page.get_by_label('Case summary').fill(case);page.get_by_role('button',name='Open case').click();expect(page.get_by_role('heading',name=case)).to_be_visible()
     agent=b.new_context(viewport={'width':390,'height':844}).new_page();agent.set_default_navigation_timeout(120000);agent.goto(back+'/support');agent.get_by_label('Operator email').fill(mail);agent.get_by_label('Password',exact=True).fill(pwd);agent.get_by_role('button',name='Sign in to support').click()
     agent.get_by_role('button',name='Claim next case').click();expect(agent.get_by_role('heading',name=case)).to_be_visible();expect(agent.get_by_role('button',name='Open read-only preview')).to_have_count(0)
