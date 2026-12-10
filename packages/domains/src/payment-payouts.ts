@@ -1,7 +1,7 @@
 import { pendingProcessorDebits } from './processor-funds.ts';
 import { estimatedSettlementDate } from './settlement-calendar.ts';
 import type { PoolClient } from 'pg';
-import { instantPayoutRail, payoutFee } from '../../connectors/src/instant-payouts.ts';
+import { instantPayoutRail, instantPayoutFeeBps, payoutFee } from '../../connectors/src/instant-payouts.ts';
 import type { Settlement } from '../../connectors/src/settlements.ts';
 import { authorize, grantedScope, type TrustedPolicyContext } from '../../policy/src/index.ts';
 import { getGateway, type Gateway } from './processor-settlement.ts';
@@ -32,8 +32,8 @@ async function context(db: PoolClient, p: TrustedPolicyContext) {
   check(p, 'FIN-070', false);
   const settings = (
     await db.query<{ currency: string; configured: boolean }>(
-      "SELECT t.currency,coalesce(g.risk_parameters->>'instant_payout_fee_bps','')='100' configured FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.id=$2",
-      [g.tenantId, g.id]
+      "SELECT t.currency,coalesce(g.risk_parameters->>'instant_payout_fee_bps','')=$3::text configured FROM payment_gateways g JOIN tenants t ON t.id=g.tenant_id WHERE g.tenant_id=$1 AND g.id=$2",
+      [g.tenantId, g.id, instantPayoutFeeBps()]
     )
   ).rows[0];
   const available =
@@ -86,6 +86,7 @@ export async function payoutWorkspace(db: PoolClient, p: TrustedPolicyContext) {
   }
   return {
     currency,
+    instantPayoutFeeBps: instantPayoutFeeBps(),
     cards: eligible ? cards : [],
     pending: pending.map(({ windowDays, ...payment }) => ({
       ...payment,
@@ -132,12 +133,12 @@ export async function confirmInstantPricing(
     return true;
   }
   await db.query(
-    "UPDATE payment_gateways SET risk_parameters=jsonb_set(risk_parameters,'{instant_payout_fee_bps}','100',true) WHERE tenant_id=$1 AND id=$2",
-    [t, g.id]
+    "UPDATE payment_gateways SET risk_parameters=jsonb_set(risk_parameters,'{instant_payout_fee_bps}',to_jsonb($3::integer),true) WHERE tenant_id=$1 AND id=$2",
+    [t, g.id, instantPayoutFeeBps()]
   );
   await db.query(
-    "INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,safe_diff,request_id) VALUES($1,$2,'member','payout.pricing_confirmed','payment_gateway',$3,jsonb_build_object('instantPayoutBps',100),$4)",
-    [t, member, g.id, key]
+    "INSERT INTO audit_events(tenant_id,actor_id,actor_type,event_type,object_type,object_id,safe_diff,request_id) VALUES($1,$2,'member','payout.pricing_confirmed','payment_gateway',$3,jsonb_build_object('instantPayoutBps',$5::integer),$4)",
+    [t, member, g.id, key, instantPayoutFeeBps()]
   );
   return true;
 }
@@ -179,8 +180,8 @@ export async function reserveInstantPayout(
   const { currency, cards } = await context(db, p),
     card = cards.find((c) => c.destination === i.destination);
   check(p, 'FIN-071', !!card);
-  if (currency !== i.currency || !card || net > BigInt(card.limitMinor) || fee <= 0n)
-    fail('INVALID_INPUT', 'Amount exceeds the eligible debit card limit or has no payable fee.');
+  if (currency !== i.currency || !card || net > BigInt(card.limitMinor))
+    fail('INVALID_INPUT', 'Amount exceeds the eligible debit card limit.');
   await db.query(
     `INSERT INTO instant_payout_orders(tenant_id,id,gateway_id,member_id,destination,currency,net_minor,quoted_fee_minor,state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'queued')`,
     [t, key, g.id, actor, i.destination, currency, String(net), String(fee)]

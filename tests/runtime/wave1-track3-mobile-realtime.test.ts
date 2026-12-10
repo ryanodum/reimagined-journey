@@ -512,7 +512,7 @@ test('field API protects expiry, evidence recovery, terminal reservations, clock
     },
   );
   await suite.test(
-    'same-boot elapsed time wins over a backward clock and prior-day writes remain conflicts',
+    'same-boot elapsed time wins over a backward clock and prior-day notes sync during the grace window',
     async () => {
       const bootId = id(),
         timerId = id(),
@@ -549,7 +549,7 @@ test('field API protects expiry, evidence recovery, terminal reservations, clock
         ).rows[0].seconds,
         60,
       );
-      assert.equal((await sync({ kind: 'add_note', body: 'Late', assetIds: [] })).statusCode, 409);
+      assert.equal((await sync({ kind: 'add_note', body: 'Late', assetIds: [] })).statusCode, 200);
       assert.ok(!(await snapshot()).visits.some((v) => v.id === visit.id));
       assert.ok((await snapshot({ recoveryVisitIds: [visit.id] })).visits.some((v) => v.id === visit.id));
       await q(

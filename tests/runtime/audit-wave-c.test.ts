@@ -101,7 +101,7 @@ test('FIELD-01 and FIELD-02 constrain offline time, review its source and permit
   assert.equal((await timer('start', -25 * 3600000)).statusCode, 200);
   assert.equal((await timer('stop', 0)).statusCode, 409);
   assert.equal((await timer('stop', -26 * 3600000)).statusCode, 409);
-  await admin.query('UPDATE schedule_items SET local_day=local_day-1 WHERE tenant_id=$1 AND id=$2', [
+  await admin.query('UPDATE schedule_items SET local_day=local_day-8 WHERE tenant_id=$1 AND id=$2', [
     tenant,
     field.today.item,
   ]);
@@ -114,7 +114,7 @@ test('FIELD-01 and FIELD-02 constrain offline time, review its source and permit
   ]) {
     const denied = await command(body);
     assert.equal(denied.statusCode, 409, denied.body);
-    assert.match(denied.body, /today/);
+    assert.match(denied.body, /offline work window/);
   }
   const upload = await api.inject({
     method: 'POST',

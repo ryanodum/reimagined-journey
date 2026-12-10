@@ -1,6 +1,9 @@
 'use client';
 import { useEffect, useState, useCallback } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
+import { useWebLocale } from './WebLocale';
+import { useWorkspaceActor, useWorkspaceGraph } from './WorkspaceActor';
+import { expectedWorkspaceHeader } from '../../../packages/contracts/src/workspace-actor';
 const terms = ['month_to_month', 'monthly_12m_term', 'annual_prepaid'] as const;
 type Term = (typeof terms)[number];
 type Rate = { plan: string; seats: number } & Record<Term, number>;
@@ -14,6 +17,8 @@ type Offer = {
   amount: number;
 };
 type Account = {
+  legacyControls: boolean;
+  hasBillingCustomer: boolean;
   plan: string;
   basePlan: string | null;
   state: string;
@@ -35,6 +40,7 @@ const prices = { marketing_suite: 9900, receptionist: 9900, sales_pipeline: 4900
 const money = (minor: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(minor / 100);
 export function SubscriptionSettings() {
+  const workspaceGraph = useWorkspaceGraph();
   const [account, setAccount] = useState<Account | null>(null),
     [plan, setPlan] = useState(''),
     [seats, setSeats] = useState(1),
@@ -46,14 +52,14 @@ export function SubscriptionSettings() {
     [proposal, setProposal] = useState<{ title: string; input: object; key: string } | null>(null),
     [booksOffer, setBooksOffer] = useState('');
   const load = useCallback(async () => {
-    const { commercialAccount: a } = await graph<{ commercialAccount: Account }>('{commercialAccount}');
+    const { commercialAccount: a } = await workspaceGraph<{ commercialAccount: Account }>('{commercialAccount}');
     setAccount(a);
     setPlan(a.plan);
     setSeats(a.includedSeats);
     setExtra(a.extraSeats);
     setTerm(a.commitment);
     setBooksOffer(a.offers.find((o) => o.product === 'bookkeeping')?.id ?? '');
-  }, []);
+  }, [workspaceGraph]);
   useEffect(() => {
     load().catch((e) => setError(message(e)));
   }, [load]);
@@ -83,6 +89,7 @@ export function SubscriptionSettings() {
       setBusy(false);
     }
   }
+  if (account && !account.legacyControls) return <FieldworkSubscription account={account} />;
   return (
     <main className="page">
       <h1>Subscription</h1>
@@ -302,6 +309,127 @@ export function SubscriptionSettings() {
           </button>
         </section>
       )}
+    </main>
+  );
+}
+
+function FieldworkSubscription({ account }: { account: Account }) {
+  const actor = useWorkspaceActor();
+  const { t, systemValue } = useWebLocale();
+  const [plan, setPlan] = useState(account.plan === 'Crew' || account.occupied > 1 ? 'Crew' : 'Solo');
+  const [term, setTerm] = useState(
+    account.commitment === 'annual_prepaid' ? 'annual_prepaid' : 'month_to_month'
+  );
+  const [extra, setExtra] = useState(
+    Math.max(account.occupied - 10, account.plan === 'Crew' ? account.extraSeats : 0, 0)
+  );
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  async function open(action: 'billing-portal' | 'billing-checkout') {
+    setError('');
+    setBusy(true);
+    try {
+      const response = await fetch('/api/staff/' + action, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [expectedWorkspaceHeader]: actor },
+        body: JSON.stringify(
+          action === 'billing-portal'
+            ? {}
+            : { plan, commitment: term, extraSeats: plan === 'Crew' ? extra : 0 }
+        ),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error?.message ?? 'Billing is unavailable.');
+      window.location.assign(result.portalUrl ?? result.checkoutUrl);
+    } catch (e) {
+      setError(message(e));
+      setBusy(false);
+    }
+  }
+  return (
+    <main className="page">
+      <h1>{t('Subscription')}</h1>
+      <p>
+        {t('Current subscription')} · {account.plan} · {systemValue(account.state)}
+      </p>
+      <fieldset className="panel form">
+        <legend>{t('Choose a plan')}</legend>
+        <label>
+          <span>
+            <input
+              type="radio"
+              name="plan"
+              value="Solo"
+              checked={plan === 'Solo'}
+              disabled={account.occupied > 1}
+              onChange={() => setPlan('Solo')}
+            />{' '}
+            Solo
+          </span>
+          <strong>{t('$39/month or $32/month billed annually')}</strong>
+          <span>{t('1 user · 250 SMS segments · 5 GiB storage · 50 AI credits')}</span>
+        </label>
+        <label>
+          <span>
+            <input
+              type="radio"
+              name="plan"
+              value="Crew"
+              checked={plan === 'Crew'}
+              onChange={() => setPlan('Crew')}
+            />{' '}
+            Crew
+          </span>
+          <strong>{t('$99/month or $82/month billed annually')}</strong>
+          <span>{t('10 users · 1,000 SMS segments · 25 GiB storage · 200 AI credits')}</span>
+          <span>{t('$10/month per additional user, up to 20 users total')}</span>
+        </label>
+        {plan === 'Crew' && (
+          <label>
+            {t('Additional billed seats')}
+            <input
+              type="number"
+              min={Math.max(0, account.occupied - 10)}
+              max={10}
+              value={Number.isNaN(extra) ? '' : extra}
+              onChange={(e) => setExtra(e.currentTarget.valueAsNumber)}
+            />
+          </label>
+        )}
+        <label>
+          {t('Billing frequency')}
+          <select value={term} onChange={(e) => setTerm(e.target.value)}>
+            <option value="month_to_month">{t('Monthly')}</option>
+            <option value="annual_prepaid">{t('Annually')}</option>
+          </select>
+        </label>
+        <p>
+          {t('Prices in USD.')} {term === 'annual_prepaid' ? t('Annual total') : t('Monthly total')} ·{' '}
+          {money(
+            (plan === 'Solo'
+              ? term === 'annual_prepaid'
+                ? 3200
+                : 3900
+              : (term === 'annual_prepaid' ? 8200 : 9900) + 1000 * (extra || 0)) *
+              (term === 'annual_prepaid' ? 12 : 1)
+          )}
+        </p>
+        <button
+          className="primary"
+          disabled={
+            busy ||
+            (plan === 'Crew' &&
+              (!Number.isInteger(extra) || extra < 0 || extra > 10 || 10 + extra < account.occupied))
+          }
+          onClick={() => open('billing-checkout')}
+        >
+          {t('Subscribe / Upgrade with Stripe')}
+        </button>
+      </fieldset>
+      <button disabled={busy || !account.hasBillingCustomer} onClick={() => open('billing-portal')}>
+        {t('Manage payment method & invoices')}
+      </button>
+      {error && <p role="alert">{t(error)}</p>}
     </main>
   );
 }

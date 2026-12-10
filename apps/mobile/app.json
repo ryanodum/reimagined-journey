@@ -62,7 +62,7 @@
           "isAndroidForegroundServiceEnabled": true
         }
       ],
-      "expo-notifications",
+      ["expo-notifications", {"enableBackgroundRemoteNotifications": true}],
       "./modules/fsm-vehicle/app.plugin.cjs",
       [
         "expo-speech-recognition",

@@ -43,8 +43,11 @@ export type Settlement =
       day: string;
     }
   | { kind: 'fee'; id: string; intent: string; currency: string; amount: string; day: string }
+  | { kind: 'refund'; unlinked: true; id: string; intent: string; refundRef: string; paymentIntentRef: string;
+      amountMinor: string; amount: string; currency: string; day: string }
   | {
       kind: 'refund';
+      unlinked?: false;
       id: string;
       intent: string;
       currency: string;
@@ -79,6 +82,8 @@ export type Settlement =
     };
 export type Part = {
   kind: 'charge' | 'refund' | 'dispute' | 'repayment' | 'adjustment' | 'instant_fee';
+  refund?: Extract<Settlement, {kind:'refund'}>;
+  paymentIntentRef?: string;
   source: string;
   balanceRef: string;
   gross: string;
@@ -211,7 +216,8 @@ function verifiedDispute(
   };
 }
 
-class StripeSettlements implements SettlementRail {
+export class RefundRejected extends SettlementError {}
+export class StripeSettlements implements SettlementRail {
   readonly api = connectedStripe();
   async get(m: Merchant, path: string): Promise<Wire> {
     const res = await this.api(m, 'GET', path);
@@ -224,13 +230,24 @@ class StripeSettlements implements SettlementRail {
       'charges/' + identifier(id, /^ch_[A-Za-z0-9]+$/) + '?expand%5B%5D=balance_transaction',
     );
   }
-  async available(_db: PoolClient, m: Merchant, currency: string) {
+  async readRefund(m: Merchant, id: string): Promise<Extract<Settlement, {kind:'refund'}> | null> {
+    const r = await this.get(m, 'refunds/' + identifier(id, /^re_[A-Za-z0-9]+$/));
+    if (r.id !== id) throw new SettlementError('Incorrect processor refund.');
+    if (r.status !== 'succeeded') return null;
+    const intent = identifier(r.payment_intent, /^pi_[A-Za-z0-9_]+$/);
+    const amount = num(r.amount);
+    if (BigInt(amount) <= 0n) throw new SettlementError('Invalid refund amount.');
+    const base = {kind:'refund' as const, id, intent, amount, currency: identifier(r.currency,/^[a-z]{3}$/i).toUpperCase(), day:day(stripeTime(r.created))};
+    if (!r.metadata?.fsm_refund) return {...base, unlinked:true, refundRef:id, paymentIntentRef:intent, amountMinor:amount};
+    return {...base, principal:r.metadata.fsm_principal, tip:r.metadata.fsm_tip, allocation:r.metadata.fsm_allocation || null, request:r.metadata.fsm_refund};
+  }
+  async available(_db: PoolClient | null, m: Merchant, currency: string) {
     const b = await this.get(m, 'balance');
     return (b.available as Wire[])
       .filter((c) => curr(c.currency) === currency)
       .reduce((sum, c) => sum + BigInt(num(c.amount)), 0n);
   }
-  async refund(_db: PoolClient, m: Merchant, o: RefundOrder) {
+  async refund(_db: PoolClient | null, m: Merchant, o: RefundOrder) {
     const body = new URLSearchParams({
       payment_intent: identifier(o.intent, /^pi_[A-Za-z0-9_]+$/),
       amount: String(BigInt(o.principal) + BigInt(o.tip)),
@@ -240,8 +257,11 @@ class StripeSettlements implements SettlementRail {
       'metadata[fsm_allocation]': o.allocation ?? '',
     });
     const r = await this.api(m, 'POST', 'refunds', body, o.id);
-    if (!r.ok) throw new SettlementError('The connected processor rejected the refund.');
-    return identifier(((await r.json()) as Wire).id, /^re_[A-Za-z0-9]+$/);
+    if (r.status === 400 || r.status === 402) throw new RefundRejected('The connected processor rejected the refund.');
+    if (!r.ok) throw new SettlementError('The refund is unconfirmed. Retry the same request.');
+    const result = (await r.json()) as Wire;
+    if (result.status === 'failed' || result.status === 'canceled') throw new RefundRejected('The processor did not complete the refund.');
+    return identifier(result.id, /^re_[A-Za-z0-9]+$/);
   }
   async evidence(
     m: Merchant,
@@ -260,7 +280,7 @@ class StripeSettlements implements SettlementRail {
     );
     if (!r.ok) throw new SettlementError('Processor evidence submission failed.');
   }
-  async facts(_db: PoolClient, m: Merchant, e: ProcessorEvent): Promise<Settlement[]> {
+  async facts(_db: PoolClient | null, m: Merchant, e: ProcessorEvent): Promise<Settlement[]> {
     if (e.account !== m.merchantRef) throw new SettlementError('Incorrect connected merchant.');
     const id = e.data.object.id;
     if (e.type === 'charge.succeeded' || e.type === 'charge.updated') {
@@ -290,26 +310,8 @@ class StripeSettlements implements SettlementRail {
       return list;
     }
     if (e.type === 'refund.created' || e.type === 'refund.updated') {
-      const r = await this.get(m, 'refunds/' + identifier(id, /^re_[A-Za-z0-9]+$/));
-      if (r.status !== 'succeeded') return [];
-      if (!r.metadata?.fsm_refund)
-        throw new SettlementError(
-          'Link this processor refund to its original local allocation before reconciliation.',
-        );
-      return [
-        {
-          kind: 'refund',
-          id: r.id,
-          intent: r.payment_intent,
-          currency: curr(r.currency),
-          amount: num(r.amount),
-          principal: r.metadata.fsm_principal,
-          tip: r.metadata.fsm_tip,
-          allocation: r.metadata.fsm_allocation || null,
-          request: r.metadata.fsm_refund,
-          day: day(r.created),
-        },
-      ];
+      const refund = await this.readRefund(m, id);
+      return refund ? [refund] : [];
     }
     if (['payout.paid','payout.failed','payout.canceled'].includes(e.type)) {
       const p = await this.get(m, 'payouts/' + identifier(id, /^po_[A-Za-z0-9]+$/));
@@ -335,17 +337,23 @@ class StripeSettlements implements SettlementRail {
             throw new SettlementError('Currency mismatch in payout allocation.');
           let source = String(b.source ?? ''),
             kind: Part['kind'];
+          let refund: Part['refund'];
           if (['charge', 'payment'].includes(b.type)) {
             kind = 'charge';
             source = (await this.charge(m, source)).payment_intent;
-          } else if (['refund', 'payment_refund'].includes(b.type)) kind = 'refund';
+          } else if (['refund', 'payment_refund'].includes(b.type)) {
+            kind = 'refund';
+            refund = await this.readRefund(m, source) ?? undefined;
+            if (!refund || refund.currency !== curr(p.currency) || BigInt(refund.amount) !== -BigInt(num(b.amount)))
+              throw new SettlementError('Payout does not match its processor refund.');
+          }
           else if (b.reporting_category === 'dispute' || b.reporting_category === 'dispute_reversal')
             kind = 'dispute';
           else if (b.type === 'financing_paydown') kind = 'repayment';
           else if (b.type === 'payout') continue;
           else if (b.type === 'stripe_fee' && p.method === 'instant') kind = 'instant_fee';
           else kind = 'adjustment';
-          parts.push({ kind, source, balanceRef: b.id, gross: num(b.amount), fee: num(b.fee) });
+          parts.push({ kind, source, ...(refund ? {refund, paymentIntentRef:refund.intent} : {}), balanceRef: b.id, gross: num(b.amount), fee: num(b.fee) });
         }
         if (!list.has_more) break;
         if (!list.data?.length) throw new SettlementError('Missing balance transaction cursor.');

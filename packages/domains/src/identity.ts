@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import {authorize,type AccountState,type Grant} from '../../policy/src/index.ts';
 
@@ -107,7 +107,7 @@ async function transaction<T>(
 
 export type WorkspaceChoice = { id: string; displayName: string };
 export type LoginInput = { email: string; password: string; tenantId?: string; deviceRef?: string };
-type IssuedSession = { accessToken: string; expiresAt: Date };
+type IssuedSession = { accessToken: string; expiresAt: Date; refreshToken: string; refreshExpiresAt: Date };
 type Selection = { requiresWorkspaceSelection: true; workspaces: WorkspaceChoice[] };
 
 async function verifyCredentials(pool: Pool, input: LoginInput) {
@@ -148,16 +148,43 @@ export async function login(identityPool: Pool, input: LoginInput): Promise<Issu
 
   // The public tenant prefix selects the RLS partition. The hash covers the
   // entire bearer, so changing that prefix invalidates even multi-tenant users.
-  const accessToken = 'fs1.' + account + '.' + randomBytes(32).toString('base64url');
+  const family = randomUUID();
+  const tokens = newTokens(account, family);
   return transaction(identityPool, account, async client => {
-    const result = await client.query<{ expires_at: Date }>(
-      'SELECT expires_at FROM fsm.issue_password_session($1,$2,$3,$4,$5)',
-      [account, identity.id, identity.password_hash, tokenDigest(accessToken), device],
+    const result = await client.query<SessionDates>(
+      'SELECT * FROM fsm.issue_refreshable_session($1,$2,$3,$4,$5,$6,$7)',
+      [account, identity.id, identity.password_hash, tokenDigest(tokens.accessToken), tokenDigest(tokens.refreshToken), family, device],
     );
-    const session = result.rows[0];
-    if (!session) throw new IdentityError();
-    return { accessToken, expiresAt: session.expires_at };
+    return issued(tokens, result.rows[0]);
   });
+}
+
+type SessionDates = { expires_at: Date; refresh_expires_at: Date };
+function newTokens(account: string, family: string) {
+  return {
+    accessToken: 'fs1.' + account + '.' + randomBytes(32).toString('base64url'),
+    refreshToken: 'fsr1.' + account + '.' + family + '.' + randomBytes(32).toString('base64url'),
+  };
+}
+function issued(tokens: ReturnType<typeof newTokens>, dates?: SessionDates): IssuedSession {
+  if (!dates) throw new IdentityError();
+  return { ...tokens, expiresAt: dates.expires_at, refreshExpiresAt: dates.refresh_expires_at };
+}
+export async function refreshSession(identityPool: Pool, refreshToken: string) {
+  if (typeof refreshToken !== 'string' || refreshToken.length !== 122) throw new IdentityError();
+  const [prefix, account, family, secret] = refreshToken.split('.');
+  if (prefix !== 'fsr1' || !account || !tenantFormat.test(account) || !family || !tenantFormat.test(family) ||
+      !secret || !tokenSecret.test(secret)) throw new IdentityError();
+  const tokens = newTokens(account, family);
+  const dates = await transaction(identityPool, account, async client => {
+    const result = await client.query<SessionDates>(
+      'SELECT * FROM fsm.rotate_session_tokens($1,$2,$3,$4,$5)',
+      [account, family, tokenDigest(refreshToken), tokenDigest(tokens.accessToken), tokenDigest(tokens.refreshToken)],
+    );
+    return result.rows[0];
+  });
+  // A stale replay can revoke the session. Commit that update before reporting rejection.
+  return issued(tokens, dates);
 }
 
 export async function authenticate(identityPool: Pool, accessToken: string): Promise<IdentityPrincipal & {preferredLocale:string}> {
@@ -185,8 +212,7 @@ export async function revokeSession(identityPool: Pool, accessToken: string): Pr
   const account = bearerTenant(accessToken);
   await transaction(identityPool, account, async client => {
     await client.query(
-      'UPDATE access_sessions SET revoked_at=now() WHERE tenant_id=$1 AND access_digest=$2 AND revoked_at IS NULL',
-      [account, tokenDigest(accessToken)],
+      'SELECT fsm.logout_session($1)', [tokenDigest(accessToken)],
     );
   });
 }
@@ -275,10 +301,11 @@ export async function resetPassword(identityPool: Pool, resetToken: string, newP
 /** The new bearer is capped at the source session's expiry and independently bound to the destination seat. */
 export async function switchLocationSession(identityPool:Pool,source:IdentityPrincipal,destination:string){
   if(!tenantFormat.test(destination))throw new IdentityError();
-  const target=destination.toLowerCase(),accessToken='fs1.'+target+'.'+randomBytes(32).toString('base64url');
+  const target=destination.toLowerCase(),family=randomUUID(),tokens=newTokens(target,family);
   return transaction(identityPool,source.tenantId,async db=>{
-    const row=(await db.query<{expires_at:Date}>('SELECT expires_at FROM fsm.switch_location_session($1,$2,$3)',[source.sessionId,target,tokenDigest(accessToken)])).rows[0];
+    const row=(await db.query<SessionDates>('SELECT * FROM fsm.switch_location_session($1,$2,$3,$4,$5)',
+      [source.sessionId,target,tokenDigest(tokens.accessToken),tokenDigest(tokens.refreshToken),family])).rows[0];
     if(!row)throw new IdentityError();
-    return {accessToken,tenantId:target,expiresAt:row.expires_at.toISOString()};
+    return {...tokens,tenantId:target,expiresAt:row.expires_at.toISOString(),refreshExpiresAt:row.refresh_expires_at.toISOString()};
   });
 }

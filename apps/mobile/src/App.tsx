@@ -42,7 +42,7 @@ import {
   onBrowserSignout,
   onSessionExpired,
   onOwnerHandoff,
-  enforceSessionExpiry,
+  enforceSessionExpiry, onOfflineAuthPending, setSessionOnline,
   UnsyncedWork,
   restore,
   SmsSignIn,
@@ -63,6 +63,9 @@ function Frame() {
   const [fonts, fontError] = useFonts(fieldworkFonts);
   const [fieldStart, setFieldStart] = useState<FieldTab>();
   const online = useFieldConnection();
+  const [offlineAuthPending,setOfflineAuthPending] = useState(false);
+  useEffect(()=>onOfflineAuthPending(setOfflineAuthPending),[]);
+  useEffect(()=>setSessionOnline(online),[online]);
   useEffect(() => {
     if (Platform.OS === 'web' && 'serviceWorker' in navigator) {
       void navigator.serviceWorker.register('/field-sw.js').catch(() => {});
@@ -336,9 +339,11 @@ function Frame() {
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.canvas }}>
         <StatusBar barStyle="dark-content" />
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          {(offlineAuthPending || !online) && <Notice text={t('Offline — syncing when reconnected')} />}
           <FieldDay
             key={viewer.tenantId + viewer.memberId}
             viewer={viewer}
+            offlineAuthPending={offlineAuthPending}
             drawing={setInk}
             newQuote={async (clientId,propertyId)=>{
               const q=await createQuote(clientId,propertyId,key.current([clientId,propertyId]));

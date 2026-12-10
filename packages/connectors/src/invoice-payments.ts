@@ -1,7 +1,7 @@
 import {AlternativeHostedPayments} from './alternative-payments.ts';
 import type { PoolClient } from 'pg';
 import type { Merchant } from './wallet.ts';
-import { connectedStripe, type StripeTransport } from './stripe-connect.ts';
+import { computeApplicationFeeMinor, connectedStripe, type StripeTransport } from './stripe-connect.ts';
 
 export interface InvoiceOrder {
   merchant: Merchant;
@@ -62,6 +62,12 @@ const meta = (o: InvoiceOrder) => ({
 });
 function tagged(body: URLSearchParams, o: InvoiceOrder, prefix: string) {
   for (const [k, v] of Object.entries(meta(o))) body.set(prefix + '[' + k + ']', v!);
+}
+function setApplicationFee(body: URLSearchParams, order: InvoiceOrder, channel?: string, checkout = false) {
+  if (order.merchant.provider === 'stripe') return;
+  const total = BigInt(order.principalMinor) + BigInt(order.tipMinor);
+  const fee = computeApplicationFeeMinor(total, channel, order.merchant);
+  if (fee > 0n) body.set(checkout ? 'payment_intent_data[application_fee_amount]' : 'application_fee_amount', String(fee));
 }
 type Intent = {
   customer?:string;payment_method?:string;next_action?:{type:string;redirect_to_url?:{url:string}};
@@ -185,6 +191,7 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
       body.set(k + '[price_data][unit_amount]', minor);
       body.set(k + '[price_data][product_data][name]', label);
     };
+    setApplicationFee(body, o, o.channel, true);
     line(0, o.quoteId ? 'Quote deposit' : 'Invoice payment', o.principalMinor);
     if (BigInt(o.tipMinor) > 0n) line(1, 'Tip', o.tipMinor);
     tagged(body, o, 'metadata');
@@ -199,7 +206,7 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
       expiresAt: new Date(session.expires_at * 1000).toISOString()
     };
   }
-  async readCheckout(_db: PoolClient, o: InvoiceOrder, ref: string): Promise<CheckoutResult> {
+  async readCheckout(_db: PoolClient | null, o: InvoiceOrder, ref: string): Promise<CheckoutResult> {
     if (!/^cs_[A-Za-z0-9_]+$/.test(ref)) throw new InvoiceRailError('Invalid checkout reference.');
     const s = await this.send<Session>(o, 'GET', 'checkout/sessions/' + ref + '?expand[]=payment_intent.latest_charge');
     this.session(s, o);
@@ -224,6 +231,7 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
       confirm: 'true',
       'payment_method_types[]': method.type ?? 'card'
     });
+    setApplicationFee(body, o, method.type);
     tagged(body, o, 'metadata');
     return checked(
       await this.send<Intent>(o, 'POST', 'payment_intents', body, o.attemptId + '/autopay', true),
@@ -237,6 +245,7 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
     back.searchParams.set('kind','invoice');back.searchParams.set('document',documentId(o));back.searchParams.set('savedPayment',o.attemptId);
     const body=new URLSearchParams({customer:method.customerRef,payment_method:method.methodRef,amount:(BigInt(o.principalMinor)+BigInt(o.tipMinor)).toString(),currency:o.currency.toLowerCase(),confirm:'true',return_url:back.href,
       'payment_method_types[]':method.type,'expand[]':'latest_charge'});
+    setApplicationFee(body, o, method.type);
     tagged(body,o,'metadata');
     const intent=await this.send<Intent>(o,'POST','payment_intents',body,o.attemptId+'/saved',true);
     if(intent.customer!==method.customerRef || intent.payment_method!==method.methodRef)
@@ -245,7 +254,7 @@ export class StripeInvoicePayments implements SavedInvoiceRail {
     if(next&&(new URL(next).protocol!=='https:'||new URL(next).username||new URL(next).password)) throw new InvoiceRailError('Invalid authentication redirect.');
     return {...checked(intent,o),actionUrl:next??null};
   }
-  retrieveIntent(_db: PoolClient, o: InvoiceOrder, ref: string) {
+  retrieveIntent(_db: PoolClient | null, o: InvoiceOrder, ref: string) {
     return this.readIntent(o,ref);
   }
   async readIntent(o: InvoiceOrder, ref: string) {

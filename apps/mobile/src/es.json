@@ -1,4 +1,8 @@
 {
+  "Offline — syncing when reconnected": "Sin conexión. Los cambios se sincronizarán al reconectarse.",
+  "Session renewed. Retry this request.": "Se renovó la sesión. Vuelve a intentarlo.",
+  "Session renewal is temporarily unavailable.": "Por el momento no se puede renovar la sesión.",
+  "Choose a cached assigned visit within the offline work window.": "Elige una visita asignada guardada en el dispositivo dentro del plazo para trabajar sin conexión.",
   "Enter a positive quantity.": "Introduce una cantidad positiva.",
   "Review earlier work": "Revisar el trabajo anterior",
   "Resume terminal attempt": "Reanudar el intento de cobro",

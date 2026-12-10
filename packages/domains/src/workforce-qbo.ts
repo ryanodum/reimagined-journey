@@ -202,7 +202,7 @@ export async function drainQboPayroll(db: PoolClient, t: string) {
    JOIN members authorizer ON(authorizer.tenant_id,authorizer.id)=(p.tenant_id,p.requested_by) AND authorizer.state='active' AND authorizer.role_key IN('owner','admin')
    JOIN tenants ta ON ta.id=p.tenant_id AND ta.access_state='open' AND ta.country IN('US','CA')
    JOIN subscriptions subs ON subs.tenant_id=p.tenant_id AND subs.valid_during @> statement_timestamp() AND subs.state IN('paid','trial')
-    AND (subs.plan IN('Connect','Grow','Plus') OR subs.plan='Custom' AND subs.signed_contract_ref IS NOT NULL AND subs.custom_base_plan IN ('Connect','Grow','Plus'))
+    AND (subs.plan IN('Solo','Crew','Connect','Grow','Plus') OR subs.plan='Custom' AND subs.signed_contract_ref IS NOT NULL AND subs.custom_base_plan IN ('Connect','Grow','Plus'))
    WHERE p.tenant_id=$1 AND c.active AND c.payroll_enabled AND c.provider='qbo'
    AND lower(trim(mp.verified_employee_name))=lower(trim(m.display_name)) AND e.approved_at IS NOT NULL AND p.status IN('queued','retry') AND coalesce(s.retry_at,now())<=now()
    ORDER BY p.local_date,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED`,

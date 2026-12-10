@@ -4,6 +4,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { apiOrigin, graphPath, staffCookie } from '../../../../lib/origin';
 
 const paths: Record<string, string> = {
+  signup: '/v1/session/signup',
+  'billing-checkout': '/v1/billing/checkout',
+  'billing-portal': '/v1/billing/portal',
+  connectOnboard: '/v1/payments/connect/onboard',
+  connectRefresh: '/v1/payments/connect/refresh',
+  connectStatus: '/v1/payments/connect/status',
   login: '/v1/session/login',
   workspaces: '/v1/session/workspaces',
   beginOwnership: '/v1/team/ownership/begin',
@@ -49,15 +55,16 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
   }
   if (!sameOrigin || request.headers.get('sec-fetch-site') === 'cross-site')
     return error('This action requires the staff workspace.', 403);
-  if (!request.headers.get('content-type')?.startsWith('application/json'))
+  if (action !== 'connectStatus' && !request.headers.get('content-type')?.startsWith('application/json'))
     return error('Send a JSON request.', 415);
 
   const token = request.cookies.get(staffCookie)?.value;
-  const publicAction=['login','workspaces','confirmLogin','recover','recoverPhone','confirmRecoveredPhone','resetPassword','invitationPreview','invitationAccept'].includes(action);
+  const publicAction=['signup','login','workspaces','confirmLogin','recover','recoverPhone','confirmRecoveredPhone','resetPassword','invitationPreview','invitationAccept'].includes(action);
   if (!publicAction && !token) return error('Sign in to continue.', 401);
-  const headers = new Headers({ ...signedIngressHeaders(request.headers, 'POST', paths[action]), 'content-type': 'application/json' });
+  const method = action === 'connectStatus' ? 'GET' : 'POST';
+  const headers = new Headers({ ...signedIngressHeaders(request.headers, method, paths[action]), 'content-type': 'application/json' });
   const expectedActor = request.headers.get(expectedWorkspaceHeader);
-  if (action === 'graphql' && expectedActor !== null) headers.set(expectedWorkspaceHeader, expectedActor);
+  if (['graphql','billing-checkout','billing-portal'].includes(action) && expectedActor !== null) headers.set(expectedWorkspaceHeader, expectedActor);
   const trustedDevice=request.cookies.get('fw_owner_device')?.value;
   if((action==='login'||action==='switchLocation')&&trustedDevice)headers.set('x-fieldwork-device-trust',trustedDevice);
   if (!publicAction && token) headers.set('authorization', 'Bearer ' + token);
@@ -65,10 +72,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
   if (Number(request.headers.get('content-length') ?? 0) > maxBytes)
     return error('Request is too large.', 413);
   const reader = request.body?.getReader();
-  if (!reader) return error('Send a JSON request.', 400);
+  if (!reader && method !== 'GET') return error('Send a JSON request.', 400);
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
+  while (reader) {
     const chunk = await reader.read();
     if (chunk.done) break;
     total += chunk.value.byteLength;
@@ -112,9 +119,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
   let result: Response;
   try {
     result = await fetch(apiOrigin() + paths[action], {
-      method: 'POST',
+      method,
       headers,
-      body,
+      body: method === 'GET' ? undefined : body,
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(deadline),
@@ -123,7 +130,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
     return error('The workspace service is unavailable. Try again.', 503);
   }
   if((action==='login'||action==='switchLocation')&&result.status===202)return NextResponse.json(await result.json(),{status:202,headers:cacheHeaders});
-  if ((action === 'login'||action==='confirmLogin'||action==='switchLocation'||action==='invitationAccept') && result.ok) {
+  if ((action === 'signup'||action === 'login'||action==='confirmLogin'||action==='switchLocation'||action==='invitationAccept') && result.ok) {
     const { accessToken, expiresAt,deviceProof } = (await result.json()) as { accessToken: string; expiresAt: string;deviceProof?:string };
     const response = NextResponse.json({ ok: true, workspaceId: accessToken.split('.')[1] }, { headers: cacheHeaders });
     if(deviceProof)response.cookies.set('fw_owner_device',deviceProof,{path:'/api/staff',maxAge:2592000,httpOnly:true,sameSite:'strict',secure:request.nextUrl.protocol==='https:'});

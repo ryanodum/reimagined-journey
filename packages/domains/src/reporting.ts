@@ -93,7 +93,7 @@ function available(p: TrustedPolicyContext, d: ReportDataset) {
   const cost =
     price &&
     grantedScope(p.grants, 'margin', 'read') === 'all' &&
-    ['Grow', 'Plus'].includes(
+    ['Grow', 'Plus', 'Solo', 'Crew'].includes(
       String(
         p.account.subscription?.plan === 'Custom'
           ? p.account.subscription.customAgreement?.basePlan

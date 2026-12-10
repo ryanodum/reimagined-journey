@@ -177,13 +177,12 @@ test('Workforce state at payroll and dispatch boundaries', async (t) => {
             phone = await open();
             const cached = (await phone.store.snapshot())!.visits[0];
             assert.equal(currentVisitTimer(cached, await phone.store.queue()), timerId);
-            await assert.rejects(
-              phone.store.enqueue(visit.id, { kind: 'add_note', body: 'New work', assetIds: [] }),
-              /today/,
-            );
+            await phone.store.saveDraft(visit.id, 'Overnight observation');
+            assert.equal((await phone.store.draft(visit.id)).body,'Overnight observation');
+            await phone.store.saveDraft(visit.id, '');
             await assert.rejects(
               phone.store.enqueue(visit.id, { kind: 'complete_visit', acceptWarnings: true }),
-              /today/,
+              /running timer/,
             );
             await assert.rejects(
               phone.store.enqueue(visit.id, {
@@ -192,7 +191,7 @@ test('Workforce state at payroll and dispatch boundaries', async (t) => {
                 timerId: randomUUID(),
                 instant: to,
               }),
-              /today/,
+              /running timer/,
             );
             await assert.rejects(
               phone.store.enqueue(visit.id, {

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { authorize, grantedScope } from '../../policy/src/index.ts';
 import { crmMutation } from './crm.ts';
+import { notifyDispatch } from './dispatch-commands.ts';
 import { minor, quantityUnits } from './quote-pricing.ts';
 import {
   activeMembers,
@@ -282,18 +283,23 @@ async function setTeam(db: PoolClient, ctx: JobContext, j: string, ids: string[]
       AND (old.tenant_id,old.job_id,old.member_id)=(v.tenant_id,v.job_id,a.member_id) AND a.source_crew_id IS NULL AND v.tenant_id=$1 AND v.job_id=$2 AND NOT(a.member_id=ANY($3::uuid[]))`,
       [t, j, members],
     );
-    await db.query(
+    const assigned = await db.query<{ item: string; member: string }>(
       `INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id) SELECT $1,v.schedule_item_id,n FROM visits v
       JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id) CROSS JOIN unnest($3::uuid[]) n
       WHERE v.tenant_id=$1 AND v.job_id=$2 AND s.state='open' AND NOT EXISTS(SELECT FROM job_team_members m WHERE(m.tenant_id,m.job_id,m.member_id)=(v.tenant_id,v.job_id,n))
-      ORDER BY v.schedule_item_id,n ON CONFLICT DO NOTHING`,
+      ORDER BY v.schedule_item_id,n ON CONFLICT DO NOTHING RETURNING schedule_item_id AS item,member_id AS member`,
       [t, j, members],
     );
-    await db.query(
+    const updated = await db.query<{ item: string; visit: string; version: number }>(
       `UPDATE schedule_items s SET version=version+1 FROM visits v WHERE (s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
-      AND v.tenant_id=$1 AND v.job_id=$2 AND s.state='open'`,
+      AND v.tenant_id=$1 AND v.job_id=$2 AND s.state='open' RETURNING s.id AS item,v.id AS visit,s.version::int`,
       [t, j],
     );
+    const visits = new Map(updated.rows.map(row => [row.item, row]));
+    await notifyDispatch(db, t, assigned.rows.flatMap(({item, member}) => {
+      const row = visits.get(item);
+      return row ? [{member, visit: row.visit, version: row.version, kind: 'field_dispatch'}] : [];
+    }));
   }
   await db.query('DELETE FROM job_team_members WHERE tenant_id=$1 AND job_id=$2', [t, j]);
   await db.query(

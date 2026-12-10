@@ -1,3 +1,4 @@
+import { registerBackgroundSync } from './background-sync';
 import { DayOverview } from './DayOverview';
 import { FieldTimesheet } from './FieldTimesheet';
 import { f, FieldBack, FieldDock, FieldIcon, readableDay, SyncBadge, type FieldTab } from './FieldChrome';
@@ -23,7 +24,7 @@ import type {
   FieldCommandBody,
 } from '../../../../packages/contracts/src/field-offline';
 import type { QueueEntry, QueuedNoteReview, StoredPhoto } from '../../../../packages/domains/src/field-sync-store';
-import { dayAt, currentVisitTimer } from '../../../../packages/domains/src/field-sync-store';
+import { dayAt, currentVisitTimer, withinOfflineWindow } from '../../../../packages/domains/src/field-sync-store';
 import { fieldStorage } from './local';
 import { snapshot, transport, collectible, collect, type CollectibleInvoice } from './field-api';
 import { pickPhotos } from './photo';
@@ -82,7 +83,7 @@ export function FieldDay({
   viewer,
   drawing,
   tools,
-  initialTab,manualSync=0,newQuote,
+  initialTab,manualSync=0,newQuote,offlineAuthPending=false,
 }: {
   viewer: Viewer;
   drawing: (v: boolean) => void;
@@ -90,6 +91,7 @@ export function FieldDay({
   newQuote: (client:string,property:string|null)=>Promise<void>;
   initialTab?: FieldTab;
   manualSync?:number;
+  offlineAuthPending?:boolean;
 }) {
   // Browser reload can interrupt a pending SQLite write. Keep just navigation in
   // this tab's synchronous session storage, using the same tenant/member partition.
@@ -148,7 +150,14 @@ export function FieldDay({
     scroll.current?.scrollTo({ y: 0, animated: false });
   };
 
-  const online = useFieldConnection();
+  const online = useFieldConnection() && !offlineAuthPending;
+  useEffect(() => {
+    let closed = false, dispose: (() => void) | undefined;
+    void registerBackgroundSync().then(remove => {
+      if (closed) remove(); else dispose=remove;
+    }).catch(e=>{if (!closed) setError(describe(e));});
+    return () => {closed=true; dispose?.();};
+  },[viewer.tenantId,viewer.memberId]);
   const [cache, setCache] = useState<Cache | null>(null),
     [snap, setSnap] = useState<FieldSnapshot | null>(null),
     [ops, setOps] = useState<QueueEntry[]>([]),
@@ -373,8 +382,9 @@ export function FieldDay({
       if (timerId) overnight.push({ visitId: v.id, title: v.title, timerId });
     }
   }
-  const visit = visits.find((v) => v.id === selected) ?? null;
-  const reviewedVisit = visits.find((v) => v.id === noteReview?.visitId);
+  const available = (snap?.visits ?? []).filter(v => withinOfflineWindow(v.localDay,localDays.get(v.timezone)!));
+  const visit = available.find((v) => v.id === selected) ?? null;
+  const reviewedVisit = available.find((v) => v.id === noteReview?.visitId);
   const review = reviewedVisit?.allowNotes && !reviewedVisit.completed && reviewedVisit.version === noteReview?.version ? noteReview : null;
   const completed = new Set(
     visits
@@ -471,6 +481,9 @@ export function FieldDay({
             }).catch(e => setError(describe(e)))}>{t('Stop timer')}</Button>
           </View>
         ))}
+        {!showQueue && !selected && tab==='Today' && available.filter(v => v.localDay < localDays.get(v.timezone)!).map(v => (
+          <Button key={v.id} onPress={()=>openVisit(v.id)}>{v.title + ' · ' + readableDay(v.localDay)}</Button>
+        ))}
         {!showQueue && tab==='Today' && Object.values(earlier).some(lines=>lines.length>0) && <Button onPress={queuePage}>{t('Review earlier work')}</Button>}
         {busy && !snap && <Loading />}
         {!snap && !busy && tab === 'Today' && (
@@ -493,7 +506,7 @@ export function FieldDay({
             </Text>
             {Object.entries(earlier).filter(([,details])=>details.length).map(([id,details])=>
               <View key={id} style={s.panel}><Heading small>{snap?.visits.find(v=>v.id===id)?.title}</Heading>
-                <Notice text={t('Earlier visit. Review this work with your supervisor before retrying.')} />
+                {!available.some(v => v.id === id) && <Notice text={t('Earlier visit. Review this work with your supervisor before retrying.')} />}
                 {details.map((line,i)=><Text key={i} selectable>{line}</Text>)}
               </View>)}
             <View style={f.list}>
@@ -536,7 +549,7 @@ export function FieldDay({
                             try {await cache?.store.splitNote(o.id);await reload();}catch(e){setError(describe(e));}
                           }}>{t('Split into notes of 25 attachments')}</Button>
                         : o.body.kind === 'add_note' && fieldNoteTooLong(o.body.body) ? (
-                          visits.some((v) => v.id === o.visitId && v.allowNotes && !v.completed) &&
+                          available.some((v) => v.id === o.visitId && v.allowNotes && !v.completed) &&
                           (!online || freshness === 'current') &&
                           <QueuedNoteRepair original={o.body.body} hasPhotos={!!o.photoHashes.length} busy={busy} save={async (value) => {
                             if (!cache) return;
@@ -546,7 +559,7 @@ export function FieldDay({
                               if (active.current) void synchronize(true);
                             } catch (e) { setError(describe(e)); }
                           }} />
-                        ) : online && freshness === 'current' && !visits.some(v => v.id === o.visitId) ? (
+                        ) : online && freshness === 'current' && !available.some(v => v.id === o.visitId) ? (
                           <Text style={s.small}>{t('This visit is absent from your current schedule. Review the change before discarding it.')}</Text>
                         ) : <Button
                           disabled={!online || busy}
@@ -671,7 +684,7 @@ export function FieldDay({
             key={tab}
             online={online}
             today={day}
-            cached={visits}
+            cached={tab === 'Clients' ? available : visits}
             openVisit={openVisit}
             mode={tab === 'Schedule' ? 'itinerary' : 'search'}
           />

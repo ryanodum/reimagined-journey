@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {authorize, commercialFacts, grantedScope} from '../src/index.ts';
+import {authorize, authorizeNamed, commercialFacts, grantedScope} from '../src/index.ts';
 import authorization from '../../../architecture/authorization.json' with {type:'json'};
 import entitlements from '../../../architecture/entitlements.json' with {type:'json'};
 
@@ -247,3 +247,26 @@ test('a linked original-branch member change uses a named team grant without con
   assert.equal(check({...linked,principal:{...linked.principal,role:'manager'}}).allowed,false);
   assert.equal(check({...linked,grants:[grant('team','configure'),grant('team','configure','all','deny','override')]}).allowed,false);
 });
+
+for (const plan of ['Solo','Crew']) for (const status of ['trial','paid']) {
+  test(plan+' '+status+' includes core Fieldwork features and keeps separate offers gated',()=>{
+    const ctx=makeCtx();
+    ctx.account.subscription={plan,status,startsAt,endsAt:status==='trial'?'2026-12-07T00:00:00Z':null};
+    ctx.account.connections=[{provider:'qbo',state:'authorized',authorizerActive:true}];
+    ctx.grants.push(grant('pipeline','read'),grant('memberships','read'),grant('pricing','read'),
+      grant('jobs','read'),grant('reports','read'));
+    const facts=commercialFacts(ctx,read());
+    for (const id of ['FIN-081','OPS101','FIN-016','FIN-015','FIN-049','AP-059','OPS001','OPS105','OPS119']) {
+      const offer=entitlements.features[id];
+      assert(offer.anyTenancyOffer.some(branch=>branch.every(k=>facts.has(k))) && offer.requiresAll.every(k=>facts.has(k)),id);
+    }
+    assert(authorize(ctx,read('AP-059')).allowed);
+    assert(authorizeNamed(ctx,'readMemberships',read('OPS001')).allowed);
+    for (const name of ['offer.marketing_suite','offer.receptionist','offer.bookkeeping','contract.central'])
+      assert.equal(facts.has(name),false,name);
+    if (status==='trial') {
+      ctx.account.subscription.endsAt='2026-12-07T00:00:01Z';
+      assert.equal(commercialFacts(ctx,read()).size,0);
+    }
+  });
+}

@@ -194,6 +194,8 @@ export function priceInvoiceSnapshot(i: IssueInput, tax: NonNullable<IssueInput[
     l.lineDiscount=discounts[index]!.line; l.global=discounts[index]!.global;
     l.base=l.gross-l.lineDiscount;
   }
+  const denominator = 10000000n;
+  const jurisdictions = new Map<string, { line: typeof lines[number]; tax: {rate: TaxRate; amount: bigint}; remainder: bigint }[]>();
   for (const l of lines)
     if (l.item.taxable) {
       if (
@@ -212,11 +214,29 @@ export function priceInvoiceSnapshot(i: IssueInput, tax: NonNullable<IssueInput[
             ]
           : rates;
       for (const r of exact) {
-        const value = rounded((l.base - l.global) * scaled(r.rate, 7), 10000000n);
-        l.taxes.push({ rate: r, amount: value });
-        l.tax += value;
+        const rate = scaled(r.rate, 7);
+        const numerator = (l.base - l.global) * rate;
+        // Floor even negative adjustments so all remainders are in [0, denominator).
+        const remainder = ((numerator % denominator) + denominator) % denominator;
+        const tax = {rate: r, amount: (numerator - remainder) / denominator};
+        l.taxes.push(tax);
+        const key = JSON.stringify([r.id, r.name, String(rate)]);
+        const group = jurisdictions.get(key) ?? [];
+        group.push({line: l, tax, remainder});
+        jurisdictions.set(key, group);
       }
     }
+  for (const group of jurisdictions.values()) {
+    const floors = group.reduce((sum, row) => sum + row.tax.amount, 0n);
+    const remainder = group.reduce((sum, row) => sum + row.remainder, 0n);
+    const extra = rounded(floors * denominator + remainder, denominator) - floors;
+    // Stable sort breaks ties in invoice line order.
+    group.sort((a, b) => Number(b.remainder - a.remainder));
+    for (const [index, row] of group.entries()) {
+      if (BigInt(index) < extra) row.tax.amount++;
+      row.line.tax += row.tax.amount;
+    }
+  }
   const subtotal = lines.reduce((a, l) => a + l.gross, 0n),
     discount = lines.reduce((a, l) => a + l.lineDiscount + l.global, 0n),
     taxes = lines.reduce((a, l) => a + l.tax, 0n),

@@ -8,6 +8,10 @@ export interface Merchant {
   merchantRef: string;
   credentialRef: string;
   country: string;
+  platformFeeBps?: number;
+  platformFeeFixedMinor?: number;
+  achFeeBps?: number;
+  achFeeCapMinor?: number;
 }
 export interface SetupSession {
   sessionRef: string;

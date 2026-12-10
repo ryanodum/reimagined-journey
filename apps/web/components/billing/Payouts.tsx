@@ -7,6 +7,7 @@ import { useBillingMutation } from './commands';
 type Workspace = {
   currency: string;
   canConfirmPricing: boolean;
+  instantPayoutFeeBps: number;
   cards: { destination: string; lastFour: string; limitMinor: string }[];
   pending: {
     paymentId: string;
@@ -66,10 +67,11 @@ export function Payouts() {
   try {
     net = BigInt(minor(value, data?.currency ?? 'USD'));
   } catch {}
-  const fee = (net + 50n) / 100n;
+  const feeBps = data?.instantPayoutFeeBps ?? 0;
+  const fee = (net * BigInt(feeBps) + 5000n) / 10000n;
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy || activity.stale || !data || !card || fee <= 0n) return;
+    if (busy || activity.stale || !data || !card || net <= 0n) return;
     setBusy(true);
     setError('');
     setNotice('');
@@ -125,7 +127,7 @@ export function Payouts() {
             >
               <h2>Instant payout pricing</h2>
               <label>
-                <input type="checkbox" required /> I configured a 1% instant-payout application fee for this
+                <input type="checkbox" required /> I configured a {feeBps / 100}% instant-payout application fee for this
                 connected account in Stripe.
               </label>
               <div>
@@ -160,14 +162,14 @@ export function Payouts() {
               </label>
               {net > 0n && (
                 <p>
-                  Fee (1%) {amount(String(fee), data.currency)} · Total from balance{' '}
+                  Fee ({feeBps / 100}%) {amount(String(fee), data.currency)} · Total from balance{' '}
                   {amount(String(net + fee), data.currency)}
                 </p>
               )}
               <div>
                 <button
                   className="primary"
-                  disabled={busy || activity.stale || !card || fee <= 0n || net > BigInt(card.limitMinor)}
+                  disabled={busy || activity.stale || !card || net <= 0n || net > BigInt(card.limitMinor)}
                 >
                   Request instant payout
                 </button>

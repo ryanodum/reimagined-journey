@@ -1,9 +1,10 @@
 import type { Pool, PoolClient } from 'pg';
 import { fieldParent, fieldDecision } from '../../../packages/domains/src/field-records-access.ts';
-import { authorizeNamed } from '../../../packages/policy/src/index.ts';
+import { authorize, authorizeNamed } from '../../../packages/policy/src/index.ts';
 import type { FieldParent } from '../../../packages/contracts/src/field-records.ts';
 import { memberPolicyColumns, policyFromMemberRow, type LiveRow } from '../../api/src/staff-context.ts';
 type Row = {
+  event_kind?: 'field_dispatch' | 'field_reschedule';
   mention_id: string;
   device_id: string;
   member_id: string;
@@ -18,7 +19,7 @@ type Row = {
   attempts: number;
   expired: boolean;
 };
-type Payload = { title: string; body: string; data: { type: 'field_mention' }; channelId: string };
+type Payload = { title: string; body: string; data: { type: 'field_mention' } | { type:'field_dispatch'|'field_reschedule'; visitId:string }; channelId: string };
 type Result = { state: 'queued' | 'ticket' | 'delivered' | 'failed'; ticket?: string; error?: string };
 type ExpoReply = { status?: string; id?: string; details?: { error?: string } };
 interface FieldPushRail {
@@ -26,6 +27,11 @@ interface FieldPushRail {
 }
 const simulator: FieldPushRail = {
   async deliver(db, t, r, message) {
+    if (r.event_kind) {
+      await db.query('UPDATE fsm.field_dispatch_jobs SET push_mailbox_payload=$3 WHERE tenant_id=$1 AND id=$2',
+        [t,r.mention_id,message]);
+      return {state:'delivered'};
+    }
     await db.query(
       'INSERT INTO field_push_mailbox(tenant_id,mention_id,device_id,payload) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
       [t, r.mention_id, r.device_id, message]
@@ -46,7 +52,7 @@ const expo: FieldPushRail = {
             : {}),
         },
         body: JSON.stringify(
-          checking ? { ids: [r.ticket] } : { ...message, to: r.token, sound: 'default', ttl: 3600 }
+          checking ? { ids: [r.ticket] } : { ...message, ...(r.event_kind ? {_contentAvailable:true} : {}), to: r.token, sound: 'default', ttl: 3600 }
         ),
         signal: AbortSignal.timeout(7000),
       });
@@ -91,6 +97,9 @@ async function allowed(db: PoolClient, t: string, r: Row) {
       { policy, actor: { tenantId: t, memberId: r.member_id, roleKey: row.role } },
       { kind: r.kind, id: r.parent_id }
     );
+    if (r.event_kind) return authorize(parent.policy, {
+      featureId:'OPS065',surface:'api',operation:'read',target:parent.target
+    }).allowed;
     fieldDecision(parent, 'OPS068', 'read', 'readFieldNotes');
     return authorizeNamed(policy, 'myFieldMentions', {
       featureId: 'OPS071',
@@ -123,20 +132,42 @@ export async function drainFieldPush(pool: Pool, t: string) {
       ORDER BY p.next_attempt,p.mention_id LIMIT 1 FOR UPDATE OF p,s SKIP LOCKED`,
         [t]
       )
-    ).rows[0];
+    ).rows[0] ?? (await db.query<Row>(`
+      SELECT p.id mention_id,p.topic event_kind,s.device_id,s.member_id,'visit' kind,
+        (p.payload->>'visitId')::uuid parent_id,d.locale,s.mode,s.token,p.push_ticket ticket,
+        CASE WHEN p.push_ticket IS NULL THEN 'queued' ELSE 'ticket' END state,
+        p.attempt_count attempts,p.recorded_at<now()-interval '23 hours' expired,
+        (s.enabled AND s.revision=(p.payload->>'revision')::bigint AND s.member_id=(p.payload->>'memberId')::uuid
+         AND s.member_id=d.member_id AND d.revoked_at IS NULL AND a.member_id=s.member_id AND a.revoked_at IS NULL
+         AND EXISTS (SELECT FROM visits v JOIN schedule_items i ON (i.tenant_id,i.id)=(v.tenant_id,v.schedule_item_id)
+           JOIN schedule_assignments sa ON (sa.tenant_id,sa.schedule_item_id)=(i.tenant_id,i.id)
+           WHERE v.tenant_id=p.tenant_id AND v.id=(p.payload->>'visitId')::uuid AND sa.member_id=s.member_id AND i.state='open')) eligible
+      FROM fsm.field_dispatch_jobs p JOIN field_push_subscriptions s ON s.tenant_id=p.tenant_id AND s.device_id=(p.payload->>'deviceId')::uuid
+      JOIN field_devices d ON (d.tenant_id,d.id)=(s.tenant_id,s.device_id)
+      JOIN access_sessions a ON (a.tenant_id,a.id)=(s.tenant_id,s.session_id)
+      WHERE p.tenant_id=$1 AND p.published_at IS NULL AND p.dead_at IS NULL AND p.next_attempt_at<=now()
+      ORDER BY p.next_attempt_at,p.id LIMIT 1 FOR UPDATE OF p,s SKIP LOCKED`,[t])).rows[0];
     if (!r) {
       await db.query('COMMIT');
       return false;
     }
     const keys = [t, r.mention_id, r.device_id];
     if ((r.mode === 'simulator' && process.env.NODE_ENV === 'production') || r.expired || !(await allowed(db, t, r))) {
-      await db.query(
+      if (r.event_kind) await db.query("UPDATE fsm.field_dispatch_jobs SET dead_at=now(),last_error_code='cancelled' WHERE tenant_id=$1 AND id=$2",[t,r.mention_id]);
+      else await db.query(
         "UPDATE field_mention_pushes SET state='cancelled' WHERE tenant_id=$1 AND mention_id=$2 AND device_id=$3",
         keys
       );
     } else {
       const rail = r.mode === 'simulator' ? simulator : expo;
-      const payload: Payload = {
+      const spanish = r.locale.startsWith('es');
+      const payload: Payload = r.event_kind ? {
+        title:'Fieldwork', channelId:'dispatch',
+        body:r.event_kind==='field_dispatch'
+          ? (spanish ? 'Tienes una nueva visita asignada.' : 'You have a newly assigned visit.')
+          : (spanish ? 'El horario de tu visita cambió.' : 'Your visit schedule has changed.'),
+        data:{type:r.event_kind,visitId:r.parent_id},
+      } : {
         title: 'Fieldwork',
         body: r.locale.startsWith('es')
           ? 'Te mencionaron en una nota de trabajo.'
@@ -145,7 +176,13 @@ export async function drainFieldPush(pool: Pool, t: string) {
         data: { type: 'field_mention' },
       };
       const o = await rail.deliver(db, t, r, payload);
-      await db.query(
+      const delay = o.state === 'ticket' ? 900 : Math.min(1200,15 * 2 ** Math.min(r.attempts,8));
+      if (r.event_kind) await db.query(`UPDATE fsm.field_dispatch_jobs SET
+        attempt_count=attempt_count+1,next_attempt_at=now()+make_interval(secs=>$3),
+        push_ticket=CASE WHEN $4='ticket' THEN coalesce($5,push_ticket) END,last_error_code=$6,
+        published_at=CASE WHEN $4='delivered' THEN now() END, dead_at=CASE WHEN $4='failed' THEN now() END
+        WHERE tenant_id=$1 AND id=$2`,[t,r.mention_id,delay,o.state,o.ticket??null,o.error??null]);
+      else await db.query(
         `UPDATE field_mention_pushes SET state=$4,ticket=coalesce($5,ticket),last_error=$6,attempts=attempts+1,
         next_attempt=now()+make_interval(secs=>$7) WHERE tenant_id=$1 AND mention_id=$2 AND device_id=$3`,
         [
@@ -153,7 +190,7 @@ export async function drainFieldPush(pool: Pool, t: string) {
           o.state,
           o.ticket ?? null,
           o.error ?? null,
-          o.state === 'ticket' ? 900 : Math.min(1200, 15 * 2 ** Math.min(r.attempts, 8)),
+          delay,
         ]
       );
       if (o.error === 'device_unregistered')

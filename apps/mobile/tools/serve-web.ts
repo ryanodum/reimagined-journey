@@ -47,7 +47,8 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
       .split('; ')
       .some((value) => value.startsWith(cookie + '=') && value.length > cookie.length + 1);
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
-    res.end(JSON.stringify({ authenticated }));
+    const refreshable = (req.headers.cookie ?? '').split('; ').some(c => /^fw_mobile_refresh=fsr1\./.test(c));
+    res.end(JSON.stringify({authenticated,refreshable}));
     return;
   }
   const media = /^\/v1\/quotes\/[\da-f-]{36}\/media\/(line|intro|gallery|attachment|[\da-f-]{36})$/i.exec(
@@ -55,6 +56,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
   );
   const allowed = new Map([
     ['/v1/session/login', 'POST'],
+    ['/v1/session/refresh', 'POST'],
     ['/v1/security/verify-staff', 'POST'],
     ['/v1/security/confirm-login', 'POST'],
     ['/v1/credential/recover', 'POST'],
@@ -122,7 +124,7 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     .split('; ')
     .find((c) => c.startsWith(cookie + '='))
     ?.slice(cookie.length + 1);
-  if (!['/v1/session/login','/v1/security/confirm-login','/v1/credential/recover','/v1/credential/reset'].includes(path) && !bearer) return fail(res, 401, 'Sign in to continue.');
+  if (!['/v1/session/login','/v1/session/refresh','/v1/security/confirm-login','/v1/credential/recover','/v1/credential/reset'].includes(path) && !bearer) return fail(res, 401, 'Sign in to continue.');
   const trusted=(req.headers.cookie??'').split('; ').find(c=>c.startsWith('fw_mobile_device='))?.slice('fw_mobile_device='.length);
   if(['/v1/session/login','/v1/session/switch-location'].includes(path)&&trusted)headers.set('x-fieldwork-device-trust',trusted);
   if (bearer) headers.set('authorization', 'Bearer ' + bearer);
@@ -159,7 +161,11 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
     signal: AbortSignal.any([deadline, disconnected.signal]),
   };
   if (method !== 'GET') {
-    options.body = body() as unknown as BodyInit;
+    if (path === '/v1/session/refresh') {
+      const refreshToken = (req.headers.cookie ?? '').split('; ').find(c => c.startsWith('fw_mobile_refresh='))?.slice('fw_mobile_refresh='.length);
+      options.body = JSON.stringify({refreshToken});
+      headers.set('content-type','application/json');
+    } else options.body = body() as unknown as BodyInit;
     options.duplex = 'half';
   }
   try {
@@ -175,12 +181,14 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
       return;
     }
     if (
-      (path === '/v1/session/login' ||
+      (path === '/v1/session/refresh' || path === '/v1/session/login' ||
         path === '/v1/security/confirm-login' ||
         path === '/v1/session/switch-location') &&
       upstream.ok
     ) {
       const data = (await upstream.json()) as {
+        refreshToken?: string;
+        refreshExpiresAt?: string;
         accessToken: string;
         expiresAt: string;
         serverNow?: string;
@@ -188,17 +196,18 @@ async function proxy(req: IncomingMessage, res: ServerResponse, path: string) {
         viewer?: { memberId: string; tenantId: string; roleKey: string };
       };
       res.setHeader('Set-Cookie', [
-        cookie + '=' + data.accessToken + '; Expires=' + new Date(data.expiresAt).toUTCString() + cookieFlags,
+        cookie + '=' + data.accessToken + '; Expires=' + new Date(data.refreshExpiresAt ?? data.expiresAt).toUTCString() + cookieFlags,
+        'fw_mobile_refresh=' + (data.refreshToken ?? '') + (data.refreshExpiresAt ? '; Expires=' + new Date(data.refreshExpiresAt).toUTCString() : '; Max-Age=0') + cookieFlags,
         ...(data.deviceProof
           ? ['fw_mobile_device=' + data.deviceProof + '; Max-Age=2592000' + cookieFlags]
           : []),
       ]);
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ expiresAt: data.expiresAt, serverNow: data.serverNow ?? upstream.headers.get('date') ?? new Date().toISOString(), viewer: data.viewer }));
+      res.end(JSON.stringify({ expiresAt: data.expiresAt, refreshExpiresAt:data.refreshExpiresAt, serverNow: data.serverNow ?? upstream.headers.get('date') ?? new Date().toISOString(), viewer: data.viewer }));
       return;
     }
-    if (path === '/v1/session/logout' || (bearer && upstream.status === 401))
-      res.setHeader('Set-Cookie', cookie + '=; Max-Age=0' + cookieFlags);
+    if (path === '/v1/session/logout' || (path === '/v1/session/refresh' && upstream.status === 401))
+      res.setHeader('Set-Cookie', [cookie + '=; Max-Age=0' + cookieFlags,'fw_mobile_refresh=; Max-Age=0'+cookieFlags]);
     res.writeHead(upstream.status, {
       'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
       'x-content-type-options': 'nosniff',

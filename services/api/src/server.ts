@@ -50,7 +50,7 @@ import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createSchema, createYoga } from 'graphql-yoga';
 import type { Pool } from 'pg';
-import { authenticate, IdentityError, login, loginWorkspaces, revokeSession } from '../../../packages/domains/src/identity.ts';
+import { authenticate, IdentityError, login, loginWorkspaces, refreshSession, revokeSession } from '../../../packages/domains/src/identity.ts';
 import { admit, DocumentLimit, documentCost, GRAPHQL_PATH } from './budget.ts';
 import type { BudgetKind, GraphBody } from './budget.ts';
 import { resolvers, typeDefs } from './team-api.ts';
@@ -458,6 +458,15 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
       return 'verificationRequired' in session ? session : {...session, serverNow: new Date().toISOString()};
     });
   }
+  app.post<{Body:{refreshToken?:string}}>('/v1/session/refresh', {bodyLimit: 2048}, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    const source = await admitRequest(request, 'login_source', requestSource(request), 1);
+    if (!source.allowed) {
+      reply.header('retry-after', source.wait_seconds);
+      return failure(reply, 429, 'rate_limited', 'Too many session refresh attempts.');
+    }
+    return refreshSession(identityPool, request.body?.refreshToken ?? '');
+  });
   app.get('/v1/me',async request => authenticate(identityPool,bearer(request)));
   app.post('/v1/session/logout',async (request,reply) => {
     if (request.body != null && (typeof request.body!=='object' || Object.keys(request.body).length!==0 || Array.isArray(request.body))) {

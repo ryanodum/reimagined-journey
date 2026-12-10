@@ -175,6 +175,10 @@ type VisitState = Pick<DayVisit, 'id' | 'localDay' | 'timezone' | 'version' | 'c
 type StoredVisitState = Omit<VisitState, 'completed' | 'allowNotes' | 'allowTimer' | 'allowComplete'>
   & { completed: number; allowNotes: number; allowTimer: number; allowComplete: number };
 
+export function withinOfflineWindow(localDay: string, today: string) {
+  const age = (Date.parse(today) - Date.parse(localDay)) / 86400000;
+  return age >= 0 && age <= 7;
+}
 export function dayAt(date: Date, timezone: string) {
   const p = new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone,
@@ -458,12 +462,22 @@ export class FieldDayStore {
   }
   async recoveryVisitIds() {
     await this.lock;
-    return (
-      await this.sql.all<{
-        visit_id: string;
-      }>(`SELECT visit_id FROM field_ops WHERE status NOT IN ('done','superseded')
-      UNION SELECT visit_id FROM visit_drafts UNION SELECT visit_id FROM checklist_drafts ORDER BY visit_id LIMIT 200`)
-    ).map((r) => r.visit_id);
+    const pending = await this.sql.all<{visit_id:string}>(`SELECT visit_id FROM field_ops WHERE status NOT IN ('done','superseded')
+      UNION SELECT visit_id FROM visit_drafts UNION SELECT visit_id FROM checklist_drafts ORDER BY visit_id LIMIT 200`);
+    const ids = new Set(pending.map(row => row.visit_id));
+    if (ids.size < 200) {
+      const now = this.clock();
+      const localDays = new Map<string,string>();
+      const cached = await this.sql.all<{id:string;localDay:string;timezone:string}>(
+        'SELECT id,localDay,timezone FROM field_visit_state ORDER BY localDay DESC,id');
+      for (const row of cached) {
+        const today = localDays.get(row.timezone) ?? dayAt(now,row.timezone);
+        localDays.set(row.timezone,today);
+        if (row.localDay < today && withinOfflineWindow(row.localDay,today)) ids.add(row.id);
+        if (ids.size === 200) break;
+      }
+    }
+    return [...ids];
   }
   async earlierWork(visitId: string) {
     await this.lock;
@@ -523,7 +537,7 @@ export class FieldDayStore {
            AND (o.status!='done' OR substr(rtrim(json_extract(o.result,'$.appliedAt'),'Z')||'000000',1,26)>v.observedAt))`,
         visitId,
       );
-      if (!v || dayAt(this.clock(), v.timezone) !== v.localDay) throw new Error('This visit is unavailable.');
+      if (!v || !withinOfflineWindow(v.localDay, dayAt(this.clock(), v.timezone))) throw new Error('This visit is unavailable.');
       await this.sql.run(
         'INSERT INTO visit_drafts VALUES(?,?) ON CONFLICT(visit_id) DO UPDATE SET body=excluded.body',
         visitId,
@@ -637,7 +651,8 @@ export class FieldDayStore {
       return (await this.sql.all<{ v: string }>("SELECT v FROM installation WHERE k='install'"))[0].v;
     });
   }
-  async saveSnapshot(snapshot: FieldSnapshot) {
+  async saveSnapshot({upcomingVisits, ...day}: FieldSnapshot & {upcomingVisits?: DayVisit[]}) {
+    const snapshot = upcomingVisits?.length ? {...day, visits: [...day.visits, ...upcomingVisits]} : day;
     const lostFiles = await this.tx(async () => {
       const old = await this.snapshot();
       if (
@@ -789,11 +804,11 @@ export class FieldDayStore {
       const clocks = pending.get(visitId) ?? [];
       const today = v && dayAt(this.clock(), v.timezone);
       // A visit may span midnight while this device is offline. Its open personal
-      // clock is the only operation that may be closed from a past-day snapshot.
+      // clock may still be stopped after the ordinary work window closes.
       const overnightStop = v && today && v.localDay < today && v.allowTimer &&
         body.kind === 'timer_event' && body.action === 'stop' && currentVisitTimer(v, clocks) === body.timerId;
-      if (!v || (today !== v.localDay && !overnightStop))
-        throw new Error('Open today’s assigned visit online before recording work.');
+      if (!v || !today || (!withinOfflineWindow(v.localDay,today) && !overnightStop))
+        throw new Error('Choose a cached assigned visit within the offline work window.');
       const completion = await this.sql.all(
         "SELECT 1 FROM field_ops WHERE visit_id=? AND status!='superseded' AND json_extract(body,'$.kind')='complete_visit' LIMIT 1",
         visitId
@@ -1068,7 +1083,7 @@ export class FieldDayStore {
          AND length(json_extract(o.body,'$.body'))>? AND v.allowNotes AND NOT v.completed`,
         id, fieldNoteLimit,
       );
-      if (!note || dayAt(this.clock(), note.timezone) !== note.localDay)
+      if (!note || !withinOfflineWindow(note.localDay, dayAt(this.clock(), note.timezone)))
         throw new Error('This note is no longer available to edit.');
       if (!text.trim() && !note.hasPhoto) throw new Error('Enter a note or add a photo.');
       // Keep sequence, operation ID, original visit revision, and attachment references.
@@ -1102,7 +1117,7 @@ export class FieldDayStore {
        AND o.status='conflict' AND json_extract(o.body,'$.kind')='add_note'
        AND o.version!=v.version AND v.allowNotes AND NOT v.completed`, firstId
     );
-    if (!head || dayAt(this.clock(), head.timezone) !== head.localDay) return null;
+    if (!head || !withinOfflineWindow(head.localDay, dayAt(this.clock(), head.timezone))) return null;
     const rows = await this.sql.all<{ id: string; version: number; status: QueueEntry['status']; attempts: number; body: string; files: string }>(
       `SELECT o.id,o.version,o.status,o.attempts,o.body,(SELECT json_group_array(json_object('name',name,'hash',hash)) FROM (
          SELECT s.name,s.hash FROM op_photos p JOIN spool_files s ON s.hash=p.hash WHERE p.id=o.id ORDER BY s.name,s.hash)) files

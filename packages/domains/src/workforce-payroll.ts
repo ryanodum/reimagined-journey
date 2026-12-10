@@ -116,6 +116,8 @@ async function advancedOvertime(db: PoolClient, c: WorkContext) {
   const ctx = await overtimeAccess(db, c),
     plan = ctx.policy.account.subscription;
   return (
+    plan?.plan === 'Solo' ||
+    plan?.plan === 'Crew' ||
     plan?.plan === 'Plus' ||
     (plan?.plan === 'Custom' && plan.customAgreement?.basePlan === 'Plus') ||
     !!ctx.policy.account.connections?.some(

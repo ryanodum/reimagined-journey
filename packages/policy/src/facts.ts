@@ -26,12 +26,15 @@ export function commercialFacts(ctx: TrustedPolicyContext, req: PolicyRequest): 
   const trial = sub.status === 'trial';
   const paid = sub.status === 'paid';
   if (!paid && !trial) return facts;
-  if (trial && (sub.plan !== 'Grow' || !sub.endsAt || Date.parse(sub.endsAt) - Date.parse(sub.startsAt) > 14 * 86400000)) return facts;
+  if (trial && (!['Grow', 'Solo', 'Crew'].includes(sub.plan) || !sub.endsAt || Date.parse(sub.endsAt) - Date.parse(sub.startsAt) > 14 * 86400000)) return facts;
   if (sub.plan === 'Custom' && (!sub.customAgreement?.signed || sub.customAgreement.seats < 16)) return facts;
   const tier = sub.plan === 'Custom' ? sub.customAgreement?.basePlan : sub.plan;
-  if (!tier || !tiers.includes(tier)) return facts;
+  if (sub.plan === 'Custom' && (tier === 'Solo' || tier === 'Crew')) return facts;
+  const fieldwork = tier === 'Solo' || tier === 'Crew';
+  if (!tier || (!fieldwork && !tiers.includes(tier))) return facts;
+  if (fieldwork) facts.add('offer.sales_pipeline');
   facts.add('plan.active');
-  const index = tiers.indexOf(tier);
+  const index = fieldwork ? 3 : tiers.indexOf(tier);
   if (index >= 1) facts.add('plan.connect_or_above');
   if (index >= 2) facts.add('plan.grow_or_above');
   if (index === 3) facts.add('plan.plus');

@@ -7,7 +7,7 @@ import type { TrustedPolicyContext } from '../../policy/src/index.ts';
 import { authorize } from '../../policy/src/index.ts';
 import type { Merchant } from '../../connectors/src/wallet.ts';
 import {
-  settlementRail,
+  settlementRail, StripeSettlements, RefundRejected, type RefundOrder,
   simulateSettlement,
   type Settlement,
   type Part,
@@ -128,18 +128,20 @@ export async function depositOrder(
     currency: i.currency,
   };
 }
-export async function requestRefund(
-  db: PoolClient,
-  p: TrustedPolicyContext,
-  i: {
-    commandId: string;
-    paymentId: string;
-    principalMinor: string;
-    tipMinor: string;
-    allocationId?: string | null;
-    creditId?: string | null;
-  },
-) {
+export interface RefundInput {
+  commandId: string;
+  paymentId: string;
+  principalMinor: string;
+  tipMinor: string;
+  allocationId?: string | null;
+  creditId?: string | null;
+}
+type RunStaff = <T>(write: boolean, work: (db: PoolClient, p: TrustedPolicyContext) => Promise<T>) => Promise<T>;
+type RefundResult = {id:string; state:string; reference:string|null; reason?:string};
+type Submission = {gateway: Gateway; order: RefundOrder};
+
+async function reserveRefund(db: PoolClient, p: TrustedPolicyContext, i: RefundInput,
+  balance: {gatewayId:string; currency:string; funds:bigint} | null): Promise<RefundResult | Submission> {
   const t = p.account.id,
     key = uuid(i.commandId),
     pay = uuid(i.paymentId),
@@ -189,6 +191,13 @@ export async function requestRefund(
       old.tip_minor !== tip.toString())
   )
     fail('CONFLICT', 'Refund request ID already identifies different terms.');
+  const submission = {gateway:g, order:{id:key,intent:r.intent,currency:r.currency,principal:String(principal),tip:String(tip),allocation:alloc}};
+  if (old?.state === 'queued') {
+    // Stripe can prune an idempotency key after 24 hours. Keep uncertain funds reserved for reconciliation.
+    if (Date.now() - new Date(old.requested_at).getTime() > 23 * 3600000)
+      fail('CONFLICT','Confirm this outstanding refund with the processor.');
+    return submission;
+  }
   if (old && old.state !== 'paused') return { id: old.id, state: old.state, reference: old.provider_ref };
   if (requested > available) fail('CONFLICT','Refund exceeds the remaining undisputed payment amount.');
   if (
@@ -208,8 +217,10 @@ export async function requestRefund(
     if (!remaining || BigInt(remaining.available) < principal)
       fail('CONFLICT', 'Selected allocation or credit lacks refundable principal.');
   }
-  const port = settlementRail(g),
-    funds = await port.available(db, g, r.currency);
+  if (balance && (balance.gatewayId !== g.id || balance.currency !== r.currency))
+    fail('CONFLICT','The original gateway changed.');
+  if (!balance && !g.credentialRef.startsWith('simulator:')) fail('CONFLICT','Refresh the processor balance and retry.');
+  const funds = balance?.funds ?? await settlementRail(g).available(db, g, r.currency);
   const holds=await pendingProcessorDebits(db,g,r.currency,key);
   const reserved=holds.refunds+holds.outbound;
   const awaitingBankPayout=r.bank_debit===true && !(await db.query(
@@ -218,26 +229,51 @@ export async function requestRefund(
     [t,pay,g.id])).rowCount;
   const state = awaitingBankPayout || funds - reserved - requested < BigInt(g.floor) ? 'paused' : 'queued';
   await db.query(
-    `INSERT INTO refunds(tenant_id,id,payment_id,allocation_id,credit_id,principal_minor,tip_minor,state,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(tenant_id,id) DO UPDATE SET state=excluded.state`,
+    `INSERT INTO refunds(tenant_id,id,payment_id,allocation_id,credit_id,principal_minor,tip_minor,state,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(tenant_id,id) DO UPDATE SET state=excluded.state,requested_at=now()`,
     [t, key, pay, alloc, credit, principal.toString(), tip.toString(), state, 'refund/' + key],
   );
   if (state === 'paused') return { id: key, state, reference: null, reason:awaitingBankPayout?'awaiting_bank_deposit':'negative_balance' };
-  const ref = await port.refund(db, g, {
-    id: key,
-    intent: r.intent,
-    currency: r.currency,
-    principal: principal.toString(),
-    tip: tip.toString(),
-    allocation: alloc,
-  });
-  await db.query("UPDATE refunds SET state='submitted',provider_ref=$3 WHERE tenant_id=$1 AND id=$2", [
-    t,
-    key,
-    ref,
-  ]);
-  return { id: key, state: 'submitted', reference: ref };
+  return submission;
 }
-export async function processFacts(db: PoolClient, g: Gateway, event: ProcessorEvent) {
+export async function requestProcessorRefund(run: RunStaff, i: RefundInput, stripe = new StripeSettlements()): Promise<RefundResult> {
+  const source = await run(false, async (db,p) => {
+    const {rows} = await db.query(`SELECT coalesce(a.gateway_id,o.gateway_id) gateway,p.currency,p.client_id FROM payments p
+      LEFT JOIN payment_attempts a ON (a.tenant_id,a.id)=(p.tenant_id,p.attempt_id)
+      LEFT JOIN processor_deposit_orders o ON (o.tenant_id,o.payment_id)=(p.tenant_id,p.id)
+      WHERE p.tenant_id=$1 AND p.id=$2`,[p.account.id,uuid(i.paymentId)]);
+    if (!rows[0]?.gateway) fail('NOT_FOUND','Original processor capture unavailable.');
+    const gateway = await getGateway(db,p.account.id,rows[0].gateway);
+    const requested = amount(i.principalMinor,true) + amount(i.tipMinor,true);
+    await financialPermission(db,p,'FIN-068',true,{id:i.paymentId,customer:rows[0].client_id,balance:requested,requested});
+    const prior = (await db.query('SELECT state FROM refunds WHERE tenant_id=$1 AND id=$2',[p.account.id,uuid(i.commandId)])).rows[0];
+    return {gateway,currency:String(rows[0].currency),replay:!!prior && prior.state !== 'paused'};
+  });
+  const local = source.gateway.credentialRef.startsWith('simulator:');
+  const balance = local || source.replay ? null : {gatewayId:source.gateway.id,currency:source.currency,
+    funds:await stripe.available(null,source.gateway,source.currency)};
+  const reserved = await run(true,(db,p) => reserveRefund(db,p,i,balance));
+  if (!('order' in reserved)) return reserved;
+  const {gateway, order} = reserved;
+  async function record(db: PoolClient, reference:string|null) {
+    const {rows} = await db.query(`UPDATE refunds SET provider_ref=$3,state=$4
+      WHERE tenant_id=$1 AND id=$2 AND state='queued' RETURNING id,state,provider_ref AS reference`,
+      [gateway.tenantId,order.id,reference,reference ? 'submitted' : 'failed']);
+    const row = rows[0] ?? (await db.query('SELECT id,state,provider_ref AS reference FROM refunds WHERE tenant_id=$1 AND id=$2',
+      [gateway.tenantId,order.id])).rows[0];
+    if (!row || (reference && row.reference !== reference)) fail('CONFLICT','Processor refund reference changed.');
+    return row as RefundResult;
+  }
+  if (local) return run(true,async db => record(db,await settlementRail(gateway).refund(db,gateway,order)));
+  let reference: string;
+  try {
+    reference = await stripe.refund(null,gateway,order);
+  } catch (error) {
+    if (error instanceof RefundRejected) await run(true,db => record(db,null));
+    throw error;
+  }
+  return run(true,db => record(db,reference));
+}
+export async function processFacts(db: PoolClient, g: Gateway, event: ProcessorEvent, verifiedFacts?: Settlement[]) {
   const t = g.tenantId;
   await financeTenant(db, t, true);
   const seen = (
@@ -259,7 +295,7 @@ export async function processFacts(db: PoolClient, g: Gateway, event: ProcessorE
   )
     return false;
   const eventKey = seen ? 'upgrade/' + event.id : event.id;
-  const facts = await settlementRail(g).facts(db, g, event);
+  const facts = verifiedFacts ?? await settlementRail(g).facts(db, g, event);
   await recordFacts(db, g, { ...event, id: eventKey }, facts);
   return true;
 }
@@ -272,6 +308,137 @@ async function recordFacts(db: PoolClient, g: Gateway, event: ProcessorEvent, fa
     'INSERT INTO processor_events(tenant_id,gateway_id,provider_event,kind,object_ref,observed_dispute_state) VALUES($1,$2,$3,$4,$5,$6)',
     [t, g.id, event.id, event.type, event.data.object.id, disputeState ?? null],
   );
+}
+interface RefundRow {
+  id:string; payment_id:string; principal_minor:string; tip_minor:string; allocation_id:string|null; credit_id:string|null; state:string;
+}
+async function settleRefund(db:PoolClient,g:Gateway,pay:{id:string;client_id:string},r:RefundRow,
+  f:{day:string;currency:string},journalRef:string) {
+  const t = g.tenantId;
+  const invoice = r.allocation_id ? (await db.query(
+    `SELECT i.id,i.state,i.revision,h.entry_id AS writeoff FROM payment_allocations a
+     JOIN invoices i ON(i.tenant_id,i.id)=(a.tenant_id,a.invoice_id)
+     LEFT JOIN invoice_changes h ON(h.tenant_id,h.invoice_id,h.revision)=(i.tenant_id,i.id,i.revision)
+     AND h.new_state='written_off' WHERE a.tenant_id=$1 AND a.id=$2 FOR UPDATE OF i`,
+    [t,r.allocation_id]
+  )).rows[0] : null;
+  const entry = await postJournal(db, {tenantId:t,key:'processor/' + g.id + '/payment.refunded/' + journalRef,
+    document:'payment/' + pay.id,event:'payment.refunded',date:f.day,externalSettlement:true,currency:f.currency,
+    memo:'payment refunded',lines:[
+    {
+      account: r.credit_id ? 'client_credit_liability' : 'accounts_receivable',
+      amount: BigInt(r.principal_minor),
+      clientId: pay.client_id,
+    },
+    { account: 'tips_payable', amount: BigInt(r.tip_minor), clientId: pay.client_id },
+    { account: 'processor_clearing', amount: -(BigInt(r.principal_minor) + BigInt(r.tip_minor)) },
+  ]});
+  await db.query("UPDATE refunds SET state='settled',entry_id=$3 WHERE tenant_id=$1 AND id=$2", [
+    t,
+    r.id,
+    entry,
+  ]);
+  if (invoice?.state === 'written_off' && BigInt(r.principal_minor) > 0n) {
+    if (!invoice.writeoff) fail('CONFLICT','The written-off invoice lacks its original journal.');
+    await postJournal(db, {
+      tenantId:t, key:'writeoff-refund/'+r.id, document:'invoice/'+invoice.id,
+      event:'invoice.writeoff_adjusted', date:f.day, externalSettlement:true, currency:f.currency,
+      memo:'Maintain write-off after principal refund', writeoffParentId:invoice.writeoff,
+      lines:[
+        {account:'bad_debt_expense',amount:BigInt(r.principal_minor),clientId:pay.client_id},
+        {account:'accounts_receivable',amount:-BigInt(r.principal_minor),clientId:pay.client_id}
+      ]
+    });
+  }
+  if (r.allocation_id) {
+    const reopened = (
+      await db.query(
+        `UPDATE invoices i SET state='issued',revision=i.revision+1 FROM payment_allocations a
+     WHERE a.tenant_id=$1 AND a.id=$2 AND (i.tenant_id,i.id)=(a.tenant_id,a.invoice_id)
+       AND i.state='paid' AND invoice_unallocated(i.tenant_id,i.id)>0 RETURNING i.id,i.revision`,
+        [t, r.allocation_id],
+      )
+    ).rows[0];
+    if (reopened) {
+      await db.query(
+        `INSERT INTO invoice_changes(tenant_id,invoice_id,revision,reason,entry_id,previous_state,new_state)
+       VALUES($1,$2,$3,'Payment refunded',$4,'paid','issued')`,
+        [t, reopened.id, reopened.revision, entry],
+      );
+    }
+  }
+  await storePaymentReceipt(db, t, pay.id, r.id);
+  // Both callbacks and refund reservations lock the source payment. Each settled partial refund
+  // advances its payment's refund stream even when the invoice was already reopened.
+  const { version } = (
+    await db.query<{ version: number }>(
+      "SELECT count(*)::int AS version FROM refunds WHERE tenant_id=$1 AND payment_id=$2 AND state='settled'",
+      [t, pay.id],
+    )
+  ).rows[0]!;
+  await emitMoneyEvent(db, t, 'payment.refunded', 'payment', pay.id, version, {
+    paymentId: pay.id,
+    refundId: r.id,
+    journalId: entry,
+  });
+}
+
+export async function adoptDashboardRefund(db:PoolClient, tenantId:string, gatewayId:string, refundRef:string,
+  paymentIntentRef:string, amountMinor:string, currency:string, settledDay:string) {
+  const total = amount(amountMinor);
+  if (!/^re_[A-Za-z0-9]+$/.test(refundRef)) fail('INVALID_INPUT','Invalid processor refund reference.');
+  await financeTenant(db,tenantId,true);
+  const g = await getGateway(db,tenantId,gatewayId);
+  const pay = await receipt(db,g,paymentIntentRef);
+  if (pay.currency !== currency) fail('CONFLICT','Refund currency differs from the payment.');
+  const prefix = 'dashboard/' + refundRef + '/';
+  const existing = (await db.query<RefundRow>(`SELECT * FROM refunds WHERE tenant_id=$1
+    AND (provider_ref=$2 OR starts_with(idempotency_key,$3)) ORDER BY provider_ref NULLS LAST,id`,[tenantId,refundRef,prefix])).rows;
+  if (existing.length) {
+    if (existing.some(r => r.payment_id !== pay.id) ||
+        existing.reduce((sum,r) => sum + BigInt(r.principal_minor) + BigInt(r.tip_minor),0n) !== total)
+      fail('CONFLICT','Refund differs from the original payment or amount.');
+    for (const r of existing) if (r.state !== 'settled') await settleRefund(db,g,pay,r,{currency,day:settledDay},refundRef);
+    return {refundId:existing[0].id};
+  }
+  const used = (await db.query(`SELECT coalesce(sum(tip_minor),0) tip,coalesce(sum(principal_minor),0) principal
+    FROM refunds WHERE tenant_id=$1 AND payment_id=$2 AND state NOT IN ('failed','paused')`,[tenantId,pay.id])).rows[0];
+  const principal = BigInt(pay.principal_minor) - BigInt(used.principal);
+  const tips = BigInt(pay.tip_minor) - BigInt(used.tip);
+  if (total > principal + tips) fail('CONFLICT','Refund exceeds the remaining capture.');
+  const sources = (await db.query<{allocation:string|null;credit:string|null;available:string}>(`
+    WITH used AS (SELECT allocation_id,credit_id,sum(principal_minor) n FROM refunds WHERE tenant_id=$1 AND payment_id=$2
+      AND state NOT IN ('failed','paused') GROUP BY allocation_id,credit_id),
+    slices AS (
+      SELECT a.id allocation,NULL::uuid credit,a.amount_minor original,a.amount_minor-coalesce(u.n,0) available
+      FROM payment_allocations a LEFT JOIN used u ON u.allocation_id=a.id WHERE a.tenant_id=$1 AND a.payment_id=$2
+      UNION ALL SELECT NULL,c.id,c.original_minor,c.original_minor-coalesce(u.n,0)-coalesce((SELECT sum(amount_minor)
+        FROM credit_applications ca WHERE ca.tenant_id=$1 AND ca.credit_id=c.id AND ca.release_entry_id IS NULL),0)
+      FROM client_credits c LEFT JOIN used u ON u.credit_id=c.id WHERE c.tenant_id=$1 AND c.payment_id=$2)
+    SELECT allocation,credit,available FROM slices UNION ALL
+    SELECT NULL,NULL,$3::bigint-coalesce(sum(original),0)-coalesce((SELECT n FROM used WHERE allocation_id IS NULL AND credit_id IS NULL),0)
+      FROM slices ORDER BY allocation NULLS LAST,credit NULLS LAST`,[tenantId,pay.id,pay.principal_minor])).rows;
+  const slices: {allocation:string|null;credit:string|null;principal:bigint;tip:bigint}[] = [];
+  let remaining = total;
+  for (const source of sources) {
+    const available = BigInt(source.available);
+    if (remaining === 0n || available <= 0n) continue;
+    const n = remaining < available ? remaining : available;
+    slices.push({...source,principal:n,tip:0n});
+    remaining -= n;
+  }
+  if (remaining > tips) fail('CONFLICT','Refund exceeds refundable allocations and unapplied credit.');
+  if (!slices.length) slices.push({allocation:null,credit:null,principal:0n,tip:0n});
+  slices[0].tip = remaining;
+  let refundId = '';
+  for (const [index,slice] of slices.entries()) {
+    const r = (await db.query<RefundRow>(`INSERT INTO refunds(tenant_id,payment_id,allocation_id,credit_id,principal_minor,
+      tip_minor,state,provider_ref,idempotency_key) VALUES ($1,$2,$3,$4,$5,$6,'submitted',$7,$8) RETURNING *`,
+      [tenantId,pay.id,slice.allocation,slice.credit,String(slice.principal),String(slice.tip),index ? null : refundRef,prefix+index])).rows[0];
+    if (!index) refundId = r.id;
+    await settleRefund(db,g,pay,r,{currency,day:settledDay},index ? refundRef+'/'+index : refundRef);
+  }
+  return {refundId};
 }
 async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string) {
   const t = g.tenantId,
@@ -386,21 +553,17 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string)
           });
         }
       } else if (pt.kind === 'refund') {
-        const rr = (
-          await db.query(
-            `SELECT r.*,p.currency FROM refunds r JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id) LEFT JOIN payment_attempts a ON(a.tenant_id,a.id)=(p.tenant_id,p.attempt_id) LEFT JOIN processor_deposit_orders o ON(o.tenant_id,o.payment_id)=(p.tenant_id,p.id)
-     WHERE r.tenant_id=$1 AND r.provider_ref=$2 AND r.state='settled' AND COALESCE(a.gateway_id,o.gateway_id)=$3`,
-            [t, pt.source, g.id],
-          )
-        ).rows[0];
-        if (
-          !rr ||
-          rr.currency !== f.currency ||
-          -(BigInt(rr.principal_minor) + BigInt(rr.tip_minor)) !== n ||
-          fee
-        )
-          fail('CONFLICT', 'Payout refund differs from its settled allocation.');
-        parts.push({ kind: 'refund', payment: rr.payment_id, refund: rr.id, amount: n, ref: pt.balanceRef });
+        if (pt.refund) await apply(db,g,pt.refund,eventId);
+        else if (pt.paymentIntentRef) await adoptDashboardRefund(db,t,g.id,pt.source,pt.paymentIntentRef,String(-n),f.currency,f.day);
+        const rows = (await db.query<RefundRow>(`SELECT r.* FROM refunds r JOIN payments p ON(p.tenant_id,p.id)=(r.tenant_id,r.payment_id)
+          LEFT JOIN payment_attempts a ON(a.tenant_id,a.id)=(p.tenant_id,p.attempt_id)
+          LEFT JOIN processor_deposit_orders o ON(o.tenant_id,o.payment_id)=(p.tenant_id,p.id)
+          WHERE r.tenant_id=$1 AND (r.provider_ref=$2 OR starts_with(r.idempotency_key,'dashboard/' || $2 || '/'))
+          AND r.state='settled' AND coalesce(a.gateway_id,o.gateway_id)=$3 AND p.currency=$4`,[t,pt.source,g.id,f.currency])).rows;
+        if (!rows.length || fee || rows.reduce((sum,r) => sum - BigInt(r.principal_minor) - BigInt(r.tip_minor),0n) !== n)
+          fail('CONFLICT','Payout refund differs from its settled allocation.');
+        for (const r of rows) parts.push({kind:'refund',payment:r.payment_id,refund:r.id,
+          amount:-(BigInt(r.principal_minor)+BigInt(r.tip_minor)),ref:pt.balanceRef});
       } else if (pt.kind === 'instant_fee') {
         instant += -(n - fee);
         parts.push({ kind: 'instant_fee', payment: null, refund: null, amount: n - fee, ref: pt.balanceRef });
@@ -480,6 +643,10 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string)
     });
     return;
   }
+  if (f.kind === 'refund' && f.unlinked) {
+    await adoptDashboardRefund(db,t,g.id,f.refundRef,f.paymentIntentRef,f.amountMinor,f.currency,f.day);
+    return;
+  }
   const pay = await receipt(db, g, f.intent);
   if (pay.currency !== f.currency) fail('CONFLICT', 'Processor currency differs from the original payment.');
   if (f.kind === 'fee') {
@@ -508,7 +675,7 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string)
   if (f.kind === 'refund') {
     const r = (
       await db.query(
-        'SELECT * FROM refunds WHERE tenant_id=$1 AND payment_id=$2 AND id=$3 AND provider_ref=$4 FOR UPDATE',
+        'SELECT * FROM refunds WHERE tenant_id=$1 AND payment_id=$2 AND id=$3 AND (provider_ref=$4 OR (state=\'queued\' AND provider_ref IS NULL)) FOR UPDATE',
         [t, pay.id, uuid(f.request ?? ''), f.id],
       )
     ).rows[0];
@@ -521,70 +688,8 @@ async function apply(db: PoolClient, g: Gateway, f: Settlement, eventId: string)
     )
       fail('CONFLICT', 'Refund differs from the reserved allocation.');
     if (r.state === 'settled') return;
-    const invoice = r.allocation_id ? (await db.query(
-      `SELECT i.id,i.state,i.revision,h.entry_id AS writeoff FROM payment_allocations a
-       JOIN invoices i ON(i.tenant_id,i.id)=(a.tenant_id,a.invoice_id)
-       LEFT JOIN invoice_changes h ON(h.tenant_id,h.invoice_id,h.revision)=(i.tenant_id,i.id,i.revision)
-       AND h.new_state='written_off' WHERE a.tenant_id=$1 AND a.id=$2 FOR UPDATE OF i`,
-      [t,r.allocation_id]
-    )).rows[0] : null;
-    const entry = await post('payment.refunded', 'payment/' + pay.id, [
-      {
-        account: r.credit_id ? 'client_credit_liability' : 'accounts_receivable',
-        amount: BigInt(f.principal),
-        clientId: pay.client_id,
-      },
-      { account: 'tips_payable', amount: BigInt(f.tip), clientId: pay.client_id },
-      { account: 'processor_clearing', amount: -BigInt(f.amount) },
-    ]);
-    await db.query("UPDATE refunds SET state='settled',entry_id=$3 WHERE tenant_id=$1 AND id=$2", [
-      t,
-      r.id,
-      entry,
-    ]);
-    if (invoice?.state === 'written_off' && BigInt(f.principal) > 0n) {
-      if (!invoice.writeoff) fail('CONFLICT','The written-off invoice lacks its original journal.');
-      await postJournal(db, {
-        tenantId:t, key:'writeoff-refund/'+r.id, document:'invoice/'+invoice.id,
-        event:'invoice.writeoff_adjusted', date:f.day, externalSettlement:true, currency:f.currency,
-        memo:'Maintain write-off after principal refund', writeoffParentId:invoice.writeoff,
-        lines:[
-          {account:'bad_debt_expense',amount:BigInt(f.principal),clientId:pay.client_id},
-          {account:'accounts_receivable',amount:-BigInt(f.principal),clientId:pay.client_id}
-        ]
-      });
-    }
-    if (r.allocation_id) {
-      const reopened = (
-        await db.query(
-          `UPDATE invoices i SET state='issued',revision=i.revision+1 FROM payment_allocations a
-       WHERE a.tenant_id=$1 AND a.id=$2 AND (i.tenant_id,i.id)=(a.tenant_id,a.invoice_id)
-         AND i.state='paid' AND invoice_unallocated(i.tenant_id,i.id)>0 RETURNING i.id,i.revision`,
-          [t, r.allocation_id],
-        )
-      ).rows[0];
-      if (reopened) {
-        await db.query(
-          `INSERT INTO invoice_changes(tenant_id,invoice_id,revision,reason,entry_id,previous_state,new_state)
-         VALUES($1,$2,$3,'Payment refunded',$4,'paid','issued')`,
-          [t, reopened.id, reopened.revision, entry],
-        );
-      }
-    }
-    await storePaymentReceipt(db, t, pay.id, r.id);
-    // Both callbacks and refund reservations lock the source payment. Each settled partial refund
-    // advances its payment's refund stream even when the invoice was already reopened.
-    const { version } = (
-      await db.query<{ version: number }>(
-        "SELECT count(*)::int AS version FROM refunds WHERE tenant_id=$1 AND payment_id=$2 AND state='settled'",
-        [t, pay.id],
-      )
-    ).rows[0]!;
-    await emitMoneyEvent(db, t, 'payment.refunded', 'payment', pay.id, version, {
-      paymentId: pay.id,
-      refundId: r.id,
-      journalId: entry,
-    });
+    if (!r.provider_ref) await db.query('UPDATE refunds SET provider_ref=$3 WHERE tenant_id=$1 AND id=$2',[t,r.id,f.id]);
+    await settleRefund(db,g,pay,r,f,f.id);
     return;
   }
   await applyDispute(db,g,f,pay,eventId);

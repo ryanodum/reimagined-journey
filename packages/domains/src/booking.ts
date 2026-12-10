@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { configuredBookingRoutes } from './booking-routing.ts';
+import { notifyDispatch } from './dispatch-commands.ts';
 import type { BookingPoint, BookingRoutes } from './booking-routing.ts';
 
 export class BookingError extends Error {
@@ -727,11 +728,12 @@ async function createScheduledJob(
     WHERE rs.tenant_id=$1 AND rs.request_id=$2`,
     [tenant, req.id, job.id]
   );
-  await db.query('INSERT INTO visits(tenant_id,job_id,schedule_item_id,one_off_slot) VALUES($1,$2,$3,1)', [
+  const visit = await db.query<{ id: string }>('INSERT INTO visits(tenant_id,job_id,schedule_item_id,one_off_slot) VALUES($1,$2,$3,1) RETURNING id', [
     tenant,
     job.id,
     item
   ]);
+  await notifyDispatch(db, tenant, [{member: slot.memberId, visit: visit.rows[0].id, version: 1, kind: 'field_dispatch'}]);
   await db.query("UPDATE requests SET status='converted' WHERE tenant_id=$1 AND id=$2", [tenant, req.id]);
   await emit(db, tenant, 'job.created', 'job', job.id, key, {
     jobId: job.id,

@@ -16,11 +16,20 @@ case "$mode" in test|worker-test|serve|workspace|demo|browser-test|browser-run) 
 # Independent runtime suites use loopback clients. Give each batch a fresh
 # database so logins in unrelated suites do not consume its source allowance.
 if [[ "$mode" == test && $# == 1 && -z "${scenario_id:-}" ]]; then
-  cases=(tests/runtime/*.test.ts packages/domains/test/*.test.ts)
-  batch_size=12
-  for ((offset=0; offset<${#cases[@]}; offset+=batch_size)); do
-    bash tools/core-database.sh test "${cases[@]:offset:batch_size}"
+  run_batches() {
+    local batch_size=$1 offset
+    shift
+    local cases=("$@")
+    for ((offset=0; offset<${#cases[@]}; offset+=batch_size)); do
+      bash tools/core-database.sh test "${cases[@]:offset:batch_size}"
+    done
+  }
+  cases=()
+  for path in tests/runtime/*.test.ts packages/domains/test/*.test.ts; do
+    [[ "$path" == tests/runtime/e2e-*.test.ts ]] || cases+=("$path")
   done
+  run_batches 6 "${cases[@]}"
+  run_batches 4 tests/runtime/e2e-*.test.ts
   exit 0
 fi
 

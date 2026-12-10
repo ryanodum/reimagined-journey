@@ -18,7 +18,7 @@ import { reserveInvoiceCharge, settleInvoiceCharge, settleQuoteDeposit, declineI
 
 const unavailable = () => new HubError('NOT_FOUND', 'This invoice payment is unavailable.');
 const merchantCols =
-  'id,tenant_id AS "tenantId",provider,country,credential_ref AS "credentialRef",merchant_ref AS "merchantRef"';
+  'id,tenant_id AS "tenantId",provider,country,credential_ref AS "credentialRef",merchant_ref AS "merchantRef",platform_fee_bps AS "platformFeeBps",platform_fee_fixed_minor AS "platformFeeFixedMinor",ach_fee_bps AS "achFeeBps",ach_fee_cap_minor AS "achFeeCapMinor"';
 export async function checkoutMerchant(db: PoolClient, t: string, id?: string): Promise<Merchant | undefined> {
   return (
     await db.query<Merchant>(

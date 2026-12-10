@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { GraphQLError } from 'graphql';
 import type { Pool, PoolClient } from 'pg';
 import { BookError } from '../../../packages/connectors/src/accounting.ts';
-import { SettlementError } from '../../../packages/connectors/src/settlements.ts';
+import { StripeSettlements, SettlementError } from '../../../packages/connectors/src/settlements.ts';
 import type { TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
 import * as a from '../../../packages/domains/src/accounting-access.ts';
 import * as s from '../../../packages/domains/src/accounting-sync.ts';
@@ -44,6 +44,12 @@ function tx<T>(c: ApiContext, write: boolean, fn: (db: PoolClient, p: TrustedPol
 }
 function input<I, T>(fn: (db: PoolClient, p: TrustedPolicyContext, i: I) => Promise<T>) {
   return (_: unknown, { input }: { input: I }, c: ApiContext) => tx(c, true, (db, p) => fn(db, p, input));
+}
+function refundMutation(requireAllocation: boolean) {
+  return (_:unknown, {input}:{input:f.RefundInput}, c:ApiContext) => {
+    if (requireAllocation && !input.allocationId) throw new GraphQLError('Select an invoice allocation.',{extensions:{code:'INVALID_INPUT'}});
+    return f.requestProcessorRefund((mode,work) => tx(c,mode,work),input);
+  };
 }
 export const accountingResolvers = {
   Query: {
@@ -103,11 +109,8 @@ export const accountingResolvers = {
     prepareProcessorDeposit: input(f.depositOrder),
     refreshProcessorDispute: input(f.refreshProcessorDispute),
     submitDisputeEvidence: input(f.submitDisputeEvidence),
-    requestRefund: input(f.requestRefund),
-    refundInvoiceAllocation: input(async (db, p, i: Parameters<typeof f.requestRefund>[2]) => {
-      if (!i.allocationId) a.fail('INVALID_INPUT', 'Select an invoice allocation.');
-      return f.requestRefund(db, p, i);
-    }),
+    requestRefund: refundMutation(false),
+    refundInvoiceAllocation: refundMutation(true),
     simulateProcessorSettlement: input(f.simulatorEvent),
   },
 };
@@ -143,7 +146,7 @@ export function registerAccounting(app: FastifyInstance, pool: Pool) {
       '/v1/settlements/:tenant/:gateway/webhook',
       async (req, reply) => {
         try {
-          const ok = await ingress(pool, req.params.tenant, async (db) => {
+          const {g,body,local} = await ingress(pool, req.params.tenant, async (db) => {
             const g = await f.getGateway(db, req.params.tenant, req.params.gateway),
               local = g.credentialRef.startsWith('simulator:');
             const secret =
@@ -178,8 +181,10 @@ export function registerAccounting(app: FastifyInstance, pool: Pool) {
               body.account !== g.merchantRef
             )
               a.fail('INVALID_INPUT', 'Invalid settlement event.');
-            return f.processFacts(db, g, body);
+            return {g,body,local};
           });
+          const facts = local ? undefined : await new StripeSettlements().facts(null,g,body);
+          const ok = await ingress(pool,req.params.tenant,db => f.processFacts(db,g,body,facts));
           return reply.send({ received: true, applied: ok });
         } catch (e) {
           if (e instanceof a.AccountingError)

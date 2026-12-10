@@ -16,7 +16,12 @@ export interface InstantPayoutRail {
   debitCards(db: PoolClient, m: Merchant, currency: string): Promise<EligibleDebit[]>;
   submit(db: PoolClient, m: Merchant, o: InstantPayoutOrder): Promise<{ ref: string; arrival: string }>;
 }
-export const payoutFee = (n: bigint) => (n + 50n) / 100n;
+export function instantPayoutFeeBps() {
+  const raw = process.env.FSM_INSTANT_PAYOUT_FEE_BPS ?? '100';
+  if (!/^\d+$/.test(raw) || Number(raw) > 500) throw new SettlementError('Invalid instant payout fee basis points.');
+  return Number(raw);
+}
+export const payoutFee = (n: bigint) => (n * BigInt(instantPayoutFeeBps()) + 5000n) / 10000n;
 const valid = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 const day = (v: number) => new Date(v * 1000).toISOString().slice(0, 10);
 export class StripeInstantPayouts implements InstantPayoutRail {
@@ -110,9 +115,10 @@ class LocalInstantPayouts implements InstantPayoutRail {
       ).rows[0].value
     );
     const free = balance - reserved;
-    if (free < 51n) return [];
-    let limit = (free * 100n) / 101n;
+    if (free < 1n) return [];
+    let limit = (free * 10000n) / (10000n + BigInt(instantPayoutFeeBps()));
     if (limit + 1n + payoutFee(limit + 1n) <= free) limit++;
+    if (!limit) return [];
     return [
       { destination: 'card_sim' + m.id.replaceAll('-', ''), lastFour: '8210', limitMinor: String(limit) },
     ];

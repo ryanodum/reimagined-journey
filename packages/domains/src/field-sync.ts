@@ -115,7 +115,7 @@ export async function fieldDaySnapshot(
   db: PoolClient,
   ctx: FieldRecordContext,
   input: { installKey: string; platform: 'ios' | 'android' | 'web'; locale: string; recoveryVisitIds?: string[] }
-): Promise<FieldSnapshot> {
+): Promise<FieldSnapshot & {upcomingVisits: DayVisit[]}> {
   const t = ctx.actor.tenantId,
     m = ctx.actor.memberId;
   const d = await db.query<{ id: string }>(
@@ -141,27 +141,29 @@ export async function fieldDaySnapshot(
     )
   ).rows[0];
   const eligible = await db.query<
-    Omit<DayVisit, 'allowNotes' | 'allowTimer' | 'allowComplete' | 'checklists'>
+    Omit<DayVisit, 'allowNotes' | 'allowTimer' | 'allowComplete' | 'checklists'> & {upcoming: boolean}
   >(
     `SELECT v.id,j.id AS "jobId",s.title,c.id AS "clientId",ST_Y(p.location::geometry) latitude,ST_X(p.location::geometry) longitude,c.display_name AS "clientName",concat_ws(', ',p.address_line,p.city,p.region,p.postal_code) AS address,
- coalesce(v.instruction_override,j.instructions,'') AS instructions,s.version::int,s.starts_at AS "startsAt",s.ends_at AS "endsAt",s.local_day::text AS "localDay",s.tzid AS timezone,ds.position AS "routePosition",s.state='completed' AS completed,
+ coalesce(v.instruction_override,j.instructions,'') AS instructions,s.local_day>(now() AT TIME ZONE s.tzid)::date AS upcoming,s.version::int,s.starts_at AS "startsAt",s.ends_at AS "endsAt",s.local_day::text AS "localDay",s.tzid AS timezone,ds.position AS "routePosition",s.state='completed' AS completed,
  (SELECT te.id FROM time_entries te WHERE te.tenant_id=v.tenant_id AND te.schedule_item_id=s.id AND te.member_id=$2 AND te.ended_at IS NULL LIMIT 1) AS "activeTimerId"
  FROM visits v JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id)
  JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
  JOIN clients c ON(c.tenant_id,c.id)=(j.tenant_id,j.client_id) JOIN properties p ON(p.tenant_id,p.id)=(j.tenant_id,j.property_id)
  LEFT JOIN dispatch_routes r ON r.tenant_id=v.tenant_id AND r.route_day=s.local_day AND r.member_id=$2
  LEFT JOIN dispatch_stops ds ON ds.tenant_id=r.tenant_id AND ds.route_id=r.id AND ds.visit_id=v.id
- WHERE v.tenant_id=$1 AND (s.local_day=(now() AT TIME ZONE s.tzid)::date OR
+ WHERE v.tenant_id=$1 AND (s.local_day BETWEEN (now() AT TIME ZONE s.tzid)::date AND (now() AT TIME ZONE s.tzid)::date + 2 OR
  (s.local_day<(now() AT TIME ZONE s.tzid)::date AND (v.id=ANY($3::uuid[]) OR EXISTS (
  SELECT FROM time_entries e WHERE (e.tenant_id,e.schedule_item_id)=(s.tenant_id,s.id) AND e.member_id=$2 AND e.ended_at IS NULL)))) AND s.state<>'cancelled'
  AND EXISTS(SELECT 1 FROM schedule_assignments a WHERE a.tenant_id=v.tenant_id AND a.member_id=$2 AND a.schedule_item_id=s.id)
- ORDER BY ds.position NULLS LAST,s.starts_at NULLS LAST,s.title,v.id`,
+ ORDER BY (s.local_day=(now() AT TIME ZONE s.tzid)::date) DESC,s.local_day,ds.position NULLS LAST,s.starts_at NULLS LAST,s.title,v.id`,
     [t, m, input.recoveryVisitIds ?? []],
   );
   const visits: DayVisit[] = [];
   const permitted: Bound[] = [];
   const parents = await fieldVisitParents(db, ctx, eligible.rows.map((row) => row.id));
-  for (const row of eligible.rows) {
+  const upcoming = new Set<string>();
+  for (const {upcoming: future, ...row} of eligible.rows) {
+    if (future) upcoming.add(row.id);
     const bound = parents.get(row.id)!;
     if (!allow(bound.policy, bound.target, 'OPS065', 'read').allowed) continue;
     const policy = writePolicy(bound.policy, row.version);
@@ -221,7 +223,8 @@ export async function fieldDaySnapshot(
     localDay: clock.localDay,
     timezone: clock.timezone,
     activeShiftTimerId: clock.activeShiftTimerId,
-    visits,
+    visits: visits.filter(row => !upcoming.has(row.id)),
+    upcomingVisits: visits.filter(row => upcoming.has(row.id)),
     truckStock: authorizeNamed(ctx.policy, 'readInventory', {
       featureId: 'OPS001',
       surface: 'api',
@@ -244,7 +247,7 @@ export async function fieldDaySnapshot(
 async function fieldCommandContext(
   db: PoolClient,
   ctx: FieldRecordContext,
-  input: FieldCommand
+  input: FieldCommand & {cachedLocalDay?:string}
 ) {
   const t = ctx.actor.tenantId,
     m = ctx.actor.memberId,
@@ -268,8 +271,8 @@ async function fieldCommandContext(
       fail('CONFLICT', 'This operation ID is already bound to different work.');
     return { prior:{ ...prior.rows[0].result, appliedAt: prior.rows[0].appliedAt } };
   }
-  const assigned = await db.query<{ version: number; state: string; active_timer: string | null }>(
-    `SELECT s.version::int,s.state,CASE WHEN s.state='completed' THEN
+  const assigned = await db.query<{ version: number; conflict_version: number; local_day: string; state: string; active_timer: string | null }>(
+    `SELECT s.version::int,coalesce(s.field_conflict_version,s.version)::int conflict_version,s.local_day::text,s.state,CASE WHEN s.state='completed' THEN
       (SELECT e.id FROM time_entries e WHERE e.tenant_id=s.tenant_id AND e.schedule_item_id=s.id
          AND e.member_id=$3 AND e.ended_at IS NULL LIMIT 1) END AS active_timer
      FROM visits v JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
@@ -288,7 +291,8 @@ async function fieldCommandContext(
   if (!(input.body.kind === 'timer_event' && input.body.action === 'stop'))
     await requireVisitWorkDay(db, t, visit);
   const actual = assigned.rows[0].version;
-  if (actual !== input.baseVersion)
+  if ((input.cachedLocalDay !== undefined && input.cachedLocalDay !== assigned.rows[0].local_day) ||
+      actual !== input.baseVersion && (input.baseVersion > actual || input.baseVersion < assigned.rows[0].conflict_version))
     fail(
       'CONFLICT',
       'The visit changed after it was cached. Review its current schedule before replay.'
@@ -426,7 +430,8 @@ export async function replayFieldCommand(
     id = r.visitId;
     revision = r.version;
   } else fail('INVALID_INPUT', 'Unsupported field operation.');
-  const result = { operationId: op, kind: body.kind, resourceId: id, revision };
+  const result = { operationId: op, kind: body.kind, resourceId: id, revision,
+    ...(actual !== input.baseVersion ? {rebasedFromVersion: input.baseVersion, appliedVersion: actual} : {}) };
   const receipt = await db.query<{ appliedAt: string }>(
     `INSERT INTO field_sync_receipts(tenant_id,device_id,operation_id,kind,payload_hash,result,applied_at)
      VALUES($1,$2,$3,$4,$5,$6,clock_timestamp())

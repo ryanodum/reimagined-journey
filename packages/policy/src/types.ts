@@ -4,7 +4,7 @@ export type Surface = 'api' | 'ui' | 'worker' | 'ai_tool';
 export type PrincipalKind = 'member' | 'member_voice' | 'portal_customer' | 'portal_preview'
   | 'public_form' | 'portal_challenge' | 'password_recovery' | 'mcp_application' | 'oauth_application'
   | 'worker' | 'bookkeeper' | 'support_operator' | 'central_admin' | 'central_analyst' | 'receptionist_agent';
-export type Tier = 'Core' | 'Connect' | 'Grow' | 'Plus';
+export type Tier = 'Solo' | 'Crew' | 'Core' | 'Connect' | 'Grow' | 'Plus';
 export type Addon = 'marketing_suite' | 'sales_pipeline' | 'receptionist' | 'bookkeeping';
 export interface Grant {
   resource: string;

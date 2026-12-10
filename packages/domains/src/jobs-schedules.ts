@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { crmMutation } from './crm.ts';
+import { notifyDispatch } from './dispatch-commands.ts';
 import { minor } from './quote-pricing.ts';
 import {
   bump,
@@ -142,11 +143,13 @@ export async function insertVisit(
           )
         ).rows.map((r) => r.member_id)
       : await activeMembers(db, t, spec.memberIds);
-  await db.query(
+  const assigned = await db.query<{ member: string }>(
     `INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id)
-    SELECT $1,$2,m.id FROM members m WHERE m.tenant_id=$1 AND m.state='active' AND m.id=ANY($3::uuid[]) ORDER BY m.id`,
+    SELECT $1,$2,m.id FROM members m WHERE m.tenant_id=$1 AND m.state='active' AND m.id=ANY($3::uuid[]) ORDER BY m.id
+    RETURNING member_id AS member`,
     [t, item, members],
   );
+  await notifyDispatch(db, t, assigned.rows.map(({member}) => ({member, visit, version: 1, kind: 'field_dispatch'})));
   return visit;
 }
 interface Pattern {

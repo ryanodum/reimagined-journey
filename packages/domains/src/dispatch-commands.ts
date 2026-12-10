@@ -262,6 +262,23 @@ export async function pruneRouteStops(db: PoolClient, t: string, itemIds: string
     [t, itemIds, oncePerItem]
   );
 }
+type PushEvent = {member:string;kind:'field_dispatch'|'field_reschedule';visit:string;version:number};
+function dispatchEvents(before: DispatchItem[], after: DispatchItem[]): PushEvent[] {
+  return after.flatMap((row,i) => {
+    const old = before[i];
+    const visit = row.visitId;
+    if (!visit || row.state !== 'open') return [];
+    const moved = row.day !== old.day || row.startsAt !== old.startsAt || row.durationMinutes !== old.durationMinutes;
+    return row.memberIds.flatMap(member => {
+      const kind = !old.memberIds.includes(member) ? 'field_dispatch' : moved ? 'field_reschedule' : null;
+      return kind ? [{member,kind,visit,version:row.version}] : [];
+    });
+  });
+}
+export async function notifyDispatch(db: PoolClient, tenant: string, events: PushEvent[]) {
+  if (!events.length) return;
+  await db.query('SELECT fsm.enqueue_dispatch_events($1,$2)', [tenant,JSON.stringify(events)]);
+}
 export async function changeSchedule(
   db: PoolClient,
   p: TrustedPolicyContext,
@@ -303,10 +320,13 @@ export async function changeSchedule(
         [p.account.id,itemIds,before.map(r=>r.version),days,minutes]);
       if (changed.rowCount!==itemIds.length) conflict('The schedule changed. Refresh before editing.');
       await pruneRouteStops(db,p.account.id,itemIds,true);
-      return dispatchItemsById(db,bound,itemIds);
+      const after = await dispatchItemsById(db,bound,itemIds);
+      await notifyDispatch(db,p.account.id,dispatchEvents(before,after));
+      return after;
     }
     const rows: DispatchItem[] = [];
     for (const c of input.changes) rows.push(await change(db, bound, c));
+    await notifyDispatch(db,p.account.id,dispatchEvents(before,rows));
     return rows;
   });
 }
@@ -418,13 +438,17 @@ export async function moveCrewMember(
         'INSERT INTO crew_memberships(tenant_id,crew_id,member_id,joined_at) VALUES($1,$2,$3,$4)',
         [t, next, member, now]
       );
-    const rows = await db.query<{ id: string; crew_id: string }>(
-      `SELECT s.id,c.crew_id FROM schedule_items s JOIN schedule_crews c ON(c.tenant_id,c.schedule_item_id)=(s.tenant_id,s.id)
+    const rows = await db.query<{ id:string; crew_id:string; visit:string; version:number; assigned:boolean }>(
+      `SELECT s.id,c.crew_id,v.id visit,(s.version+1)::int version,EXISTS (
+          SELECT FROM schedule_assignments a WHERE (a.tenant_id,a.schedule_item_id,a.member_id)=(s.tenant_id,s.id,$4)
+        ) assigned FROM schedule_items s JOIN visits v ON (v.tenant_id,v.schedule_item_id)=(s.tenant_id,s.id)
+        JOIN schedule_crews c ON(c.tenant_id,c.schedule_item_id)=(s.tenant_id,s.id)
       WHERE s.tenant_id=$1 AND s.state='open' AND s.kind='visit' AND c.crew_id=ANY($2::uuid[])
       AND (s.local_day IS NULL OR CASE WHEN s.starts_at IS NOT NULL THEN s.starts_at>=$3 ELSE s.local_day>=($3::timestamptz AT TIME ZONE s.tzid)::date END)
       ORDER BY s.id,c.crew_id FOR UPDATE OF s`,
-      [t, [current, next].filter(Boolean), now]
+      [t, [current, next].filter(Boolean), now, member]
     );
+    const events: PushEvent[] = [];
     for (const row of rows.rows) {
       if (row.crew_id === current)
         await db.query(
@@ -436,6 +460,8 @@ export async function moveCrewMember(
           'INSERT INTO schedule_assignments(tenant_id,schedule_item_id,member_id,source_crew_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
           [t, row.id, member, next]
         );
+      if (row.crew_id === next && !row.assigned)
+        events.push({member,kind:'field_dispatch',visit:row.visit,version:row.version});
     }
     await db.query('UPDATE schedule_items SET version=version+1 WHERE tenant_id=$1 AND id=ANY($2)', [
       t,
@@ -446,6 +472,7 @@ export async function moveCrewMember(
       t,
       rows.rows.map((row) => row.id)
     );
+    await notifyDispatch(db,t,events);
     return dispatchResources(db, p);
   });
 }

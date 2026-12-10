@@ -3,8 +3,10 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { staffPost, message } from '../lib/staff';
 import { Alert, Icon } from './ui';
+import { useWebLocale } from './WebLocale';
 import { OfficeBrand } from './workspace/OfficeIcon';
 export function Login() {
+  const { t } = useWebLocale();
   const [error, setError] = useState('');
   const [challenge, setChallenge] = useState<{ handle: string; maskedPhone: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -130,6 +132,7 @@ export function Login() {
             </button>
             {challenge && <button type="button" onClick={()=>{setChallenge(null);setChoices([]);setError('');}}>Start over</button>}
           </form>
+          <p><a href="/signup">{t('New to Fieldwork? Start a 14-day free trial')}</a></p>
           <p>
             <a href="/account/recover">Forgot your password?</a>{' '}
             <a href="/account/recover-phone">Recover your verification phone</a>

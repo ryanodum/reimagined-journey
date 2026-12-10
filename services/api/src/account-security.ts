@@ -1,3 +1,4 @@
+import { registerBillingAndSignup } from './billing-signup.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
@@ -64,6 +65,7 @@ async function recoveryFloor(started: number) {
   if (remaining > 0) await new Promise<void>(resolve => setTimeout(resolve, remaining));
 }
 export function registerAccountSecurity(app:FastifyInstance,pool:Pool,identity:Pool,publicPool=pool) {
+  registerBillingAndSignup(app, pool, identity, publicPool);
   const actorCtx=(actor:Awaited<ReturnType<typeof authenticate>>):ApiContext=>({actor,appPool:pool,transport:'authenticated_service'});
   const transferIds={requestId:{type:'string',format:'uuid'},successorId:{type:'string',format:'uuid'}};
   function transferFailure(reply:FastifyReply,e:unknown) {

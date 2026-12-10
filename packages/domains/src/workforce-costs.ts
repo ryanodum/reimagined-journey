@@ -532,7 +532,7 @@ export async function runScheduledDigest(db: PoolClient, t: string, clock?: Date
       `INSERT INTO workforce_digest_days(tenant_id,local_date)
  SELECT t.id,(coalesce($2::timestamptz,statement_timestamp()) AT TIME ZONE t.timezone)::date FROM tenants t JOIN subscriptions s ON s.tenant_id=t.id
  WHERE t.id=$1 AND t.access_state='open' AND s.valid_during @> statement_timestamp() AND s.state IN('paid','trial')
- AND (s.plan='Plus' OR s.plan='Custom' AND s.custom_base_plan='Plus') AND (coalesce($2::timestamptz,statement_timestamp()) AT TIME ZONE t.timezone)::time>='18:00'
+ AND (s.plan IN('Solo','Crew','Plus') OR s.plan='Custom' AND s.custom_base_plan='Plus') AND (coalesce($2::timestamptz,statement_timestamp()) AT TIME ZONE t.timezone)::time>='18:00'
  AND EXISTS(SELECT FROM profit_thresholds p WHERE p.tenant_id=t.id AND p.enabled) ON CONFLICT DO NOTHING
  RETURNING to_char(local_date,'YYYY-MM-DD') local_date`,
       [t, clock ?? null]
@@ -547,7 +547,7 @@ export async function deliverProfitMail(db: PoolClient, t: string) {
     await db.query(
       `SELECT n.id,n.member_id,n.source_id,n.subject,n.body,fsm.workforce_recipient(n.tenant_id,n.member_id) recipient
  FROM workforce_notifications n JOIN subscriptions s ON s.tenant_id=n.tenant_id AND s.valid_during @> statement_timestamp() JOIN tenants a ON a.id=n.tenant_id
- WHERE n.tenant_id=$1 AND a.access_state='open' AND (s.plan='Plus' OR s.plan='Custom' AND s.custom_base_plan='Plus') AND s.state IN('paid','trial')
+ WHERE n.tenant_id=$1 AND a.access_state='open' AND (s.plan IN('Solo','Crew','Plus') OR s.plan='Custom' AND s.custom_base_plan='Plus') AND s.state IN('paid','trial')
  AND n.kind='profit_digest' AND n.delivered_at IS NULL AND n.next_attempt_at<=now() ORDER BY n.due_at,n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED`,
       [t]
     )
