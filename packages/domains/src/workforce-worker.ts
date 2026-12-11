@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { deliverProfitMail, runScheduledDigest } from './workforce-costs.ts';
-import { drainQboPayroll } from './workforce-qbo.ts';
+import { drainPayrollWithCredentials } from './workforce-qbo.ts';
 
 export async function flushWorkforceWorker(pool: Pool, tenantId: string) {
   async function inTenant(operation: (db: PoolClient, t: string) => Promise<boolean>) {
@@ -25,5 +25,5 @@ export async function flushWorkforceWorker(pool: Pool, tenantId: string) {
   }
   await inTenant(runScheduledDigest);
   await inTenant(deliverProfitMail);
-  await inTenant(drainQboPayroll);
+  await drainPayrollWithCredentials(pool, tenantId);
 }

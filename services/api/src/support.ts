@@ -14,7 +14,11 @@ export const supportSchema = `
  input SupportTrainingInput {caseId:ID!,startsAt:String!,minutes:Int!}
  input AssistedColumn {header:String!,field:String!}
  input AssistedFile {caseId:ID!,format:String!,contentBase64:String!,mapping:[AssistedColumn!]}
- extend type Query {supportAvailability:Answers!,supportCase(id:ID!):Answers!}
+ extend type Query {
+   """Workspace support channels, ticket access, and categorized help guides."""
+   supportAvailability:Answers!
+   supportCase(id:ID!):Answers!
+ }
  extend type Mutation {openSupportCase(input:SupportCaseInput!):Answers!,openPriorityCase(summary:String!,channel:String!):Answers!,
  messageSupportCase(id:ID!,body:String!):Answers!,approveSupportAccess(input:SupportAccessInput!):Answers!,revokeSupportAccess(caseId:ID!):Boolean!,
  reserveOnboardingAllowance(input:SupportTrainingInput!):Answers!,scheduleDedicatedOnboarding(input:SupportTrainingInput!):Answers!,bookApiSpecialistTour(input:SupportTrainingInput!):Answers!,connectTourSandbox(caseId:ID!,sessionId:ID!):Answers!,

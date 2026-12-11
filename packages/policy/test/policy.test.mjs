@@ -249,6 +249,18 @@ test('a linked original-branch member change uses a named team grant without con
 });
 
 for (const plan of ['Solo','Crew']) for (const status of ['trial','paid']) {
+  test(plan+' '+status+' can configure and send review requests while campaigns remain gated',()=>{
+    const ctx=makeCtx({
+      grants:[grant('marketing','publish'),grant('marketing','configure'),grant('marketing','read')],
+      evidence:{transition,communication:{purposeAllowed:true,optedOut:false,verifiedSender:true}},
+    });
+    ctx.account.subscription={plan,status,startsAt,endsAt};
+    for (const feature of ['AP-020','AP-021']) assert.equal(authorize(ctx,write(feature)).allowed,true,feature);
+    for (const feature of ['AP-011','AP-019','AP-031']) {
+      assert.equal(commercialFacts(ctx,read(feature)).has('offer.marketing_suite'),false,feature);
+      assert.equal(authorize(ctx,read(feature)).allowed,false,feature);
+    }
+  });
   test(plan+' '+status+' includes core Fieldwork features and keeps separate offers gated',()=>{
     const ctx=makeCtx();
     ctx.account.subscription={plan,status,startsAt,endsAt:status==='trial'?'2026-12-07T00:00:00Z':null};

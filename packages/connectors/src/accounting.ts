@@ -37,6 +37,7 @@ export type RemoteAccounts = {
   tips: string;
   deposit: string;
   taxCode: string;
+  exemptTaxCode?: string;
   loan: string;
 };
 export interface BookLine {
@@ -45,12 +46,14 @@ export interface BookLine {
   unitMinor: string;
   amountMinor: string;
   taxable: boolean;
+  itemRef?: string;
 }
 export interface RemotePosting {
   account: keyof RemoteAccounts;
   amountMinor: string;
 }
 export interface BookObject {
+  country?: string;
   kind: ObjectKind;
   id: string;
   title: string;
@@ -152,9 +155,17 @@ function invoiceUnit(line: BookLine, currency: string) {
 }
 const version = (ack?: RemoteAck) => (ack ? { Id: ack.id, SyncToken: ack.version } : {});
 const contact = (v: string | undefined) => ({ value: v });
-function account(ref: string, key: keyof RemoteAccounts) {
+function account(ref: string | undefined, key: keyof RemoteAccounts) {
   if (!ref) throw new BookError('validation', 'Configure the ' + key + ' account mapping.');
   return ref;
+}
+function invoiceTaxCode(country: string, taxable: boolean, a: RemoteAccounts) {
+  if (country === 'US') return taxable ? 'TAX' : 'NON';
+  const key = taxable ? 'taxCode' : 'exemptTaxCode';
+  const code = account(a[key]?.trim(), key);
+  if (['TAX', 'NON'].includes(code.toUpperCase()))
+    throw new BookError('validation', `Configure the QuickBooks ${key} ID for ${country}.`);
+  return code;
 }
 export function qboRequest(
   d: BookObject,
@@ -190,15 +201,16 @@ export function qboRequest(
   }
   if (d.kind === 'invoice') {
     if (!d.customer) throw new BookError('validation', 'Map the invoice customer.');
+    const country = d.country ?? 'US';
     const lines: Record<string, unknown>[] = (d.lines ?? []).map((l) => ({
       Description: l.description,
       Amount: price(l.amountMinor),
       DetailType: 'SalesItemLineDetail',
       SalesItemLineDetail: {
-        ItemRef: contact(account(a.serviceItem, 'serviceItem')),
+        ItemRef: contact(l.itemRef || account(a.serviceItem, 'serviceItem')),
         Qty: Number(l.quantity),
         UnitPrice: invoiceUnit(l, d.currency),
-        TaxCodeRef: contact(l.taxable ? 'TAX' : 'NON'),
+        TaxCodeRef: contact(invoiceTaxCode(country, l.taxable, a)),
       },
     }));
     // Each posted line already includes its local and allocated order discounts.
@@ -211,12 +223,13 @@ export function qboRequest(
         TxnDate: d.day,
         DueDate: d.dueDay,
         CurrencyRef: currency,
+        ...(country !== 'US' && { GlobalTaxCalculation: 'TaxExcluded' }),
         Line: lines,
-        ...(BigInt(d.taxMinor ?? '0') > 0n
+        ...(country === 'CA' || BigInt(d.taxMinor ?? '0') > 0n
           ? {
               TxnTaxDetail: {
-                TxnTaxCodeRef: contact(account(a.taxCode, 'taxCode')),
-                TotalTax: price(d.taxMinor),
+                ...(country === 'US' && { TxnTaxCodeRef: contact(account(a.taxCode, 'taxCode')) }),
+                TotalTax: price(d.taxMinor ?? '0'),
               },
             }
           : {}),
@@ -351,7 +364,18 @@ export function xeroRequest(
   throw new BookError('manual', 'Reconcile this ' + d.kind + ' in Xero separately.');
 }
 type Json = Record<string, any>;
-async function jsonFetch(url: URL, init: RequestInit, expectArray = false): Promise<Json> {
+// Capture the original JSON numeric lexemes before conversion to IEEE doubles.
+// The normal provider evidence retains its original shape for two-way comparison.
+const monetarySources = new WeakMap<object, Record<string,string>>();
+function captureMoney(this: object, key: string, value: unknown, context?: { source?: string }) {
+  if ((key === 'TotalTax' || key === 'TotalAmt') && typeof value === 'number' && context?.source) {
+    const sources = monetarySources.get(this) ?? {};
+    sources[key] = context.source;
+    monetarySources.set(this, sources);
+  }
+  return value;
+}
+async function jsonFetch(url: URL, init: RequestInit, expectArray = false, captureTotals = false): Promise<Json> {
   let res: Response;
   try {
     res = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(10000) });
@@ -369,7 +393,7 @@ async function jsonFetch(url: URL, init: RequestInit, expectArray = false): Prom
     );
   let body: Json;
   try {
-    body = await res.json();
+    body = captureTotals ? JSON.parse(await res.text(), captureMoney) : await res.json();
   } catch {
     throw new BookError('temporary', 'Accounting provider returned an unreadable response.');
   }
@@ -484,11 +508,17 @@ async function sendXeroRefund(
   return { id: note.CreditNoteID, version: String(note.UpdatedDateUTC ?? key) };
 }
 
-const qboBase = (account: string) => {
+export function qboEnvironment(): 'sandbox' | 'production' {
+  const setting = process.env.FSM_QBO_ENVIRONMENT ?? (process.env.FSM_QBO_SANDBOX === 'true' ? 'sandbox' : 'production');
+  if (setting !== 'sandbox' && setting !== 'production')
+    throw new BookError('validation', 'FSM_QBO_ENVIRONMENT must be sandbox or production.');
+  return setting;
+}
+export const qboBase = (account: string) => {
   if (!/^\d+$/.test(account)) throw new BookError('authentication', 'Invalid QuickBooks realm.');
   return (
     'https://' +
-    (process.env.FSM_QBO_SANDBOX === 'true'
+    (qboEnvironment() === 'sandbox'
       ? 'sandbox-quickbooks.api.intuit.com'
       : 'quickbooks.api.intuit.com') +
     '/v3/company/' +
@@ -496,6 +526,22 @@ const qboBase = (account: string) => {
     '/'
   );
 };
+function responseMinor(row: Json | null | undefined, field: string, digits: number): string | null {
+  if (!row || typeof row !== 'object') return null;
+  const raw = monetarySources.get(row)?.[field] ?? row[field];
+  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
+  const value = String(raw);
+  if (value.length > 100) return null;
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(value);
+  if (!match) return null;
+  const fraction = match[3] ?? '';
+  const shift = digits + Number(match[4] ?? 0) - fraction.length;
+  if (Math.abs(shift) > 100) return null;
+  const scaled = BigInt(match[1] + match[2] + fraction);
+  const power = 10n ** BigInt(Math.abs(shift));
+  if (shift < 0 && scaled % power !== 0n) return null;
+  return String(shift < 0 ? scaled / power : scaled * power);
+}
 // Keep the billed content from the provider acknowledgment. A later payment may
 // update balance, status and version without amending the original invoice.
 function invoiceEvidence(provider: Provider, row: Json) {
@@ -725,6 +771,9 @@ class LiveBooks implements BookRail {
     if (c.provider === 'qbo') {
       const req = qboRequest(d, a, m),
         url = new URL(qboBase(c.account) + req.path);
+      const invoiceTax = d.kind === 'invoice' && d.lifecycle !== 'void'
+        ? { digits: places(d.currency), localMinor: BigInt((d.taxMinor ?? '0').replace(/\.0+$/, '')) }
+        : null;
       if (m) {
         const original = await jsonFetch(new URL(url.pathname + '/' + encodeURIComponent(m.id), url), {
           headers: { Authorization: 'Bearer ' + c.access, Accept: 'application/json' },
@@ -760,7 +809,7 @@ class LiveBooks implements BookRail {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(req.body),
-      });
+      }, false, d.kind === 'invoice');
       const obj = (res.Customer ?? res.Item ?? res.Invoice ?? res.Payment ?? res.JournalEntry) as Json;
       if (!obj?.Id) throw new BookError('temporary', 'Missing QuickBooks acknowledgment.');
       if (
@@ -768,7 +817,18 @@ class LiveBooks implements BookRail {
         (String(obj.Id) !== m?.id || (deleteJournal ? obj.status !== 'Deleted' : obj.TotalAmt == null || Number(obj.TotalAmt) !== 0))
       )
         throw new BookError('manual', 'QuickBooks did not confirm the mapped invoice was voided.');
-      const evidence = d.kind === 'invoice' && invoiceEvidence('qbo', obj);
+      let evidence = d.kind === 'invoice' ? invoiceEvidence('qbo', obj) : undefined;
+      if (invoiceTax) {
+        const remoteTotalMinor = responseMinor(obj, 'TotalAmt', invoiceTax.digits);
+        const remoteTaxMinor = responseMinor(obj.TxnTaxDetail, 'TotalTax', invoiceTax.digits);
+        evidence = {
+          ...evidence,
+          remoteTaxMinor,
+          remoteTotalMinor,
+          taxDiscrepancyMinor: remoteTaxMinor === null ? null : String(BigInt(remoteTaxMinor) - invoiceTax.localMinor),
+          ...((remoteTaxMinor === null || remoteTotalMinor === null) && { taxVerification: 'unverified' }),
+        };
+      }
       return {
         id: String(obj.Id),
         version: String(obj.SyncToken ?? '0'),
@@ -921,6 +981,7 @@ const vendors = {
   },
 };
 export function consentUrl(p: Provider, state: string) {
+  if (p === 'qbo') qboEnvironment();
   const v = vendors[p],
     client = process.env['FSM_' + v.key + '_CLIENT_ID'],
     redirect = process.env.FSM_ACCOUNTING_REDIRECT_URI;
@@ -942,6 +1003,7 @@ export async function exchangeBookToken(
   value: string,
   realm: string,
 ): Promise<Tokens> {
+  if (p === 'qbo') qboEnvironment();
   const v = vendors[p],
     client = process.env['FSM_' + v.key + '_CLIENT_ID'],
     secret = process.env['FSM_' + v.key + '_CLIENT_SECRET'],
@@ -964,8 +1026,10 @@ export async function exchangeBookToken(
   });
   if (
     typeof r.access_token !== 'string' ||
+    !r.access_token ||
     typeof r.refresh_token !== 'string' ||
-    !Number.isFinite(Number(r.expires_in))
+    !r.refresh_token ||
+    !Number.isSafeInteger(Number(r.expires_in)) || Number(r.expires_in) <= 0 || Number(r.expires_in) > 2147483647
   )
     throw new BookError('authentication', 'Invalid OAuth token response.');
   let accountRef = realm;

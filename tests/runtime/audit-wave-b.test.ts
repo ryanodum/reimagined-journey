@@ -22,7 +22,6 @@ import {
 import { readFaqHTML } from '../../packages/connectors/src/receptionist-faq.ts';
 import { readBid } from '../../packages/connectors/src/responsibid.ts';
 import { getConn, readyRail } from '../../packages/domains/src/accounting-access.ts';
-import { partnerCredentialContext } from '../../packages/domains/src/partner-credential-context.ts';
 import { drainCommunicationTexts } from '../../services/worker/src/communications.ts';
 import { phoneOrigin, providerPath, signPhone } from '../../packages/connectors/src/telephony.ts';
 import { seedFieldDay } from '../../apps/mobile/tests/seed-field-day.ts';
@@ -428,14 +427,14 @@ test('INT-01 both accounting providers keep rotated credentials after a downstre
       'INSERT INTO accounting_tokens(tenant_id,id,encrypted_token,expires_at) VALUES($1,$2,$3,now())',
       [tenant, connection, encrypted]
     );
-    const use = (fail: boolean) =>
-      partnerCredentialContext.run(appPool, () =>
-        tx(appPool, tenant, async (db) => {
-          const rail = await readyRail(db, await getConn(db, tenant, connection));
-          assert.equal(rail.access, 'new-access');
-          if (fail) throw Error('downstream sync failure');
-        })
-      );
+    const use = async (fail: boolean) => {
+      const conn = await tx(appPool, tenant, db => getConn(db, tenant, connection));
+      const rail = await readyRail(appPool, conn);
+      return tx(appPool, tenant, async () => {
+        assert.equal(rail.access, 'new-access');
+        if (fail) throw Error('downstream sync failure');
+      });
+    };
     await assert.rejects(use(true), /downstream sync failure/);
     await fixture.query('UPDATE accounting_tokens SET expires_at=now() WHERE tenant_id=$1 AND id=$2', [
       tenant,

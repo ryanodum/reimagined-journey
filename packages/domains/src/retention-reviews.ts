@@ -54,6 +54,68 @@ export async function connectReviewListing(
     return { id: profile, name: location.title };
   });
 }
+function googleReviewUrl(input: string) {
+  const invalid = () => fail('INVALID_INPUT', 'Paste a valid HTTPS Google review link.');
+  if (typeof input !== 'string' || input.length > 500 || !/^https:\/\/[^/@?#]+\//i.test(input) ||
+      /[\s\p{Cc}\\]/u.test(input) || /%(?![\da-f]{2})/i.test(input)) return invalid();
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    return invalid();
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.href.length > 500)
+    return invalid();
+  const trusted =
+    (url.hostname === 'g.page' && /^\/r\/[^/]+/.test(url.pathname)) ||
+    (url.hostname === 'search.google.com' && url.pathname === '/local/writereview' && !!url.searchParams.get('placeid')?.trim()) ||
+    (url.hostname === 'maps.app.goo.gl' && url.pathname.length > 1) ||
+    (['google.com', 'www.google.com'].includes(url.hostname) && /^\/maps(?:\/|$)/.test(url.pathname));
+  return trusted ? url.href : invalid();
+}
+
+export async function saveDirectReviewUrl(
+  db: PoolClient,
+  c: FieldRecordContext,
+  input: { commandId: string; businessName: string; reviewUrl: string }
+) {
+  retentionGuard(c, 'AP-050', 'write');
+  if (!['owner', 'admin'].includes(c.policy.principal.role ?? ''))
+    fail('FORBIDDEN', 'An owner or admin must configure the review link.');
+  const tenant = c.actor.tenantId;
+  const name = label(input.businessName, 200);
+  const url = googleReviewUrl(input.reviewUrl);
+  const location = 'direct:' + tenant;
+  return fieldCommand(db, c, input.commandId, 'review.url.save', input, async () => {
+    const account = (await db.query<{ id: string }>(
+      `INSERT INTO social_accounts(tenant_id,channel,provider_object_id,credential_vault_ref,verified_at)
+       VALUES($1,'google_business',$2,'direct:review-url',now())
+       ON CONFLICT(tenant_id,channel,provider_object_id) DO UPDATE SET
+         verified_at=excluded.verified_at,credential_vault_ref=excluded.credential_vault_ref,revoked_at=NULL
+       RETURNING id`, [tenant, location]
+    )).rows[0];
+    // The account upsert serializes replacements. Keep the profile ID referenced by existing rules.
+    const existing = (await db.query<{ id: string }>(
+      `UPDATE business_profiles SET verification_state='verified',display_name=$4,review_url=$5,updated_at=now()
+       WHERE tenant_id=$1 AND social_account_id=$2 AND provider_location_id=$3 RETURNING id`,
+      [tenant, account.id, location, name, url]
+    )).rows[0];
+    const profile = existing ?? (await db.query<{ id: string }>(
+      `INSERT INTO business_profiles(tenant_id,social_account_id,provider_location_id,verification_state,display_name,review_url)
+       VALUES($1,$2,$3,'verified',$4,$5) RETURNING id`, [tenant, account.id, location, name, url]
+    )).rows[0];
+    return { id: profile.id, name };
+  });
+}
+
+async function verifiedReviewNumber(db: PoolClient, tenant: string) {
+  return (await db.query<{ verified: boolean }>(
+    `SELECT EXISTS(SELECT FROM phone_numbers WHERE tenant_id=$1 AND registration_state='verified')
+         OR EXISTS(SELECT 1 FROM communication_settings WHERE tenant_id=$1
+                   AND sms_registration_state='verified' AND sms_from_e164 IS NOT NULL) AS verified`, [tenant]
+  )).rows[0].verified;
+}
+
 export async function saveReviewRule(
   db: PoolClient,
   c: FieldRecordContext,
@@ -75,7 +137,7 @@ export async function saveReviewRule(
     'AP-021',
     'write',
     undefined,
-    addressPermission(true, quoteSenderAvailable(t, i.channel))
+    addressPermission(true, await quoteSenderAvailable(t, i.channel, db))
   );
   if (
     !['visit.completed', 'job.closed', 'invoice.paid'].includes(i.event) ||
@@ -89,7 +151,8 @@ export async function saveReviewRule(
     )
   )
     fail('INVALID_INPUT', 'Use at most two increasing follow-up dates within 90 days.');
-  if(i.channel==='sms'&&!(await db.query("SELECT FROM phone_numbers WHERE tenant_id=$1 AND registration_state='verified'",[t])).rowCount)fail('INVALID_INPUT','Verify a dedicated messaging number to customize text reminders.');
+  if (i.channel === 'sms' && !(await verifiedReviewNumber(db, t)))
+    fail('INVALID_INPUT', 'Verify a dedicated messaging number to customize text reminders.');
   const p = (
     await db.query(
       "SELECT FROM business_profiles b JOIN social_accounts a ON(a.tenant_id,a.id)=(b.tenant_id,b.social_account_id) WHERE b.tenant_id=$1 AND b.id=$2 AND b.verification_state='verified' AND b.review_url IS NOT NULL AND a.revoked_at IS NULL",
@@ -159,7 +222,7 @@ export async function queueReview(
     await db.query(
       `SELECT r.*,p.review_url,extract(hour from ($3::timestamptz AT TIME ZONE ten.timezone)) AS local_hour FROM review_request_rules r
  JOIN tenants ten ON ten.id=r.tenant_id JOIN business_profiles p ON(p.tenant_id,p.id)=(r.tenant_id,r.profile_id)
- JOIN social_accounts a ON(a.tenant_id,a.id)=(p.tenant_id,p.social_account_id) WHERE r.tenant_id=$1 AND r.event_name=$2 AND r.enabled AND r.activated_at<=$3::timestamptz AND p.verification_state='verified' AND a.verified_at IS NOT NULL AND a.revoked_at IS NULL`,
+ JOIN social_accounts a ON(a.tenant_id,a.id)=(p.tenant_id,p.social_account_id) WHERE r.tenant_id=$1 AND r.event_name=$2 AND r.enabled AND r.activated_at<=$3::timestamptz AND p.verification_state='verified' AND p.review_url IS NOT NULL AND a.verified_at IS NOT NULL AND a.revoked_at IS NULL`,
       [t, topic, occurred]
     )
   ).rows[0];
@@ -169,7 +232,8 @@ export async function queueReview(
   const client = await fieldParent(db, c, { kind: 'client', id: clientId });
   const channel = topic !== 'invoice.paid' && (r.local_hour < 8 || r.local_hour >= 20) ? 'email' : r.initial_channel,
     contact = await currentAddress(db, t, clientId, channel, false);
-  if (!contact || !quoteSenderAvailable(t, channel)) return;
+  if (!contact || !(await quoteSenderAvailable(t, channel, db)) ||
+      (channel === 'sms' && !(await verifiedReviewNumber(db, t)))) return;
   await workerPermission(db, c, 'AP-020', 'write', client.target, eventId, addressPermission(true, true));
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [t + '/review/' + clientId]);
   const initial = new Date(occurred.getTime() + r.delay_minutes * 60000);

@@ -6,6 +6,8 @@ import type { Pool, PoolClient } from 'pg';
 import { authorize, authorizeNamed, type TrustedPolicyContext } from '../../policy/src/index.ts';
 import {
   bookRail,
+  qboEnvironment,
+  type BookConnection,
   injectSimulatedBookChange,
   BookError,
   type BookObject,
@@ -20,6 +22,7 @@ import {
   allow,
   authorizerPolicy,
   connected,
+  checkAuthorization,
   connectorDecision,
   getConn,
   readyRail,
@@ -28,12 +31,12 @@ import {
   workspaceTarget,
   fail,
   type Conn,
+  type AccountingTransaction,
   AccountingError,
 } from './accounting-access.ts';
 import { readInvoiceMoney } from './financial-invoices.ts';
 import { WorkError } from './workforce-access.ts';
 import { recordInvoicePayment } from './financial-payments.ts';
-import { partnerCredentialContext } from './partner-credential-context.ts';
 import { recurringTransaction } from './recurring-transaction.ts';
 type Item = {
   id: string;
@@ -43,8 +46,6 @@ type Item = {
   version: string;
   attempts: number;
 };
-const itemsFields =
-  'id,entity_type AS kind,local_id AS local,sequence::text,local_version AS version,attempt_count AS attempts';
 function source(p: TrustedPolicyContext, kind: ObjectKind, id: string) {
   const target = { id, tenantId: p.account.id },
     req = { operation: 'read' as const, surface: 'api' as const, target };
@@ -87,7 +88,31 @@ export async function accountingDashboard(db: PoolClient, p: TrustedPolicyContex
     f.conflict_reason AS reason,f.local_snapshot AS "localSnapshot",f.remote_snapshot AS "remoteSnapshot"
     FROM accounting_sync_conflicts f JOIN accounting_connections c ON(c.tenant_id,c.id)=(f.tenant_id,f.connection_id)
     WHERE f.tenant_id=$1 AND c.active AND f.state='open' ORDER BY f.created_at,f.id`,[t])).rows;
-  return { connections: links, queue, candidates, conflicts };
+  const taxWarnings = (await db.query(`SELECT m.connection_id AS "connectionId",m.local_id AS "invoiceId",
+    m.external_id AS "externalId",m.synced_snapshot->>'title' AS number,m.synced_snapshot->>'currency' AS currency,
+    m.synced_snapshot->>'taxMinor' AS "localTaxMinor",m.synced_snapshot#>>'{invoiceEvidence,remoteTaxMinor}' AS "remoteTaxMinor",
+    m.synced_snapshot#>>'{invoiceEvidence,remoteTotalMinor}' AS "remoteTotalMinor",
+    m.synced_snapshot#>>'{invoiceEvidence,taxDiscrepancyMinor}' AS "taxDiscrepancyMinor",
+    m.synced_snapshot#>>'{invoiceEvidence,taxVerification}' AS "taxVerification"
+    FROM accounting_mappings m JOIN accounting_connections c ON (c.tenant_id,c.id)=(m.tenant_id,m.connection_id)
+    WHERE m.tenant_id=$1 AND c.active AND c.authorized_by IS NOT NULL AND c.provider='qbo' AND m.entity_type='invoice'
+    AND (m.synced_snapshot#>>'{invoiceEvidence,taxDiscrepancyMinor}' <> '0'
+      OR m.synced_snapshot#>>'{invoiceEvidence,taxVerification}' = 'unverified')
+    ORDER BY m.last_synced_at DESC`, [t])).rows;
+  const connections = links.map(c => {
+    let environment: ReturnType<typeof qboEnvironment> | null = null;
+    let environmentError: string | null = null;
+    if (c.provider === 'qbo' && !c.simulation) {
+      try {
+        environment = qboEnvironment();
+      } catch (error) {
+        if (!(error instanceof BookError) || error.code !== 'validation') throw error;
+        environmentError = error.message;
+      }
+    }
+    return { ...c, environment, environmentError };
+  });
+  return { connections, queue, candidates, conflicts, taxWarnings };
 }
 export async function configureBooks(
   db: PoolClient,
@@ -122,12 +147,14 @@ export async function configureBooks(
         'tips',
         'deposit',
         'taxCode',
+        'exemptTaxCode',
         'loan',
       ].includes(m.name) ||
       m.reference.length > 100
     )
       fail('INVALID_INPUT', 'Invalid account mapping.');
-    config[m.name as keyof RemoteAccounts] = visible(m.reference);
+    if (m.name === 'exemptTaxCode' && !m.reference.trim()) delete config.exemptTaxCode;
+    else config[m.name as keyof RemoteAccounts] = visible(m.reference);
   }
   await db.query(
     'UPDATE accounting_connections SET sync_on=coalesce($3,sync_on),remote_settings=$4,payroll_enabled=coalesce($5,payroll_enabled),sync_direction=coalesce($6,sync_direction) WHERE tenant_id=$1 AND id=$2',
@@ -178,33 +205,50 @@ async function pagePolicy(db: PoolClient, p: TrustedPolicyContext, connection: C
     AND revoked_at IS NULL AND expires_at>clock_timestamp()`, [connection.tenant, member, audit])).rowCount)
     return fail('FORBIDDEN', 'Accounting session expired.');
   const live = await getConn(db, connection.tenant, connection.id);
-  if (live.account !== connection.account || live.authorizer !== connection.authorizer)
-    return fail('CONFLICT', 'Accounting connection changed.');
+  checkAuthorization(live, connection);
   const current = await authorizerPolicy(db, { ...live, authorizer: member });
   const policy = { ...current, transport: p.transport };
   workspace(policy, true);
   return policy;
 }
 
-export async function importDirectory(caller: PoolClient, p: TrustedPolicyContext, id: string) {
-  workspace(p, true);
-  return providerSession(caller, p.account.id, uuid(id), async db => {
-    const c = await getConn(db, p.account.id, id);
+// A long import or pull can outlive an access token. Release the provider session
+// between pages so renewing for the next page never retains its checkout or lease.
+async function withBookPage<T>(pool: Pool, run: AccountingTransaction, prepared: Conn,
+  work: (db: PoolClient, p: TrustedPolicyContext, c: Conn, token: BookConnection) => Promise<T>) {
+  const token = await readyRail(pool, prepared);
+  return run((caller, p) => providerSession(caller, p.account.id, prepared.id, async db => {
+    workspace(p, true);
+    const current = await getConn(db, p.account.id, prepared.id);
+    checkAuthorization(current, prepared);
+    return work(db, p, current, token);
+  }, pool));
+}
+
+export async function importDirectory(pool: Pool, run: AccountingTransaction, id: string) {
+  function authorizeImport(p: TrustedPolicyContext, c: Conn) {
     if (c.provider !== 'qbo') return fail('INVALID_INPUT', 'Xero does not support initial import.');
-    const check = (current: TrustedPolicyContext) => {
-      const ctx = connected({ ...current, transaction: db }, c);
-      connectorDecision(ctx, 'FIN-082', 'write', source(ctx, 'item', c.id));
-      return ctx;
-    };
-    check(p);
-    if (c.imported) return { count: 0, alreadyImported: true };
-    const rail = bookRail(c.credential === 'simulator:books');
-    let count = 0;
-    for (const kind of ['customer', 'item'] as const) {
-      for (let offset=0; ; offset+=500) {
-        const rows = await rail.directory(db, await readyRail(db, c), kind, offset);
+    const ctx = connected(p, c);
+    connectorDecision(ctx, 'FIN-082', 'write', source(ctx, 'item', c.id));
+    return ctx;
+  }
+  const prepared = await run(async (db, p) => {
+    workspace(p, true);
+    const c = await getConn(db, p.account.id, id);
+    authorizeImport(p, c);
+    return c;
+  });
+  if (prepared.imported) return { count: 0, alreadyImported: true };
+  const rail = bookRail(prepared.credential === 'simulator:books');
+  let count = 0;
+  for (const kind of ['customer', 'item'] as const) {
+    for (let offset=0; ; offset+=500) {
+      const size = await withBookPage(pool,run,prepared,async (db,p,c,token) => {
+        authorizeImport(p,c);
+        if (c.imported) return null;
+        const rows = await rail.directory(db, token, kind, offset);
         await sessionTransaction(db, async () => {
-          const ctx = check(await pagePolicy(db, p, c));
+          const ctx = authorizeImport(await pagePolicy(db, p, c),c);
           const list = kind === 'customer'
             ? 'SELECT id FROM clients WHERE tenant_id=$1 AND merged_into IS NULL AND lower(btrim(display_name))=lower(btrim($2))'
             : 'SELECT id FROM catalog_items WHERE tenant_id=$1 AND archived_at IS NULL AND lower(btrim(name))=lower(btrim($2))';
@@ -219,12 +263,14 @@ export async function importDirectory(caller: PoolClient, p: TrustedPolicyContex
           if (kind === 'item' && rows.length < 500)
             await db.query('UPDATE accounting_connections SET initial_import_at=now() WHERE tenant_id=$1 AND id=$2',[c.tenant,c.id]);
         });
-        count += rows.length;
-        if (rows.length < 500) break;
-      }
+        return rows.length;
+      });
+      if (size === null) return {count,alreadyImported:true};
+      count += size;
+      if (size < 500) break;
     }
-    return { count, alreadyImported: false };
-  });
+  }
+  return { count, alreadyImported: false };
 }
 export async function resolveImport(
   db: PoolClient,
@@ -369,7 +415,7 @@ export async function simExternal(
     fail('INVALID_INPUT', 'Invalid external directory entry.');
   await injectSimulatedBookChange(
     db,
-    await readyRail(db, c),
+    { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: '', syncDirection: c.syncDirection },
     {
       kind: i.kind,
       id: i.externalId,
@@ -449,13 +495,17 @@ async function buildDocs(
     }
     const lines = (
       await db.query(
-        'SELECT description,quantity::text,unit_price_minor::text AS "unitMinor",net_minor::text AS "amountMinor",taxable FROM invoice_lines WHERE tenant_id=$1 AND invoice_id=$2 ORDER BY sequence',
-        [t, id],
+        `SELECT l.description,l.quantity::text,l.unit_price_minor::text AS "unitMinor",l.net_minor::text AS "amountMinor",
+         l.taxable,m.external_id AS "itemRef" FROM invoice_lines l LEFT JOIN accounting_mappings m
+         ON m.tenant_id=l.tenant_id AND m.connection_id=$3 AND m.entity_type='item' AND m.local_id=l.catalog_item_id
+         WHERE l.tenant_id=$1 AND l.invoice_id=$2 ORDER BY l.sequence`,
+        [t, id, c.id],
       )
     ).rows;
     if (!lines.length) throw new BookError('validation', 'Invoice has no accounting detail.');
     docs.push({
       ...base(j.kind, id, r.number, r.currency, r.day),
+      country: c.country,
       customer: await ensure('customer', r.client_id),
       dueDay: r.due ?? r.day,
       discountMinor: r.discount_minor,
@@ -631,33 +681,53 @@ async function buildDocs(
   }
   return { docs, warnings };
 }
-export async function drainAccounting(pool: Pool, tenant: string): Promise<boolean> {
-  return recurringTransaction(pool,tenant,async caller => {
-    const candidate=(await caller.query(`SELECT s.connection_id FROM accounting_sync_items s JOIN accounting_connections c
+async function nextOutbound(db: PoolClient, tenant: string, connectionId?: string) {
+  return (await db.query<Item & {connection_id: string}>(`
+      SELECT s.id,s.connection_id,s.entity_type AS kind,s.local_id AS local,s.sequence::text,
+      s.local_version AS version,s.attempt_count AS attempts FROM accounting_sync_items s JOIN accounting_connections c
       ON(c.tenant_id,c.id)=(s.tenant_id,s.connection_id) WHERE s.tenant_id=$1 AND s.entity_type<>'payroll_time'
+      AND ($2::uuid IS NULL OR s.connection_id=$2)
       AND s.direction='outbound' AND s.state IN ('queued','retry') AND coalesce(s.retry_at,'-infinity')<=now()
       AND c.active AND c.authorized_by IS NOT NULL AND NOT EXISTS (SELECT FROM accounting_sync_conflicts f
       WHERE (f.tenant_id,f.connection_id,f.entity_type,f.local_id)=(s.tenant_id,s.connection_id,s.entity_type,s.local_id) AND f.state='open')
-      ORDER BY s.sequence LIMIT 1`,[tenant])).rows[0];
-    if (!candidate) return false;
-    return providerSession(caller,tenant,candidate.connection_id,async db => {
-      const job = (
-        await db.query<Item & { connection_id: string }>(
-          `SELECT ${itemsFields},connection_id FROM accounting_sync_items s WHERE tenant_id=$1 AND connection_id=$2 AND entity_type<>'payroll_time' AND direction='outbound' AND state IN('queued','retry')
-     AND NOT EXISTS(SELECT FROM accounting_sync_conflicts f WHERE f.tenant_id=s.tenant_id AND f.connection_id=s.connection_id AND f.entity_type=s.entity_type AND f.local_id=s.local_id AND f.state='open')
-     AND coalesce(retry_at,'-infinity')<=now() AND EXISTS(SELECT FROM accounting_connections c WHERE (c.tenant_id,c.id)=(s.tenant_id,s.connection_id) AND c.active AND c.authorized_by IS NOT NULL)
-     ORDER BY sequence LIMIT 1`,
-          [tenant,candidate.connection_id],
-        )
-      ).rows[0];
+      ORDER BY s.sequence LIMIT 1`,[tenant,connectionId])).rows[0];
+}
+
+export async function drainAccounting(pool: Pool, tenant: string): Promise<boolean> {
+  const candidate = await recurringTransaction(pool,tenant,async db => {
+    const job = await nextOutbound(db,tenant);
+    return job ? { job, connection: await getConn(db,tenant,job.connection_id) } : null;
+  });
+  if (!candidate) return false;
+  async function recordFailure(db: PoolClient, job: Pick<Item,'attempts'|'version'|'id'>, e: unknown) {
+    if (!(e instanceof BookError) && !(e instanceof AccountingError)) throw e;
+    const temporary = e instanceof BookError && e.code === 'temporary' && job.attempts < 7;
+    await db.query(
+      `UPDATE accounting_sync_items SET state=$3,error_code=$4,message=$5,attempt_count=attempt_count+1,
+       retry_at=CASE WHEN $3='retry' THEN now()+make_interval(secs=>least(3600,5*power(2,attempt_count)::int)) END,
+       updated_at=now() WHERE tenant_id=$1 AND id=$2 AND state IN ('queued','retry') AND attempt_count=$6`,
+      [tenant,job.id,temporary ? 'retry' : e.code === 'manual' || job.version.startsWith('void/') ? 'manual' : 'dead_letter',
+       e.code,e.message.slice(0,240),job.attempts]);
+  }
+  let token: BookConnection;
+  try {
+    token = await readyRail(pool, candidate.connection);
+  } catch (error) {
+    await recurringTransaction(pool,tenant,db => recordFailure(db,candidate.job,error));
+    return true;
+  }
+  return recurringTransaction(pool,tenant,caller =>
+    providerSession(caller,tenant,candidate.connection.id,async db => {
+      const job = await nextOutbound(db,tenant,candidate.connection.id);
       if (!job) return false;
       const c = await getConn(db, tenant, job.connection_id);
       try {
+        checkAuthorization(c,candidate.connection);
         const processor = !!(
           await db.query('SELECT FROM payment_gateways WHERE tenant_id=$1 AND enabled', [tenant])
         ).rowCount;
         const p = connected(await authorizerPolicy(db, c), c, processor),
-          auth = await partnerCredentialContext.run(pool, () => readyRail(db, c)),
+          auth = { ...token, syncDirection: c.syncDirection },
           rail = bookRail(c.credential === 'simulator:books');
         async function publish(item: Item) {
           const primary = source(p, item.kind, item.local),
@@ -740,22 +810,10 @@ export async function drainAccounting(pool: Pool, tenant: string): Promise<boole
           ],
         );
       } catch (e) {
-        if (!(e instanceof BookError) && !(e instanceof AccountingError)) throw e;
-        const temporary = e instanceof BookError && e.code === 'temporary' && job.attempts < 7;
-        await db.query(
-          `UPDATE accounting_sync_items SET state=$3,error_code=$4,message=$5,attempt_count=attempt_count+1,retry_at=CASE WHEN $3='retry' THEN now()+make_interval(secs=>least(3600,5*power(2,attempt_count)::int)) END,updated_at=now() WHERE tenant_id=$1 AND id=$2`,
-          [
-            tenant,
-            job.id,
-            temporary ? 'retry' : e.code === 'manual' || job.version.startsWith('void/') ? 'manual' : 'dead_letter',
-            e.code,
-            e.message.slice(0, 240),
-          ],
-        );
+        await recordFailure(db,job,e);
       }
       return true;
-    },pool);
-  });
+    },pool));
 }
 export async function syncCallback(db: PoolClient, c: Conn, ref: string, itemId: string, sequence: string) {
   const item = (
@@ -1043,10 +1101,12 @@ async function reconcileChange(
         (await db.query('SELECT * FROM ' + table + ' WHERE tenant_id=$1 AND id=$2', [t, localId])).rows[0] ??
         {};
     if (r.kind === 'invoice' && local.id) {
+      const {remoteTaxMinor, remoteTotalMinor, taxDiscrepancyMinor, taxVerification, ...billed}
+        = mapping?.synced_snapshot?.invoiceEvidence ?? {};
       if (
         !reason &&
         r.invoiceEvidence &&
-        isDeepStrictEqual(r.invoiceEvidence, mapping?.synced_snapshot?.invoiceEvidence)
+        isDeepStrictEqual(r.invoiceEvidence, billed)
       ) {
         await db.query(
           'UPDATE accounting_mappings SET external_version=$5,last_synced_at=now() WHERE tenant_id=$1 AND connection_id=$2 AND entity_type=$3 AND external_id=$4',
@@ -1092,63 +1152,84 @@ async function reconcileChange(
   });
   return 'applied';
 }
-export async function pullAccountingChanges(db: PoolClient, p: TrustedPolicyContext, connectionId: string) {
-  workspace(p, true);
-  return providerSession(db,p.account.id,uuid(connectionId),async session => {
-    let applied=0, conflicts=0;
-    for (let n=0;n<12;n++) {
-      const c=await getConn(session,p.account.id,connectionId);
-      const settings=(await session.query('SELECT sync_direction,last_pull_cursor FROM accounting_connections WHERE tenant_id=$1 AND id=$2',[c.tenant,c.id])).rows[0];
-      if (settings.sync_direction==='one_way_push') return {skipped:true,applied,conflicts};
-      const rail=bookRail(c.credential==='simulator:books');
-      const page=await rail.pullChanges(session,await readyRail(session,c),settings.last_pull_cursor,c.since,true);
-      await sessionTransaction(session,async () => {
-        const current=await pagePolicy(session,p,c);
-        const active=(await session.query(`SELECT FROM accounting_connections WHERE tenant_id=$1 AND id=$2
-          AND sync_direction='two_way' AND last_pull_cursor IS NOT DISTINCT FROM $3 FOR UPDATE`,[c.tenant,c.id,settings.last_pull_cursor])).rowCount;
-        if (!active) throw new BookError('temporary','Connection changed during provider pull.');
-        for (const change of page.changes) {
-          const outcome=await reconcileChange(session,c,current,change);
-          if (outcome==='applied') applied++;
-          if (outcome==='conflict') conflicts++;
-        }
-        await session.query(`UPDATE accounting_connections SET last_pull_at=CASE WHEN $4 THEN NULL ELSE now() END,
-          pull_retry_at=NULL,last_pull_cursor=$3 WHERE tenant_id=$1 AND id=$2`,[c.tenant,c.id,page.cursor,!!page.more]);
-      });
-      if (!page.more) break;
-    }
-    return {skipped:false,applied,conflicts};
+export async function pullAccountingChanges(pool: Pool, run: AccountingTransaction, connectionId: string) {
+  const prepared = await run(async (db, p) => {
+    workspace(p, true);
+    return getConn(db, p.account.id, connectionId);
   });
+  if (prepared.syncDirection === 'one_way_push') return { skipped: true, applied: 0, conflicts: 0 };
+  let applied = 0,
+    conflicts = 0;
+  for (let n = 0; n < 12; n++) {
+    const more = await withBookPage(pool, run, prepared, async (session, p, c, token) => {
+      const settings = (
+        await session.query(
+          'SELECT sync_direction,last_pull_cursor FROM accounting_connections WHERE tenant_id=$1 AND id=$2',
+          [c.tenant, c.id],
+        )
+      ).rows[0];
+      if (settings.sync_direction === 'one_way_push') return null;
+      const rail = bookRail(c.credential === 'simulator:books');
+      const page = await rail.pullChanges(session, token, settings.last_pull_cursor, c.since, true);
+      await sessionTransaction(session, async () => {
+        const current = await pagePolicy(session, p, c);
+        const active = (
+          await session.query(
+            `SELECT FROM accounting_connections WHERE tenant_id=$1 AND id=$2
+          AND sync_direction='two_way' AND last_pull_cursor IS NOT DISTINCT FROM $3 FOR UPDATE`,
+            [c.tenant, c.id, settings.last_pull_cursor],
+          )
+        ).rowCount;
+        if (!active) throw new BookError('temporary', 'Connection changed during provider pull.');
+        for (const change of page.changes) {
+          const outcome = await reconcileChange(session, c, current, change);
+          if (outcome === 'applied') applied++;
+          if (outcome === 'conflict') conflicts++;
+        }
+        await session.query(
+          `UPDATE accounting_connections SET last_pull_at=CASE WHEN $4 THEN NULL ELSE now() END,
+          pull_retry_at=NULL,last_pull_cursor=$3 WHERE tenant_id=$1 AND id=$2`,
+          [c.tenant, c.id, page.cursor, !!page.more],
+        );
+      });
+      return !!page.more;
+    });
+    if (more === null) return { skipped: true, applied, conflicts };
+    if (!more) break;
+  }
+  return { skipped: false, applied, conflicts };
 }
 export async function drainAccountingPull(pool: Pool, t: string) {
-  const result = await recurringTransaction(pool, t, async (db) => {
-    const next = (
-      await db.query(
-        `SELECT id FROM accounting_connections WHERE tenant_id=$1 AND authorized_by IS NOT NULL AND active
+  const next = await recurringTransaction(
+    pool,
+    t,
+    async (db) =>
+      (
+        await db.query(
+          `SELECT id FROM accounting_connections WHERE tenant_id=$1 AND authorized_by IS NOT NULL AND active
       AND sync_direction='two_way' AND (last_pull_at IS NULL OR last_pull_at<=now()-interval '10 minutes') AND (pull_retry_at IS NULL OR pull_retry_at<=now())
       ORDER BY last_pull_at NULLS FIRST,id LIMIT 1`,
-        [t],
-      )
-    ).rows[0];
-    if (!next) return false;
-    try {
-      const c = await getConn(db, t, next.id);
-      const policy = await authorizerPolicy(db,c);
-      await partnerCredentialContext.run(pool, () => pullAccountingChanges(db, policy, c.id));
-      return true;
-    } catch (error) {
-      await db.query('ROLLBACK');
-      await db.query('BEGIN');
-      await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[t]);
-      await db.query(
+          [t],
+        )
+      ).rows[0],
+  );
+  if (!next) return false;
+  try {
+    const run: AccountingTransaction = (work) =>
+      recurringTransaction(pool, t, async (db) =>
+        work(db, await authorizerPolicy(db, await getConn(db, t, next.id))),
+      );
+    await pullAccountingChanges(pool, run, next.id);
+    return true;
+  } catch (error) {
+    await recurringTransaction(pool, t, (db) =>
+      db.query(
         "UPDATE accounting_connections SET pull_retry_at=now()+interval '10 minutes' WHERE tenant_id=$1 AND id=$2",
         [t, next.id],
-      );
-      return { error };
-    }
-  });
-  if (typeof result === 'object') throw result.error;
-  return result;
+      ),
+    );
+    throw error;
+  }
 }
 export async function resolveAccountingConflict(
   db: PoolClient,
@@ -1230,6 +1311,7 @@ export async function providerStatus(db: PoolClient, p: TrustedPolicyContext, pr
     connections: view.connections.filter((r) => r.id === c.id),
     queue: view.queue.filter((r) => r.connectionId === c.id),
     candidates: view.candidates.filter((r) => r.connectionId === c.id),
+    taxWarnings: view.taxWarnings.filter(r => r.connectionId === c.id),
   };
 }
 

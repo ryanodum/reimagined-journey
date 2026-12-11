@@ -1,6 +1,9 @@
 import { grantedScope } from '../../policy/src/facts.ts';
 import { randomUUID } from 'node:crypto';
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import { getConn, readyRail, checkAuthorization, type Conn } from './accounting-access.ts';
+import { recurringTransaction } from './recurring-transaction.ts';
+import { qboBase } from '../../connectors/src/accounting.ts';
 import {
   access,
   bad,
@@ -34,12 +37,11 @@ function timeActivity(a: Activity) {
   };
 }
 type QboConnection = { id: string; account_ref: string; credential_ref: string; country: string };
-function payrollRail(db: PoolClient, t: string, conn: QboConnection): PayrollRail {
+function payrollRail(db: PoolClient, t: string, conn: QboConnection, prepared?: { connection: Conn; access: string }): PayrollRail {
   if (['simulator:qbo-payroll', 'simulator:books'].includes(conn.credential_ref))
     return {
       async post(key, activity) {
         if (conn.credential_ref === 'simulator:books') {
-          const { getConn } = await import('./accounting-access.ts');
           await getConn(db, t, conn.id);
         }
         const external = 'time_' + key.replaceAll('-', '');
@@ -56,17 +58,13 @@ function payrollRail(db: PoolClient, t: string, conn: QboConnection): PayrollRai
         configured = name && process.env[name];
       let token = configured;
       if (conn.credential_ref === 'vault:oauth') {
-        const { getConn, readyRail } = await import('./accounting-access.ts');
         const active = await getConn(db, t, conn.id);
-        if (active.provider !== 'qbo') throw Error('QuickBooks connection unavailable.');
-        token = (await readyRail(db, active)).access;
+        if (!prepared || active.provider !== 'qbo') throw Error('QuickBooks connection unavailable.');
+        checkAuthorization(active, prepared.connection);
+        token = prepared.access;
       }
       if (!token || !/^\d+$/.test(conn.account_ref)) throw Error('QBO Payroll reauthorization is required.');
-      const host =
-        process.env.FSM_QBO_SANDBOX === 'true'
-          ? 'sandbox-quickbooks.api.intuit.com'
-          : 'quickbooks.api.intuit.com';
-      const url = new URL('https://' + host + '/v3/company/' + conn.account_ref + '/timeactivity');
+      const url = new URL(qboBase(conn.account_ref) + 'timeactivity');
       url.searchParams.set('requestid', key);
       const response = await fetch(url, {
         method: 'POST',
@@ -188,8 +186,8 @@ export async function exportQboPayroll(
     })) };
   });
 }
-export async function drainQboPayroll(db: PoolClient, t: string) {
-  const r = (
+async function nextPayroll(db: PoolClient, t: string, jobId?: string) {
+  return (
     await db.query(
       `SELECT p.id,p.connection_id,p.approved_seconds,p.approved_note,to_char(p.local_date,'YYYY-MM-DD') AS local_day,p.employee_external_ref,p.sync_item_id,
    c.account_ref,c.credential_ref,c.country,COALESCE((SELECT jsonb_agg(to_jsonb(g)) FROM (
@@ -203,12 +201,31 @@ export async function drainQboPayroll(db: PoolClient, t: string) {
    JOIN tenants ta ON ta.id=p.tenant_id AND ta.access_state='open' AND ta.country IN('US','CA')
    JOIN subscriptions subs ON subs.tenant_id=p.tenant_id AND subs.valid_during @> statement_timestamp() AND subs.state IN('paid','trial')
     AND (subs.plan IN('Solo','Crew','Connect','Grow','Plus') OR subs.plan='Custom' AND subs.signed_contract_ref IS NOT NULL AND subs.custom_base_plan IN ('Connect','Grow','Plus'))
-   WHERE p.tenant_id=$1 AND c.active AND c.payroll_enabled AND c.provider='qbo'
+   WHERE p.tenant_id=$1 AND ($2::uuid IS NULL OR p.id=$2) AND c.active AND c.payroll_enabled AND c.provider='qbo'
    AND lower(trim(mp.verified_employee_name))=lower(trim(m.display_name)) AND e.approved_at IS NOT NULL AND p.status IN('queued','retry') AND coalesce(s.retry_at,now())<=now()
    ORDER BY p.local_date,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED`,
-      [t]
+      [t, jobId]
     )
   ).rows[0];
+}
+export async function drainPayrollWithCredentials(pool: Pool, t: string) {
+  const next = await recurringTransaction(pool, t, async (db) => {
+    const job = await nextPayroll(db, t);
+    if (!job) return null;
+    const needsToken =
+      job.credential_ref === 'vault:oauth' &&
+      grantedScope(job.grants, 'timesheets', 'approve') === 'all' &&
+      grantedScope(job.grants, 'accounting', 'sync') === 'all';
+    return { id: job.id, connection: needsToken ? await getConn(db, t, job.connection_id) : null };
+  });
+  if (!next) return false;
+  const prepared = next.connection
+    ? { connection: next.connection, access: (await readyRail(pool, next.connection)).access }
+    : undefined;
+  return recurringTransaction(pool, t, (db) => drainQboPayroll(db, t, next.id, prepared));
+}
+export async function drainQboPayroll(db: PoolClient, t: string, jobId?: string, prepared?: {connection: Conn; access: string}) {
+  const r = await nextPayroll(db,t,jobId);
   if (!r) return false;
   if (
     grantedScope(r.grants, 'timesheets', 'approve') !== 'all' ||
@@ -226,7 +243,7 @@ export async function drainQboPayroll(db: PoolClient, t: string) {
       account_ref: r.account_ref,
       credential_ref: r.credential_ref,
       country: r.country,
-    }).post(r.id, {
+    }, prepared).post(r.id, {
       date: r.local_day,
       employee: r.employee_external_ref,
       seconds: r.approved_seconds,

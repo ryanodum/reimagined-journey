@@ -50,6 +50,13 @@ test('every deferred module has a Spanish guard title', () => {
   }
 });
 
+test('the launch review workspace opens directly and keeps other marketing routes gated', () => {
+  for (const path of ['/marketing/retention', '/marketing/retention/', '/marketing/retention?tab=reviews'])
+    assert.equal(isLaunchHrefEnabled(path, {}), true, path);
+  for (const path of ['/marketing', '/marketing/connect', '/marketing/retention/drafts', '/marketing/retention-old'])
+    assert.equal(disabledLaunchRoute(path, {})?.module, 'marketingStudio', path);
+});
+
 test('the core loop, secondary tools, and settings remain in launch scope', () => {
   const core = [
     '/today', '/schedule', '/clients', '/requests', '/quotes', '/jobs', '/billing', '/workforce',

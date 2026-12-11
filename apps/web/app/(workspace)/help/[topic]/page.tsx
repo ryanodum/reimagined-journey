@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { HelpSupportLabel } from '../../../../components/SupportWorkspace';
-import { supportGuides, type SupportTopic } from '../../../../../../packages/domains/src/support-guides';
+import { GuideCategory, HelpLabel, HelpSupportLabel } from '../../../../components/SupportWorkspace';
+import { supportGuideIndex, supportGuides, type SupportTopic } from '../../../../../../packages/domains/src/support-guides';
 export default async function Guide({ params }: { params: Promise<{ topic: string }> }) {
   const { topic } = await params;
   if (!Object.hasOwn(supportGuides, topic)) notFound();
@@ -10,7 +10,9 @@ export default async function Guide({ params }: { params: Promise<{ topic: strin
     <main>
       <Link href="/support"><HelpSupportLabel /></Link>
       <header className="pagehead">
+        <p><GuideCategory category={guide.category} /> · {guide.readMinutes} <HelpLabel en="min read" es="min de lectura" /></p>
         <h1>{guide.heading}</h1>
+        <p>{guide.summary}</p>
       </header>
       <article className="panel">
         {topic === 'clients' && (
@@ -31,8 +33,14 @@ export default async function Guide({ params }: { params: Promise<{ topic: strin
             </li>
           ))}
         </ol>
-        <Link href={guide.href}>Open {guide.page}</Link>
+        <aside><h2><HelpLabel en="Pro tip" es="Consejo práctico" /></h2><p>{guide.tip}</p></aside>
+        <Link className="office-button dark" href={guide.href}><HelpLabel en="Open" es="Abrir" /> {guide.page}</Link>
       </article>
+      <nav aria-labelledby="related-guides" className="panel">
+        <h2 id="related-guides"><HelpLabel en="Related guides" es="Guías relacionadas" /></h2>
+        <ul>{supportGuideIndex.filter(g => g.category === guide.category && g.topic !== topic).map(g =>
+          <li key={g.topic}><Link href={g.href}>{g.title}</Link> · {g.readMinutes} min</li>)}</ul>
+      </nav>
     </main>
   );
 }

@@ -5,9 +5,13 @@ import type { AttachSignature, SignatureAttribution } from './quotes-types.ts';
 export function signatureAttribution({ipAddress, userAgent}: SignatureAttribution) {
   if (ipAddress != null && (typeof ipAddress !== 'string' || !isIP(ipAddress) || ipAddress.includes('%')))
     invalid('Invalid signature source address.');
-  if (userAgent != null && (typeof userAgent !== 'string' || /[\u0000-\u001f\u007f]/.test(userAgent)))
+  if (userAgent != null && typeof userAgent !== 'string')
     invalid('Invalid signature user agent.');
-  return {ipAddress:ipAddress ?? null, userAgent:userAgent ? Array.from(userAgent).slice(0,512).join('') : null};
+  const cleaned = userAgent
+    ?.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[ \t\r\n]+/g, ' ')
+    .trim();
+  return {ipAddress:ipAddress ?? null, userAgent:cleaned ? Array.from(cleaned).slice(0,512).join('') : null};
 }
 
 export function signatureEvidence(input: AttachSignature) {

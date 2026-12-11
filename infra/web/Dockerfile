@@ -16,6 +16,8 @@ COPY --exclude=node_modules --exclude=.next --exclude=.env* --exclude=*.tsbuildi
 ARG NEXT_PUBLIC_FSM_ENABLE_LEGACY_MODULES=false
 ARG NEXT_PUBLIC_FSM_MAP_TILE_URL
 ARG NEXT_PUBLIC_FSM_MAP_ATTRIBUTION
+ARG NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY
+ENV NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY
 ENV NEXT_TELEMETRY_DISABLED=1
 # Limit Next's static generation to two workers on high-core-count build hosts.
 RUN CIRCLE_NODE_TOTAL=3 NEXT_PRIVATE_STANDALONE=true corepack pnpm --filter "@fsm/$APP_NAME" run build \

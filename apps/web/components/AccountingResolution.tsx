@@ -5,6 +5,54 @@ import { useRef,useState } from 'react';
 import { formatMinor } from '../lib/format-minor';
 import {major} from './quotes/model';
 import { message } from '../lib/staff';
+import { useWebLocale } from './WebLocale';
+
+export interface TaxWarning {
+  connectionId: string;
+  invoiceId: string;
+  number: string;
+  currency: string;
+  localTaxMinor: string;
+  remoteTaxMinor: string | null;
+  remoteTotalMinor: string | null;
+  taxDiscrepancyMinor: string | null;
+  taxVerification: 'unverified' | null;
+}
+export function InvoiceTaxWarnings({ warnings }: { warnings: TaxWarning[] }) {
+  const { locale } = useWebLocale();
+  if (!warnings.length) return null;
+  const spanish = locale === 'es';
+  return (
+    <section className="ab-card" aria-label={spanish ? 'Conciliación de impuestos' : 'Tax reconciliation'}>
+      <h2>{spanish ? 'Revisar impuestos de facturas' : 'Review invoice tax'}</h2>
+      {warnings.map((w) => {
+        const money = (minor: string) => formatMinor(minor, w.currency, spanish ? 'es-US' : 'en-US');
+        const unreadable = [
+          w.remoteTaxMinor === null && (spanish ? 'impuesto' : 'tax amount'),
+          w.remoteTotalMinor === null && (spanish ? 'total de la factura' : 'invoice total'),
+        ].filter(Boolean).join(', ');
+        return (
+          <p className="alert" key={w.invoiceId}>
+            <strong>{w.number}</strong>
+            {' · '}
+            {w.taxVerification === 'unverified' && (spanish
+              ? `Factura sincronizada. Revise los importes ausentes o ilegibles en QuickBooks (${unreadable}). `
+              : `Invoice synced. Review the missing or unreadable amounts in QuickBooks (${unreadable}). `)}
+            {w.remoteTaxMinor !== null && w.taxDiscrepancyMinor !== null && w.taxDiscrepancyMinor !== '0' && (
+              <>
+                {spanish
+                  ? 'El impuesto recalculado por QuickBooks difiere en '
+                  : 'QuickBooks recalculated tax differs by '}
+                {money(w.taxDiscrepancyMinor)} (Fieldwork: {money(w.localTaxMinor)} vs QuickBooks:{' '}
+                {money(w.remoteTaxMinor)})
+              </>
+            )}
+          </p>
+        );
+      })}
+    </section>
+  );
+}
 
 export interface SettlementReceipt {
   id: string;

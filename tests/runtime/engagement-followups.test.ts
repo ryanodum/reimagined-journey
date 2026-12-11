@@ -363,7 +363,9 @@ test('A paid-invoice automation follows the original delivery recipient at the t
       channel: 'email',
       message: 'Your service invoice is ready.'
     });
-    assert(await drainInvoiceNotices(queue, tenant));
+    // Dispatch eligibility is stamped by Postgres. Sample the same clock on a remote test database.
+    const { rows: [clock] } = await sql.query<{ instant: Date }>('SELECT clock_timestamp() AS instant');
+    assert(await drainInvoiceNotices(queue, tenant, clock.instant));
     const message = await sql.query(
       'SELECT recipient FROM fsm_hub_mail.local_mailbox WHERE tenant_id=$1 AND id=$2',
       [tenant, sent.id]

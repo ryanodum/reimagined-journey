@@ -46,7 +46,9 @@ export const DISABLED_LAUNCH_PREFIXES: readonly DisabledRoute[] = [
 
 export function disabledLaunchRoute(pathname: string, env?: LaunchEnv): DisabledRoute | null {
   if (legacyModulesEnabled(env)) return null;
-  return DISABLED_LAUNCH_PREFIXES.find(({ prefix }) => pathname === prefix || pathname.startsWith(prefix + '/')) ?? null;
+  const path = pathname.split(/[?#]/, 1)[0];
+  if (path === '/marketing/retention' || path === '/marketing/retention/') return null;
+  return DISABLED_LAUNCH_PREFIXES.find(({ prefix }) => path === prefix || path.startsWith(prefix + '/')) ?? null;
 }
 
 export function isLaunchHrefEnabled(href: string, env?: LaunchEnv): boolean {

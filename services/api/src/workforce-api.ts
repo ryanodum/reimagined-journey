@@ -112,9 +112,9 @@ function can(f: () => unknown) {
     throw e;
   }
 }
-async function visibleTimeMembers(db: PoolClient, c: WorkContext, includePayrollMembers = false) {
+function visibleTimeMembers(c: WorkContext, membersWithCrews: Awaited<ReturnType<typeof activeTimeMembers>>, includePayrollMembers = false) {
   const members: { id: string; name: string }[] = [];
-  for (const m of await activeTimeMembers(db,c)) {
+  for (const m of membersWithCrews) {
     const b = memberScope(c,m.id,m.id,m.crews,m.actor_crews);
     if (includePayrollMembers || can(() => access(b.ctx, 'OPS082', b.target, 'read', 'workforceTime')))
       members.push({id:m.id,name:m.name});
@@ -124,7 +124,7 @@ async function visibleTimeMembers(db: PoolClient, c: WorkContext, includePayroll
 
 async function weeklyTime(db: PoolClient, c: WorkContext, start: string) {
   checkedDay(start);
-  const members = await visibleTimeMembers(db, c);
+  const members = visibleTimeMembers(c, await activeTimeMembers(db, c));
   const { timezone } = await config(db, c.actor.tenantId);
   const result = await db.query<{
     memberId: string;
@@ -165,7 +165,8 @@ async function home(db: PoolClient, c: WorkContext) {
     thresholds = cap('OPS103'),
     category = cap('OPS094'),
     costing = can(() => access(c, 'OPS101', tenantTarget(c), 'read'));
-  const members = await visibleTimeMembers(db, c, prepare || rates);
+  const membersWithCrews = await activeTimeMembers(db, c);
+  const members = visibleTimeMembers(c, membersWithCrews, prepare || rates);
   const jobs = [];
   for (const row of await workJobRows(db,c,null)) {
     try {
@@ -219,7 +220,7 @@ async function home(db: PoolClient, c: WorkContext) {
       },
     },
   };
-  const reviewableWorkers = (await activeTimeMembers(db, c))
+  const reviewableWorkers = membersWithCrews
     .filter((m) => canReviewExpense(memberScope(reviewContext, m.id, m.id, m.crews, m.actor_crews)))
     .map((m) => m.id);
   const approvals = (

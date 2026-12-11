@@ -1,7 +1,8 @@
 'use client';
 import { ConfirmButton } from './ConfirmButton';
 import Link from 'next/link';
-import { RefundControl, DisputeControl, type SettlementReceipt, type Dispute } from './AccountingResolution';
+import { RefundControl, DisputeControl, InvoiceTaxWarnings, type TaxWarning, type SettlementReceipt, type Dispute } from './AccountingResolution';
+import { useWebLocale } from './WebLocale';
 import { useCallback, useEffect, useState } from 'react';
 import { graph, message, titleCase } from '../lib/staff';
 import { Alert, Feedback } from './ui';
@@ -11,6 +12,8 @@ interface Connection {
   provider: 'qbo' | 'xero';
   account: string;
   simulation: boolean;
+  environment: 'sandbox' | 'production' | null;
+  environmentError: string | null;
   profile: string;
   config: Record<string, string>;
   syncOn: string;
@@ -65,9 +68,11 @@ function money(s: string, currency: string) {
   return f.format(Number(s) / scale);
 }
 export function AccountingDashboard() {
+  const spanish = useWebLocale().locale === 'es';
   const [dashboard, setDashboard] = useState<{
       connections: Connection[];
       queue: Job[];
+      taxWarnings: TaxWarning[];
       conflicts:{id:string;connectionId:string;kind:string;reason:string;localSnapshot:unknown;remoteSnapshot:unknown}[];
       candidates: Candidate[];
     } | null>(null),
@@ -199,8 +204,20 @@ export function AccountingDashboard() {
           )}
           {c && (
             <>
+              <InvoiceTaxWarnings warnings={dashboard.taxWarnings.filter(w => w.connectionId === id)} />
               <section className="ab-card">
                 <h2>{providerName(c.provider)} settings</h2>
+                {c.provider === 'qbo' && <div className="ab-row">
+                  {c.environmentError
+                    ? <strong className="alert">{spanish
+                        ? 'FSM_QBO_ENVIRONMENT debe ser sandbox o production.'
+                        : c.environmentError}</strong>
+                    : <strong>{c.simulation ? (spanish ? 'Simulador local' : 'Local simulator') :
+                        c.environment === 'sandbox' ? 'Sandbox' : (spanish ? 'Producción' : 'Production')}</strong>}
+                  <span className="status">{c.syncDirection === 'one_way_push'
+                    ? (spanish ? 'Envío unidireccional' : 'One-way push')
+                    : (spanish ? 'Sincronización bidireccional' : 'Two-way sync')}</span>
+                </div>}
                 {c.profile === 'legacy' && <Link href="/settings/accounting/quickbooks/migration">Review QuickBooks migration</Link>}
                 <div className="ab-row">
                   <label>
@@ -292,9 +309,11 @@ export function AccountingDashboard() {
                 <details>
                   <summary>Remote account mappings</summary>
                   <div className="ab-grid">
-                    {mappings.map((k) => (
+                    {(c.provider === 'qbo' ? [...mappings, 'exemptTaxCode'] : mappings).map((k) => (
                       <label key={k}>
-                        {titleCase(k)} reference
+                        {k === 'exemptTaxCode'
+                          ? (spanish ? 'Código de impuesto exento o de tasa cero' : 'Exempt or zero-rated tax code ID')
+                          : titleCase(k) + ' reference'}
                         <input
                           value={config[k] ?? ''}
                           onChange={(e) => setConfig({ ...config, [k]: e.target.value })}
@@ -315,7 +334,7 @@ export function AccountingDashboard() {
                               connectionId: id,
                               syncOn: sync,
                               accounts: Object.entries(config)
-                                .filter(([, v]) => v.trim())
+                                .filter(([name, v]) => name === 'exemptTaxCode' || v.trim())
                                 .map(([name, reference]) => ({ name, reference })),
                               payrollEnabled: payroll,
                             },

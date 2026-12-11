@@ -9,10 +9,12 @@ import {
   campaignAudience,
   saveCampaign,
   decideCampaign,
+  addressPermission,
   marketingContact
 } from '../../../packages/domains/src/retention-campaigns.ts';
 import {
   connectReviewListing,
+  saveDirectReviewUrl,
   saveReviewRule,
   recordRecipientAction
 } from '../../../packages/domains/src/retention-reviews.ts';
@@ -45,6 +47,8 @@ export const retentionSchema = `
  input RetentionCampaignInput{channel:String,smsBody:String,postcardTemplate:Answers,steps:[DripStepInput!],commandId:ID!,id:ID,expectedRevision:Int!,name:String!,subject:String!,body:String!,filters:[RetentionFilter!]!,includeIds:[ID!]!,excludeIds:[ID!]!}
  input RetentionDecisionInput{commandId:ID!,campaignId:ID!,expectedRevision:Int!,approve:Boolean!,scheduledAt:String}
  input GoogleListingInput{commandId:ID!,locationId:String!}
+ input DirectReviewUrlInput{commandId:ID!,businessName:String!,reviewUrl:String!}
+ type DirectReviewListing{id:ID!,name:String!,reviewUrl:String!,postJobEmailEnabled:Boolean!}
  input RetentionReviewInput{commandId:ID!,event:String!,profileId:ID!,channel:String!,delayMinutes:Int!,followupDays:[Int!]!,message:String!,followupMessage:String!,enabled:Boolean!}
  input RetentionRewardInput{commandId:ID!,rewardKind:String!,rewardMinor:String,basisPoints:Int,autoApply:Boolean!,enabled:Boolean!}
  input ReferrerInput{commandId:ID!,clientId:ID!,referrerId:ID!}
@@ -52,12 +56,13 @@ export const retentionSchema = `
  input RemoveReferralInput{commandId:ID!,redemptionId:ID!,invoiceId:ID!}
  type AudienceFilter{field:String!,op:String!,value:String!}
  type SavedRetentionCampaign{channel:String,steps:Answers,id:ID!,name:String!,subject:String!,body:String!,revision:Int!,state:String!,filters:[AudienceFilter!]!,includeIds:[ID!]!,excludeIds:[ID!]!}
- extend type Query{retentionAvailable:Boolean!,retentionDashboard:RetentionDashboard!,retentionCampaign(id:ID!):SavedRetentionCampaign!,retentionAudience(campaignId:ID!):[MarketingRecipient!]!}
+ extend type Query{directReviewListing:DirectReviewListing,reviewAutomationAvailable:Boolean!,retentionAvailable:Boolean!,retentionDashboard:RetentionDashboard!,retentionCampaign(id:ID!):SavedRetentionCampaign!,retentionAudience(campaignId:ID!):[MarketingRecipient!]!}
+ extend type Mutation{saveDirectReviewUrl(input:DirectReviewUrlInput!):RetentionChange!}
  extend type Mutation{saveMarketingContact(input:MarketingContactInput!):RetentionChange!,saveRetentionCampaign(input:RetentionCampaignInput!):RetentionChange!,decideRetentionCampaign(input:RetentionDecisionInput!):RetentionChange!,connectReviewListing(input:GoogleListingInput!):RetentionChange!,saveReviewRule(input:RetentionReviewInput!):RetentionChange!,configureReferralRewards(input:RetentionRewardInput!):RetentionChange!,linkReferrer(input:ReferrerInput!):RetentionChange!,applyReferralCredit(input:ApplyReferralInput!):RetentionChange!,removeReferralCredit(input:RemoveReferralInput!):RetentionChange!}
 `;
 async function tx<R>(
   ctx: ApiContext,
-  write: boolean,
+  write: boolean | 'field-snapshot',
   fn: (db: PoolClient, c: FieldRecordContext) => Promise<R>
 ) {
   try {
@@ -74,6 +79,28 @@ function cmd<I, R>(f: (db: PoolClient, c: FieldRecordContext, i: I) => Promise<R
 }
 export const retentionResolvers = {
   Query: {
+    directReviewListing: (_: unknown, _a: unknown, ctx: ApiContext) => tx(ctx, false, async (db, c) => {
+      retentionGuard(c, 'AP-050', 'read');
+      return (await db.query(
+        `SELECT p.id,p.display_name name,p.review_url "reviewUrl",
+           EXISTS(SELECT FROM review_request_rules r WHERE (r.tenant_id,r.profile_id)=(p.tenant_id,p.id)
+                  AND r.event_name='job.closed' AND r.initial_channel='email' AND r.enabled) "postJobEmailEnabled"
+         FROM business_profiles p JOIN social_accounts a ON(a.tenant_id,a.id)=(p.tenant_id,p.social_account_id)
+         WHERE p.tenant_id=$1 AND a.channel='google_business' AND a.provider_object_id='direct:' || p.tenant_id::text
+           AND a.revoked_at IS NULL AND p.verification_state='verified' AND p.review_url IS NOT NULL`,
+        [c.actor.tenantId]
+      )).rows[0] ?? null;
+    }),
+    reviewAutomationAvailable: (_: unknown, _a: unknown, ctx: ApiContext) =>
+      tx(ctx, 'field-snapshot', async (_db, c) => {
+        try {
+          retentionGuard(c, 'AP-021', 'write', undefined, addressPermission(true, true));
+          return true;
+        } catch (e) {
+          if (e instanceof CrmError && e.code === 'FORBIDDEN') return false;
+          throw e;
+        }
+      }),
     retentionAvailable: (_: unknown, _a: unknown, ctx: ApiContext) =>
       tx(ctx, false, async (_db, c) => {
         try {
@@ -126,6 +153,7 @@ export const retentionResolvers = {
     saveRetentionCampaign: cmd(saveCampaign),
     decideRetentionCampaign: cmd(decideCampaign),
     connectReviewListing: cmd(connectReviewListing),
+    saveDirectReviewUrl: cmd(saveDirectReviewUrl),
     saveReviewRule: cmd(saveReviewRule),
     configureReferralRewards: cmd(configureRewards),
     linkReferrer: cmd(linkReferrer),

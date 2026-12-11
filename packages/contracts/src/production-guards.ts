@@ -5,6 +5,18 @@ export function requireProductionRuntime(
   if (env.NODE_ENV !== 'production') return;
 
   const violations: string[] = [];
+  if (env.FSM_TURNSTILE_SECRET_KEY && !env.NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY?.trim()) {
+    violations.push('NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY is required when FSM_TURNSTILE_SECRET_KEY is configured');
+  }
+  if (env.NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY && !env.FSM_TURNSTILE_SECRET_KEY?.trim()) {
+    violations.push('FSM_TURNSTILE_SECRET_KEY is required when NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY is configured');
+  }
+  if (env.FSM_QBO_ENVIRONMENT !== undefined && !['sandbox', 'production'].includes(env.FSM_QBO_ENVIRONMENT)) {
+    violations.push('FSM_QBO_ENVIRONMENT must be sandbox or production');
+  }
+  if (env.FSM_SAAS_BILLING_MODE && !['stripe', 'production'].includes(env.FSM_SAAS_BILLING_MODE)) {
+    violations.push('FSM_SAAS_BILLING_MODE must be stripe, production, or unset');
+  }
   if (env.FSM_STORAGE_MODE !== 's3') violations.push('FSM_STORAGE_MODE must be s3');
   for (const name of [
     'FSM_STORAGE_ENDPOINT', 'FSM_STORAGE_BUCKET', 'FSM_STORAGE_REGION',

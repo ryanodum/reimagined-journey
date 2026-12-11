@@ -10,8 +10,8 @@ test('Today charges selected scalar fields once and bounded crew and currencies 
   const olderQuery: string = query.replace('profitFlags{id title marginBps} ', '');
   for (const offset of [0, 5, 25, 1000]) {
     const cost: number = analyzeDocument({query, variables:{crewOffset:offset, moneyOffset:offset}}).cost;
-    assert.equal(cost, 250 + 5 * 4, 'At most five profit flags with three selected scalar fields each');
-    assert.equal(analyzeDocument({query:olderQuery, variables:{crewOffset:offset,moneyOffset:offset}}).cost,250);
+    assert.equal(cost, 254 + 5 * 4, 'Eight setup steps, two counts, the tenant ID and at most five profit flags');
+    assert.equal(analyzeDocument({query:olderQuery, variables:{crewOffset:offset,moneyOffset:offset}}).cost,254);
     assert.ok(3 * cost < 2000, 'Three minute-polling screens leave capacity for staff actions.');
   }
   const queryWithFragments = `query Home($crew:Int=4,$money:Int=2){...Root}

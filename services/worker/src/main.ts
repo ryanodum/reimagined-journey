@@ -27,6 +27,7 @@ import { drainDeveloperHook } from '../../../packages/domains/src/developer-even
 import { drainDeveloperExport } from '../../../packages/domains/src/developer-oauth.ts';
 import { drainAutomation,drainAutomationNotice,drainAutomationCallback } from './automations.ts';
 import { drainCommunicationTexts } from './communications.ts';
+import { drainSmsOverage } from './sms-overage.ts';
 import { drainExpenseOcr } from './expense-ocr.ts';
 import { drainInvoiceCallback } from './invoice-callbacks.ts';
 import { drainVehicleArrivals } from './vehicle-sms.ts';
@@ -195,6 +196,7 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>) {
       ['Request quote drafting and cleanup', drainRequestAi],
       ['Media index update', drainMediaIndex],
       ['Inventory replenishment',processReplenishment],
+      ['SMS overage billing', drainSmsOverage],
       ['Membership renewals',drainMembershipRenewals],
       ['Membership billing and benefits',processMemberships],
       ['Report scheduling',drainReportSchedule],
@@ -216,7 +218,7 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>) {
         if (!engagementReady) continue;
       } else if (processTenant === drainMediaIndex) {
         if (process.env.FSM_MEDIA_EMBEDDINGS_MODE === 'disabled') continue;
-      } else if (!integrationsReady && processTenant !== pruneCentralExports && processTenant !== processReplenishment) continue;
+      } else if (!integrationsReady && processTenant !== pruneCentralExports && processTenant !== processReplenishment && processTenant !== drainSmsOverage) continue;
       const key=tenantId+'/'+name,previous=subsystemRetries.get(key);
       if(previous&&previous.after>Date.now())continue;
       try { await processTenant(pool, tenantId); subsystemRetries.delete(key); }

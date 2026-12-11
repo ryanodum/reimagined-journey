@@ -8,6 +8,7 @@ import { checkMember, stop, uuid } from './developer-oauth.ts';
 import { createSandbox } from './developer-oauth.ts';
 import { decodeSource, parseImport } from './crm-file-formats.ts';
 import { importClients, exportClients, type ClientImport } from './crm-files.ts';
+import { supportGuideIndex } from './support-guides.ts';
 const digest = (s: string) => createHash('sha256').update(s).digest();
 function words(v: unknown, n: number) {
   if (typeof v !== 'string' || !v.trim() || v.trim().length > n)
@@ -50,12 +51,7 @@ export function availability(now: Date) {
       (process.env.NODE_ENV === 'production' ? null : 'support@fieldwork.test'),
     phone: process.env.FSM_SUPPORT_PHONE ?? null,
     channels: ['chat', 'email', 'phone', 'self_service'],
-    guides: [
-      { title: 'Customer records', href: '/help/clients' },
-      { title: 'Daily dispatch', href: '/help/schedule' },
-      { title: 'Quotes and proposals', href: '/help/quotes' },
-      { title: 'Job and invoice billing', href: '/help/billing' },
-    ],
+    guides: supportGuideIndex,
   };
 }
 function memberSupport(p: TrustedPolicyContext) {
@@ -75,9 +71,12 @@ export async function supportHome(db: PoolClient, p: TrustedPolicyContext) {
     p.account.subscription?.plan === 'Custom'
       ? p.account.subscription.customAgreement?.basePlan
       : p.account.subscription?.plan;
+  const asyncTickets = plan === 'Solo' || plan === 'Crew';
   return {
     cases: c,
     ...availability(new Date(p.asOf)),
+    asyncTickets,
+    ...(asyncTickets && { channels: ['self_service', 'email'], live: false, phone: null, hours: null }),
     plan,
     priorityPhone: plan === 'Plus' ? (process.env.FSM_PRIORITY_PHONE ?? null) : null,
     canGrant: admin,
@@ -89,6 +88,9 @@ export async function openCase(
   p: TrustedPolicyContext,
   i: { summary: string; queue: SupportQueue; channel: string },
 ) {
+  if (['Solo', 'Crew'].includes(p.account.subscription?.plan ?? '') &&
+      (i.queue !== 'standard' || !['email', 'self_service'].includes(i.channel)))
+    stop('invalid_request', 'Open a support ticket or send an email for this plan.');
   if (!queues.includes(i.queue) || !['chat', 'email', 'phone', 'self_service'].includes(i.channel))
     stop('invalid_request', 'Choose a supported queue and channel.');
   if (i.queue === 'standard') memberSupport(p);

@@ -2,6 +2,9 @@
 import './retention.css';
 import {CampaignTools} from './CampaignTools';
 import { useState, useEffect, type FormEvent } from 'react';
+import { useWebLocale } from '../WebLocale';
+import { useWorkspace } from '../WorkspaceContext';
+import { useOffice } from '../workspace/OfficeContext';
 import { graph, message, Alert, Feedback, Picker, type Choice } from '../field-records/shared';
 type Stats = {
   id: string;
@@ -61,21 +64,34 @@ async function mutate(name: string, type: string, input: object) {
 }
 type Actions = { run: (work: () => Promise<unknown>, msg: string) => Promise<void>; busy: boolean };
 export function Retention() {
-  const [tab, setTab] = useState('Campaigns'),
+  const { locale } = useWebLocale();
+  const { legacyModules } = useWorkspace();
+  const [tab, setTab] = useState(legacyModules ? 'Campaigns' : 'Reviews'),
     [data, setData] = useState<Dash | null>(null),
+    [suite, setSuite] = useState<boolean | null>(null),
     [error, setError] = useState(''),
     [info, setInfo] = useState(''),
     [busy, setBusy] = useState(false),
     [v, reload] = useState(0);
   useEffect(() => {
     let live = true;
-    graph<{ retentionDashboard: Dash }>('query{retentionDashboard{' + fields + '}}')
-      .then((r) => live && setData(r.retentionDashboard))
+    if (!legacyModules) { setSuite(false); setTab('Reviews'); setData(null); return; }
+    graph<{ retentionAvailable: boolean }>('{retentionAvailable}')
+      .then(async ({ retentionAvailable }) => {
+        if (!live) return;
+        setSuite(retentionAvailable);
+        if (!retentionAvailable) { setTab('Reviews'); setData(null); return; }
+        const r = await graph<{ retentionDashboard: Dash }>('query{retentionDashboard{' + fields + '}}');
+        if (live) setData(r.retentionDashboard);
+      })
       .catch((e) => live && setError(message(e)));
     return () => {
       live = false;
     };
-  }, [v]);
+  }, [v, legacyModules]);
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('tab') === 'reviews') setTab('Reviews');
+  }, []);
   async function run(fn: () => Promise<unknown>, msg: string) {
     setBusy(true);
     setError('');
@@ -93,11 +109,11 @@ export function Retention() {
   return (
     <main className="retention">
       <header className="pagehead">
-        <h1>Retention marketing</h1>
-        <a href="/marketing">Marketing workspace</a>
+        <h1>{legacyModules ? 'Retention marketing' : locale === 'es' ? 'Reseñas de Google' : 'Google Reviews'}</h1>
+        {legacyModules && <a href="/marketing">Marketing workspace</a>}
       </header>
-      <nav aria-label="Retention sections" className="actions">
-        {['Campaigns', 'Reviews', 'Referrals', 'Attribution'].map((k) => (
+      {legacyModules && <nav aria-label="Retention sections" className="actions">
+        {(suite === false ? ['Reviews'] : ['Campaigns', 'Reviews', 'Referrals', 'Attribution']).map((k) => (
           <button
             key={k}
             aria-pressed={tab === k}
@@ -108,10 +124,10 @@ export function Retention() {
               setError('');
             }}
           >
-            {k}
+            {k === 'Reviews' && locale === 'es' ? 'Reseñas' : k}
           </button>
         ))}
-      </nav>
+      </nav>}
       <Alert>{error}</Alert>
       <Feedback>{info}</Feedback>
       {data && (
@@ -119,10 +135,10 @@ export function Retention() {
           <Campaigns key={data.draftScope} {...{ run, busy }} rows={data.campaigns} scope={data.draftScope} />
         </div>
       )}
-      {data ? (
-        tab === 'Campaigns' ? null : tab === 'Reviews' ? (
-          <Reviews {...{ run, busy }} listings={data.listings} />
-        ) : tab === 'Referrals' ? (
+      {tab === 'Reviews' ? (
+        <Reviews {...{ run, busy }} listings={data?.listings ?? []} revision={v} suite={suite === true} />
+      ) : data ? (
+        tab === 'Campaigns' ? null : tab === 'Referrals' ? (
           <Rewards {...{ run, busy }} data={data} />
         ) : (
           <section>
@@ -739,21 +755,93 @@ function ContactSetup({ run, busy }: Actions) {
     </details>
   );
 }
-function Reviews({ run, busy, listings }: Actions & { listings: Dash['listings'] }) {
+type DirectListing = { id: string; name: string; reviewUrl: string; postJobEmailEnabled: boolean };
+type ReviewAccess = { directReviewListing: DirectListing | null; reviewAutomationAvailable: boolean };
+function DirectReviewForm({ run, busy, access, select }: Actions & { access: ReviewAccess; select: (id: string) => void }) {
+  const { locale } = useWebLocale();
+  const es = locale === 'es';
+  const { card } = useOffice();
+  const { directReviewListing: saved, reviewAutomationAvailable: canAutomate } = access;
+  const [name, setName] = useState(saved?.name ?? card?.businessName ?? '');
+  const [url, setUrl] = useState(saved?.reviewUrl ?? '');
+  const clean = saved && url === saved.reviewUrl && name.trim() === saved.name;
+  return <section className="panel">
+    <h2>{es ? 'Pega tu enlace de reseñas de Google' : 'Paste your Google Review link'}</h2>
+    <p>{es ? 'Abre tu Perfil de Empresa en Google o Maps. Selecciona «Solicitar reseñas» y copia el enlace.'
+      : 'Open your Business Profile in Google Search or Maps. Choose “Ask for reviews” or “Get more reviews” and copy the link.'}</p>
+    <form onSubmit={e => {
+      e.preventDefault();
+      void run(async () => {
+        const result = await mutate('saveDirectReviewUrl', 'DirectReviewUrlInput', { businessName: name, reviewUrl: url });
+        select(result.id);
+      }, es ? 'Enlace de reseñas guardado.' : 'Google Review link saved.');
+    }}>
+      <label>{es ? 'Nombre del negocio' : 'Business name'}
+        <input required maxLength={200} value={name} onChange={e => setName(e.target.value)} /></label>
+      <label>{es ? 'Enlace de reseñas de Google' : 'Google Review link'}
+        <input type="url" required maxLength={500} value={url} placeholder="https://g.page/r/…"
+          onChange={e => setUrl(e.target.value)} /></label>
+      <button className="primary" disabled={busy || !!clean}>
+        {es ? 'Guardar enlace' : 'Save review link'}
+      </button>
+    </form>
+    {saved && canAutomate && <>
+      <p>{es ? 'Al cerrar un trabajo, enviaremos un correo al cliente. El plazo entre solicitudes es de seis meses.'
+        : 'When you close a job, we’ll email the customer. Each customer can receive one initial request every six months.'}</p>
+      <button className="primary" disabled={busy || !clean || saved.postJobEmailEnabled} onClick={() => void run(() =>
+        mutate('saveReviewRule', 'RetentionReviewInput', {
+          event: 'job.closed', profileId: saved.id, channel: 'email', enabled: true, delayMinutes: 0, followupDays: [],
+          message: es ? '¿Cómo fue el servicio? Comparte tu experiencia en Google.' : 'How was your service? Please share your experience on Google.',
+          followupMessage: es ? 'Agradecemos tu reseña.' : 'We welcome your review.',
+        }), es ? 'Solicitud automática activada.' : 'Post-job review emails enabled.')}>
+        {saved.postJobEmailEnabled ? (es ? 'Correos automáticos activados' : 'Post-job review emails enabled')
+          : (es ? 'Activar correos al cerrar trabajos' : 'Enable post-job review emails')}
+      </button>
+    </>}
+    {saved && canAutomate === false && <p>{es ? 'Tu enlace está listo para compartir. La automatización requiere acceso a solicitudes de reseñas.'
+      : 'Your link is ready to share. Automated emails require access to review requests.'}</p>}
+  </section>;
+}
+function Reviews({ run, busy, listings, revision, suite }: Actions & {
+  listings: Dash['listings']; revision: number; suite: boolean;
+}) {
+  const { role } = useWorkspace();
+  const { locale } = useWebLocale();
+  const tr = (en: string, es: string) => locale === 'es' ? es : en;
+  const [access, setAccess] = useState<ReviewAccess | null>(null);
+  const [loadError, setLoadError] = useState('');
+  useEffect(() => {
+    if (!['owner', 'admin'].includes(role)) return;
+    let current = true;
+    graph<ReviewAccess>('{directReviewListing{id name reviewUrl postJobEmailEnabled} reviewAutomationAvailable}')
+      .then(r => { if (current) { setAccess(r); setLoadError(''); } })
+      .catch(e => { if (current) setLoadError(message(e)); });
+    return () => { current = false; };
+  }, [revision, role]);
+  const direct = access?.directReviewListing;
+  const choices = suite ? listings : direct ? [direct] : [];
   const [location, setLocation] = useState(''),
     [profile, setProfile] = useState(''),
     [event, setEvent] = useState('job.closed'),
     [channel, setChannel] = useState('email'),
     [delay, setDelay] = useState('0'),
     [follow, setFollow] = useState('2, 5'),
-    [message, setMessage] = useState('How was your service? Please leave a review.'),
-    [reminder, setReminder] = useState('We welcome your review.'),
+    [requestMessage, setMessage] = useState(tr('How was your service? Please leave a review.', '¿Cómo fue el servicio? Comparte tu reseña.')),
+    [reminder, setReminder] = useState(tr('We welcome your review.', 'Agradecemos tu reseña.')),
     [enabled, setEnabled] = useState(true);
   return (
     <section className="form">
-      <h2>Review requests</h2>
+      <Alert>{loadError}</Alert>
+      {!access && !loadError && ['owner', 'admin'].includes(role) &&
+        <p role="status">{tr('Loading review settings…', 'Cargando configuración de reseñas…')}</p>}
+      {!suite && !['owner', 'admin'].includes(role) &&
+        <p>{tr('An owner or admin can configure Google Reviews.', 'Un propietario o administrador puede configurar las reseñas de Google.')}</p>}
+      {access && <DirectReviewForm key={JSON.stringify([direct?.id, direct?.name, direct?.reviewUrl])}
+        {...{run, busy, access}} select={setProfile} />}
+      {suite && <>
+      <h2>{locale === 'es' ? 'Solicitudes de reseñas' : 'Review requests'}</h2>
       <label>
-        Google Business location ID
+        {tr('Google Business location ID', 'ID de la ubicación de Google')}
         <input value={location} onChange={(e) => setLocation(e.target.value)} />
       </label>
       <button
@@ -762,20 +850,23 @@ function Reviews({ run, busy, listings }: Actions & { listings: Dash['listings']
           run(async () => {
             const r = await mutate('connectReviewListing', 'GoogleListingInput', { locationId: location });
             setProfile(r.id);
-          }, 'Verified listing connected.')
+          }, tr('Verified listing connected.', 'Perfil verificado conectado.'))
         }
       >
-        Connect listing
+        {tr('Connect listing', 'Conectar perfil')}
       </button>
+      </>}
+      {(suite || (access?.reviewAutomationAvailable && direct)) && <details open={suite || undefined}>
+      <summary>{tr('Customize review requests', 'Personalizar las solicitudes de reseñas')}</summary>
       <label>
-        Verified Google listing
+        {tr('Verified Google listing', 'Perfil de Google verificado')}
         <select
-          aria-label="Verified Google listing"
-          value={profile}
+          aria-label={tr('Verified Google listing', 'Perfil de Google verificado')}
+          value={profile || direct?.id || ''}
           onChange={(e) => setProfile(e.target.value)}
         >
-          <option value="">Choose a listing</option>
-          {listings.map((l) => (
+          <option value="">{tr('Choose a listing', 'Selecciona un perfil')}</option>
+          {choices.map((l) => (
             <option key={l.id} value={l.id}>
               {l.name}
             </option>
@@ -783,12 +874,12 @@ function Reviews({ run, busy, listings }: Actions & { listings: Dash['listings']
         </select>
       </label>
       <label>
-        Request a review after
-        <select aria-label="Review trigger" value={event} onChange={(e) => setEvent(e.target.value)}>
+        {tr('Request a review after', 'Solicitar una reseña después de')}
+        <select aria-label={tr('Review trigger', 'Evento para solicitar la reseña')} value={event} onChange={(e) => setEvent(e.target.value)}>
           {[
-            ['job.closed', 'Job closed'],
-            ['visit.completed', 'Visit completed'],
-            ['invoice.paid', 'Invoice paid']
+            ['job.closed', tr('Job closed', 'Trabajo cerrado')],
+            ['visit.completed', tr('Visit completed', 'Visita completada')],
+            ['invoice.paid', tr('Invoice paid', 'Factura pagada')]
           ].map(([key, name]) => (
             <option value={key} key={key}>
               {name}
@@ -797,53 +888,54 @@ function Reviews({ run, busy, listings }: Actions & { listings: Dash['listings']
         </select>
       </label>
       <label>
-        Channel
+        {tr('Channel', 'Canal')}
         <select value={channel} onChange={(e) => setChannel(e.target.value)}>
-          <option value="email">Email</option>
-          <option value="sms">Text message</option>
+          <option value="email">{tr('Email', 'Correo electrónico')}</option>
+          <option value="sms">{tr('Text message', 'Mensaje de texto')}</option>
         </select>
       </label>
       <label>
-        Initial delay in minutes
+        {tr('Initial delay in minutes', 'Espera inicial en minutos')}
         <input type="number" min={0} value={delay} onChange={(e) => setDelay(e.target.value)} />
       </label>
       <label>
-        Initial message
-        <textarea value={message} onChange={(e) => setMessage(e.target.value)} />
+        {tr('Initial message', 'Mensaje inicial')}
+        <textarea value={requestMessage} onChange={(e) => setMessage(e.target.value)} />
       </label>
       <label>
-        Follow-up days after the request
+        {tr('Follow-up days after the request', 'Días de seguimiento tras la solicitud')}
         <input value={follow} onChange={(e) => setFollow(e.target.value)} placeholder="2, 5" />
       </label>
       <label>
-        Follow-up message
+        {tr('Follow-up message', 'Mensaje de seguimiento')}
         <textarea value={reminder} onChange={(e) => setReminder(e.target.value)} />
       </label>
       <label>
-        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Enable
-        reminders for this trigger
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        {tr('Enable reminders for this trigger', 'Activar recordatorios para este evento')}
       </label>
       <button
-        disabled={busy || !profile}
+        disabled={busy || !(profile || direct?.id)}
         onClick={() =>
           run(
             () =>
               mutate('saveReviewRule', 'RetentionReviewInput', {
                 event,
-                profileId: profile,
+                profileId: profile || direct?.id,
                 channel,
                 delayMinutes: Number(delay),
                 followupDays: follow.trim() ? follow.split(',').map((n) => Number(n.trim())) : [],
-                message,
+                message: requestMessage,
                 followupMessage: reminder,
                 enabled
               }),
-            'Review request rule saved.'
+            tr('Review request rule saved.', 'Regla de reseñas guardada.')
           )
         }
       >
-        Save review rule
+        {tr('Save review rule', 'Guardar regla de reseñas')}
       </button>
+      </details>}
     </section>
   );
 }

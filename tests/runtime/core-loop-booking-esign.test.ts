@@ -35,7 +35,7 @@ describe('Public intake, booking and signature evidence',()=>{
   const address={line:'1 Main Street',city:'Burlington',region:'VT',country:'US',postalCode:'05401'};
   const payload=()=>({submissionKey:randomUUID(),version:1,name:'Rosa Baker',email:'rosa@example.test',summary:'Repair the pump',
     answers:{},address:{...address,latitude:area.latitude,longitude:area.longitude}});
-  const forwardIp='2001:db8:'+randomUUID().slice(0,4)+'::';
+  const forwardIp='2001:0db8:'+randomUUID().slice(0,4)+'::';
   let admin:Pool,app:Pool,identity:Pool,server:Awaited<ReturnType<typeof buildServer>>,link:Awaited<ReturnType<typeof publishIntakeForm>>;
   function post(url:string,body:object,ip=forwardIp+'1') {
     return server.inject({method:'POST',url,payload:body,remoteAddress:ip});
@@ -206,10 +206,13 @@ describe('Public intake, booking and signature evidence',()=>{
     const ua='Browser/'+ 'x'.repeat(600);
     assert.equal((await gql(mutation,data,ua)).captureOnsiteApproval.status,'approved');
     await gql(mutation,data,'Other browser');
-    const evidence=await admin.query("SELECT host(s.signer_ip) ip,s.signer_user_agent ua,a.payload FROM quote_signatures s JOIN quote_acceptances a USING(tenant_id,quote_id,revision) WHERE s.tenant_id=$1 AND s.quote_id=$2",[tenant,q.id]);
-    const {ip,ua:saved,payload:snapshot}=evidence.rows[0];
-    assert.equal(ip,forwardIp+'5');assert.equal(saved,ua.slice(0,512));
-    assert.equal(snapshot.ipAddress,ip);assert.equal(snapshot.userAgent,saved);
+    const evidence=await admin.query(`SELECT s.signer_ip=$3::inet AS matches_request,
+      s.signer_ip=(a.payload->>'ipAddress')::inet AS matches_snapshot,s.signer_user_agent ua,a.payload
+      FROM quote_signatures s JOIN quote_acceptances a USING(tenant_id,quote_id,revision)
+      WHERE s.tenant_id=$1 AND s.quote_id=$2`,[tenant,q.id,forwardIp+'5']);
+    const {matches_request,matches_snapshot,ua:saved,payload:snapshot}=evidence.rows[0];
+    assert.equal(matches_request,true);assert.equal(matches_snapshot,true);
+    assert.equal(saved,ua.slice(0,512));assert.equal(snapshot.userAgent,saved);
   });
   it('maps a session revoked between authentication and switch-location policy loading to HTTP 401',async t=>{
     const race=Fastify();t.after(()=>race.close());

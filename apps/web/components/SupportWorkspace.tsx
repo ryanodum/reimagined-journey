@@ -1,16 +1,19 @@
 'use client';
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { graph, message } from '../lib/staff';
 import { Alert } from './ui';
 import { useWebLocale } from './WebLocale';
 type Hub = {
   plan: string;
   live: boolean;
-  hours: string;
+  hours: string | null;
+  asyncTickets: boolean;
+  channels: string[];
   phone: string | null;
   priorityPhone: string | null;
   email: string | null;
-  guides: { title: string; href: string }[];
+  guides: { topic: string; category: string; readMinutes: number; title: string; summary: string; href: string }[];
   cases: { id: string; summary: string; queue: string; status: string }[];
   canGrant: boolean;
   canExport: boolean;
@@ -45,13 +48,58 @@ export function HelpSupportLabel() {
   return useWebLocale().t('Help & support');
 }
 
+const categoryNames: Record<string, string> = {
+  'Getting Started': 'Primeros pasos',
+  'Customers & Sales': 'Clientes y ventas',
+  'Jobs & Field Mobile': 'Trabajos y aplicación móvil',
+  'Billing, Comms & Growth': 'Facturación, comunicación y crecimiento',
+};
+export function HelpLabel({ en, es }: { en: string; es: string }) {
+  return useWebLocale().locale === 'es' ? es : en;
+}
+export function GuideCategory({ category }: { category: string }) {
+  return <HelpLabel en={category} es={categoryNames[category] ?? category} />;
+}
+function GuideDirectory({ guides }: { guides: Hub['guides'] }) {
+  const { locale } = useWebLocale();
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('');
+  const terms = search.toLocaleLowerCase(locale).trim().split(/\s+/);
+  const filtered = guides.filter((guide) => {
+    const haystack = [guide.title, guide.summary, guide.topic, guide.category, categoryNames[guide.category]]
+      .join(' ').toLocaleLowerCase(locale);
+    return (!category || guide.category === category) && terms.every(term => haystack.includes(term));
+  });
+  return <section className="ab-card" aria-labelledby="guide-directory">
+    <h2 id="guide-directory"><HelpLabel en="Help resources" es="Guías de ayuda" /></h2>
+    <label><HelpLabel en="Search guides" es="Buscar guías" />
+      <input type="search" value={search} onChange={e => setSearch(e.target.value)}
+        placeholder={locale === 'es' ? 'Por tema o palabra clave' : 'By topic or keyword'} />
+    </label>
+    <div className="actions" role="group" aria-label={locale === 'es' ? 'Categorías de guías' : 'Guide categories'}>
+      {['', ...new Set(guides.map(g => g.category))].map(name =>
+        <button type="button" key={name} aria-pressed={name === category}
+          className={name === category ? 'primary' : 'secondary'} onClick={() => setCategory(name)}>
+          {name ? <GuideCategory category={name} /> : <HelpLabel en="All guides" es="Todas las guías" />}
+        </button>)}
+    </div>
+    <p role="status">{filtered.length} {locale === 'es' ? 'guías' : 'guides'}</p>
+    <ul>{filtered.map(g => <li key={g.topic}>
+      <Link href={g.href}>{g.title}</Link> · <GuideCategory category={g.category} /> · {g.readMinutes} min
+      <p>{g.summary}</p>
+    </li>)}</ul>
+    {!filtered.length && <button type="button" onClick={() => { setCategory(''); setSearch(''); }}>
+      <HelpLabel en="Clear search and filters" es="Borrar búsqueda y filtros" /></button>}
+  </section>;
+}
+
 export function SupportWorkspace() {
   const [hub, setHub] = useState<Hub | null>(null),
     [record, setRecord] = useState<Detail | null>(null),
     [error, fail] = useState(''),
     [busy, lock] = useState(false),
     [queue, q] = useState('standard'),
-    [channel, ch] = useState('chat'),
+    [channel, ch] = useState(''),
     [summary, setSummary] = useState(''),
     [body, setBody] = useState(''),
     [scopes, select] = useState<string[]>(['preview.account']),
@@ -103,10 +151,14 @@ export function SupportWorkspace() {
       <Alert>{error}</Alert>
       {hub && (
         <>
+          <GuideDirectory guides={hub.guides} />
           <div className="ab-card">
             <h2>Contact support</h2>
             <p>
-              {hub.live ? 'Live support is open' : 'Live support is closed'} · {hub.hours}
+              {hub.asyncTickets
+                ? <HelpLabel en="Use the guides any time. Open a support ticket and check Your cases for a reply."
+                    es="Consulta las guías cuando quieras. Abre un ticket y revisa Tus casos para ver la respuesta." />
+                : <>{hub.live ? 'Live support is open' : 'Live support is closed'} · {hub.hours}</>}
             </p>
             {hub.email && (
               <p>
@@ -123,21 +175,13 @@ export function SupportWorkspace() {
                 Priority line <a href={'tel:' + hub.priorityPhone}>{hub.priorityPhone}</a>
               </p>
             )}
-            <details>
-              <summary>Help resources</summary>
-              {hub.guides.map((g) => (
-                <p key={g.href}>
-                  <a href={g.href}>{g.title}</a>
-                </p>
-              ))}
-            </details>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 void act(async () => {
                   const r = await graph<{ openSupportCase: { id: string } }>(
                     'mutation($i:SupportCaseInput!){openSupportCase(input:$i)}',
-                    { i: { queue, channel, summary } },
+                    { i: { queue, channel: channel || hub.channels[0], summary } },
                   );
                   await load(r.openSupportCase.id);
                   setSummary('');
@@ -148,7 +192,7 @@ export function SupportWorkspace() {
                 Case type
                 <select aria-label="Case type" value={queue} onChange={(e) => q(e.target.value)}>
                   <option value="standard">General support</option>
-                  {hub.plan !== 'Core' && <option value="onboarding">Training and onboarding</option>}
+                  {!hub.asyncTickets && hub.plan !== 'Core' && <option value="onboarding">Training and onboarding</option>}
                   {hub.plan === 'Plus' && (
                     <>
                       <option value="priority">Priority support</option>
@@ -160,9 +204,9 @@ export function SupportWorkspace() {
               </label>
               <label>
                 Channel
-                <select aria-label="Channel" value={channel} onChange={(e) => ch(e.target.value)}>
-                  {['chat', 'email', 'phone', 'self_service'].map((c) => (
-                    <option key={c}>{c}</option>
+                <select aria-label="Channel" value={channel || hub.channels[0]} onChange={(e) => ch(e.target.value)}>
+                  {hub.channels.map((c) => (
+                    <option key={c} value={c}>{c === 'self_service' ? <HelpLabel en="Support ticket" es="Ticket de soporte" /> : c}</option>
                   ))}
                 </select>
               </label>
@@ -281,7 +325,7 @@ export function SupportWorkspace() {
               {a.outcome} · {a.action} · {new Date(a.at).toLocaleString()}
             </p>
           ))}
-          {['onboarding', 'api_specialist'].includes(record.queue) && record.specialist && (
+          {!hub?.asyncTickets && ['onboarding', 'api_specialist'].includes(record.queue) && record.specialist && (
             <fieldset>
               <legend>Schedule a session</legend>
               <label>

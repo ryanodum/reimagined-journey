@@ -36,6 +36,31 @@ test('production requires external object storage', () => {
   }
 });
 
+test('production requires a public and secret Turnstile key together', () => {
+  for (const blank of [undefined, '', '  ']) {
+    assert.throws(() => requireProductionRuntime({ ...production,
+      FSM_TURNSTILE_SECRET_KEY: 'secret', NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY: blank }), /NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY is required/);
+    assert.throws(() => requireProductionRuntime({ ...production,
+      FSM_TURNSTILE_SECRET_KEY: blank, NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY: 'site' }), /FSM_TURNSTILE_SECRET_KEY is required/);
+  }
+  requireProductionRuntime({ ...production, FSM_TURNSTILE_SECRET_KEY: 'secret', NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY: 'site' });
+  requireProductionRuntime({ ...production, FSM_TURNSTILE_SECRET_KEY: '', NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY: '' });
+});
+
+test('production validates an explicitly configured QuickBooks environment', () => {
+  for (const value of [undefined, 'sandbox', 'production'])
+    requireProductionRuntime({ ...production, FSM_QBO_ENVIRONMENT: value });
+  for (const value of ['', '  ', 'sandbx'])
+    assert.throws(() => requireProductionRuntime({ ...production, FSM_QBO_ENVIRONMENT: value }), /FSM_QBO_ENVIRONMENT/);
+});
+
+test('production accepts the default Stripe mode and rejects unsupported billing overrides', () => {
+  for (const mode of [undefined, '', 'stripe', 'production'])
+    requireProductionRuntime({ ...production, FSM_SAAS_BILLING_MODE: mode });
+  for (const mode of ['sandbox', 'simulator', 'simulated', '  ', 'misspelled'])
+    assert.throws(() => requireProductionRuntime({ ...production, FSM_SAAS_BILLING_MODE: mode }), /FSM_SAAS_BILLING_MODE/);
+});
+
 for (const name of [
   'FSM_STORAGE_ENDPOINT', 'FSM_STORAGE_BUCKET', 'FSM_STORAGE_REGION',
   'FSM_STORAGE_ACCESS_KEY_ID', 'FSM_STORAGE_SECRET_ACCESS_KEY',

@@ -1,6 +1,6 @@
-import { withCredentialTransaction } from './partner-credential-context.ts';
+import { recurringTransaction } from './recurring-transaction.ts';
 import { createCipheriv, createDecipheriv, randomBytes, createHash, randomUUID } from 'node:crypto';
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import {
   authorize,
   authorizeNamed,
@@ -236,28 +236,74 @@ function open(t: string, id: string, v: string): Tokens {
   cipher.setAuthTag(b.subarray(12, 28));
   return JSON.parse(Buffer.concat([cipher.update(b.subarray(28)), cipher.final()]).toString());
 }
-export async function readyRail(db: PoolClient, c: Conn): Promise<BookConnection> {
-  if (c.credential === 'simulator:books')
-    return { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: '',syncDirection:c.syncDirection };
-  const role = (await db.query('SELECT current_user AS role')).rows[0].role;
-  return withCredentialTransaction(c.tenant,role,async (credentials) => {
-    const x = (
-      await credentials.query<{ encrypted_token: string; expires_at: Date }>(
-        'SELECT encrypted_token,expires_at FROM accounting_tokens WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
+export function checkAuthorization(current: Conn, prepared: Conn) {
+  if (
+    current.id !== prepared.id ||
+    current.tenant !== prepared.tenant ||
+    current.account !== prepared.account ||
+    current.credential !== prepared.credential ||
+    current.authorizer !== prepared.authorizer ||
+    current.since.valueOf() !== prepared.since.valueOf()
+  )
+    throw new BookError('temporary', 'Accounting authorization changed. Retry synchronization.');
+}
+export async function readyRail(pool: Pool, c: Conn): Promise<BookConnection> {
+  const connection = {
+    id: c.id,
+    tenant: c.tenant,
+    provider: c.provider,
+    account: c.account,
+    syncDirection: c.syncDirection,
+  };
+  if (c.credential === 'simulator:books') return { ...connection, access: '' };
+  const state = await recurringTransaction(pool, c.tenant, async (db) => {
+    checkAuthorization(await getConn(db, c.tenant, c.id), c);
+    const row = (
+      await db.query(
+        `SELECT encrypted_token, expires_at > now() + interval '1 minute' fresh,
+      refresh_lease_until > now() busy FROM accounting_tokens WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
         [c.tenant, c.id],
       )
     ).rows[0];
-    if (!x) throw new BookError('authentication', 'Reconnect the accounting organization.');
-    let tokens = open(c.tenant, c.id, x.encrypted_token);
-    if (x.expires_at.valueOf() < Date.now() + 60000) {
-      tokens = await exchangeBookToken(c.provider, 'refresh', tokens.refresh, c.account);
-      await credentials.query(
-        "UPDATE accounting_tokens SET encrypted_token=$3,expires_at=now()+$4::int*interval '1 second' WHERE tenant_id=$1 AND id=$2",
-        [c.tenant, c.id, protect(c.tenant, c.id, tokens), tokens.expiresIn],
-      );
-    }
-    return { id: c.id, tenant: c.tenant, provider: c.provider, account: c.account, access: tokens.access,syncDirection:c.syncDirection };
+    if (!row) throw new BookError('authentication', 'Reconnect the accounting organization.');
+    const tokens = open(c.tenant, c.id, row.encrypted_token);
+    if (row.fresh) return { tokens, lease: null };
+    if (row.busy) throw new BookError('temporary', 'Accounting credential renewal is in progress.');
+    const { lease } = (
+      await db.query<{ lease: string }>(
+        `UPDATE accounting_tokens
+      SET refresh_lease_until=clock_timestamp()+interval '1 minute' WHERE tenant_id=$1 AND id=$2
+      RETURNING refresh_lease_until::text AS lease`,
+        [c.tenant, c.id],
+      )
+    ).rows[0];
+    return { tokens, lease };
   });
+  if (!state.lease) return { ...connection, access: state.tokens.access };
+  const claim = [c.tenant, c.id, state.lease];
+  let tokens: Tokens;
+  try {
+    tokens = await exchangeBookToken(c.provider, 'refresh', state.tokens.refresh, c.account);
+  } catch (error) {
+    await recurringTransaction(pool, c.tenant, (db) =>
+      db.query(
+        `UPDATE accounting_tokens SET refresh_lease_until=NULL
+      WHERE tenant_id=$1 AND id=$2 AND refresh_lease_until=$3`,
+        claim,
+      ),
+    );
+    throw error;
+  }
+  await recurringTransaction(pool, c.tenant, async (db) => {
+    const saved = await db.query(
+      `UPDATE accounting_tokens SET encrypted_token=$4,
+      expires_at=now()+$5::int*interval '1 second',refresh_lease_until=NULL
+      WHERE tenant_id=$1 AND id=$2 AND refresh_lease_until=$3`,
+      [...claim, protect(c.tenant, c.id, tokens), tokens.expiresIn],
+    );
+    if (!saved.rowCount) throw new BookError('temporary', 'Accounting credentials changed during renewal.');
+  });
+  return { ...connection, access: tokens.access };
 }
 export async function beginConnect(
   db: PoolClient,
@@ -314,50 +360,82 @@ export async function simConsent(db: PoolClient, p: TrustedPolicyContext, state:
   ]);
   return { state, code };
 }
+export type AccountingTransaction = <T>(
+  work: (db: PoolClient, p: TrustedPolicyContext) => Promise<T>,
+) => Promise<T>;
 export async function finishConnect(
-  db: PoolClient,
-  p: TrustedPolicyContext,
-  i: { state: string; code: string; accountRef?: string | null; syncOn?: 'creation' | 'sent' },
+  run: AccountingTransaction,
+  i: {
+    state: string;
+    code: string;
+    accountRef?: string | null;
+    syncOn?: 'creation' | 'sent';
+    syncDirection?: Conn['syncDirection'];
+  },
 ) {
-  const ch = await challenge(db, p, i.state),
-    sim = ch.mode === 'simulator',
-    t = p.account.id;
   if (!i.code || i.code.length > 2048) fail('INVALID_INPUT', 'Invalid authorization code.');
-  if (sim && (!ch.code_hash?.equals(digest(i.code)) || process.env.NODE_ENV === 'production'))
-    fail('FORBIDDEN', 'Local consent proof unavailable.');
-  const tokens = sim ? null : await exchangeBookToken(ch.provider, 'code', i.code, i.accountRef ?? ''),
-    account = tokens?.account ?? 'local-' + ch.provider + '-' + t,
-    sync = i.syncOn ?? 'creation';
-  if (!['creation', 'sent'].includes(sync) || (ch.provider === 'xero' && sync === 'sent'))
+  const sync = i.syncOn ?? 'creation',
+    direction = i.syncDirection ?? 'one_way_push';
+  if (!['creation', 'sent'].includes(sync) || !['one_way_push', 'two_way'].includes(direction))
     fail('INVALID_INPUT', 'Select a supported sync trigger.');
-  await db.query(
-    'UPDATE accounting_connections SET active=false WHERE tenant_id=$1 AND provider=$2 AND authorized_by IS NOT NULL',
-    [t, ch.provider],
-  );
-  const g = (
-    await db.query(
-      `INSERT INTO accounting_connections(tenant_id,provider,account_ref,credential_ref,country,profile,sync_on,authorized_by,remote_settings) VALUES($1,$2,$3,$4,$5,'current',$6,$7,$8)
- ON CONFLICT(tenant_id,provider,account_ref) DO UPDATE SET active=true,authorized_by=EXCLUDED.authorized_by,authorized_at=now(),credential_ref=EXCLUDED.credential_ref,sync_on=EXCLUDED.sync_on RETURNING id`,
-      [
-        t,
-        ch.provider,
-        account,
-        sim ? 'simulator:books' : 'vault:oauth',
-        p.account.country,
-        sync,
-        p.principal.memberId,
-        sim ? simAccounts : {},
-      ],
+  const ch = await run(async (db, p) => {
+    const ch = await challenge(db, p, i.state);
+    if (ch.provider === 'xero' && sync === 'sent') fail('INVALID_INPUT', 'Select a supported sync trigger.');
+    if (
+      ch.mode === 'simulator' &&
+      (!ch.code_hash?.equals(digest(i.code)) || process.env.NODE_ENV === 'production')
     )
-  ).rows[0];
-  if (tokens)
+      fail('FORBIDDEN', 'Local consent proof unavailable.');
+    await db.query('UPDATE accounting_authorizations SET consumed_at=now() WHERE tenant_id=$1 AND id=$2', [
+      p.account.id,
+      ch.id,
+    ]);
+    return ch;
+  });
+  const sim = ch.mode === 'simulator';
+  const tokens = sim ? null : await exchangeBookToken(ch.provider, 'code', i.code, i.accountRef ?? '');
+  return run(async (db, p) => {
+    pending(p, ch.provider, ch.id, ch.expires_at.toISOString());
+    const t = p.account.id,
+      account = tokens?.account ?? 'local-' + ch.provider + '-' + t;
     await db.query(
-      "INSERT INTO accounting_tokens(tenant_id,id,encrypted_token,expires_at) VALUES($1,$2,$3,now()+$4::int*interval '1 second') ON CONFLICT(tenant_id,id) DO UPDATE SET encrypted_token=EXCLUDED.encrypted_token,expires_at=EXCLUDED.expires_at",
-      [t, g.id, protect(t, g.id, tokens), tokens.expiresIn],
+      'UPDATE accounting_connections SET active=false WHERE tenant_id=$1 AND provider=$2 AND authorized_by IS NOT NULL',
+      [t, ch.provider],
     );
-  await db.query('UPDATE accounting_authorizations SET consumed_at=now() WHERE tenant_id=$1 AND id=$2', [
-    t,
-    ch.id,
-  ]);
-  return { id: g.id, provider: ch.provider, syncOn: sync, simulation: sim };
+    const g = (
+      await db.query(
+        `INSERT INTO accounting_connections(tenant_id,provider,account_ref,credential_ref,country,profile,sync_on,authorized_by,remote_settings,sync_direction) VALUES($1,$2,$3,$4,$5,'current',$6,$7,$8,$9)
+ ON CONFLICT(tenant_id,provider,account_ref) DO UPDATE SET active=true,authorized_by=EXCLUDED.authorized_by,authorized_at=now(),credential_ref=EXCLUDED.credential_ref,sync_on=EXCLUDED.sync_on,sync_direction=coalesce($10,accounting_connections.sync_direction) RETURNING id,sync_direction`,
+        [
+          t,
+          ch.provider,
+          account,
+          sim ? 'simulator:books' : 'vault:oauth',
+          p.account.country,
+          sync,
+          p.principal.memberId,
+          sim
+            ? {
+                ...simAccounts,
+                ...(p.account.country === 'CA' && { taxCode: 'GST', exemptTaxCode: 'Exempt' }),
+              }
+            : {},
+          direction,
+          i.syncDirection,
+        ],
+      )
+    ).rows[0];
+    if (tokens)
+      await db.query(
+        "INSERT INTO accounting_tokens(tenant_id,id,encrypted_token,expires_at) VALUES($1,$2,$3,now()+$4::int*interval '1 second') ON CONFLICT(tenant_id,id) DO UPDATE SET encrypted_token=EXCLUDED.encrypted_token,expires_at=EXCLUDED.expires_at,refresh_lease_until=NULL",
+        [t, g.id, protect(t, g.id, tokens), tokens.expiresIn],
+      );
+    return {
+      id: g.id,
+      provider: ch.provider,
+      syncOn: sync,
+      syncDirection: g.sync_direction,
+      simulation: sim,
+    };
+  });
 }

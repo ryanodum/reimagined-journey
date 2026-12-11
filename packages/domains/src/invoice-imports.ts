@@ -39,7 +39,12 @@ export type ImportGroup = {
   sourceRows: { number: number; values: string[] }[];
 };
 const unpaidStatuses = new Set(['unpaid', 'open', 'issued', 'draft', 'overdue']);
+const outstandingStatuses = new Set(['sent', 'past due', 'awaiting payment', 'payment pending']);
 export function paymentContradiction(header: ImportHeader, total = header.totalMinor) {
+  if (outstandingStatuses.has(header.status) && header.paidOn &&
+      (header.paidMinor != null ? BigInt(header.paidMinor) <= 0n
+        : header.balanceMinor == null || (total != null && BigInt(header.balanceMinor) >= BigInt(total))))
+    return 'Row status contradicts payment date.';
   if (!unpaidStatuses.has(header.status)) return;
   if (header.paidOn) return 'Row status contradicts payment date.';
   if ((header.paidMinor != null && BigInt(header.paidMinor) > 0n) ||
@@ -134,7 +139,7 @@ export function parseInvoiceFile(csv: string, defaultCurrency = 'USD', today?: s
       issuedOn: csvField('issuedOn', () => day(csvDate(val('issuedOn')))),
       dueOn: csvField('dueOn', () => day(csvDate(val('dueOn') || (native ? '' : val('issuedOn'))))),
       currency,
-      status: val('status').toLowerCase(),
+      status: val('status').toLowerCase().replaceAll('_', ' '),
       paidOn: val('paidOn') ? csvField('paidOn', () => csvDate(val('paidOn'))) : '',
       paidMinor: major('amountPaid'),
       balanceMinor: major('balance'),
@@ -161,7 +166,6 @@ export function parseInvoiceFile(csv: string, defaultCurrency = 'USD', today?: s
         'paid',
         'partially paid',
         'partial',
-        'partially_paid',
         'unpaid',
         'draft',
         'sent',

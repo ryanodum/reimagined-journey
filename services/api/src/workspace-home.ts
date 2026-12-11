@@ -42,7 +42,8 @@ export const workspaceHomeSchema = `
  type WorkspaceCrewRow {id:ID!,name:String!,current:String,status:String!,done:Int!,total:Int!}
  type WorkspaceDay {done:Int!,inProgress:Int!,late:Int!,upcoming:Int!,people:Int!,crew:[WorkspaceCrewRow!]!,tomorrow:Int!,unassigned:Int!,showTimers:Boolean!}
  type WorkspaceMoney {currency:String!,invoiced:String!,collected:String!,owed:String!}
- type WorkspaceSetup {account:Boolean!,business:Boolean!,pricebook:Boolean!,clients:Boolean!,crew:Boolean!,payments:Boolean!,quote:Boolean!}
+ type WorkspaceSetup {account:Boolean!,business:Boolean!,pricebook:Boolean!,clients:Boolean!,crew:Boolean!,payments:Boolean!,quote:Boolean!,
+   tenantId:ID!,reviews:Boolean!,accounting:Boolean!,mobile:Boolean!,stripePayments:Boolean!,firstWork:Boolean!,completedSteps:Int!,totalSteps:Int!}
  type WorkspaceProfitFlag {id:ID!,title:String!,thresholdBps:Int!,marginBps:Float!}
  type WorkspaceToday {profitFlags:[WorkspaceProfitFlag!]!,day:String!,tomorrowDay:String!,hour:Int!,work:WorkspaceDay,requests:Int,quotes:Int,overdue:Int,timesheets:Int,money:[WorkspaceMoney!],moneyCount:Int,setup:WorkspaceSetup}
  extend type Query {jobProfitFlag(jobId:ID!):WorkspaceProfitFlag,staffWorkspaceIdentity:StaffIdentityCard!,staffWorkspaceHome(crewLimit:Int,crewOffset:Int,moneyLimit:Int,moneyOffset:Int):WorkspaceToday!}
@@ -217,7 +218,7 @@ async function home(db: PoolClient, p: TrustedPolicyContext, includeProfit: bool
     ['clients', 'quotes', 'pricing', 'payments'].every((r) => can(r, 'read')) &&
     can('settings', 'configure')
   ) {
-    setup = (
+    const readiness = (
       await db.query(
         `SELECT TRUE account,length(btrim(display_name))>0 business,
       EXISTS(SELECT FROM catalog_items WHERE tenant_id=t.id) pricebook,
@@ -225,11 +226,25 @@ async function home(db: PoolClient, p: TrustedPolicyContext, includeProfit: bool
       EXISTS(SELECT FROM members WHERE tenant_id=t.id AND id<>$2 AND state IN('active','invited')) crew,
       EXISTS(SELECT FROM payment_gateways WHERE tenant_id=t.id AND enabled AND country=t.country
         AND credential_ref NOT LIKE 'simulator:%') payments,
-      EXISTS(SELECT FROM quotes WHERE tenant_id=t.id AND issued_at IS NOT NULL) quote
+      EXISTS(SELECT FROM quotes WHERE tenant_id=t.id AND issued_at IS NOT NULL) quote,
+      t.id AS "tenantId",
+      EXISTS(SELECT FROM business_profiles WHERE tenant_id=t.id AND verification_state='verified' AND review_url IS NOT NULL) reviews,
+      EXISTS(SELECT FROM accounting_connections c JOIN members m ON (m.tenant_id,m.id)=(c.tenant_id,c.authorized_by)
+             WHERE c.tenant_id=t.id AND c.active AND m.state='active') accounting,
+      (EXISTS(SELECT 1 FROM field_push_subscriptions WHERE tenant_id=t.id) OR
+       EXISTS(SELECT 1 FROM access_sessions WHERE tenant_id=t.id AND device_ref IN ('fieldwork-ios','fieldwork-android','fieldwork-web')
+              AND refresh_expires_at IS NOT NULL)) mobile,
+      EXISTS(SELECT FROM payment_gateways WHERE tenant_id=t.id AND country=t.country AND enabled
+             AND provider='stripe_connect' AND onboarding_state='active') AS "stripePayments",
+      (EXISTS(SELECT FROM quotes WHERE tenant_id=t.id AND reverted_at IS NULL) OR
+       EXISTS(SELECT FROM jobs WHERE tenant_id=t.id)) AS "firstWork"
       FROM tenants t WHERE t.id=$1`,
         [p.account.id, p.principal.memberId]
       )
     ).rows[0];
+    const steps = [readiness.business, readiness.clients, readiness.pricebook, readiness.stripePayments,
+      readiness.reviews, readiness.accounting, readiness.mobile, readiness.firstWork];
+    setup = { ...readiness, completedSteps: steps.filter(Boolean).length, totalSteps: steps.length };
   }
   const count = async (dataset: string, status: string) => {
     const rows = await scopedReport(db, p, { dataset, status, columns: ['id'] }, 'count(*)::int n');

@@ -15,7 +15,7 @@ export const accountingSchema = `
  input InstantPayoutInput{commandId:ID!,amountMinor:String!,currency:String!,destination:String!}
  extend type Query{payoutWorkspace:Answers!}
  extend type Mutation{confirmInstantPricing(input:InstantPayoutPricing!):Boolean!,requestInstantPayout(input:InstantPayoutInput!):Answers!}
- input AccountingFinishInput {state:String!,code:String!,accountRef:String,syncOn:String}
+ input AccountingFinishInput {state:String!,code:String!,accountRef:String,syncOn:String,syncDirection:String}
  input BookAccountInput {name:String!,reference:String!}
  input ConfigureBooksInput {connectionId:ID!,syncOn:String,syncDirection:String,accounts:[BookAccountInput!],payrollEnabled:Boolean}
  input SimBookInput {connectionId:ID!,kind:String!,externalId:String!,name:String!,priceMinor:String,validationError:String,email:String,invoiceRef:String,amountMinor:String,currency:String,day:String}
@@ -81,10 +81,12 @@ export const accountingResolvers = {
       tx(c, true, (db, p) => a.beginConnect(db, p, 'xero', mode)),
     authorizeAccountingSimulator: (_: unknown, { state }: { state: string }, c: ApiContext) =>
       tx(c, true, (db, p) => a.simConsent(db, p, state)),
-    completeAccountingConnection: input(a.finishConnect),
+    completeAccountingConnection: (_:unknown, {input}:{input:Parameters<typeof a.finishConnect>[1]}, c:ApiContext) =>
+      a.finishConnect(work => tx(c,true,work),input).catch(providerError),
     migrateLegacyQuickBooks: (_: unknown, { connectionId }: { connectionId: string }, c: ApiContext) =>
       tx(c, true, (db, p) => s.migrateLegacyQuickBooks(db, p, connectionId)),
-    pullAccountingChanges:(_:unknown,{connectionId}:{connectionId:string},c:ApiContext)=>tx(c,true,(db,p)=>s.pullAccountingChanges(db,p,connectionId)),
+    pullAccountingChanges:(_:unknown,{connectionId}:{connectionId:string},c:ApiContext)=>
+      s.pullAccountingChanges(c.appPool,work => tx(c,true,work),connectionId).catch(providerError),
     resolveAccountingConflict:(_:unknown,i:Parameters<typeof s.resolveAccountingConflict>[2],c:ApiContext)=>tx(c,true,(db,p)=>s.resolveAccountingConflict(db,p,i)),
     configureAccounting: input(s.configureBooks),
     disconnectAccounting: (_: unknown, { connectionId }: { connectionId: string }, c: ApiContext) =>
@@ -98,7 +100,7 @@ export const accountingResolvers = {
         return true;
       }),
     importQuickBooksDirectory: (_: unknown, { connectionId }: { connectionId: string }, c: ApiContext) =>
-      tx(c, true, (db, p) => s.importDirectory(db, p, connectionId)),
+      s.importDirectory(c.appPool,work => tx(c,true,work),connectionId).catch(providerError),
     resolveAccountingDuplicate: (_: unknown, i: { candidateId: string; localId?: string }, c: ApiContext) =>
       tx(c, true, (db, p) => s.resolveImport(db, p, i)),
     backfillQuickBooks: (_: unknown, i: { connectionId: string; from: string }, c: ApiContext) =>
@@ -114,6 +116,10 @@ export const accountingResolvers = {
     simulateProcessorSettlement: input(f.simulatorEvent),
   },
 };
+function providerError(error: unknown): never {
+  if (error instanceof BookError) throw new GraphQLError(error.message, {extensions:{code:'UNAVAILABLE'}});
+  throw error;
+}
 function equal(a: string, b: string) {
   const x = Buffer.from(a),
     y = Buffer.from(b);

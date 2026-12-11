@@ -33,6 +33,7 @@ export function commercialFacts(ctx: TrustedPolicyContext, req: PolicyRequest): 
   const fieldwork = tier === 'Solo' || tier === 'Crew';
   if (!tier || (!fieldwork && !tiers.includes(tier))) return facts;
   if (fieldwork) facts.add('offer.sales_pipeline');
+  if (fieldwork && ['AP-020', 'AP-021'].includes(req.featureId)) facts.add('offer.marketing_suite');
   facts.add('plan.active');
   const index = fieldwork ? 3 : tiers.indexOf(tier);
   if (index >= 1) facts.add('plan.connect_or_above');
