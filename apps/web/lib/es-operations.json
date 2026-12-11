@@ -1,4 +1,10 @@
 {
+  "Error report unavailable.": "El informe de errores no está disponible.",
+  "Import up to 5,000 jobs. Jobber CSV, Housecall Pro CSV and Excel / Spreadsheet CSV are detected automatically. For completed work, include the completion date.": "Importa hasta 5.000 trabajos. Los archivos CSV de Jobber, Housecall Pro y Excel u otras hojas de cálculo se detectan automáticamente. Para trabajos terminados, incluye la fecha de finalización.",
+  "Jobber CSV, Housecall Pro CSV and Excel / Spreadsheet CSV are detected automatically. Group lines by invoice number. Include the paid amount or remaining balance for partially paid invoices.": "Los archivos CSV de Jobber, Housecall Pro y Excel u otras hojas de cálculo se detectan automáticamente. Agrupa las partidas por número de factura. Para facturas pagadas parcialmente, incluye el importe pagado o el saldo pendiente.",
+  "Download error report": "Descargar informe de errores",
+  "job imported.": "trabajo importado.",
+  "jobs imported.": "trabajos importados.",
   "For online invoice payment, designate a billing contact, allow email and enable Client Hub access.": "Para que el cliente pueda pagar facturas en línea, designa un contacto de facturación y activa el correo electrónico y el acceso al portal de clientes.",
   "Billing contacts without Client Hub access receive the invoice email without an online payment link.": "Los contactos de facturación sin acceso al portal de clientes reciben la factura por correo electrónico sin un enlace de pago en línea.",
   "Paid invoices are available for printing only in this batch.": "En este lote, las facturas pagadas solo se pueden imprimir.",

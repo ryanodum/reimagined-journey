@@ -21,8 +21,7 @@ const tenantDate = (timestamp: string) =>
   `(${timestamp} AT TIME ZONE (SELECT timezone FROM tenants WHERE id=$1))::date`;
 const jobIncome =
   'coalesce((SELECT sum(round(l.quantity*l.unit_price_minor)) FROM job_lines l WHERE l.tenant_id=j.tenant_id AND l.job_id=j.id),0)';
-const jobClosed =
-  `(SELECT ${tenantDate('max(recorded_at)')} FROM outbox_events WHERE tenant_id=j.tenant_id AND aggregate_id=j.id AND topic='job.closed')`;
+const jobClosed = tenantDate('j.closed_at');
 
 const pieces = (
   label: string,

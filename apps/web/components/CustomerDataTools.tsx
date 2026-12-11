@@ -1,11 +1,12 @@
 'use client';
 
-import { mapColumns, clientRows } from '../lib/client-import';
-import { parseCsv, encodeCsv, downloadCsv } from '../lib/import-csv';
+import { clientImportMaxBytes, decodeCsv, mapHeaders, detectSource, clientAliases, currencyMinor, type SourceFormat } from '../../../packages/contracts/src/competitor-csv';
+import { useWebLocale } from './WebLocale';
+import { parseCsv, downloadCsv } from '../lib/import-csv';
 import { useOffice } from './workspace/OfficeContext';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { graph, message } from '../lib/staff';
+import { graph, staffPost, message } from '../lib/staff';
 import { Alert, Feedback, Icon } from './ui';
 import { useWorkspace } from './WorkspaceContext';
 
@@ -28,7 +29,7 @@ const fields = [
   'openingBalanceMinor',
   'contacts',
   'properties',
-  'customFields',
+  'customFields', ...Object.keys(clientAliases).filter(f=>!['displayName','firstName','lastName','companyName','email','phone','addressLine','city','region','postalCode','countryCode','lifecycle','openingBalance'].includes(f)),
 ];
 const mergeFields =
   'mergeId primaryId secondaryId contactsCopied propertiesCopied disabledPaymentMethods revokedBankAuthorizations pausedAutopayInstructions';
@@ -127,7 +128,10 @@ function download(file: Output) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 export function CustomerDataTools() {
-  const {card}=useOffice();
+  const { card } = useOffice();
+  const { locale } = useWebLocale();
+  const [report, setReport] = useState(''),
+    [skipInvalid, setSkipInvalid] = useState(false);
   const { role } = useWorkspace();
   const [mode, setMode] = useState<Mode>('import'),
     [busy, setBusy] = useState(false),
@@ -138,28 +142,66 @@ export function CustomerDataTools() {
     [filter, setFilter] = useState('');
   const [mapping, setMapping] = useState<{ header: string; field: string }[]>([]),
     [outputs, setOutputs] = useState<Output[]>([]);
-  const [table,setTable]=useState<string[][]>([]), [preset,setPreset]=useState('auto');
-  const guided=mode==='import' && format==='csv';
-  useEffect(()=>{
-    let live=true;
-    setTable([]);setMapping([]);
-    if(guided && file) void (async()=>{
-      if(file.size>=2_500_000)throw Error('Choose a file smaller than 2.5 MB.');
-      const parsed=parseCsv(await file.text());
-      if(parsed.length>5001)throw Error('Import up to 5,000 customers.');
-      if(live){setTable(parsed);setMapping(mapColumns(parsed[0],fields,preset));}
-    })().catch(e=>{if(live)setError(message(e));});
-    return ()=>{live=false;};
-  },[guided,file,preset]);
-  const [serverRow,setServerRow]=useState<{number:number;reason:string}>();
-  useEffect(()=>setServerRow(undefined),[file,mapping]);
-  const preview=useMemo(()=>{
-    const rows=clientRows(table,mapping,card?.currency ?? '');
-    const rejected=serverRow && rows.find(row=>row.number===serverRow.number);
-    if(rejected && serverRow)rejected.errors.push(serverRow.reason);
+  const [table, setTable] = useState<string[][]>([]),
+    [preset, setPreset] = useState<SourceFormat>('auto');
+  const guided = mode === 'import' && format === 'csv';
+  useEffect(() => {
+    let live = true;
+    setTable([]);
+    setMapping([]);
+    if (guided && file)
+      void (async () => {
+        if (file.size > clientImportMaxBytes) throw Error('Choose a file up to 12 MB.');
+        const parsed = parseCsv(decodeCsv(new Uint8Array(await file.arrayBuffer())));
+        if (parsed.length > 25001) throw Error('Import up to 25,000 customers.');
+        const mapped =
+          detectSource(parsed[0], fields, preset) === 'fieldwork'
+            ? parsed[0].map((h) => (fields.includes(h.trim()) ? h.trim() : ''))
+            : mapHeaders(parsed[0], fields, clientAliases);
+        if (live) {
+          setError('');
+          setTable(parsed);
+          setMapping(parsed[0].map((header, i) => ({ header, field: mapped[i] })));
+        }
+      })().catch((e) => {
+        if (live) setError(message(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [guided, file, preset]);
+  const [serverRow, setServerRow] = useState<{ number: number; reason: string }>();
+  useEffect(() => setServerRow(undefined), [file, mapping]);
+  const preview = useMemo(() => {
+    const digits = new Intl.NumberFormat('en', {
+      style: 'currency',
+      currency: card?.currency || 'USD'
+    }).resolvedOptions().maximumFractionDigits;
+    const [headers = [], ...data] = table;
+    const indices = mapping.map((c) => headers.indexOf(c.header));
+    const rows = data.map((values, i) => {
+      const errors: string[] = [],
+        row: Record<string, string> = {};
+      if (values.length !== headers.length) errors.push('Column count differs from header.');
+      mapping.forEach((col, n) => {
+        if (col.field) row[col.field] = values[indices[n]] || '';
+      });
+      row.displayName ||= [row.firstName, row.lastName].filter(Boolean).join(' ') || row.companyName;
+      if (!row.displayName?.trim()) errors.push('Missing customer name.');
+      if (row.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email.trim())) errors.push('Invalid email.');
+      if (row.openingBalance)
+        try {
+          row.openingBalanceMinor = currencyMinor(row.openingBalance, digits);
+        } catch {
+          errors.push('Invalid opening balance.');
+        }
+      return { number: i + 2, values, row, errors };
+    });
+    const rejected = serverRow && rows.find((row) => row.number === serverRow.number);
+    if (rejected && serverRow) rejected.errors.push(serverRow.reason);
     return rows;
-  },[table,mapping,card?.currency,serverRow]);
-  const failed=preview.filter(r=>r.errors.length);
+  }, [table, mapping, card?.currency, serverRow]);
+  const failed = preview.filter((r) => r.errors.length);
   const [primary, setPrimary] = useState<Person | null>(null),
     [secondary, setSecondary] = useState<Person | null>(null),
     [places, setPlaces] = useState<Place[]>([]);
@@ -191,6 +233,7 @@ export function CustomerDataTools() {
   }, [mode, primary]);
   function resetResult() {
     setNotice('');
+    setReport('');
     setError('');
     setOutputs([]);
     setHistoryId('');
@@ -214,17 +257,22 @@ export function CustomerDataTools() {
     setNotice('');
     try {
       if (mode === 'import') {
-        if (!file || file.size >= 2_500_000 || file.size === 0)
-          throw new Error('Choose a non-empty file smaller than 2.5 MB.');
-        if(guided && (!preview.length || failed.length))throw Error('Resolve the row errors before importing.');
-        const headers=Array.from(new Set(preview.flatMap(r=>Object.keys(r.row))));
-        const prepared=guided ? new File([encodeCsv([headers,...preview.map(r=>headers.map(h=>r.row[h] || ''))])],file.name,{type:'text/csv'}) : file;
-        const contentBase64 = await dataURL(prepared);
-        const input = { format, contentBase64, mapping: !guided && mapping.length ? mapping : undefined };
-        const r = await graph<{ importClients: { createdCount: number; updatedCount: number } }>(
-          'mutation Import($input:ImportClientsInput!){importClients(input:$input){createdCount updatedCount}}',
-          { input: { ...input, requestId: requestId([mode, input]) } },
-        );
+        if (!file || file.size > clientImportMaxBytes || file.size === 0)
+          throw new Error('Choose a non-empty file up to 12 MB.');
+        if(guided && (!preview.length || (!skipInvalid && failed.length)))throw Error('Resolve the row errors before importing.');
+        const contentBase64 = await dataURL(file);
+        const input = {format,contentBase64,mapping:mapping.length ? mapping : undefined,sourceFormat:guided ? preset : undefined,skipInvalid};
+        type Receipt = {createdCount:number;updatedCount:number;errorReportCsv:string|null};
+        const response = await staffPost<{data?:{importClients:Receipt}; errors?:{message:string;extensions?:{errorReportCsv?:string}}[]}>('graphql',{
+          query:'mutation Import($input:ImportClientsInput!){importClients(input:$input){createdCount updatedCount errorReportCsv}}',
+          variables:{input:{...input,requestId:requestId([mode,input])}}});
+        const issue=response.errors?.[0];
+        if(issue || !response.data) {
+          setReport(issue?.extensions?.errorReportCsv || '');
+          throw Error(issue?.message || 'Import failed.');
+        }
+        const r=response.data;
+        setReport(r.importClients.errorReportCsv || '');
         setNotice(
           'Import complete. ' +
             r.importClients.createdCount +
@@ -295,8 +343,8 @@ export function CustomerDataTools() {
       }
       key.current = null;
     } catch (e) {
-      const reason=message(e), failedRow=/data row (\d+)/i.exec(reason);
-      if(guided && failedRow)setServerRow({number:Number(failedRow[1])+1,reason});
+      const reason=message(e), failedRow=/\brow (\d+)/i.exec(reason);
+      if(guided && failedRow)setServerRow({number:Number(failedRow[1]),reason});
       setError(reason);
     } finally {
       setBusy(false);
@@ -379,13 +427,14 @@ export function CustomerDataTools() {
                 />
               </label>
               <p>
-                Files must be smaller than 2.5 MB. Delimited files accept up to 5,000 rows. Use a displayName
+                Files can be up to 12 MB. Delimited files accept up to 25,000 rows. Use a displayName
                 header or map a source column to it.
               </p>
               {guided && <>
-                <label>Column preset<select value={preset} onChange={e=>setPreset(e.target.value)}>
-                  <option value="auto">Auto-map headers</option><option value="jobber">Jobber export</option><option value="housecall">Housecall Pro export</option>
+                <label>Column preset<select value={preset} onChange={e=>setPreset(e.target.value as SourceFormat)}>
+                  <option value="auto">Auto-map headers</option><option value="jobber">Jobber export</option><option value="housecall_pro">Housecall Pro export</option><option value="spreadsheet">{locale==='es'?'CSV de Excel / hoja de cálculo':'Excel / Spreadsheet CSV'}</option>
                 </select></label>
+                <label><input type="checkbox" checked={skipInvalid} onChange={e=>setSkipInvalid(e.target.checked)}/>{locale==='es'?'Omitir filas inválidas y descargar errores':'Skip invalid rows and download errors'}</label>
                 <button type="button" onClick={()=>downloadCsv('customer-template.csv',[['Customer name','Email','Street','City','Country','Opening balance'],['Example Customer','client@example.com','123 Main St','Albany','US','0.00']])}>Download template CSV</button>
                 {preview.length>0 && <><h3>Preview · {preview.length} rows</h3><table><thead><tr><th>Row</th><th>Customer</th><th>Email</th><th>Opening balance (minor units)</th><th>Validation</th></tr></thead>
                   <tbody>{preview.slice(0,10).map(r=><tr key={r.number}><td>{r.number}</td><td>{r.row.displayName}</td><td>{r.row.email}</td><td>{r.row.openingBalanceMinor}</td><td>{r.errors.join(' ') || 'Ready'}</td></tr>)}</tbody></table></>}
@@ -511,7 +560,7 @@ export function CustomerDataTools() {
               </label>
             </>
           )}
-          <button type="submit" className="primary" disabled={busy || (guided && (!preview.length || !!failed.length))}>
+          <button type="submit" className="primary" disabled={busy || (guided && (!preview.length || (!skipInvalid && !!failed.length)))}>
             {busy
               ? 'Working…'
               : {
@@ -525,6 +574,7 @@ export function CustomerDataTools() {
       </form>
       <Alert>{error}</Alert>
       <Feedback>{notice}</Feedback>
+      {report && <a download="client-errors.csv" href={'data:text/csv;charset=utf-8,'+encodeURIComponent(report)}>{locale==='es'?'Descargar informe de errores':'Download error report'}</a>}
       {historyId && (
         <Link className="secondary" href={'/clients/' + historyId}>
           Open surviving client

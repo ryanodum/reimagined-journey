@@ -32,8 +32,11 @@ export function LocationMap({
     top = (dest.y + dy / 2) * scale - 150;
   const x = dest.x * scale - left,
     y = dest.y * scale - top;
+  const configured = process.env.NEXT_PUBLIC_FSM_MAP_TILE_URL;
+  const template = configured || (process.env.NODE_ENV !== 'production' ? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png' : '');
+  const attribution = process.env.NEXT_PUBLIC_FSM_MAP_ATTRIBUTION;
   const tiles = [];
-  for (let i = Math.floor(left / 256); i <= Math.floor((left + 640) / 256); i++)
+  for (let i = Math.floor(left / 256); template && i <= Math.floor((left + 640) / 256); i++)
     for (
       let j = Math.max(0, Math.floor(top / 256));
       j <= Math.min(count - 1, Math.floor((top + 300) / 256));
@@ -46,7 +49,7 @@ export function LocationMap({
           y={j * 256 - top}
           width="256"
           height="256"
-          href={`https://tile.openstreetmap.org/${zoom}/${((i % count) + count) % count}/${j}.png`}
+          href={template.replaceAll('{z}',String(zoom)).replaceAll('{x}',String(((i % count) + count) % count)).replaceAll('{y}',String(j))}
         />,
       );
   function pick(e: PointerEvent<SVGSVGElement>) {
@@ -70,6 +73,7 @@ export function LocationMap({
         aria-label={tech ? 'Technician and service address' : 'Choose property pin on map'}
         style={{ touchAction: 'none' }}
       >
+        <rect width="640" height="300" fill="#edf1ed" />
         {tiles}
         {tech && (
           <>
@@ -108,9 +112,9 @@ export function LocationMap({
       </button>
       <figcaption>
         {tech ? '● Technician · ■ Service address · ' : ''}
-        <a href="https://www.openstreetmap.org/copyright" rel="noreferrer">
+        {attribution || (!configured && template && <a href="https://www.openstreetmap.org/copyright" rel="noreferrer">
           © OpenStreetMap contributors
-        </a>
+        </a>)}
       </figcaption>
     </figure>
   );

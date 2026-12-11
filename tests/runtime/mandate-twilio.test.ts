@@ -35,7 +35,14 @@ test('Twilio mandate sender binds delivery status to the tenant and recurring me
       assert.equal(form.get('From'), '+15185550180');
       return Response.json({ sid: reference }, { status: 201 });
     });
-    const sent = await new ProductionQuoteMessenger().send({} as PoolClient, {
+    const sent = await new ProductionQuoteMessenger().send({
+      getTransactionStatus: () => 'I',
+      query: async (sql: string) => {
+        if (sql.includes('FROM tenants')) return { rows: [] };
+        assert.match(sql, /fsm\.reserve_sms_segments/);
+        return { rows: [{ allowed: true }] };
+      },
+    } as unknown as PoolClient, {
       tenantId: tenant,
       id,
       channel: 'sms',

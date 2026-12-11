@@ -1,4 +1,4 @@
-import { signatureEvidence } from './signature-evidence.ts';
+import { signatureAttribution, signatureEvidence } from './signature-evidence.ts';
 import { validateQuoteInstallments } from './financial-progress.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -109,6 +109,15 @@ async function contactCommand(
   );
   return answer;
 }
+// Transport metadata can change across retries. Only the approval content identifies a command.
+function approvalCommand(input: ApproveQuoteInput) {
+  const {ipAddress, userAgent, ...command} = input;
+  if (command.signature) {
+    const {ipAddress, userAgent, ...signature} = command.signature;
+    command.signature = signature;
+  }
+  return command;
+}
 async function accept(
   db: PoolClient,
   t: string,
@@ -173,7 +182,9 @@ async function accept(
     { customerName: actor.name, customFields: renderedFields },
   );
   const pdfDigest = sha(pdf);
+  const attribution = signatureAttribution({...input.signature, ...input});
   const evidence = {
+    ...attribution,
     evidenceVersion: 1,
     quoteId: q,
     revision: snapshot.revision,
@@ -242,8 +253,8 @@ async function accept(
     ],
   );
   await db.query(
-    `INSERT INTO quote_signatures(tenant_id,id,quote_id,revision,channel,signer_name,method,evidence_digest,evidence_object_key,signed_pdf_key)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    `INSERT INTO quote_signatures(tenant_id,id,quote_id,revision,channel,signer_name,method,evidence_digest,evidence_object_key,signed_pdf_key,signer_ip,signer_user_agent)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
     [
       t,
       signatureId,
@@ -255,6 +266,7 @@ async function accept(
       digest,
       'quote_acceptances/' + acceptance,
       'signed-quotes/' + acceptance,
+      attribution.ipAddress, attribution.userAgent,
     ],
   );
   await db.query(
@@ -287,7 +299,7 @@ async function accept(
 }
 export async function approvePortalQuote(db: PoolClient, p: PortalQuotePrincipal, input: ApproveQuoteInput) {
   const row = await customerRevision(db, p, input.quoteId, true);
-  return contactCommand(db, p, 'approve', input, async () => {
+  return contactCommand(db, p, 'approve', approvalCommand(input), async () => {
     if (
       row.status !== 'awaiting_response' ||
       row.revision !== input.expectedRevision ||
@@ -350,7 +362,7 @@ export async function captureOnsiteApproval(db: PoolClient, ctx: QuoteContext, i
     db,
     ctx.actor,
     'quote.approved.onsite',
-    input,
+    approvalCommand(input),
     'quote',
     input.quoteId,
     async () => {

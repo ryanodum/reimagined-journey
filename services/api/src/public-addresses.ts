@@ -4,6 +4,22 @@ import type { Context, Result } from '@fsm/contracts/provider-ports';
 import { configuredPlaces } from '../../../packages/connectors/src/places.ts';
 import type { AddressPort } from '../../../packages/connectors/src/places.ts';
 
+export const captchaFailed = {error:{code:'CAPTCHA_FAILED',message:'Verify that you are human and try again.'}};
+export async function verifyTurnstileToken(token:string | undefined, ip:string) {
+  const secret = process.env.FSM_TURNSTILE_SECRET_KEY;
+  if (!secret) return true;
+  if (!token || token.length > 2048) return false;
+  try {
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{
+      method:'POST',body:new URLSearchParams({secret,response:token,remoteip:ip}),
+      signal:AbortSignal.timeout(4000),redirect:'error'
+    });
+    return response.ok && (await response.json()).success === true;
+  } catch {
+    return false;
+  }
+}
+
 export function registerPublicAddresses(
   app: FastifyInstance,
   authorizeForm: (token: string, ip: string) => Promise<string>,

@@ -1,3 +1,5 @@
+import { csvBoolean, csvField, csvIssue, currencyMinor, errorReportCsv, mapHeaders, parseTable, type CsvIssue } from './crm-file-formats.ts';
+import { lockBulkImport } from './crm-files.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { TeamActor } from './team.ts';
@@ -111,7 +113,7 @@ function short(value: unknown, max: number, label: string, required = false) {
     bad('Invalid ' + label + '.');
   return value.trim() || null;
 }
-async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, image?: string | null) {
+async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, image?: string | null, matchedSku = false) {
   const key = quoteUuid(i.commandId),
     name = short(i.name, 500, 'item name', true),
     description = short(i.description, 5000, 'description'),
@@ -167,9 +169,9 @@ async function store(db: PoolClient, a: TeamActor, i: SaveItem, hash: Buffer, im
       bad('The selling price and percentage markup disagree.');
   }
   if (
-    sku &&
+    sku && !matchedSku &&
     (
-      await db.query('SELECT 1 FROM catalog_items WHERE tenant_id=$1 AND sku=$2 AND id<>$3', [
+      await db.query('SELECT 1 FROM catalog_items WHERE tenant_id=$1 AND (sku=$2 OR (archived_at IS NULL AND lower(sku)=lower($2))) AND id<>$3', [
         a.tenantId,
         sku,
         id
@@ -241,35 +243,247 @@ export async function savePricebookItem(db: PoolClient, a: TeamActor, i: SaveIte
   const hash = digest({ kind: 'catalog', input: i });
   return (await receipt(db, a, i.commandId, hash)) ?? (await store(db, a, i, hash));
 }
-export type CatalogImportRow = Pick<SaveItem, 'kind' | 'name' | 'sku' | 'description' | 'taxable' | 'currency' | 'unitPriceMinor' | 'unitCostMinor'>;
-export async function importCatalogCsv(db: PoolClient, actor: TeamActor, input: {commandId: string; rows: CatalogImportRow[]}) {
-  await pricingAdmin(db, actor, true);
-  const hash = digest({operation: 'importCatalogCsv', input});
-  const previous = await receipt<{count: number}>(db, actor, input.commandId, hash);
+type CatalogRecord = Pick<
+  SaveItem,
+  'kind' | 'name' | 'sku' | 'description' | 'taxable' | 'currency' | 'unitPriceMinor' | 'unitCostMinor'
+> & { category?: string };
+export type CatalogImportRow = Omit<CatalogRecord, 'kind' | 'currency'> & {
+  kind: Kind | 'product';
+  currency?: string;
+  unitPrice?: string;
+  unitCost?: string;
+};
+type CatalogInput = { commandId: string; rows?: CatalogImportRow[]; csv?: string; upsert?: boolean };
+type CatalogResult = {
+  count: number;
+  createdCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  errorReportCsv: string | null;
+};
+
+export async function importCatalogCsv(
+  db: PoolClient,
+  actor: TeamActor,
+  input: CatalogInput,
+  authorizeRow?: (row: CatalogRecord) => void
+) {
+  await lockBulkImport(db, actor.tenantId, 'pricebook_import');
+  await pricingAdmin(db, actor, false);
+  const hash = digest({ operation: 'importCatalogCsv', input });
+  const previous = await receipt<CatalogResult>(db, actor, input.commandId, hash);
   if (previous) return previous;
-  if (!input.rows.length || input.rows.length > 500) bad('Import between 1 and 500 catalog items.');
-  for (const [index,row] of input.rows.entries()) {
+  if ((input.csv != null) === (input.rows != null)) bad('Choose CSV or structured rows.');
+  const parsed = input.csv != null ? parseTable(input.csv.replace(/^\uFEFF/, ''), ',') : [];
+  const [headers = [], ...data] = parsed;
+  const cols = mapHeaders(
+    headers,
+    [
+      'name',
+      'kind',
+      'sku',
+      'description',
+      'category',
+      'currency',
+      'taxable',
+      'unitPriceMinor',
+      'unitCostMinor'
+    ],
+    {
+      name: [
+        'item name',
+        'service name',
+        'product name',
+        'product/service name',
+        'product or service',
+        'item'
+      ],
+      kind: ['type', 'item type', 'product/service', 'product or service type'],
+      sku: ['item code', 'part number'],
+      unitPrice: ['price', 'selling price', 'rate', 'unit rate', 'default price'],
+      unitCost: ['cost', 'default cost'],
+      category: ['category name', 'industry'],
+      taxable: ['is taxable', 'taxable?']
+    }
+  );
+  if (
+    input.csv != null &&
+    (!cols.includes('name') ||
+      !cols.some((k) => ['unitPriceMinor', 'unitPrice'].includes(k)) ||
+      new Set(cols.filter(Boolean)).size !== cols.filter(Boolean).length)
+  )
+    bad('Include unique name and price columns.');
+  const total = input.rows?.length ?? data.length;
+  if (!total || total > 5000) bad('Import between 1 and 5,000 catalog items.');
+  const t = actor.tenantId,
+    errors: CsvIssue[] = [];
+  const { currency } = (await db.query('SELECT currency FROM tenants WHERE id=$1', [t])).rows[0];
+  function csvRow(values: string[]): CatalogRecord {
+    if (values.length !== headers.length) bad('Column count differs from header.');
+    const r = Object.fromEntries(cols.map((k, i) => [k, values[i].trim()]));
+    const kind = (r.kind || 'service').toLowerCase();
+    const code = (r.currency || currency).toUpperCase();
+    const digits = new Intl.NumberFormat('en', { style: 'currency', currency: code }).resolvedOptions()
+      .maximumFractionDigits;
+    return {
+      kind: kind === 'product' ? 'material' : (kind as Kind),
+      name: r.name,
+      sku: r.sku || null,
+      description: 'description' in r ? r.description || null : undefined,
+      category: r.category,
+      currency: code,
+      taxable: r.taxable ? csvField('taxable', () => csvBoolean(r.taxable)) : undefined,
+      unitPriceMinor:
+        r.unitPriceMinor || csvField('unitPrice', () => currencyMinor(r.unitPrice || '', digits)),
+      unitCostMinor: r.unitCostMinor || (r.unitCost ? csvField('unitCost', () => currencyMinor(r.unitCost, digits)) : undefined)
+    };
+  }
+  // Resolve all upsert selectors in two equality joins. Re-read selectors touched
+  // by earlier rows so renames and repeated SKUs retain CSV order.
+  const upsert = input.upsert ?? input.csv != null;
+  const nameColumn = cols.indexOf('name'), skuColumn = cols.indexOf('sku');
+  const selectors = Array.from({ length: total }, (_, i) => {
+    const source = input.rows?.[i];
+    const name = source ? source.name : data[i][nameColumn];
+    const sku = source ? source.sku : data[i][skuColumn];
+    return { n: i, name: typeof name === 'string' ? name.trim().replaceAll('\0', '') : '', sku: typeof sku === 'string' ? sku.trim().replaceAll('\0', '') || null : null };
+  });
+  const normalizedName = "lower(regexp_replace(btrim(name),'[[:space:]]+',' ','g'))";
+  const prefetched = upsert ? (await db.query<{
+    n: number; name_key: string; sku_key: string | null;
+    matches: { id: string; revision: number; sku: string | null; kind: Kind; description: string | null; cost: string }[];
+  }>(`WITH selectors AS MATERIALIZED (
+        SELECT n, lower(sku) AS sku_key, ${normalizedName} AS name_key
+        FROM jsonb_to_recordset($2) r(n int,sku text,name text)
+      ), items AS MATERIALIZED (
+        SELECT id,revision,sku,kind,description,unit_cost_minor::text cost,
+               lower(sku) sku_key,${normalizedName} name_key
+        FROM catalog_items WHERE tenant_id=$1 AND archived_at IS NULL
+      ), matches AS (
+        SELECT 'sku' kind, sku_key key, (array_agg(to_jsonb(i)))[1:2] hits FROM items i
+          WHERE sku_key IN (SELECT sku_key FROM selectors) GROUP BY sku_key
+        UNION ALL
+        SELECT 'name', name_key, (array_agg(to_jsonb(i)))[1:2] FROM items i
+          WHERE name_key IN (SELECT name_key FROM selectors WHERE sku_key IS NULL) GROUP BY name_key
+      ) SELECT s.*,coalesce(to_jsonb(m.hits),'[]'::jsonb) AS matches FROM selectors s
+        LEFT JOIN matches m ON m.kind=CASE WHEN s.sku_key IS NULL THEN 'name' ELSE 'sku' END
+          AND m.key=coalesce(s.sku_key,s.name_key) ORDER BY s.n`,
+    [t, JSON.stringify(selectors)])).rows : [];
+  const changedNames = new Set<string>(), changedSkus = new Set<string>(), changedItems = new Set<string>();
+  let createdCount = 0,
+    updatedCount = 0;
+  for (let i = 0; i < total; i++) {
+    await db.query('SAVEPOINT catalog_row');
     try {
-      if (!['service', 'material', 'labor'].includes(row.kind)) bad('Unsupported catalog item kind.');
-      await store(db, actor, {...row, commandId: randomUUID()}, digest(row));
-    } catch (error) {
-      if (error instanceof QuotePricingError)
-        throw new QuotePricingError(error.code, 'Row '+(index+2)+': '+error.message);
-      if ((error as {code?:string;constraint?:string}).code === '23505') {
-        const constraint = (error as {constraint?:string}).constraint ?? '';
-        const detail = constraint.includes('sku')
-          ? 'Another item uses this SKU.'
-          : 'A duplicate pricebook record already exists.';
-        throw new QuotePricingError('CONFLICT','Row '+(index+2)+': '+detail);
+      const source = input.rows?.[i];
+      let row: CatalogRecord;
+      if (!source) row = csvRow(data[i]);
+      else {
+        const { unitPrice, unitCost, ...rest } = source;
+        const code = rest.currency ?? currency;
+        const digits = new Intl.NumberFormat('en', { style: 'currency', currency: code }).resolvedOptions()
+          .maximumFractionDigits;
+        row = {
+          ...rest,
+          kind: rest.kind === 'product' ? 'material' : rest.kind,
+          currency: code,
+          unitPriceMinor:
+            rest.unitPriceMinor ?? (unitPrice != null ? currencyMinor(unitPrice, digits) : undefined),
+          unitCostMinor:
+            rest.unitCostMinor ?? (unitCost != null ? currencyMinor(unitCost, digits) : undefined)
+        };
       }
-      throw error;
+      if (!['service', 'material', 'labor'].includes(row.kind)) bad('Unsupported catalog item kind.');
+      if (row.sku != null) short(row.sku, 150, 'SKU');
+      let existing;
+      const selector = prefetched[i];
+      if (selector) {
+        const stale = (selector.matches.length > 1 && changedItems.size > 0) || (selector.sku_key ? changedSkus.has(selector.sku_key) : changedNames.has(selector.name_key)) ||
+          selector.matches.some(item => changedItems.has(item.id));
+        const matches = stale ? (await db.query(
+          'SELECT id,revision,sku,kind,description,unit_cost_minor::text AS cost FROM catalog_items WHERE tenant_id=$1 AND archived_at IS NULL AND ' +
+            (selector.sku_key ? 'lower(sku)=$2' : normalizedName + '=$2') + ' LIMIT 2',
+          [t, selector.sku_key ?? selector.name_key]
+        )).rows : selector.matches;
+        if (matches.length > 1) bad('More than one item matches this SKU or name.');
+        existing = matches[0];
+        if (existing && !source && !data[i][cols.indexOf('kind')]?.trim()) row.kind = existing.kind;
+      }
+      authorizeRow?.(row);
+      if (row.kind === 'assembly') bad('Assembly prices come from their components.');
+      let categoryId: string | null | undefined = row.category === '' ? null : undefined;
+      if (row.category?.trim()) {
+        const category = short(row.category, 500, 'category', true);
+        const found = await db.query(
+          'SELECT id,archived_at FROM catalog_categories WHERE tenant_id=$1 AND lower(name)=lower($2)',
+          [t, category]
+        );
+        if (found.rows.length > 1 || found.rows[0]?.archived_at) bad('Category is archived or ambiguous.');
+        categoryId =
+          found.rows[0]?.id ??
+          (
+            await db.query('INSERT INTO catalog_categories(tenant_id,name) VALUES($1,$2) RETURNING id', [
+              t,
+              category
+            ])
+          ).rows[0].id;
+      }
+      const saved = await store(
+        db,
+        actor,
+        {
+          ...row,
+          sku: existing?.sku ?? row.sku?.trim(),
+          unitCostMinor: row.unitCostMinor ?? existing?.cost,
+          description: row.description === undefined ? existing?.description : row.description,
+          categoryId,
+          id: existing?.id,
+          expectedRevision: existing?.revision,
+          commandId: randomUUID()
+        },
+        digest(row), undefined, !!selector?.sku_key
+      );
+      if (selector) {
+        changedItems.add(saved.id);
+        changedNames.add(selector.name_key);
+        if (selector.sku_key) changedSkus.add(selector.sku_key);
+      }
+      if (existing) updatedCount++;
+      else createdCount++;
+    } catch (error) {
+      await db.query('ROLLBACK TO SAVEPOINT catalog_row');
+      const code = (error as { code?: string }).code;
+      if (
+        code === 'FORBIDDEN' ||
+        (code && !['CONFLICT', 'INVALID_INPUT', '23505', '23514', '22003'].includes(code))
+      )
+        throw error;
+      if (!input.csv)
+        throw new QuotePricingError(
+          code === 'CONFLICT' || code === '23505' ? 'CONFLICT' : 'INVALID_INPUT',
+          'Row ' + (i + 2) + ': ' + (error as Error).message
+        );
+      errors.push(
+        csvIssue(i + 2, data[i], code?.startsWith('2') ? 'Item violates a catalog constraint.' : error)
+      );
+    } finally {
+      await db.query('RELEASE SAVEPOINT catalog_row');
     }
   }
-  const result = {count: input.rows.length};
-  await db.query('INSERT INTO pricebook_commands(tenant_id,id,actor_id,digest,result) VALUES($1,$2,$3,$4,$5)',
-    [actor.tenantId, input.commandId, actor.memberId, hash, JSON.stringify(result)]);
+  const result = {
+    count: createdCount + updatedCount,
+    createdCount,
+    updatedCount,
+    skippedCount: errors.length,
+    errorReportCsv: errors.length ? errorReportCsv(errors) : null
+  };
+  await db.query(
+    'INSERT INTO pricebook_commands(tenant_id,id,actor_id,digest,result) VALUES($1,$2,$3,$4,$5)',
+    [t, input.commandId, actor.memberId, hash, JSON.stringify(result)]
+  );
   return result;
 }
+
 interface CatalogCategory {
   id: string;
   parentId: string | null;

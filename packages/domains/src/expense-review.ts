@@ -9,6 +9,7 @@ import type {
 import {
   access,
   bad,
+  deny,
   command,
   conflict,
   day,
@@ -22,7 +23,11 @@ import {
   type WorkContext,
 } from './workforce-access.ts';
 import { allowedExpense, expenseTarget, forwardDomain } from './expense-upload.ts';
-import { logExpense, type ExpenseInput } from './workforce-costs.ts';
+import { canReviewExpense, logExpense, type ExpenseInput } from './workforce-costs.ts';
+
+type ExpenseSubmission = Pick<ExpenseView,'id'|'title'|'date'|'amountMinor'|'currency'|'workerId'> & {
+  state: 'pending'|'rejected';
+};
 
 export async function expenseWorkspace(
   db: PoolClient,
@@ -30,7 +35,7 @@ export async function expenseWorkspace(
   search = '',
   jobId?: string,
   offset = 0,
-): Promise<ExpenseWorkspace> {
+): Promise<ExpenseWorkspace & {submissions:ExpenseSubmission[]}> {
   access(c, 'OPS098', expenseTarget(c), 'read');
   const t = c.actor.tenantId,
     q = note(search, 200);
@@ -179,6 +184,16 @@ export async function expenseWorkspace(
       )
     ).rows,
     expenses,
+    submissions: (await db.query<ExpenseSubmission>(
+      `SELECT id,expense_review_state AS state,expense_submission->>'title' AS title,
+         expense_submission->>'expenseOn' AS date,expense_submission->>'amountMinor' AS "amountMinor",
+         expense_submission->>'currency' AS currency,expense_submission->>'workerId' AS "workerId"
+       FROM workforce_commands WHERE tenant_id=$1 AND expense_review_state IN ('pending','rejected')
+         AND (expense_submission->>'workerId')::uuid=ANY($2::uuid[])
+         AND ($3::uuid IS NULL OR (expense_submission->>'jobId')::uuid=$3)
+         AND ($4='' OR strpos(lower(concat_ws(' ',expense_submission->>'supplier',expense_submission->>'title')),lower($4))>0)
+       ORDER BY date DESC,id LIMIT 100 OFFSET $5`, [t, owners, jobId ?? null, q, offset]
+    )).rows,
     drafts,
   };
 }
@@ -217,6 +232,7 @@ export async function reviewReceipt(db: PoolClient, c: WorkContext, docId: strin
       [t, docId, state, supplier ?? null, reference || null, amount, date, job, c.actor.memberId],
     );
     let expenseId: null | string = null;
+    let approvalState: string | undefined;
     if (i.action === 'approve') {
       if (!i.categoryId || !date || !amount || !note(i.title, 300))
         return bad('Choose a category, date, amount and title to post.');
@@ -235,8 +251,9 @@ export async function reviewReceipt(db: PoolClient, c: WorkContext, docId: strin
         reimbursable: i.reimbursable ?? false,
       });
       expenseId = posted.id;
+      approvalState = posted.approvalState;
     }
-    return { id: docId, state, revision: i.revision + 1, expenseId };
+    return { id: docId, state, revision: i.revision + 1, expenseId, approvalState };
   });
 }
 export async function editExpense(
@@ -252,6 +269,7 @@ export async function editExpense(
   if (!r) return lost('Expense unavailable.');
   const b = await memberTarget(db, c, r.worker_id, r.id);
   access(b.ctx, 'OPS098', b.target, 'write', 'editFieldExpense');
+  if (!canReviewExpense(b)) return deny();
   return command(db, c, 'expense.edit', { ...i, expenseId } as ExpenseInput, async () => {
     if (r.paid_period_id || r.approved_at || r.revision !== i.revision)
       return conflict('This expense is locked or has changed.');

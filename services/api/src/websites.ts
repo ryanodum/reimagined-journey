@@ -19,6 +19,7 @@ import { VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
 import { admit } from './budget.ts';
 import { requestSource } from './source.ts';
 import { setUploadTenant, streamedUploadLimit } from './upload-limit.ts';
+import { captchaFailed, verifyTurnstileToken } from './public-addresses.ts';
 import { submission, allowPublic } from './public-forms.ts';
 export const websiteSchema = `
  type WebsiteRevision {id:ID!,siteId:ID!,subdomain:String!,revision:Int!,version:Int!,state:String!,reviewReason:String,theme:Answers,chatEnabled:Boolean,pages:[WebsitePage!]}
@@ -350,12 +351,14 @@ export async function registerWebsites(
     },
     async (req, rep) => {
       try {
+        const {turnstileToken,...input} = req.body;
+        if (!await verifyTurnstileToken(turnstileToken,requestSource(req))) return rep.code(403).send(captchaFailed);
         return await C.chatIntake(
           pool,
           req.params.host,
           secret(req),
           req.params.formToken,
-          req.body,
+          input,
           allowPublic
         );
       } catch (e) {

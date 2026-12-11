@@ -169,6 +169,7 @@ function boundedHorizon(start: string, through: string) {
 async function materialize(db: PoolClient, pattern: Pattern, through: string) {
   boundedHorizon(pattern.starts_on, through);
   if (through < pattern.starts_on) invalid('The materialization date must follow the start date.');
+  // The materializer isolates assignment conflicts for each generated occurrence.
   await db.query('SELECT fsm.apply_job_pattern($1,$2::date)', [pattern.id, through]);
 }
 const patternFields =

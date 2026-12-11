@@ -4,7 +4,9 @@ import type { Pool, PoolClient } from 'pg';
 import { setTimeout as wait } from 'node:timers/promises';
 import { requireHubOrigin } from './hub-origin.ts';
 
+import {platformAddress, platformSender} from './comms-provisioning.ts';
 interface Mail {
+  senderName?:string;
   recipient: string;
   subject: string;
   body: string;
@@ -77,78 +79,64 @@ export async function sendHubNotification(db: PoolClient, t: string, contact: st
 export async function enqueueEncryptedMail(db: PoolClient, t: string, mail: Mail,deliveryId?:string) {
   const iv = randomBytes(12),
     cipher = createCipheriv('aes-256-gcm', key(), iv);
-  const bytes = Buffer.concat([cipher.update(JSON.stringify(mail), 'utf8'), cipher.final()]);
+  const sender=(await db.query(`SELECT coalesce(s.email_sender_name,t.display_name) name,s.company_reply_email reply
+    FROM tenants t LEFT JOIN communication_settings s ON s.tenant_id=t.id WHERE t.id=$1`,[t])).rows[0];
+  const envelope={...mail,senderName:sender?.name,replyTo:mail.replyTo || sender?.reply || undefined};
+  const bytes = Buffer.concat([cipher.update(JSON.stringify(envelope), 'utf8'), cipher.final()]);
   await db.query('INSERT INTO fsm_hub_mail.deliveries(tenant_id,id,encrypted_envelope) VALUES($1,$2,$3)', [
     t,
     deliveryId ?? randomUUID(),
     Buffer.concat([iv, cipher.getAuthTag(), bytes]),
   ]);
 }
-export async function deliverHubMail(pool: Pool, tenant: string): Promise<boolean> {
-  const from = process.env.FSM_HUB_FROM_EMAIL,
-    secret = process.env.RESEND_API_KEY;
-  if (!from || !secret) throw new Error('Verified sender and Resend API credentials are required');
-  const db = await pool.connect();
+async function mailTransaction<T>(pool:Pool,tenant:string,work:(db:PoolClient)=>Promise<T>) {
+  const db=await pool.connect();
   try {
     await db.query('BEGIN');
     await db.query('SET LOCAL ROLE fsm_hub_mail_delivery');
-    await db.query("SELECT set_config('fsm.tenant_id',$1,true)", [tenant]);
-    const row = (
-      await db.query<{ id: string; encrypted_envelope: Buffer }>(
-        `SELECT id,encrypted_envelope FROM fsm_hub_mail.deliveries WHERE tenant_id=$1
-     AND due_at<=now() AND acknowledged_at IS NULL AND dead_at IS NULL ORDER BY due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
-        [tenant],
-      )
-    ).rows[0];
-    if (!row) {
-      await db.query('COMMIT');
-      return false;
-    }
-    if((await db.query('SELECT fsm.suppress_stale_invoice_mail($1,$2) suppressed',[tenant,row.id])).rows[0].suppressed){await db.query('COMMIT');return true;}
-    const currentKey = key();
-    let mail: Mail;
-    try {
-      mail = openEnvelope(row.encrypted_envelope, currentKey);
-    } catch {
-      await db.query('UPDATE fsm_hub_mail.deliveries SET dead_at=now(),attempt_count=attempt_count+1 WHERE tenant_id=$1 AND id=$2',[tenant,row.id]);
-      await db.query('COMMIT');
-      return true;
-    }
-    let ok = false;
-    try {
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer ' + secret,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': row.id,
-        },
-        body: JSON.stringify({ from, to: [mail.recipient], subject: mail.subject, text: mail.body,reply_to:mail.replyTo,attachments:mail.attachments }),
-        signal: AbortSignal.timeout(5000),
-      });
-      ok = response.ok;
-    } catch {
-      /* A retry uses the same provider idempotency key. */
-    }
-    await db.query(
-      `UPDATE fsm_hub_mail.deliveries SET attempt_count=attempt_count+1,acknowledged_at=CASE WHEN $3 THEN now() END,
-      dead_at=CASE WHEN NOT $3 AND attempt_count>=7 THEN now() END,due_at=now()+make_interval(secs=>power(2,attempt_count)::int),
-      encrypted_envelope=CASE WHEN $3 THEN ''::bytea ELSE encrypted_envelope END WHERE tenant_id=$1 AND id=$2`,
-      [tenant, row.id, ok],
-    );
+    await db.query("SELECT set_config('fsm.tenant_id',$1,true)",[tenant]);
+    const result=await work(db);
     await db.query('COMMIT');
-    return true;
-  } catch (err) {
-    await db.query('ROLLBACK');
-    throw err;
-  } finally {
-    db.release();
-  }
+    return result;
+  } catch (e) {await db.query('ROLLBACK');throw e;} finally {db.release();}
+}
+export async function deliverHubMail(pool: Pool, tenant: string): Promise<boolean> {
+  const address=platformAddress(),secret=process.env.RESEND_API_KEY;
+  if (!address || !secret) throw new Error('Verified sender and Resend API credentials are required');
+  const claimed=await mailTransaction(pool,tenant,async db=>{
+    const row=(await db.query(`SELECT id,encrypted_envelope,attempt_count FROM fsm_hub_mail.deliveries WHERE tenant_id=$1
+      AND due_at<=now() AND acknowledged_at IS NULL AND dead_at IS NULL ORDER BY due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,[tenant])).rows[0];
+    if (!row) return false;
+    if((await db.query('SELECT fsm.suppress_stale_invoice_mail($1,$2) suppressed',[tenant,row.id])).rows[0].suppressed) return true;
+    const currentKey=key();
+    let mail:Mail;
+    try {mail=openEnvelope(row.encrypted_envelope,currentKey);} catch {
+      await db.query('UPDATE fsm_hub_mail.deliveries SET dead_at=now() WHERE tenant_id=$1 AND id=$2',[tenant,row.id]);return true;
+    }
+    await db.query("UPDATE fsm_hub_mail.deliveries SET due_at=now()+interval '2 minutes',attempt_count=attempt_count+1 WHERE tenant_id=$1 AND id=$2",[tenant,row.id]);
+    return {id:row.id,attempt:row.attempt_count+1,mail};
+  });
+  if(typeof claimed==='boolean') return claimed;
+  const {id,attempt,mail}=claimed;
+  let ok=false;
+  try {
+    ok=(await fetch('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
+      headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json','Idempotency-Key':id},
+      body:JSON.stringify({from:mail.senderName?platformSender(mail.senderName,address):address,to:[mail.recipient],subject:mail.subject,
+        text:mail.body,reply_to:mail.replyTo,attachments:mail.attachments})})).ok;
+  } catch { /* Retry with the same provider idempotency key. */ }
+  await mailTransaction(pool,tenant,db=>db.query(`UPDATE fsm_hub_mail.deliveries SET acknowledged_at=CASE WHEN $3 THEN now() END,
+    dead_at=CASE WHEN NOT $3 AND attempt_count>=8 THEN now() END,due_at=now()+make_interval(secs=>power(2,least(10,attempt_count))::int),
+    encrypted_envelope=CASE WHEN $3 THEN ''::bytea ELSE encrypted_envelope END WHERE tenant_id=$1 AND id=$2 AND attempt_count=$4`,[tenant,id,ok,attempt]));
+  return true;
+}
+export async function drainHubMail(pool:Pool,tenant:string) {
+  if(process.env.FSM_HUB_MAIL_MODE==='production') await deliverHubMail(pool,tenant);
 }
 if (import.meta.main) {
   const url = process.env.FSM_HUB_MAIL_DATABASE_URL,
     tenants = process.env.FSM_WORKER_TENANTS?.split(',').map((x) => x.trim());
-  if (!url || !tenants?.length) throw new Error('Set the mail database connection and assigned tenant UUIDs');
+  if (!url) throw new Error('Set the mail database connection.');
   const pool = new pg.Pool({ connectionString: url });
   let stopping = false;
   process.once('SIGTERM', () => {
@@ -159,7 +147,8 @@ if (import.meta.main) {
   });
   try {
     while (!stopping) {
-      for (const tenant of tenants) {
+      const active=tenants ?? (await pool.query('SELECT fsm.list_active_worker_tenants() id')).rows.map(r=>r.id);
+      for (const tenant of active) {
         if (stopping) break;
         try { await deliverHubMail(pool,tenant); }
         catch { console.error('Hub mail delivery failed',tenant); }

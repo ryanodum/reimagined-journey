@@ -17,7 +17,7 @@ async function deliverItem(
   db: PoolClient,
   attempts: number,
   deliver: () => ReturnType<typeof sendCustomerNotice>,
-  finish: (status: 'sent' | 'skipped' | 'failed' | 'pending') => Promise<unknown>,
+  finish: (status: 'sent' | 'skipped' | 'failed' | 'pending', deferredUntil?: Date) => Promise<unknown>,
 ) {
   await db.query('SAVEPOINT membership_notice');
   try {
@@ -26,7 +26,8 @@ async function deliverItem(
       return;
     }
     const result = await deliver();
-    if (result.delivered) await finish('sent');
+    if ('deferredUntil' in result && result.deferredUntil) await finish('pending', result.deferredUntil);
+    else if (result.delivered) await finish('sent');
     else if (result.reason === 'retryable' && attempts + 1 < 5) await finish('pending');
     else await finish(result.reason === 'no_eligible_contact' ? 'skipped' : 'failed');
   } catch {
@@ -124,11 +125,11 @@ export async function processMemberships(pool: Pool, t: string) {
             subject + ' — ' + e.name + '. ' + hubLink(t, 'memberships'),
             e.topic === 'membership.payment_failed' ? 'invoice_followup' : 'general',
           ),
-        (status) =>
-          db.query('UPDATE membership_notice_queue SET status=$3,attempts=attempts+1,next_at=now()+make_interval(secs=>30*power(2,least(attempts,7))::int) WHERE tenant_id=$1 AND event_id=$2', [
+        (status, due) =>
+          db.query('UPDATE membership_notice_queue SET status=$3,attempts=attempts+($4::timestamptz IS NULL)::int,next_at=coalesce($4,now()+make_interval(secs=>30*power(2,least(attempts,7))::int)) WHERE tenant_id=$1 AND event_id=$2', [
             t,
             e.event_id,
-            status,
+            status, due,
           ]),
       );
       return true;
@@ -172,11 +173,11 @@ export async function processMemberships(pool: Pool, t: string) {
                 'reminder',
               )
             : { delivered: false, reason: 'no_eligible_contact' },
-        (status) =>
+        (status, due) =>
           db.query(
-            `UPDATE membership_benefit_reminders SET status=$3,attempts=attempts+1,next_at=now()+make_interval(secs=>30*power(2,least(attempts,7))::int),sent_at=CASE WHEN $3='sent' THEN now() END
+            `UPDATE membership_benefit_reminders SET status=$3,attempts=attempts+($4::timestamptz IS NULL)::int,next_at=coalesce($4,now()+make_interval(secs=>30*power(2,least(attempts,7))::int)),sent_at=CASE WHEN $3='sent' THEN now() END
         WHERE tenant_id=$1 AND id=$2`,
-            [t, r.id, status],
+            [t, r.id, status, due],
           ),
       );
       return true;

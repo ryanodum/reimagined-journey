@@ -1,3 +1,4 @@
+import { decodeCsv } from '../../../packages/contracts/src/competitor-csv.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { GraphQLError } from 'graphql';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
@@ -23,14 +24,18 @@ const context = (
   ) => Promise<unknown>
 ) => {
   if (write) ctx.extendCommandTimeout?.();
-  return withStaffContext(ctx, write ? 'invoice-batch' : false, (db, policy) => action(db, { actor: ctx.actor, policy }));
+  return withStaffContext(ctx, write ? 'invoice-batch' : false, (db, policy) =>
+    action(db, { actor: ctx.actor, policy })
+  );
 };
 async function graphql(fn: () => Promise<unknown>) {
   try {
     return await fn();
   } catch (e) {
     if (e instanceof WorkError || e instanceof CrmError)
-      throw new GraphQLError(e.message, { extensions: { code: e.code } });
+      throw new GraphQLError(e.message, {
+        extensions: { code: e.code, ...('errorReportCsv' in e ? { errorReportCsv: e.errorReportCsv } : {}) }
+      });
     throw e;
   }
 }
@@ -67,24 +72,27 @@ export function registerInvoiceImports(
           }
         }
       },
-      async (req) => {
+      async (req, reply) => {
         const ctx = await session(req);
         req.raw.setTimeout(120000);
-        let csv: string;
-        try {
-          csv = new TextDecoder('utf-8', { fatal: true }).decode(req.body);
-        } catch {
-          throw new WorkError('INVALID_INPUT', 'Upload a UTF-8 CSV.');
-        }
+        const csv = decodeCsv(req.body);
         let filename: string;
         try {
           filename = decodeURIComponent(String(req.headers['x-invoice-filename'] ?? 'invoices.csv'));
         } catch {
           throw new WorkError('INVALID_INPUT', 'Invalid filename.');
         }
-        return context(ctx, true, (db, c) =>
-          importInvoiceFile(db, c, { commandId: req.params.command, filename, csv })
-        );
+        try {
+          return await context(ctx, true, (db, c) =>
+            importInvoiceFile(db, c, { commandId: req.params.command, filename, csv })
+          );
+        } catch (e) {
+          if (e instanceof WorkError && 'errorReportCsv' in e)
+            return reply
+              .code(e.code === 'CONFLICT' ? 409 : 400)
+              .send({ error: { code: e.code, message: e.message }, errorReportCsv: e.errorReportCsv });
+          throw e;
+        }
       }
     );
   });

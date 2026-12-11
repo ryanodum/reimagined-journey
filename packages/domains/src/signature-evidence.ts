@@ -1,5 +1,14 @@
+import { isIP } from 'node:net';
 import { str, invalid } from './quotes-access.ts';
-import type { AttachSignature } from './quotes-types.ts';
+import type { AttachSignature, SignatureAttribution } from './quotes-types.ts';
+
+export function signatureAttribution({ipAddress, userAgent}: SignatureAttribution) {
+  if (ipAddress != null && (typeof ipAddress !== 'string' || !isIP(ipAddress) || ipAddress.includes('%')))
+    invalid('Invalid signature source address.');
+  if (userAgent != null && (typeof userAgent !== 'string' || /[\u0000-\u001f\u007f]/.test(userAgent)))
+    invalid('Invalid signature user agent.');
+  return {ipAddress:ipAddress ?? null, userAgent:userAgent ? Array.from(userAgent).slice(0,512).join('') : null};
+}
 
 export function signatureEvidence(input: AttachSignature) {
   const signer = str(input.name, 255);

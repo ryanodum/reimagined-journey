@@ -44,8 +44,10 @@ export const customerSchema = `
   input FormQuestionInput { id:ID!,label:String!,kind:String!,required:Boolean,choices:[String!] }
   input FormPageInput { heading:String!,questions:[FormQuestionInput!]! }
   input WorkWindowInput { memberId:ID!,isoWeekday:Int!,localStart:String!,localEnd:String! }
+  extend type Query { bookingRadiusCenter(line:String!,city:String!,region:String,postalCode:String):Answers! }
+  input ServiceRadiusInput { latitude:Float!,longitude:Float!,miles:Float! }
   input PublishBookingFormInput { commandId:ID!,formId:ID,expectedVersion:Int,name:String!,slug:String!,bookingType:String!,
-    approvalRequired:Boolean,accentColor:String,logoUpload:String,timezone:String!,pages:[FormPageInput!]!,serviceIds:[ID!],serviceArea:GeoJSON,allowedPostalCodes:[String!],
+    approvalRequired:Boolean,accentColor:String,logoUpload:String,timezone:String!,pages:[FormPageInput!]!,serviceIds:[ID!],serviceArea:GeoJSON,serviceRadius:ServiceRadiusInput,allowedPostalCodes:[String!],
     workWindows:[WorkWindowInput!],leadMinutes:Int,slotIntervalMinutes:Int,isDefault:Boolean,visibleInHub:Boolean }
   type PublishedForm { formId:ID!,version:Int!,token:String! }
   type IntakeRequest { id:ID!,summary:String!,status:String!,clientId:ID!,propertyId:ID,createdAt:String!,duplicateCandidateCount:Int! }

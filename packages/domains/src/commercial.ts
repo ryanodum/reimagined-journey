@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { billingMode, LocalSimulatorSaasBilling, StripeSaasBilling, subscriptionSelection, validSelection,
+import { IgnoredBillingEvent, billingMode, LocalSimulatorSaasBilling, StripeSaasBilling, subscriptionSelection, validSelection,
   type BillingSelection, type BillingPlan } from '../../connectors/src/saas-billing.ts';
 import { hashPassword } from './identity.ts';
 import { inTenant } from './developer-oauth.ts';
@@ -351,6 +351,7 @@ async function recordBillingTerm(
 ) {
   // Expired first invoices require a new checkout. Keep the original coverage and trial expiry.
   const status = stripeStatus === 'incomplete_expired' ? 'canceled' : stripeStatus;
+  if (status === 'past_due' && old.state === 'ended' && ['canceled', 'unpaid', 'deleted'].includes(old.billing_status)) return;
   const recoverDunningTerm = status === 'past_due' && old.state === 'ended' &&
     old.billing_status === 'past_due' && old.stripe_subscription_id === subscription;
   const endCoverage = stripeStatus === 'canceled' && !(old.state === 'trial' && old.current);
@@ -511,7 +512,7 @@ export interface StripeBillingEvent {
     };
   };
 }
-export class IgnoredBillingEvent extends Error {}
+export { IgnoredBillingEvent };
 export function billingEventTarget(event: StripeBillingEvent) {
   const obj = event.data?.object;
   if (!obj) return null;

@@ -2,6 +2,7 @@ import { uploadDriver, readStoredObject, type StoredObject } from './media-stora
 import {randomUUID,createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import sharp from 'sharp';
+import { sendHubNotification } from './client-hub-mail.ts';
 import { saveBrandLogo } from './brand-logo.ts';
 import {validateHeif} from './intake-heif.ts';
 import type {TeamActor} from './team.ts';
@@ -49,7 +50,10 @@ export async function publishIntakeForm(db:PoolClient,actor:TeamActor,input:Publ
     'SELECT member_id,input_digest,result FROM intake_publications WHERE tenant_id=$1 AND id=$2',[t,input.commandId])).rows[0];
   if(prior){if(prior.member_id!==actor.memberId||!prior.input_digest.equals(hash))throw new IntakeError('CONFLICT','Publication command already used.');return prior.result;}
   const id=input.formId??randomUUID();
-  const current=(await db.query<{version:number;logo_asset_id:string|null;allowed_postal_codes:string[]|null}>('SELECT version,logo_asset_id,allowed_postal_codes FROM booking_forms WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[t,id])).rows[0];
+  const current=(await db.query<{version:number;logo_asset_id:string|null;allowed_postal_codes:string[]|null;radius:PublishFormInput['serviceRadius']}>(`SELECT f.version,f.logo_asset_id,f.allowed_postal_codes,
+    CASE WHEN f.service_radius_miles IS NOT NULL THEN v.editor_definition->'serviceRadius' END AS radius
+    FROM booking_forms f LEFT JOIN booking_form_versions v ON (v.tenant_id,v.form_id,v.version)=(f.tenant_id,f.id,f.version)
+    WHERE f.tenant_id=$1 AND f.id=$2 FOR UPDATE OF f`,[t,id])).rows[0];
   if(input.formId && (!current || current.version!==input.expectedVersion))throw new IntakeError('CONFLICT','Form revision has changed.');
   const version=(current?.version??0)+1;
   if(!(await db.query('SELECT FROM pg_timezone_names WHERE name=$1',[input.timezone])).rowCount)invalid('Unknown IANA timezone.');
@@ -64,15 +68,20 @@ export async function publishIntakeForm(db:PoolClient,actor:TeamActor,input:Publ
   const logoAssetId=input.logoUpload===undefined?(current?.logo_asset_id??null):input.logoUpload===null?null:await saveBrandLogo(db,t,actor.memberId,input.logoUpload);
   const color=input.accentColor??'#24533B';
   const allowedPostalCodes = input.allowedPostalCodes === undefined ? current?.allowed_postal_codes ?? [] : normalizePostalCodes(input.allowedPostalCodes);
-  const params=[t,id,input.name.trim(),input.slug,input.bookingType,input.approvalRequired??true,input.isDefault??false,input.visibleInHub??false,color,input.timezone,input.leadMinutes??0,input.slotIntervalMinutes??15,input.serviceArea?JSON.stringify(input.serviceArea):null,version,logoAssetId,allowedPostalCodes];
+  const radius = input.serviceArea ? null : input.serviceRadius === undefined ? current?.radius : input.serviceRadius;
+  const params=[t,id,input.name.trim(),input.slug,input.bookingType,input.approvalRequired??true,input.isDefault??false,input.visibleInHub??false,color,input.timezone,input.leadMinutes??0,input.slotIntervalMinutes??15,input.serviceArea?JSON.stringify(input.serviceArea):null,version,logoAssetId,allowedPostalCodes,radius?.miles,radius?.latitude,radius?.longitude];
   try {
     await db.query(`INSERT INTO booking_forms(tenant_id,id,name,slug,booking_type,approval_required,is_default,visible_in_hub,accent_color,timezone,
-      lead_minutes,slot_interval_minutes,service_area,version,status,logo_asset_id,allowed_postal_codes)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON($13::text),4326)),$14,'published',$15,$16)
+      lead_minutes,slot_interval_minutes,service_area,version,status,logo_asset_id,allowed_postal_codes,service_radius_miles,service_center_lat,service_center_lng)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $17::numeric IS NULL
+        THEN ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON($13::text),4326))
+        ELSE fsm.booking_radius_polygon($18,$19,$17::double precision)
+        END,$14,'published',$15,$16,CASE WHEN $17::numeric IS NOT NULL THEN greatest(0.01,$17) END,$18,$19)
       ON CONFLICT(tenant_id,id) DO UPDATE SET name=EXCLUDED.name,slug=EXCLUDED.slug,booking_type=EXCLUDED.booking_type,
        approval_required=EXCLUDED.approval_required,is_default=EXCLUDED.is_default,visible_in_hub=EXCLUDED.visible_in_hub,
        accent_color=EXCLUDED.accent_color,logo_asset_id=EXCLUDED.logo_asset_id,timezone=EXCLUDED.timezone,lead_minutes=EXCLUDED.lead_minutes,
-       slot_interval_minutes=EXCLUDED.slot_interval_minutes,service_area=EXCLUDED.service_area,allowed_postal_codes=EXCLUDED.allowed_postal_codes,version=EXCLUDED.version,status='published'`,params);
+       slot_interval_minutes=EXCLUDED.slot_interval_minutes,service_area=EXCLUDED.service_area,
+       service_radius_miles=EXCLUDED.service_radius_miles,service_center_lat=EXCLUDED.service_center_lat,service_center_lng=EXCLUDED.service_center_lng,allowed_postal_codes=EXCLUDED.allowed_postal_codes,version=EXCLUDED.version,status='published'`,params);
   }catch(err){if(err instanceof Error && 'code' in err && err.code==='23505')throw new IntakeError('CONFLICT','This URL slug is already used.');if(err instanceof Error && 'code' in err && ['23514','XX000','22023'].includes(String(err.code)))invalid('Invalid service area geometry.');throw err;}
   if(current){
     await db.query('DELETE FROM booking_questions WHERE tenant_id=$1 AND page_id IN(SELECT id FROM booking_pages WHERE tenant_id=$1 AND form_id=$2)',[t,id]);
@@ -93,7 +102,7 @@ export async function publishIntakeForm(db:PoolClient,actor:TeamActor,input:Publ
   const definition={logoAssetId,name:input.name.trim(),bookingType:input.bookingType,approvalRequired:input.approvalRequired??true,timezone:input.timezone,accentColor:color,
     pages:input.pages,services:sv.rows};
   const {commandId:_command,formId:_form,expectedVersion:_previous,logoUpload:_source,...editorDefinition}=input;
-  await db.query('INSERT INTO booking_form_versions(tenant_id,form_id,version,definition,editor_definition) VALUES($1,$2,$3,$4,$5)',[t,id,version,definition,{...editorDefinition,allowedPostalCodes}]);
+  await db.query('INSERT INTO booking_form_versions(tenant_id,form_id,version,definition,editor_definition) VALUES($1,$2,$3,$4,$5)',[t,id,version,definition,{...editorDefinition,allowedPostalCodes,serviceRadius:radius??null}]);
   const {public_token:token}=(await db.query('INSERT INTO intake_links(tenant_id,form_id) VALUES($1,$2) ON CONFLICT(tenant_id,form_id) DO UPDATE SET form_id=EXCLUDED.form_id RETURNING public_token',[t,id])).rows[0];
   const result={formId:id,version,token};
   await db.query('INSERT INTO intake_publications(tenant_id,id,member_id,input_digest,result) VALUES($1,$2,$3,$4,$5)',[t,input.commandId,actor.memberId,hash,result]);
@@ -150,8 +159,9 @@ export async function decodeIntakePhoto(photo:Pick<StoredPhoto,'mimeType'|'bytes
   } catch { invalid('The photo could not be decoded. Use a supported image without corruption.'); }
 }
 export function submissionDigest(input: SubmissionInput) {
+  const { turnstileToken: _token, ...content } = input;
   return digest({
-    ...input,
+    ...content,
     photos: input.photos?.map((p) => ({
       questionId: p.questionId,
       name: p.name,
@@ -208,6 +218,38 @@ export async function submitIntake(pool: Pool, token: string, input: SubmissionI
   const photos = await prepareSubmission(input, snapshot.form.pages);
   return withPublishedIntake(pool, token, (db, form) => submitPublishedIntake(db, form, input, hash, photos));
 }
+async function notifyIntake(db: PoolClient, form: PublishedIntake, input: SubmissionInput, receipt: Receipt, contact: string, email: string) {
+  const { address } = input;
+  const booking = receipt.booking;
+  const details = [input.summary.trim(), receipt.services?.map(s => s.quantity + ' × ' + s.name).join(', '),
+    [address.line,address.city,address.region,address.postalCode,address.country].filter(Boolean).join(', ')];
+  if (booking?.startsAt && booking.endsAt) {
+    const format = new Intl.DateTimeFormat('en-US', {dateStyle:'medium',timeStyle:'short',timeZone:form.timezone});
+    details.push(format.formatRange(new Date(booking.startsAt), new Date(booking.endsAt)) + ' (' + form.timezone + ')');
+  }
+  if (booking?.status === 'pending_assessment') details.push('This assessment is awaiting approval.');
+  details.push('Reference: ' + receipt.requestId);
+  const summary = details.filter(Boolean).join('\n');
+  const recipients = await db.query<{email:string}>(`SELECT DISTINCT lower(trim(email)) AS email FROM (
+    SELECT fsm.notice_member_address(id) AS email FROM members WHERE tenant_id=$1 AND state='active' AND role_key IN ('owner','admin')
+    UNION ALL SELECT company_reply_email FROM communication_settings WHERE tenant_id=$1
+  ) addresses WHERE trim(email)<>''`, [form.tenantId]);
+  for (const owner of recipients.rows) {
+    await sendHubNotification(db, form.tenantId, null, {recipient:owner.email,
+      subject:booking ? 'New online booking' : 'New service request', body:input.name.trim() + '\n' + summary});
+  }
+  await sendHubNotification(db, form.tenantId, contact, {recipient:email,
+    subject:form.businessName + (booking ? ' booking confirmation' : ' request confirmation'),
+    body:form.businessName + ' received your ' + (booking ? 'booking' : 'service request') + '.\n' + summary});
+  await db.query(`INSERT INTO outbox_events(tenant_id,topic,aggregate_type,aggregate_id,aggregate_version,payload,correlation_id)
+    SELECT s.tenant_id,'field_lead','field_device_request',gen_random_uuid(),1,
+      jsonb_build_object('requestId',$2::uuid,'memberId',s.member_id,'deviceId',s.device_id,'revision',s.revision),$2::uuid
+    FROM field_push_subscriptions s JOIN members m ON (m.tenant_id,m.id)=(s.tenant_id,s.member_id)
+    JOIN field_devices d ON (d.tenant_id,d.id,d.member_id)=(s.tenant_id,s.device_id,s.member_id)
+    JOIN access_sessions a ON (a.tenant_id,a.id,a.member_id)=(s.tenant_id,s.session_id,s.member_id)
+    WHERE s.tenant_id=$1 AND s.enabled AND m.state='active' AND m.role_key IN ('owner','admin')
+      AND d.revoked_at IS NULL AND a.revoked_at IS NULL AND a.expires_at>now() ON CONFLICT DO NOTHING`, [form.tenantId,receipt.requestId]);
+}
 export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,input:SubmissionInput,hash:Buffer,photos:StoredPhoto[]):Promise<Receipt>{
     await tenantLock(db,form.tenantId);
     const t=form.tenantId,key=uuid(input.submissionKey);
@@ -261,6 +303,7 @@ export async function submitPublishedIntake(db:PoolClient,form:PublishedIntake,i
     const booking=input.booking?await submitBooking(db,t,{requestId,startsAt:input.booking.startsAt,commandId:key}):undefined;
     const services=selections.length?await receiptServices(db,t,requestId):[];
     const result:Receipt={requestId,receiptToken:receipt_token,status:booking?.status??'new',...(services.length?{services}:{}),...(booking?{booking}:{})};
+    await notifyIntake(db,form,input,result,contactId,email);
     await db.query('UPDATE intake_submissions SET result=$3 WHERE tenant_id=$1 AND request_id=$2',[t,requestId,result]);
     return result;
 }
@@ -456,7 +499,8 @@ export async function getIntakeFormEditor(db:PoolClient,actor:TeamActor,input:{f
   const t=actor.tenantId,id=uuid(input.formId);
   const record=(await db.query(`SELECT f.name,f.slug,f.booking_type AS "bookingType",f.version,f.approval_required AS "approvalRequired",
     f.logo_asset_id AS "logoAssetId",f.accent_color AS "accentColor",f.timezone,f.is_default AS "isDefault",f.visible_in_hub AS "visibleInHub",f.lead_minutes AS "leadMinutes",
-    coalesce(f.allowed_postal_codes,ARRAY[]::text[]) AS "allowedPostalCodes",f.slot_interval_minutes AS "slotIntervalMinutes",ST_AsGeoJSON(f.service_area)::json AS "serviceArea",l.public_token AS token,v.definition->'pages' AS pages
+    coalesce(f.allowed_postal_codes,ARRAY[]::text[]) AS "allowedPostalCodes",f.slot_interval_minutes AS "slotIntervalMinutes",CASE WHEN f.service_radius_miles IS NULL THEN ST_AsGeoJSON(f.service_area)::json END AS "serviceArea",
+    CASE WHEN f.service_radius_miles IS NOT NULL THEN coalesce(v.editor_definition->'serviceRadius',jsonb_build_object('latitude',f.service_center_lat,'longitude',f.service_center_lng,'miles',f.service_radius_miles)) END AS "serviceRadius",l.public_token AS token,v.definition->'pages' AS pages
     FROM booking_forms f JOIN intake_links l ON(l.tenant_id,l.form_id)=(f.tenant_id,f.id)
     JOIN booking_form_versions v ON(v.tenant_id,v.form_id,v.version)=(f.tenant_id,f.id,f.version)
     WHERE f.tenant_id=$1 AND f.id=$2 AND f.status='published'`,[t,id])).rows[0];

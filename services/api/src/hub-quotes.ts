@@ -1,3 +1,4 @@
+import { requestSource } from './source.ts';
 import { WorkError } from '../../../packages/domains/src/workforce-access.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
@@ -234,6 +235,7 @@ export function registerHubQuotes(app: FastifyInstance, pool: Pool) {
             quoteId: doc.id,
             expectedRevision: req.body.expectedRevision,
             selectedIds: req.body.selectedIds, ...(req.body.selectedOptionId ? {selectedOptionId:req.body.selectedOptionId}:{}),
+            ipAddress: requestSource(req), userAgent: req.headers['user-agent'],
             signature: req.body.signature,
             consent: req.body.consent
           });

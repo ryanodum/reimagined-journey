@@ -19,6 +19,7 @@ type Offer = {
 type Account = {
   legacyControls: boolean;
   hasBillingCustomer: boolean;
+  billingStatus: string | null;
   plan: string;
   basePlan: string | null;
   state: string;
@@ -315,7 +316,7 @@ export function SubscriptionSettings() {
 
 function FieldworkSubscription({ account }: { account: Account }) {
   const actor = useWorkspaceActor();
-  const { t, systemValue } = useWebLocale();
+  const { t, systemValue, locale } = useWebLocale();
   const [plan, setPlan] = useState(account.plan === 'Crew' || account.occupied > 1 ? 'Crew' : 'Solo');
   const [term, setTerm] = useState(
     account.commitment === 'annual_prepaid' ? 'annual_prepaid' : 'month_to_month'
@@ -349,6 +350,14 @@ function FieldworkSubscription({ account }: { account: Account }) {
   return (
     <main className="page">
       <h1>{t('Subscription')}</h1>
+      {account.billingStatus === 'past_due' && <section className="panel" role="alert" style={{ borderLeft: '4px solid #a15b00' }}>
+        <strong>{locale === 'es' ? 'El pago de renovación falló.' : 'Your renewal payment failed.'}</strong>
+        <p>{locale === 'es' ? 'Tu espacio de trabajo sigue activo. Actualiza tu método de pago en Stripe.' :
+          'Your workspace remains active. Update your payment method in Stripe.'}</p>
+        <button className="primary" disabled={busy} onClick={() => open('billing-portal')}>
+          {locale === 'es' ? 'Actualizar método de pago' : 'Update payment method'}
+        </button>
+      </section>}
       <p>
         {t('Current subscription')} · {account.plan} · {systemValue(account.state)}
       </p>

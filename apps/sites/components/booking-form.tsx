@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import Script from 'next/script';
 import { brandColor } from './brand-color';
 import type { CSSProperties, FormEvent } from 'react';
 import { loadProgress, restorePhotos, saveProgress, storePhotos, type BookingProgress} from './booking-progress';
@@ -9,6 +10,24 @@ import { QuestionField } from './question-fields';
 import { encodeFile, publicCommand, PublicCommandError, today, formatMoney, timezoneLabel } from './model';
 import type { Address, Answer, PublishedForm, Receipt, Slot } from './model';
 
+type Turnstile = {
+  render(element:HTMLElement, options:{sitekey:string;callback:(token:string)=>void;'expired-callback':()=>void;'error-callback':()=>void}):string;
+  remove(id:string):void;
+};
+function BookingChallenge({sitekey,onToken}:{sitekey:string;onToken:(v:string)=>void}) {
+  const element=useRef<HTMLDivElement>(null);
+  const [ready,setReady]=useState(false),[failed,setFailed]=useState(false);
+  useEffect(()=>{
+    const widget=(window as Window & {turnstile?:Turnstile}).turnstile;
+    if (!ready || !widget || !element.current) return;
+    const id=widget.render(element.current,{sitekey,callback:onToken,'expired-callback':()=>onToken(''),
+      'error-callback':()=>{onToken('');setFailed(true);}});
+    return ()=>{widget.remove(id);onToken('');};
+  },[ready,sitekey,onToken]);
+  return <><Script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+    onReady={()=>setReady(true)} onError={()=>setFailed(true)}/><div ref={element}/>
+    {failed && <p role="alert">Verification could not load. Refresh the page to try again.</p>}</>;
+}
 const blank: Address = {
   line: '',
   city: '',
@@ -130,6 +149,15 @@ export function BookingForm({
     )
     .join(', ');
   const final = page === steps.length - 1;
+  const sitekey=process.env.NEXT_PUBLIC_FSM_TURNSTILE_SITE_KEY;
+  const challengeNeeded=Boolean(sitekey && (final || (stage.kind==='property' && (!address.latitude || !address.longitude))));
+  const [captcha,setCaptcha]=useState(''),[challengeVersion,setChallengeVersion]=useState(0);
+  function verification() {
+    if (!sitekey) return {};
+    if (!captcha) throw Error('Complete the verification to continue.');
+    setCaptcha('');setChallengeVersion(v=>v+1);
+    return {turnstileToken:captcha};
+  }
   const serviceRequired = form.bookingType === 'service';
   const booked = receiptContext?.booked ?? (form.bookingType === 'service' || (form.bookingType === 'assessment' && !form.approvalRequired));
   const receiptZone = receiptContext?.timezone ?? form.timezone;
@@ -183,7 +211,7 @@ export function BookingForm({
         let point={latitude:Number(address.latitude),longitude:Number(address.longitude)};
         if (!address.latitude || !address.longitude) {
           const {line,city,region,postalCode,country}=address;
-          const resolved=await publicCommand<{point:typeof point}>(token,'addresses/geocode',{line,city,region,postalCode,country});
+          const resolved=await publicCommand<{point:typeof point}>(token,'addresses/geocode',{line,city,region,postalCode,country,...verification()});
           point=resolved.point;
           setAddress({...address,latitude:String(point.latitude),longitude:String(point.longitude)});
         }
@@ -253,7 +281,7 @@ export function BookingForm({
       if (attempt.current.fingerprint !== fingerprint)
         attempt.current = { fingerprint, key: crypto.randomUUID() };
       if (storageKey) saveProgress(storageKey, progress());
-      const submission={...data,submissionKey:attempt.current.key};
+      const submission={...data,submissionKey:attempt.current.key,...verification()};
       const saved=submitRequest?await submitRequest(submission):await publicCommand<Receipt>(token,'requests',submission);
       if (storageKey) {
         saveProgress(storageKey, {...progress(),receipt:saved,name:'',email:'',phone:'',answers:{},summary:'',photoPages:[],photoKey:undefined,
@@ -623,13 +651,14 @@ export function BookingForm({
                 </dl>
               )}
               {estimatedTotal && <p>Estimated service total <strong>{[...estimate.values()].every(v=>v===0n) ? 'Free estimate' : estimatedTotal}</strong></p>}
+              {challengeNeeded && sitekey && <BookingChallenge key={page+'-'+challengeVersion} sitekey={sitekey} onToken={setCaptcha}/>}
               <div className="actions">
                 {page > 0 && (
                   <button className="back fw-button fw-button--secondary" disabled={busy || resolvingAddress} type="button" onClick={() => move(page - 1)}>
                     ← Back
                   </button>
                 )}
-                <button className="primary fw-button fw-button--brand" disabled={!ready || busy || resolvingAddress} type="submit">
+                <button className="primary fw-button fw-button--brand" disabled={!ready || busy || resolvingAddress || (challengeNeeded && !captcha)} type="submit">
                   {busy
                     ? 'Please wait…'
                     : final

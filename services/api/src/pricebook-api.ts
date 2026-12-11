@@ -1,3 +1,4 @@
+import {decodeCsv} from '../../../packages/contracts/src/competitor-csv.ts';
 import { WorkError } from '../../../packages/domains/src/workforce-access.ts';
 import {financialViewer,financialPermission,financialClientTarget,financialPreview} from '../../../packages/domains/src/financial-staff.ts';
 import { storeCatalogPhoto } from '../../../packages/domains/src/quote-media.ts';
@@ -8,7 +9,7 @@ import { GraphQLError } from 'graphql';
 import { authorize, authorizeNamed, commercialFacts } from '../../../packages/policy/src/index.ts';
 import type { TrustedPolicyContext, PolicyRequest } from '../../../packages/policy/src/types.ts';
 import {
-  catalogItems, importCatalogCsv, type CatalogImportRow,
+  catalogItems, importCatalogCsv,
   archiveCatalogCategory,
   listCatalogCategories,
   saveCatalogCategory,
@@ -40,9 +41,9 @@ export const pricebookSchema = `
  input SavePricebookItemInput{imageAssetId:ID,commandId:ID!,id:ID,expectedRevision:Int,kind:String!,sku:String,name:String!,description:String,categoryId:ID,taxable:Boolean,currency:String!,unitCostMinor:String,unitPriceMinor:String,markupBps:Int,components:[PricebookComponentInput!]}
  input SaveQuoteCatalogInput{commandId:ID!,quoteId:ID!,lineId:ID!,sku:String}
  input StageQuoteCsvInput{commandId:ID!,csv:String!}
- input CatalogImportRow{kind:String!,name:String!,sku:String,description:String,taxable:Boolean!,currency:String!,unitPriceMinor:String!,unitCostMinor:String}
- input CatalogImportInput{commandId:ID!,rows:[CatalogImportRow!]!}
- type CatalogImportResult{count:Int!}
+ input CatalogImportRow{category:String,kind:String!,name:String!,sku:String,description:String,taxable:Boolean,currency:String,unitPriceMinor:String,unitCostMinor:String,unitPrice:String,unitCost:String}
+ input CatalogImportInput{commandId:ID!,rows:[CatalogImportRow!],csv:String,upsert:Boolean}
+ type CatalogImportResult{count:Int!,createdCount:Int,updatedCount:Int,skippedCount:Int,errorReportCsv:String}
  input QuoteImportActionInput{transferId:ID!}
  type PricebookCapabilities{currency:String!,catalog:Boolean!,services:Boolean!,assemblies:Boolean!,imports:Boolean!}
  extend type Query{listCatalogCategories(includeArchived:Boolean=false):[CatalogCategory!]!,pricebookCapabilities:PricebookCapabilities!,pricebookCatalog:[PricebookItem!]!,invoiceCatalogChoices(clientId:ID!):[PricebookItem!]!,quoteCatalogChoices(clientId:ID!):[PricebookItem!]!,jobCatalogChoices(jobId:ID!):[PricebookItem!]!,quoteImportHistory:[QuoteImportResult!]!}
@@ -122,7 +123,7 @@ async function safe<T>(run: () => Promise<T>) {
     return await run();
   } catch (e) {
     if (e instanceof WorkError || e instanceof QuotePricingError || e instanceof CrmError)
-      throw new GraphQLError(e.message, { extensions: { code: e.code } });
+      throw new GraphQLError(e.message, { extensions: { code: e.code, ...("errorReportCsv" in e ? {errorReportCsv:e.errorReportCsv} : {}) } });
     throw e;
   }
 }
@@ -146,8 +147,10 @@ function command<T extends object, R>(
           requireFeature(access, 'FIN-019', 'read');
         }
         // CSV costs are internal quote financial data, even when the account may import selling prices.
-        if (f === 'FIN-027' && 'csv' in input && Object.hasOwn(parseQuoteCsv(input.csv)[0], 'unitCostMinor'))
-          ensure(authorize(p, req(ctx, 'FIN-019')));
+        if (f === 'FIN-027' && 'csv' in input) {
+          const {currency} = (await db.query('SELECT currency FROM tenants WHERE id=$1',[ctx.actor.tenantId])).rows[0];
+          if (Object.hasOwn(parseQuoteCsv(input.csv,currency)[0],'unitCostMinor')) ensure(authorize(p, req(ctx,'FIN-019')));
+        }
         if (reviewCostsAtCommit && 'transferId' in input) {
           const costColumn = await db.query(
             "SELECT FROM data_transfer_rows WHERE tenant_id=$1 AND transfer_id=$2 AND raw_values ? 'unitCostMinor' LIMIT 1",
@@ -231,14 +234,14 @@ export const pricebookResolvers = {
       )
   },
   Mutation: {
-    importCatalogCsv: (_:unknown, {input}:{input:{commandId:string;rows:CatalogImportRow[]}}, ctx:ApiContext) =>
-      safe(() => withStaffContext(ctx,true,async(db,policy) => {
-        for (const row of input.rows) {
+    importCatalogCsv: (_:unknown, {input}:{input:Parameters<typeof importCatalogCsv>[2]}, ctx:ApiContext) =>
+      safe(() => { ctx.extendCommandTimeout?.(); return withStaffContext(ctx,'pricebook_import',async(db,policy) => {
+        return importCatalogCsv(db,ctx.actor,input,row => {
           const feature = row.kind === 'service' ? 'FIN-020' : 'GAP-001';
-          ensure(authorize(policy,req(ctx,feature,true,Object.keys(row),allowedInputs[feature])));
-        }
-        return importCatalogCsv(db,ctx.actor,input);
-      })),
+          ensure(authorize(policy,req(ctx,feature,true,Object.keys(row).filter(k => k !== 'category'),allowedInputs[feature])));
+          if (row.category) ensure(authorize(policy,req(ctx,'GAP-001',true,['name'],allowedInputs['GAP-001'])));
+        });
+      }); }),
     saveCatalogCategory: command('GAP-001',saveCatalogCategory),
     archiveCatalogCategory: command('GAP-001',archiveCatalogCategory),
     savePricebookItem: command(
@@ -324,12 +327,7 @@ export function registerQuoteCsvUpload(
       async (request, reply) => {
         if (!Buffer.isBuffer(request.body))
           return reply.code(415).send({ error: { message: 'Upload a UTF-8 CSV.' } });
-        let csv: string;
-        try {
-          csv = new TextDecoder('utf-8', { fatal: true }).decode(request.body);
-        } catch {
-          return reply.code(400).send({ error: { message: 'Use a UTF-8 encoded CSV.' } });
-        }
+        const csv = decodeCsv(request.body);
         try {
           return await pricebookResolvers.Mutation.stageQuoteCsv(
             null,
@@ -340,7 +338,7 @@ export function registerQuoteCsvUpload(
           if (!(e instanceof GraphQLError)) throw e;
           const code = String(e.extensions.code),
             status = code === 'FORBIDDEN' ? 403 : code === 'CONFLICT' ? 409 : 400;
-          return reply.code(status).send({ error: { code, message: e.message } });
+          return reply.code(status).send({ error: { code, message: e.message }, errorReportCsv:e.extensions.errorReportCsv });
         }
       }
     );

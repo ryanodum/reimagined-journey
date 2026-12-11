@@ -38,7 +38,8 @@ import {
   setOvertimeRule,
 } from '../../../packages/domains/src/workforce-payroll.ts';
 import {
-  approveExpense,
+  reviewExpense,
+  canReviewExpense,
   digestProfit,
   expenseCategory,
   jobMargin,
@@ -75,8 +76,9 @@ export const workforceSchema = `
  input WorkOvertimeInput{commandId:ID!,effectiveOn:String!,weekStart:Int!,dailyMinutes:Int,doubleMinutes:Int,weeklyMinutes:Int,seventhDay:Boolean!,seventhDoubleMinutes:Int}
  input WorkTipInput{commandId:ID!,paymentId:ID!,jobId:ID!,memberIds:[ID!]!,earnedOn:String!}
  input WorkExpenseCategory{commandId:ID!,code:String!,name:String!}
- input WorkExpenseInput{commandId:ID!,jobId:ID!,workerId:ID!,categoryId:ID!,amountMinor:String!,title:String!,supplier:String,expenseOn:String!,receiptReference:String,receiptAssetId:ID,reimbursable:Boolean!}
- input WorkExpenseApproval{commandId:ID!,expenseId:ID!}
+ input WorkExpenseInput{commandId:ID!,jobId:ID!,workerId:ID!,categoryId:ID!,amountMinor:String!,title:String!,supplier:String,expenseOn:String!,receiptReference:String,receiptAssetId:ID,reimbursable:Boolean!,requiresReview:Boolean}
+ enum ExpenseReviewDecision{approved rejected}
+ input WorkExpenseApproval{commandId:ID!,expenseId:ID!,decision:ExpenseReviewDecision}
  input WorkThresholdInput{commandId:ID!,scope:String!,jobId:ID,jobType:String,marginBps:Int}
  input WorkDigestInput{commandId:ID!,asOf:String!}
  input WorkQboExport{commandId:ID!,periodId:ID!,connectionId:ID!}
@@ -207,14 +209,30 @@ async function home(db: PoolClient, c: WorkContext) {
         )
       ).rows
     : [];
-  const approvals = cap('OPS099')
-    ? (
-        await db.query(
-          'SELECT e.id,e.title,e.amount_minor AS "amountMinor",e.expense_on AS "expenseOn" FROM expenses e WHERE tenant_id=$1 AND e.approved_at IS NULL AND e.reimbursable ORDER BY expense_on,id',
-          [t]
-        )
-      ).rows
-    : [];
+  const reviewContext = {
+    ...c,
+    policy: {
+      ...c.policy,
+      evidence: {
+        ...c.policy.evidence,
+        transition: { expected: 'available', current: 'available', permitted: true },
+      },
+    },
+  };
+  const reviewableWorkers = (await activeTimeMembers(db, c))
+    .filter((m) => canReviewExpense(memberScope(reviewContext, m.id, m.id, m.crews, m.actor_crews)))
+    .map((m) => m.id);
+  const approvals = (
+    await db.query(
+      `SELECT e.id,e.title,e.amount_minor AS "amountMinor",e.expense_on AS "expenseOn" FROM expenses e
+     WHERE tenant_id=$1 AND e.approved_at IS NULL AND e.reimbursable AND $2::boolean
+     UNION ALL SELECT id,expense_submission->>'title',(expense_submission->>'amountMinor')::bigint,
+       (expense_submission->>'expenseOn')::date FROM workforce_commands WHERE tenant_id=$1
+       AND expense_review_state='pending' AND (expense_submission->>'workerId')::uuid=ANY($3::uuid[])
+     ORDER BY "expenseOn",id`,
+      [t, cap('OPS099'), reviewableWorkers],
+    )
+  ).rows;
   const qbo =
     prepare && ['owner', 'admin'].includes(String(c.policy.principal.role))
       ? (
@@ -358,7 +376,7 @@ export const workforceResolvers = {
     confirmWorkPayrollPaid: write(confirmPaid),
     saveExpenseCategory: write(expenseCategory),
     recordJobExpense: write(logExpense),
-    approveJobExpense: write(approveExpense),
+    approveJobExpense: write(reviewExpense),
     setWorkProfitThreshold: write(setThreshold),
     runWorkProfitDigest: write(digestProfit),
     exportWorkPayrollToQbo: write(exportQboPayroll)

@@ -153,6 +153,11 @@ test('Stripe Connect settlement reads scoped payout pages and independent provid
       );
     if (url.pathname.endsWith('/charges/ch_51'))
       return Response.json({ id: 'ch_51', payment_intent: 'pi_62' });
+    if (url.pathname.endsWith('/refunds/re_23'))
+      return Response.json({
+        id: 're_23', status: 'succeeded', payment_intent: 'pi_62', amount: 2000,
+        currency: 'usd', created: 1780000000, metadata: {},
+      });
     return new Response('', { status: 404 });
   });
   const rail = settlementRail(m),
@@ -174,7 +179,7 @@ test('Stripe Connect settlement reads scoped payout pages and independent provid
       ['refund', 're_23', '-2000', '0'],
     ],
   );
-  assert.equal(calls.at(-1)?.searchParams.get('starting_after'), 'txn_capture');
+  assert.equal(calls.filter(url => url.pathname.endsWith('/balance_transactions')).at(-1)?.searchParams.get('starting_after'), 'txn_capture');
   await assert.rejects(
     () =>
       rail.facts({} as PoolClient, m, {

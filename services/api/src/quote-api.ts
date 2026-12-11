@@ -29,6 +29,7 @@ import {
 } from '../../../packages/domains/src/quotes.ts';
 import { quoteReviewChoices } from '../../../packages/domains/src/quotes-edit.ts';
 import type { QuoteContext } from '../../../packages/domains/src/quotes-types.ts';
+import { requestSource } from './source.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 
 const summary =
@@ -179,7 +180,10 @@ export const quoteResolvers = {
       tx(ctx, true, (db, bound) => readQuoteNotice(db, bound, id)),
     createQuote: mutation(createQuote),
     saveQuoteDraft: mutation(saveQuoteDraft),
-    captureOnsiteApproval: mutation(captureOnsiteApproval),
+    captureOnsiteApproval: (_:unknown, {input}:{input:Parameters<typeof captureOnsiteApproval>[2]}, ctx:ApiContext) =>
+      tx(ctx,true,(db,bound)=>captureOnsiteApproval(db,bound,{
+        ...input, ipAddress:ctx.staffRequest ? requestSource(ctx.staffRequest) : null, userAgent:ctx.staffRequest?.headers['user-agent']
+      })),
     archiveQuote: mutation(archiveQuote),
     reopenQuote: mutation(reopenQuote),
     convertQuoteToJob: mutation(convertQuoteToJob),

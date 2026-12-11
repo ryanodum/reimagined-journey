@@ -30,7 +30,7 @@ import type {
 
 export const quoteColumns = `q.id,(SELECT display_name FROM clients c_name WHERE c_name.tenant_id=q.tenant_id AND c_name.id=q.client_id) AS "clientName",to_char(q.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",q.quote_number AS number,q.status,q.revision,q.client_id AS "clientId",q.property_id AS "propertyId",q.salesperson_id AS "salespersonId",q.currency`;
 const contentColumns = `q.member_discount AS "memberDiscount",q.expires_on::text AS "expiresOn",q.terms,q.client_message AS "clientMessage",q.signature_required AS "signatureRequired",q.deposit_mode AS "depositMode",
-    q.installment_terms AS "installmentTerms",q.deposit_allow_card AS "depositAllowCard",q.deposit_allow_ach AS "depositAllowAch",q.deposit_amount_minor::text AS "depositAmountMinor",q.deposit_bps AS "depositBps",q.discount_fixed_minor::text AS "globalDiscountFixedMinor",coalesce((SELECT discount_order FROM document_tax_overrides d WHERE d.tenant_id=q.tenant_id AND d.quote_id=q.id),'exempt_first') AS "discountOrder",q.global_discount_bps AS "globalDiscountBps",
+    q.installment_terms AS "installmentTerms",q.deposit_allow_card AS "depositAllowCard",q.deposit_allow_ach AS "depositAllowAch",q.deposit_amount_minor::text AS "depositAmountMinor",q.deposit_bps AS "depositBps",q.discount_fixed_minor::text AS "globalDiscountFixedMinor",coalesce((SELECT discount_order FROM document_tax_overrides d WHERE d.tenant_id=q.tenant_id AND d.quote_id=q.id),'proportional') AS "discountOrder",q.global_discount_bps AS "globalDiscountBps",
     q.show_quantity AS "showQuantity",q.show_unit_price AS "showUnitPrice",q.show_line_total AS "showLineTotal",q.show_total AS "showTotal"`;
 export async function quoteRows(db: PoolClient, t: string, id: string) {
   const quote =
@@ -191,7 +191,7 @@ export function presentSnapshot(
     options:(snapshot.options ?? []).map(o=>projectTier(o,priceQuote(snapshot.lines.map(l=>({...l,isOptional:l.optional,isSelected:l.selected})),{...options,selectedOptionId:o.id}),snapshot.currency,enabled,showTotal)),
     financingPreview:showTotal ? estimateFinancingOptions(price.totalMinor,snapshot.currency,enabled) : null,
     installmentTerms: showTotal ? snapshot.installmentTerms ?? [] : [],
-    discountOrder: snapshot.discountOrder ?? 'exempt_first',
+    discountOrder: snapshot.discountOrder ?? 'proportional',
     depositAllowCard: snapshot.depositAllowCard ?? true, depositAllowAch: snapshot.depositAllowAch ?? false,
     depositAmountMinor: showTotal ? snapshot.depositAmountMinor : null,
     depositBps: showTotal ? snapshot.depositBps : null,

@@ -1,3 +1,4 @@
+import {prepareSms,nextSmsWindow} from '../../../packages/domains/src/comms-provisioning.ts';
 import {documentReplyRoute,liveNoticePolicy} from '../../../packages/domains/src/service-notices.ts';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
@@ -11,8 +12,8 @@ import { staffQuoteContext } from '../../../packages/domains/src/quotes-access.t
 import { quoteRecipient, type QuoteChannel } from '../../../packages/domains/src/quote-delivery.ts';
 import { requireHubOrigin } from '../../../packages/domains/src/hub-origin.ts';
 import {
-  configuredQuoteMessenger,
-  quoteSenderAvailable,
+  prepareDispatch,
+  tenantSenderAvailable,
   type QuoteMessenger
 } from '../../../packages/connectors/src/quote-messenger.ts';
 
@@ -134,7 +135,7 @@ async function authority(db: PoolClient, t: string, m: Work) {
       communication: {
         purposeAllowed: !!recipient?.allowed,
         optedOut: !!recipient?.optedOut,
-        verifiedSender: quoteSenderAvailable(t, m.channel)
+        verifiedSender: await tenantSenderAvailable(db, t, m.channel)
       }
     }
   };
@@ -280,7 +281,7 @@ async function readWork(db: PoolClient, t: string, id: string, lease: string | n
   return (
     await db.query<Work>(
       `SELECT z.id,z.delivery_id AS "deliveryId",z.reminder_id reminder,r.kind,d.quote_id AS "quoteId",d.client_id AS "clientId",
-    d.deposit_link AS "depositLink",d.customer_message AS "customerMessage",d.contact_id AS "contactId",d.requested_by AS "memberId",d.revision,q.revision AS "currentRevision",q.status,d.delivery_state AS "deliveryStatus",z.reverification_session_id AS reverify,z.requester_digest AS "requesterDigest",z.first_attempt AS "firstAttempt",d.channel,z.recipient,t.timezone,
+    d.deposit_link AS "depositLink",d.customer_message AS "customerMessage",d.contact_id AS "contactId",d.requested_by AS "memberId",d.revision,q.revision AS "currentRevision",q.status,d.delivery_state AS "deliveryStatus",z.reverification_session_id AS reverify,z.requester_digest AS "requesterDigest",z.first_attempt AS "firstAttempt",d.channel,CASE WHEN d.channel='sms' THEN coalesce(fsm.contact_phone(z.recipient,t.country),z.recipient) ELSE z.recipient END recipient,t.timezone,
     coalesce(v.render_input->>'number',q.quote_number) number,coalesce(v.render_input->>'label','Quote') term,coalesce(v.render_input#>>'{brand,businessName}','Your service team') company,
     z.attempts,z.due_at AS "dueAt",d.email_reminder_days external,d.staff_reminder_days internal FROM quote_message_queue z
     JOIN quote_deliveries d ON(d.tenant_id,d.id)=(z.tenant_id,z.delivery_id) JOIN quotes q ON(q.tenant_id,q.id)=(d.tenant_id,d.quote_id)
@@ -317,7 +318,7 @@ export async function drainQuoteDelivery(
     return candidate;
   });
   if (!claim) return false;
-  return transaction(pool, t, async (db) => {
+  const prepared=await transaction(pool, t, async (db) => {
     const m = await readWork(db, t, claim.id, lease);
     if (!m) return false;
     if (
@@ -348,6 +349,13 @@ export async function drainQuoteDelivery(
       ]);
       await finish(db, t, m, 'sent', null);
       return true;
+    }
+    if (m.channel==='sms' && m.reminder) {
+      const due=await nextSmsWindow(db,t);
+      if(due) {
+        await db.query("UPDATE quote_message_queue SET state='retry',attempts=greatest(0,attempts-1),due_at=$3,ambiguous_sms=false,lease_token=NULL,lease_until=NULL WHERE tenant_id=$1 AND id=$2",[t,m.id,due]);
+        return true;
+      }
     }
     const link = await grant(db, t, m);
     const files = (
@@ -382,7 +390,18 @@ export async function drainQuoteDelivery(
           link,
       files
     };
-    const sent = await (options.messenger ?? configuredQuoteMessenger()).send(db, message);
+    if(message.channel==='sms'){
+      const sms=await prepareSms(db,t,m.id,message.recipient,message.body);
+      if(sms.address===undefined){await finish(db,t,m,'failed',sms.error);return true;}
+      message.recipient=sms.address;
+    }
+    return await prepareDispatch(db,message,options.messenger);
+  });
+  if(typeof prepared!=='function') return prepared;
+  const sent=await prepared(fn=>transaction(pool,t,fn));
+  return transaction(pool,t,async db=>{
+    const m=await readWork(db,t,claim.id,lease);
+    if(!m) return true;
     if (sent.state === 'sent') await finish(db, t, m, 'sent', null, sent.providerRef);
     else
       await finish(

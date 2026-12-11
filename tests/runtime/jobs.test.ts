@@ -228,7 +228,7 @@ describe('Jobs in the versioned staff API', () => {
     );
     assert(!(await run('{jobs{id}}', {}, field)).jobs.some((r: { id: string }) => r.id === stranger.id));
   });
-  it('extends an authorized contract with a durable lookahead, backs off when permissions change and retries reservation collisions atomically', async () => {
+  it('extends an authorized contract with a durable lookahead, backs off when permissions change and retains conflicting occurrences for dispatch', async () => {
     const worker = new Pool({
       connectionString: process.env.FSM_TEST_DATABASE_URL,
       options: '-c role=fsm_worker_runtime',
@@ -321,11 +321,16 @@ describe('Jobs in the versioned staff API', () => {
           [t, restricted.id],
         );
       await wake();
-      assert.equal(await drainJobRecurrence(worker, t), 'deferred');
+      assert.equal(await drainJobRecurrence(worker, t), 'advanced');
       const blocked = await fetch();
-      assert.equal(blocked.pattern.fillError, 'time_conflict');
-      assert.equal(blocked.pattern.through, dates.today);
-      assert.equal(blocked.visits.length, 1);
+      assert.equal(blocked.pattern.fillError, null);
+      assert.equal(blocked.pattern.through, dates.short_end);
+      assert.equal(blocked.visits.length, 15);
+      const exceptions = await admin.query(
+        `SELECT occurrence_key FROM visits v WHERE tenant_id=$1 AND job_id=$2 AND conflict_exception
+         AND NOT EXISTS(SELECT FROM schedule_assignments WHERE tenant_id=v.tenant_id AND schedule_item_id=v.schedule_item_id)`,
+        [t, restricted.id]);
+      assert.deepEqual(exceptions.rows, [{occurrence_key:dates.tomorrow}]);
       assert.equal(await drainJobRecurrence(worker, t), 'idle');
       await command('setJobStatus', 'JobStatusInput', {
         ...mark(block),
@@ -333,7 +338,7 @@ describe('Jobs in the versioned staff API', () => {
         cancelOpenVisits: true,
       });
       await wake();
-      assert.equal(await drainJobRecurrence(worker, t), 'advanced');
+      assert.equal(await drainJobRecurrence(worker, t), 'idle');
       const recovered = await fetch();
       assert.equal(recovered.visits.length, 15);
       assert.equal(recovered.pattern.through, dates.short_end);
@@ -554,7 +559,7 @@ describe('Jobs in the versioned staff API', () => {
     await command('setJobStatus', 'JobStatusInput', { ...mark(closed), status: 'archived' });
     assert(await scopedQueue('archived', ending.id));
   });
-  it('imports CSV with atomic validation, exact customer/property reuse, recurring rows and the 1,000-job boundary', async () => {
+  it('imports CSV with atomic validation, exact customer/property reuse, recurring rows and a 1,000-job batch and the 5,000-job boundary', async () => {
     const op = 'importJobsCsv',
       type = 'JobCsvInput',
       header = 'title,kind,clientName,addressLine,city,countryCode,startsOn,frequency,scheduleThrough';
@@ -601,7 +606,7 @@ describe('Jobs in the versioned staff API', () => {
     assert.equal(
       (
         await result(query(op, type, 'count'), {
-          input: { requestId: key(), csv: grain + '\nToo many,one_off,' + client + ',' + property },
+          input: { requestId: key(), csv: grain + ('\nToo many,one_off,' + client + ',' + property).repeat(4001) },
         })
       ).errors[0].extensions.code,
       'INVALID_INPUT',

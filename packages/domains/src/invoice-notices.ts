@@ -1,7 +1,7 @@
 import {billingTermRows} from './financial-pages.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { quoteSenderAvailable } from '../../connectors/src/quote-messenger.ts';
+import { tenantSenderAvailable } from '../../connectors/src/quote-messenger.ts';
 import { eligibleRecipient, documentReplyRoute } from './service-notices.ts';
 import { financialCommand, day, id, bad, lost, conflict } from './financial-ledger.ts';
 import { financialPermission, financialInvoiceTarget, financialClientTarget } from './financial-staff.ts';
@@ -72,12 +72,12 @@ export async function invoiceRecipient(
   );
   if (!info) return null;
   if (channel === 'email' && !visible.billing_email) return null;
-  return { ...info, consent: { ...info.consent, verifiedSender: invoiceSenderAvailable(t, channel) } };
+  return { ...info, consent: { ...info.consent, verifiedSender: await invoiceSenderAvailable(db,t, channel) } };
 }
-function invoiceSenderAvailable(t: string, channel: NoticeChannel) {
-  if (channel === 'sms') return quoteSenderAvailable(t, channel);
+async function invoiceSenderAvailable(db: PoolClient, t: string, channel: NoticeChannel) {
+  if (channel === 'sms') return tenantSenderAvailable(db,t, channel);
   if (process.env.FSM_HUB_MAIL_MODE !== 'production') return process.env.NODE_ENV !== 'production';
-  const from = process.env.FSM_HUB_FROM_EMAIL?.trim() ?? '',
+  const from = (process.env.FSM_PLATFORM_FROM_EMAIL || process.env.FSM_HUB_FROM_EMAIL)?.trim() ?? '',
     sender = from.match(/<([^<>]+)>$/)?.[1] ?? from;
   return (
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sender) &&
@@ -124,7 +124,7 @@ export async function invoiceWorkspace(db: PoolClient, c: WorkContext, invoiceId
     sampleConsent = {
       purposeAllowed: true,
       optedOut: false,
-      verifiedSender: invoiceSenderAvailable(t, 'email') || invoiceSenderAvailable(t, 'sms'),
+      verifiedSender: await invoiceSenderAvailable(db,t, 'email') || await invoiceSenderAvailable(db,t, 'sms'),
     };
   const mayRemind = can(() =>
     financialPermission(withDeliveryProof(c, sampleConsent), 'FIN-049', tenant, true)
@@ -189,7 +189,7 @@ export async function setOverdueRules(
     withDeliveryProof(c, {
       purposeAllowed: true,
       optedOut: false,
-      verifiedSender: invoiceSenderAvailable(t, 'email') || invoiceSenderAvailable(t, 'sms'),
+      verifiedSender: await invoiceSenderAvailable(db,t, 'email') || await invoiceSenderAvailable(db,t, 'sms'),
     }),
     'FIN-049',
     { tenantId: t, id: t },

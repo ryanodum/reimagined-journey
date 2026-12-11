@@ -9,6 +9,8 @@ import {
   type Envelope,
   type QuoteMessenger
 } from '../../../packages/connectors/src/quote-messenger.ts';
+import { prepareMarketingDispatch } from '../../../packages/domains/src/marketing-sender.ts';
+import { nextSmsWindow } from '../../../packages/domains/src/comms-provisioning.ts';
 import { fieldParent } from '../../../packages/domains/src/field-records-access.ts';
 import {
   retentionClock,
@@ -172,13 +174,21 @@ async function claimDelivery(db: PoolClient, t: string): Promise<SendClaim | boo
     )
   ).rows[0];
   if (!d) return false;
+  // Campaigns and review reminders share this delivery queue.
+  if (d.channel === 'sms') {
+    const due = await nextSmsWindow(db, t, await retentionNow(db));
+    if (due) {
+      await db.query('UPDATE retention_deliveries SET due_at=$3 WHERE tenant_id=$1 AND id=$2', [t, d.id, due]);
+      return true;
+    }
+  }
   const contact = await currentAddress(db, t, d.client_id, d.channel, !!d.campaign_recipient_id),
     c = await serviceMember(db, t, d.requested_by);
   let active =
     d.source_eligible && c != null &&
     contact?.id === d.contact_id &&
     contact?.address === d.address &&
-    quoteSenderAvailable(t, d.channel);
+    await quoteSenderAvailable(t, d.channel, db);
   if (active && d.campaign_sender_id) {
     const sender = (
       await db.query(
@@ -409,7 +419,8 @@ export async function drainRetention(
         : new SimulatedRetentionMessenger());
     let outcome: DeliveryResult;
     try {
-      outcome = await transaction(pool, t, (db) => rail.send(db, claim.envelope));
+      const dispatch = await transaction(pool, t, db => prepareMarketingDispatch(db, claim.envelope, rail));
+      outcome = await dispatch(work => transaction(pool, t, work));
     } catch {
       outcome = { state: 'uncertain', code: 'submission_interrupted' };
     }

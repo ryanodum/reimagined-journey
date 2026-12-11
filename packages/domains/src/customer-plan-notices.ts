@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
-import { configuredQuoteMessenger } from '../../connectors/src/quote-messenger.ts';
+import { configuredQuoteMessenger, ProductionQuoteMessenger } from '../../connectors/src/quote-messenger.ts';
+import { nextSmsWindow, reserveSmsBody } from './comms-provisioning.ts';
 import { sendHubNotification } from './client-hub-mail.ts';
 import { requireHubOrigin } from './hub-origin.ts';
 import { eligibleRecipient } from './service-notices.ts';
@@ -46,7 +47,18 @@ export async function sendCustomerNotice(
           reason = 'sender_unavailable';
           continue;
         }
-        const result = await configuredQuoteMessenger().send(db, {
+        // The property-scoped change-order notice is requested by staff. Membership
+        // notifications are automated and retain their existing queue entry until due.
+        if (!property) {
+          const deferredUntil = await nextSmsWindow(db, tenant);
+          if (deferredUntil) return { delivered: false, reason: 'quiet_hours', deferredUntil } as const;
+        }
+        const rail = configuredQuoteMessenger();
+        // Production send commits its own reservation before HTTP. The simulator
+        // shares the caller's transaction with its local mailbox.
+        if (!(rail instanceof ProductionQuoteMessenger) && !await reserveSmsBody(db, tenant, key, body))
+          return { delivered: false, reason: 'sms_quota_exceeded' } as const;
+        const result = await rail.send(db, {
           tenantId: tenant,
           id: key,
           recipient: target.address,
@@ -56,7 +68,7 @@ export async function sendCustomerNotice(
           body,
           files: [],
         });
-        if (result.state !== 'sent') return { delivered: false, reason: result.state };
+        if (result.state !== 'sent') return { delivered: false, reason: result.state === 'rejected' ? result.code : result.state };
       }
       return { delivered: true } as const;
     }

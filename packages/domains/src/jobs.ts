@@ -162,6 +162,7 @@ export async function getJob(db: PoolClient, ctx: JobContext, id: string) {
   const visits = (
     await db.query(
       `SELECT v.id,s.id "scheduleItemId",s.state,s.local_day::text AS "day",s.starts_at "startsAt",s.ends_at "endsAt",s.tzid,s.duration_minutes "durationMinutes",s.version::int,
+    v.conflict_exception "conflictException",v.conflict_note "conflictNote",
     v.instruction_override "instructionOverride",coalesce(v.instruction_override,j.instructions) instructions,v.one_off_slot "oneOffSlot",v.service_round_id "roundId",
     ARRAY(SELECT DISTINCT a.member_id FROM schedule_assignments a WHERE(a.tenant_id,a.schedule_item_id)=(s.tenant_id,s.id)) "memberIds"
     FROM visits v JOIN jobs j ON(j.tenant_id,j.id)=(v.tenant_id,v.job_id) JOIN schedule_items s ON(s.tenant_id,s.id)=(v.tenant_id,v.schedule_item_id)
@@ -532,7 +533,9 @@ export async function setJobStatus(
         [t, j],
       );
     }
-    await db.query('UPDATE jobs SET status=$3,version=version+1 WHERE tenant_id=$1 AND id=$2', [
+    await db.query(`UPDATE jobs SET status=$3, version=version+1,
+      closed_at=CASE WHEN $3='closed' THEN now() WHEN $3='archived' THEN closed_at END
+      WHERE tenant_id=$1 AND id=$2`, [
       t,
       j,
       input.status,

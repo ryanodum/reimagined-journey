@@ -1,3 +1,5 @@
+import { clientImportMaxBytes, clientAliases, decodeCsv, detectSource, mapHeaders, type SourceFormat } from '../../contracts/src/competitor-csv.ts';
+export * from '../../contracts/src/competitor-csv.ts';
 import { CrmError } from './crm.ts';
 
 export type Format = 'csv' | 'tsv' | 'psv' | 'vcard';
@@ -32,26 +34,26 @@ const spreadsheetTrigger = /^(?:\s*[=+@-]|['\t\r\n])/;
 export function invalid(message: string): never {
   throw new CrmError('INVALID_INPUT', message);
 }
-export function decodeSource(encoded: string): Buffer {
-  if (typeof encoded !== 'string' || !encoded.length || encoded.length > 3_333_336)
-    invalid('Upload a nonempty file under 2.5 MB.');
+export class ClientFileTooLarge extends CrmError {
+  constructor() { super('INVALID_INPUT', 'Upload exceeds the maximum allowed file size.'); }
+}
+// Assisted migration files have their own database byte-length constraint.
+export function decodeSource(encoded: string, maxBytes = 2_499_999): Buffer {
+  if (typeof encoded !== 'string' || !encoded.length) invalid('Upload a nonempty file.');
+  if (encoded.length > 4 * Math.ceil(maxBytes / 3)) throw new ClientFileTooLarge();
   const bytes = Buffer.from(encoded, 'base64');
-  if (bytes.length >= 2_500_000 || bytes.toString('base64') !== encoded)
-    invalid('Expected canonical base64 for a file under 2.5 MB.');
+  if (bytes.length > maxBytes) throw new ClientFileTooLarge();
+  if (bytes.toString('base64') !== encoded) invalid('Expected canonical base64.');
   return bytes;
 }
 export function utf8(bytes: Buffer): string {
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    return invalid('File must be UTF-8.');
-  }
+  return decodeCsv(bytes);
 }
 export function delimiter(format: Format) {
   return format === 'csv' ? ',' : format === 'tsv' ? '\t' : '|';
 }
 
-export function parseTable(s: string, sep: string): string[][] {
+export function parseTable(s: string, sep: string, limit = 5000): string[][] {
   const records: string[][] = [];
   let row: string[] = [],
     cell = '',
@@ -66,7 +68,7 @@ export function parseTable(s: string, sep: string): string[][] {
     add();
     if (row.length !== 1 || row[0] !== '') records.push(row);
     row = [];
-    if (records.length > 5001) invalid('Import supports at most 5,000 data rows.');
+    if (records.length > limit + 1) invalid('Import supports at most ' + limit.toLocaleString('en-US') + ' data rows.');
   }
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
@@ -226,7 +228,7 @@ function parseCards(text: string): Row[] {
       if (extended) invalid('Duplicate structured vCard data.');
       let value: unknown;
       try {
-        value = JSON.parse(utf8(decodeSource(raw)));
+        value = JSON.parse(utf8(decodeSource(raw, clientImportMaxBytes)));
       } catch {
         invalid('Invalid structured vCard data.');
       }
@@ -243,7 +245,14 @@ function parseCards(text: string): Row[] {
   if (card) invalid('Unterminated vCard.');
   return rows;
 }
-export function parseImport(source: Buffer, format: Format, mapping: readonly ColumnMap[] = []): Row[] {
+export function parseImport(
+  source: Buffer,
+  format: Format,
+  mapping: readonly ColumnMap[] = [],
+  limit = 5000,
+  sourceFormat: SourceFormat = 'auto',
+  rawRows?: string[][]
+): Row[] {
   const s = utf8(source);
   if (s.includes('\0')) invalid('Unexpected NUL in text file.');
   if (!['csv', 'tsv', 'psv', 'vcard'].includes(format)) invalid('Unsupported file format.');
@@ -251,27 +260,46 @@ export function parseImport(source: Buffer, format: Format, mapping: readonly Co
     if (mapping.length) invalid('Header mapping is only valid for delimited files.');
     return parseCards(s);
   }
-  const [head, ...data] = parseTable(s, delimiter(format));
+  const [head, ...data] = parseTable(s, delimiter(format), limit);
   if (!head || !data.length) invalid('Supply a header and at least one data row.');
+  const detected = detectSource(head, fields, sourceFormat);
+  const mapped = mapHeaders(head, fields, clientAliases);
+  if (rawRows) rawRows.push(...data);
+  const targets = new Set<string>([...fields, ...Object.keys(clientAliases)]);
   const alias = new Map<string, string>();
   for (const m of mapping) {
-    if (!m || !head.includes(m.header) || (m.field !== '' && !names.has(m.field)) || alias.has(m.header))
+    if (!m || !head.includes(m.header) || (m.field !== '' && !targets.has(m.field)) || alias.has(m.header))
       invalid('Invalid or duplicate column mapping.');
     alias.set(m.header, m.field);
   }
-  const replaced = head.map((k) => alias.get(k) ?? k.trim());
+  const replaced = head.map((k, i) => alias.get(k) ?? (detected === 'fieldwork' ? k.trim() : mapped[i]));
   const selected = replaced.filter(Boolean);
-  if (!selected.length || selected.some((k) => !names.has(k)) || new Set(selected).size !== selected.length)
+  if (
+    !selected.length ||
+    selected.some((k) => !targets.has(k)) ||
+    head.some((k) => /^lead[ _-]?source$/i.test(k) && !alias.has(k)) ||
+    new Set(selected).size !== selected.length
+  )
     invalid('Map every source column to one supported field. Custom lead sources cannot be imported.');
   return data.map((r, i) => {
+    if (r.length !== replaced.length && rawRows) return { __invalid: 'Wrong number of columns.' } as Row;
     if (r.length !== replaced.length) invalid('Wrong column count on data row ' + (i + 1) + '.');
-    const row = Object.fromEntries(replaced.map((k, j) => [k, r[j]]).filter(([k]) => !!k));
+    const row = Object.fromEntries(
+      replaced.map((k, j) => [k, detected === 'fieldwork' ? r[j] : r[j].trim()]).filter(([k]) => !!k)
+    );
     if (row.encoding === 'spreadsheet-safe-v1')
       for (const k of selected)
         if (row[k].startsWith("'") && spreadsheetTrigger.test(row[k].slice(1))) row[k] = row[k].slice(1);
+    if (row.status) {
+      row.lifecycle ||= row.status.trim().toLowerCase() === 'lead' ? 'lead' : 'client';
+      if (row.status.trim().toLowerCase() === 'archived') row.archived ||= 'true';
+    }
+    for (const [first,second] of [['addressLine','addressLine2'],['billingStreet','billingStreet2']])
+      if (row[second]) row[first] = [row[first],row[second]].filter(Boolean).join(', ');
     return row;
   });
 }
+
 export function safeCsv(s: string): string {
   const safe = spreadsheetTrigger.test(s) ? "'" + s : s;
   return '"' + safe.replaceAll('"', '""') + '"';

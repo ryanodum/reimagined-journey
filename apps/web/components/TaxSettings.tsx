@@ -253,7 +253,7 @@ export function TaxSettings({ subject, onSaved }: { subject?: Subject; onSaved?:
         </fieldset>
         <label>
           Discount allocation
-          <select name="order">
+          <select name="order" defaultValue="proportional">
             <option value="exempt_first">Non-taxable lines first</option>
             <option value="proportional">Proportional across lines</option>
           </select>

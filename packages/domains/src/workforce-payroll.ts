@@ -414,7 +414,9 @@ export async function preparePeriod(
     if (
       (
         await db.query(
-          'SELECT FROM expenses WHERE tenant_id=$1 AND expense_on BETWEEN $2 AND $3 AND reimbursable AND approved_at IS NULL',
+          `SELECT FROM expenses WHERE tenant_id=$1 AND expense_on BETWEEN $2 AND $3 AND reimbursable AND approved_at IS NULL
+           UNION ALL SELECT FROM workforce_commands WHERE tenant_id=$1 AND expense_review_state='pending'
+           AND (expense_submission->>'reimbursable')::boolean AND (expense_submission->>'expenseOn')::date BETWEEN $2 AND $3 LIMIT 1`,
           [t, p.start, p.end]
         )
       ).rowCount

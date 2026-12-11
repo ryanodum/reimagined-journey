@@ -192,6 +192,7 @@ async function serve(req: NextRequest, route: Route) {
     signedIngressHeaders(req.headers, action === 'preview' ? 'GET' : req.method, target.pathname)
   ))
     headers.set(name, value);
+  if(action==='quoteApprove' && req.headers.get('user-agent')) headers.set('user-agent',req.headers.get('user-agent')!.slice(0,512));
   if(action==='bankAuthorize' && req.headers.get('user-agent')) headers.set('user-agent',req.headers.get('user-agent')!.slice(0,500));
   if (action === 'exchange') headers.set('x-hub-portal-exchange','1');
   let binding = req.cookies.get('fsm_hub_browser')?.value;

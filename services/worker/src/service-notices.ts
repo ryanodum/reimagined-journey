@@ -1,11 +1,11 @@
-import { submitDelivery } from './delivery-submission.ts';
+import {prepareSms,nextSmsWindow} from '../../../packages/domains/src/comms-provisioning.ts';
 import {receiptSenderStillAllowed} from '../../../packages/domains/src/receipt-deliveries.ts';
 import type { Pool, PoolClient } from 'pg';
 import { vehicleTransaction as tx } from '../../api/src/vehicle.ts';
 import * as N from '../../../packages/domains/src/service-notices.ts';
 import { reveal, seal } from '../../../packages/domains/src/receptionist-core.ts';
 import {
-  configuredQuoteMessenger,
+  prepareDispatch,
   type Envelope,
 } from '../../../packages/connectors/src/quote-messenger.ts';
 import { authorize, type Grant, type TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
@@ -325,6 +325,10 @@ async function prepare(db: PoolClient, t: string) {
       );
     return { skip: true } as const;
   }
+  if(d.channel==='sms' && d.extra.automatic && ['reminder','followup'].includes(d.purpose)){
+    const due=await nextSmsWindow(db,t);
+    if(due){await db.query('UPDATE service_notice_deliveries SET next_at=$3 WHERE tenant_id=$1 AND id=$2',[t,d.id,due]);return {skip:true} as const;}
+  }
   let body = await reveal(db, t, d.id, d.body_ciphertext);
   const cfg = await N.noticeSettings(db, t);
   if (d.schedule_item_id && cfg.suppress) {
@@ -403,12 +407,23 @@ export async function drainServiceNotices(pool: Pool, t: string, limit = 30) {
     const work = await tx(pool, t, (db) => prepare(db, t));
     if (!work) break;
     if (work.skip) continue;
-    const messenger = configuredQuoteMessenger();
-    const result = await submitDelivery(pool,t,async db=>{
+    const dispatch = await tx(pool,t,async db=>{
       const started = await db.query("UPDATE service_notice_deliveries SET send_started_at=clock_timestamp(),submitted_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND attempts=$3 AND state='submitting' AND send_started_at IS NULL",[t,work.id,work.attempt]);
-      return started.rowCount ? work.envelope : null;
-    }, (db,envelope)=>messenger.send(db,envelope));
-    if (!result) continue;
+      if(!started.rowCount) return null;
+      const m=work.envelope;
+      if(m.channel==='sms'){
+        const sms=await prepareSms(db,t,work.id,m.recipient,m.body);
+        if(sms.address===undefined){
+          await db.query("UPDATE service_notice_deliveries SET state='failed',error_code=$3 WHERE tenant_id=$1 AND id=$2",[t,work.id,sms.error]);
+          if(work.notice) await db.query("UPDATE appointment_notices SET status='skipped' WHERE tenant_id=$1 AND id=$2",[t,work.notice]);
+          return null;
+        }
+        m.recipient=sms.address;
+      }
+      return prepareDispatch(db,m);
+    });
+    if (!dispatch) continue;
+    const result=await dispatch(fn=>tx(pool,t,fn));
     await tx(pool, t, async (db) => {
       if (result.state === 'sent') {
         await db.query(

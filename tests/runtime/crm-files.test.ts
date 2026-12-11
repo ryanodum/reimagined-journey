@@ -204,8 +204,8 @@ test('file parser enforces quoted rows, UTF-8, field mapping and 5,000-row ceili
   assert.throws(() => parseImport(Buffer.from('displayName,leadSource\nA,Custom'), 'csv'), {
     code: 'INVALID_INPUT'
   });
-  assert.throws(() => decodeSource(Buffer.alloc(2_500_000).toString('base64')), { code: 'INVALID_INPUT' });
-  assert.equal(decodeSource(Buffer.alloc(2_499_999).toString('base64')).length, 2_499_999);
+  assert.throws(() => decodeSource(Buffer.alloc(12_000_001).toString('base64'), 12_000_000), { code: 'INVALID_INPUT' });
+  assert.equal(decodeSource(Buffer.alloc(12_000_000).toString('base64'), 12_000_000).length, 12_000_000);
   assert.deepEqual(
     parseImport(Buffer.from('Customer,ignore\nJoe,X'), 'csv', [
       { header: 'Customer', field: 'displayName' },

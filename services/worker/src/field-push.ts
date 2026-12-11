@@ -4,7 +4,7 @@ import { authorize, authorizeNamed } from '../../../packages/policy/src/index.ts
 import type { FieldParent } from '../../../packages/contracts/src/field-records.ts';
 import { memberPolicyColumns, policyFromMemberRow, type LiveRow } from '../../api/src/staff-context.ts';
 type Row = {
-  event_kind?: 'field_dispatch' | 'field_reschedule';
+  event_kind?: 'field_dispatch' | 'field_reschedule' | 'field_lead';
   mention_id: string;
   device_id: string;
   member_id: string;
@@ -19,7 +19,7 @@ type Row = {
   attempts: number;
   expired: boolean;
 };
-type Payload = { title: string; body: string; data: { type: 'field_mention' } | { type:'field_dispatch'|'field_reschedule'; visitId:string }; channelId: string };
+type Payload = { title: string; body: string; data: { type: 'field_mention' } | { type:'field_lead'; requestId:string } | { type:'field_dispatch'|'field_reschedule'; visitId:string }; channelId: string };
 type Result = { state: 'queued' | 'ticket' | 'delivered' | 'failed'; ticket?: string; error?: string };
 type ExpoReply = { status?: string; id?: string; details?: { error?: string } };
 interface FieldPushRail {
@@ -91,6 +91,11 @@ async function allowed(db: PoolClient, t: string, r: Row) {
     ...policyFromMemberRow(row, t, r.member_id, 'authenticated_service', true),
     transaction: db,
   };
+  if (r.event_kind === 'field_lead') {
+    return (row.role === 'owner' || row.role === 'admin') && authorizeNamed(policy, 'intakeRequest', {
+      featureId:'OPS022',surface:'api',operation:'read',target:{tenantId:t,id:r.parent_id}
+    }).allowed;
+  }
   try {
     const parent = await fieldParent(
       db,
@@ -134,14 +139,14 @@ export async function drainFieldPush(pool: Pool, t: string) {
       )
     ).rows[0] ?? (await db.query<Row>(`
       SELECT p.id mention_id,p.topic event_kind,s.device_id,s.member_id,'visit' kind,
-        (p.payload->>'visitId')::uuid parent_id,d.locale,s.mode,s.token,p.push_ticket ticket,
+        coalesce(p.payload->>'visitId',p.payload->>'requestId')::uuid parent_id,d.locale,s.mode,s.token,p.push_ticket ticket,
         CASE WHEN p.push_ticket IS NULL THEN 'queued' ELSE 'ticket' END state,
         p.attempt_count attempts,p.recorded_at<now()-interval '23 hours' expired,
         (s.enabled AND s.revision=(p.payload->>'revision')::bigint AND s.member_id=(p.payload->>'memberId')::uuid
          AND s.member_id=d.member_id AND d.revoked_at IS NULL AND a.member_id=s.member_id AND a.revoked_at IS NULL
-         AND EXISTS (SELECT FROM visits v JOIN schedule_items i ON (i.tenant_id,i.id)=(v.tenant_id,v.schedule_item_id)
+         AND (CASE WHEN p.topic='field_lead' THEN a.expires_at>now() ELSE EXISTS (SELECT FROM visits v JOIN schedule_items i ON (i.tenant_id,i.id)=(v.tenant_id,v.schedule_item_id)
            JOIN schedule_assignments sa ON (sa.tenant_id,sa.schedule_item_id)=(i.tenant_id,i.id)
-           WHERE v.tenant_id=p.tenant_id AND v.id=(p.payload->>'visitId')::uuid AND sa.member_id=s.member_id AND i.state='open')) eligible
+           WHERE v.tenant_id=p.tenant_id AND v.id=(p.payload->>'visitId')::uuid AND sa.member_id=s.member_id AND i.state='open') END)) eligible
       FROM fsm.field_dispatch_jobs p JOIN field_push_subscriptions s ON s.tenant_id=p.tenant_id AND s.device_id=(p.payload->>'deviceId')::uuid
       JOIN field_devices d ON (d.tenant_id,d.id)=(s.tenant_id,s.device_id)
       JOIN access_sessions a ON (a.tenant_id,a.id)=(s.tenant_id,s.session_id)
@@ -161,7 +166,11 @@ export async function drainFieldPush(pool: Pool, t: string) {
     } else {
       const rail = r.mode === 'simulator' ? simulator : expo;
       const spanish = r.locale.startsWith('es');
-      const payload: Payload = r.event_kind ? {
+      const payload: Payload = r.event_kind === 'field_lead' ? {
+        title:'Fieldwork', channelId:'dispatch',
+        body:spanish ? 'Recibiste una nueva solicitud de servicio.' : 'You received a new service request.',
+        data:{type:'field_lead',requestId:r.parent_id},
+      } : r.event_kind ? {
         title:'Fieldwork', channelId:'dispatch',
         body:r.event_kind==='field_dispatch'
           ? (spanish ? 'Tienes una nueva visita asignada.' : 'You have a newly assigned visit.')

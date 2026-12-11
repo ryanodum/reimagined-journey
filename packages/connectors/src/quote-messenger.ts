@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { type SmsReservation, reserveSmsBody, reserveSmsSegments, reserveImmediateSms, platformAddress, platformSender, providerToken, senderSettings } from '../../domains/src/comms-provisioning.ts';
 import type { PoolClient } from 'pg';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 type Channel = 'email' | 'sms';
@@ -19,7 +21,16 @@ export type DeliveryResult =
 export interface QuoteMessenger {
   send(db: PoolClient, message: Envelope): Promise<DeliveryResult>;
 }
+type Account = {emailFrom?:string;resendKey?:string;resendWebhookSecret?:string;smsFrom?:string;twilioAccountSid?:string;twilioAuthToken?:string;reply?:string};
+const webhookAccount = new AsyncLocalStorage<{tenant:string;account:Account}>();
+export async function withTwilioWebhookAccount(db:PoolClient,t:string) {
+  const s=await senderSettings(db,t);
+  const account:Account | undefined=s?.sid ? {twilioAccountSid:s.sid,smsFrom:s.phone,twilioAuthToken:s.simulated?undefined:(await providerToken(db,t))??undefined} : undefined;
+  return (next:()=>void)=>account ? webhookAccount.run({tenant:t,account},next) : next();
+}
 function config(t: string) {
+  const scoped=webhookAccount.getStore();
+  if (scoped?.tenant===t) return scoped.account;
   let all: Record<
     string,
     {
@@ -47,7 +58,10 @@ function production() {
     throw new Error('Select production quote messaging for production deployments');
   return mode === 'production';
 }
-export function quoteSenderAvailable(t: string, ch: Channel): boolean {
+export function quoteSenderAvailable(t: string, ch: Channel): boolean;
+export function quoteSenderAvailable(t: string, ch: Channel, db: PoolClient): Promise<boolean>;
+export function quoteSenderAvailable(t: string, ch: Channel, db?:PoolClient): boolean | Promise<boolean> {
+  if (db) return tenantSenderAvailable(db,t,ch);
   if (!production()) return true;
   if (ch === 'sms') {
     try {
@@ -58,13 +72,30 @@ export function quoteSenderAvailable(t: string, ch: Channel): boolean {
   }
   const a = config(t);
   return ch === 'email'
-    ? !!(a?.emailFrom && a.resendKey)
+    ? !!((a?.emailFrom && a.resendKey) || (platformAddress() && process.env.RESEND_API_KEY))
     : !!(a?.smsFrom && a.twilioAccountSid && a.twilioAuthToken);
 }
-export function canUseCampaignSender(t:string,address:string){
+export function canUseCampaignSender(t:string,address:string):boolean;
+export function canUseCampaignSender(t:string,address:string,db:PoolClient):Promise<boolean>;
+export function canUseCampaignSender(t:string,address:string,db?:PoolClient):boolean|Promise<boolean>{
+ if(db) return senderSettings(db,t).then(s=>
+   canUseCampaignSender(t,address) || (!!platformAddress() && !!process.env.RESEND_API_KEY && !!s?.reply && s.reply.toLowerCase()===address.toLowerCase()));
+
  if(!production())return true;
- const from=config(t)?.emailFrom??'',actual=from.match(/<([^<>]+)>$/)?.[1]??from;
+ const from=config(t)?.emailFrom || platformAddress(),actual=from.match(/<([^<>]+)>$/)?.[1]??from;
  return actual.trim().toLowerCase()===address.toLowerCase()&&quoteSenderAvailable(t,'email');
+}
+export async function tenantSenderAvailable(db:PoolClient,t:string,ch:Channel) {
+  if (!production() || ch==='email') return quoteSenderAvailable(t,ch);
+  const s=await senderSettings(db,t);
+  if (!s?.sid) return quoteSenderAvailable(t,ch);
+  try { quoteWebhookOrigin(); } catch { return false; }
+  return !!s.phone && s.state==='verified' && !s.simulated;
+}
+export async function tenantSmsSender(db:PoolClient,t:string,country:string) {
+  if (!production()) return noticeSmsSender(t,country);
+  const s=await senderSettings(db,t);
+  return s?.sid ? s.state==='verified' && !s.simulated ? s.phone : null : noticeSmsSender(t,country);
 }
 export async function simulatedMessagingFailure(db:PoolClient,m:Pick<Envelope,'tenantId'|'channel'|'recipient'>):Promise<Exclude<DeliveryResult,{state:'sent'}>|null>{
     const rule = (
@@ -123,9 +154,32 @@ export class SandboxQuoteMessenger implements QuoteMessenger {
   }
 }
 export class ProductionQuoteMessenger implements QuoteMessenger {
-  async send(_db: PoolClient, m: Envelope): Promise<DeliveryResult> {
-    const a = config(m.tenantId);
-    if (!a || !quoteSenderAvailable(m.tenantId, m.channel))
+  async send(db: PoolClient, m: Envelope): Promise<DeliveryResult> {
+    return (await this.prepareWithReservation(db, m, reserveImmediateSms))();
+  }
+  async prepare(db:PoolClient,m:Envelope):Promise<()=>Promise<DeliveryResult>> {
+    return this.prepareWithReservation(db, m, reserveSmsSegments);
+  }
+  private async prepareWithReservation(db: PoolClient, m: Envelope, reserve: SmsReservation): Promise<()=>Promise<DeliveryResult>> {
+    const settings=typeof db?.query==='function' ? await senderSettings(db,m.tenantId) : undefined;
+    const legacy=config(m.tenantId);
+    let a:Account|undefined=legacy;
+    if (m.channel==='sms' && settings?.sid) {
+      a=settings.state==='verified' && !settings.simulated && settings.phone ?
+        {smsFrom:settings.phone,twilioAccountSid:settings.sid,twilioAuthToken:(await providerToken(db,m.tenantId))??undefined} : undefined;
+    } else if (m.channel==='email' && platformAddress() && process.env.RESEND_API_KEY && !(legacy?.emailFrom && legacy.resendKey)) {
+      a={emailFrom:platformSender(settings?.name??''),resendKey:process.env.RESEND_API_KEY,reply:settings?.reply};
+    }
+    if(m.channel==='sms' && m.callbackKind!=='transactional') {
+      try {quoteWebhookOrigin();} catch {a=undefined;}
+    }
+    if (m.channel === 'sms' && a?.smsFrom && a.twilioAccountSid && a.twilioAuthToken &&
+        !await reserveSmsBody(db, m.tenantId, m.id, m.body, reserve))
+      return async () => ({ state: 'rejected', code: 'sms_quota_exceeded' });
+    return ()=>this.dispatch(a,m);
+  }
+  private async dispatch(a:Account|undefined,m:Envelope): Promise<DeliveryResult> {
+    if (!a || (m.channel==='email' ? !a.emailFrom || !a.resendKey : !a.smsFrom || !a.twilioAccountSid || !a.twilioAuthToken))
       return { state: 'rejected', code: 'sender_unavailable' };
     const email = m.channel === 'email',
       url = email
@@ -137,7 +191,7 @@ export class ProductionQuoteMessenger implements QuoteMessenger {
       ? JSON.stringify({
           from: a.emailFrom,
           to: [m.recipient],
-          ...(m.cc?.length?{cc:m.cc}:{}),...(m.bcc?.length?{bcc:m.bcc}:{}),...(m.replyTo?{reply_to:m.replyTo}:{}),
+          ...(m.cc?.length?{cc:m.cc}:{}),...(m.bcc?.length?{bcc:m.bcc}:{}),...((m.replyTo || a.reply)?{reply_to:m.replyTo || a.reply}:{}),
           subject: m.subject,
           text: m.body,
           ...(m.html?{html:m.html}:{}),
@@ -188,6 +242,10 @@ export class ProductionQuoteMessenger implements QuoteMessenger {
     }
   }
 }
+export async function prepareDispatch(db:PoolClient,m:Envelope,rail:QuoteMessenger=configuredQuoteMessenger()) {
+  if (rail instanceof ProductionQuoteMessenger) return rail.prepare(db,m);
+  return (transaction:<T>(work:(client:PoolClient)=>Promise<T>)=>Promise<T>)=>transaction(client=>rail.send(client,m));
+}
 export function configuredQuoteMessenger(): QuoteMessenger {
   return production() ? new ProductionQuoteMessenger() : new SandboxQuoteMessenger();
 }
@@ -231,7 +289,7 @@ export function verifyResendDelivery(
 ) {
   if (!production() || !id || !/^[0-9]{10}$/.test(ts) || Math.abs(now / 1000 - Number(ts)) > 300)
     return false;
-  const secret = config(t)?.resendWebhookSecret;
+  const secret = config(t)?.resendWebhookSecret ?? process.env.RESEND_WEBHOOK_SECRET;
   if (!secret?.startsWith('whsec_')) return false;
   const sig = createHmac('sha256', Buffer.from(secret.slice(6), 'base64'))
     .update(id + '.' + ts + '.' + raw)

@@ -1,6 +1,7 @@
 import { crewContext, authorizeAssignment, newJobTarget } from '../../../packages/domains/src/jobs-access.ts';
 import { grantedScope } from '../../../packages/policy/src/facts.ts';
-import { createHash } from 'node:crypto';
+import { geocodeAddress } from '../../../packages/connectors/src/places.ts';
+import { createHash, randomUUID } from 'node:crypto';
 import { postalAddress } from '../../../packages/domains/src/postal-address.ts';
 import { staffClientDirectory } from '../../../packages/domains/src/staff-directory.ts';
 import { GraphQLError } from 'graphql';
@@ -128,6 +129,21 @@ export const officeCustomerSchema = `
 export const customerResolvers={
   ClientSummary:{billingAddress:resolveAddress}, ClientDetail:{billingAddress:resolveAddress},
   Query:{
+    async bookingRadiusCenter(_:unknown, address:{line:string;city:string;region?:string;postalCode?:string}, ctx:ApiContext) {
+      const country = await withStaffContext(ctx,true,async(db,policy)=>{
+        if (!['owner','admin'].includes(ctx.actor.roleKey) || !authorize(policy,{
+          featureId:'OPS023',surface:'api',operation:'write',target:{id:ctx.actor.tenantId,tenantId:ctx.actor.tenantId}
+        }).allowed) throw new GraphQLError('Form settings unavailable.',{extensions:{code:'FORBIDDEN'}});
+        return policy.account.country;
+      });
+      if (!address.line.trim() || !address.city.trim() || Object.values(address).some(s=>s && s.length>255))
+        throw new GraphQLError('Enter a street address and city.');
+      const session=randomUUID();
+      const result=await geocodeAddress({tenantId:ctx.actor.tenantId,actorGrantId:ctx.actor.memberId,connectionId:'staff-places',
+        idempotencyKey:session,correlationId:session,deadline:new Date(Date.now()+8000).toISOString()},{...address,country},session);
+      if (!result.point) throw new GraphQLError('No exact match. Check the address or enter the center coordinates.');
+      return result.point;
+    },
     officeClientSummary: (_:unknown,{clientId}:{clientId:string},ctx:ApiContext)=>withStaffContext(ctx,false,async(db,p)=>{
       const policy=(await crewContext(db,{actor:ctx.actor,policy:p})).policy;
       const [target]=await targets(db,ctx.actor,'client',{clientId});
@@ -270,7 +286,7 @@ export const customerResolvers={
     archiveProperty:staff(op('OPS008','client',['requestId','clientId','propertyId','expectedRevision'],property,true),crm.archiveProperty),
     restoreProperty:staff(op('OPS008','client',['requestId','clientId','propertyId','expectedRevision'],property,true),crm.restoreProperty),
     bulkTagClients:staff(op('OPS013','clients',['requestId','clientIds','add','remove'],[],true),crm.bulkTagClients),
-    publishBookingForm:staff(op('OPS023','tenant',['commandId','formId','expectedVersion','name','slug','bookingType','approvalRequired','accentColor','logoUpload','timezone','pages','serviceIds','serviceArea','allowedPostalCodes','workWindows','leadMinutes','slotIntervalMinutes','isDefault','visibleInHub'],published,true),intake.publishIntakeForm),
+    publishBookingForm:staff(op('OPS023','tenant',['commandId','formId','expectedVersion','name','slug','bookingType','approvalRequired','accentColor','logoUpload','timezone','pages','serviceIds','serviceArea','serviceRadius','allowedPostalCodes','workWindows','leadMinutes','slotIntervalMinutes','isDefault','visibleInHub'],published,true),intake.publishIntakeForm),
     setBookableService:staff(op('OPS029','tenant',['commandId','serviceId','name','description','unitPriceMinor','durationMinutes','quantityAllowed','published'],service,true),
       (db,a,i:booking.ServiceInput)=>booking.setBookableService(db,a.tenantId,i)),
     convertRequest:staff(op('OPS034','request',['requestId','target','startsAt','memberId','commandId','formId'],['requestId','targetId','target'],true),intake.convertIntakeRequest),

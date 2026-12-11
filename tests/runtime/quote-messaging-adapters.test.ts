@@ -36,7 +36,14 @@ test('production quote messaging sends real Resend and Twilio request formats, v
       return Response.json({ id: 'email-1', sid: 'sms-1' });
     };
     const messenger = new ProductionQuoteMessenger(),
-      db = {} as PoolClient;
+      db = {
+      getTransactionStatus: () => 'I',
+      query: async (sql: string) => {
+        if (sql.includes('FROM tenants')) return { rows: [] };
+        assert.match(sql, /fsm\.reserve_sms_segments/);
+        return { rows: [{ allowed: true }] };
+      },
+    } as unknown as PoolClient;
     const base = {
       tenantId: t,
       id,

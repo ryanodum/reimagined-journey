@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { configuredQuoteMessenger } from '../../../packages/connectors/src/quote-messenger.ts';
+import {prepareSms,nextSmsWindow} from '../../../packages/domains/src/comms-provisioning.ts';
+import { prepareDispatch } from '../../../packages/connectors/src/quote-messenger.ts';
 import { sendHubNotification } from '../../../packages/domains/src/client-hub-mail.ts';
 import { documentReplyRoute, liveNoticePolicy } from '../../../packages/domains/src/service-notices.ts';
 import { financialInvoiceTarget, financialPermission } from '../../../packages/domains/src/financial-staff.ts';
@@ -232,6 +233,10 @@ export async function drainInvoiceNotices(pool: Pool, t: string, instant = new D
       );
       return { worked: true };
     }
+    if(row.original_delivery_id) {
+      const due=await nextSmsWindow(db,t,instant);
+      if(due){await db.query('UPDATE invoice_notice_dispatch SET next_at=$3 WHERE tenant_id=$1 AND id=$2',[t,row.id,due]);return {worked:true};}
+    }
     // Persist the claim before a potentially non-idempotent SMS send. A missing response waits for its signed provider receipt.
     await db.query(
       "UPDATE invoice_notice_dispatch SET phase='claim',send_started_at=NULL,attempts=attempts+1,next_at=$3 WHERE tenant_id=$1 AND id=$2",
@@ -249,18 +254,20 @@ export async function drainInvoiceNotices(pool: Pool, t: string, instant = new D
       return;
     }
     await db.query('UPDATE invoice_notice_dispatch SET send_started_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2',[t,sms.id]);
-    return prior;
-  });
-  if (!started) return true;
-  await transaction(pool, t, async (db) => {
-    const prior = await next(db,t,now,sms.id);
-    if (!prior || prior.attempts !== started.attempts) return;
-    const sent = await configuredQuoteMessenger().send(db, {
-      ...sms,
+    const metered=await prepareSms(db,t,sms.id,sms.recipient,sms.body);
+    if(metered.address===undefined){await finish(db,t,sms.id,'failed','failed',null,metered.error);return;}
+    return prepareDispatch(db, {
+      ...sms,recipient:metered.address,
       channel: 'sms',
       callbackKind: 'invoice-notices',
       files: [],
     });
+  });
+  if(!started) return true;
+  const sent=await started(fn=>transaction(pool,t,fn));
+  await transaction(pool,t,async db=>{
+    const prior=await next(db,t,now,sms.id);
+    if(!prior || prior.attempts!==result.attempt) return;
     if (sent.state === 'sent') await finish(db, t, sms.id, 'accepted', 'sent', sent.providerRef, null);
     else if (sent.state === 'retryable' && prior.attempts < 8) {
       await db.query(

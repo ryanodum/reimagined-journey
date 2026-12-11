@@ -5,7 +5,7 @@ import { staffQuoteContext, requireFeature, invalid, conflict, denied, uuid } fr
 import { sealQuoteRevision } from './quotes-read.ts';
 import { assertQuoteAsset } from './quote-media.ts';
 import { renderSignedQuotePdf } from './quote-pdf.ts';
-import { quoteSenderAvailable } from '../../connectors/src/quote-messenger.ts';
+import { tenantSenderAvailable } from '../../connectors/src/quote-messenger.ts';
 
 export type QuoteChannel = 'email' | 'sms';
 export interface SendQuoteInput {
@@ -36,9 +36,9 @@ export async function quoteRecipient(
   quoteId: string
 ) {
   const result = await db.query<{ address: string; allowed: boolean; optedOut: boolean; country: string }>(
-    `SELECT m.normalized_value address,
+    `SELECT CASE WHEN $4='sms' THEN fsm.contact_phone(m.normalized_value,t.country) ELSE m.normalized_value END address,
    CASE WHEN $4='email' THEN coalesce((c.communication_preferences->>'emailAllowed')::boolean,true) ELSE coalesce((c.communication_preferences->>'smsAllowed')::boolean,false) END allowed,
-   EXISTS(SELECT FROM channel_suppressions s WHERE s.tenant_id=t.id AND s.address=m.normalized_value AND s.channel=$4 AND s.scope='all' AND s.resumed_at IS NULL) AS "optedOut",t.country
+   EXISTS(SELECT FROM channel_suppressions s WHERE s.tenant_id=t.id AND (s.address=m.normalized_value OR ($4='sms' AND fsm.contact_phone(s.address,t.country)=fsm.contact_phone(m.normalized_value,t.country))) AND s.channel=$4 AND s.scope='all' AND s.resumed_at IS NULL) AS "optedOut",t.country
    FROM contacts c JOIN tenants t ON t.id=c.tenant_id JOIN contact_methods m ON (m.tenant_id,m.contact_id)=(c.tenant_id,c.id)
    JOIN quotes q ON q.tenant_id=c.tenant_id AND q.client_id=c.client_id AND q.id=$5
    WHERE (NOT EXISTS(SELECT FROM property_contacts pc WHERE pc.tenant_id=c.tenant_id AND pc.contact_id=c.id) OR
@@ -106,7 +106,7 @@ export async function sendQuote(
       communication: {
         purposeAllowed: !!recipient.allowed && region,
         optedOut: recipient.optedOut,
-        verifiedSender: quoteSenderAvailable(t, raw.channel)
+        verifiedSender: await tenantSenderAvailable(db, t, raw.channel)
       }
     }
   };

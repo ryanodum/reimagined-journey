@@ -32,6 +32,7 @@ import {mediaLibrarySchema,mediaLibraryResolvers,registerMediaLibraryRoutes} fro
 import {invoiceImportSchema,invoiceImportResolvers,registerInvoiceImports} from './invoice-imports.ts';
 import {financialSchema,financialResolvers} from './financial.ts';
 import { registerHealth } from './health.ts';
+import { registerCommsProvisioning } from './comms-provisioning.ts';
 import {registerInvoiceCheckout,InvoiceRailError} from './invoice-checkout.ts';
 import { CrmError } from '../../../packages/domains/src/crm.ts';
 import {WorkError} from '../../../packages/domains/src/workforce-access.ts';
@@ -391,6 +392,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     return actor;
   }
   const staffSession=async(request:FastifyRequest):Promise<ApiContext>=>({actor:await staffActor(request),appPool,transport:tls(request)?'tls':'authenticated_service'});
+  registerCommsProvisioning(app,staffSession,appPool);
   registerInvoiceCheckout(app,publicPool,staffSession);
   registerQuoteMedia(app,staffSession);
   registerFieldSync(app,staffSession);
@@ -477,7 +479,16 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
   });
   const graphActors = new WeakMap<FastifyRequest, ApiContext['actor']>();
   app.post<{Body:GraphBody}>(GRAPHQL_PATH,{
-    schema:{body:graphSchema},bodyLimit:3500000,
+    schema:{body:graphSchema},bodyLimit:18_000_000,
+    errorHandler(error, request, reply) {
+      if ((error as { statusCode?: number }).statusCode === 413) {
+        // Drain without buffering so a client still writing its body can read the 413.
+        reply.removeHeader('connection');
+        request.raw.resume();
+        return failure(reply,413,'PAYLOAD_TOO_LARGE','Upload exceeds the maximum allowed file size.');
+      }
+      throw error;
+    },
     onRequest:async request=>{graphActors.set(request,await staffActor(request));}
   },async (request,reply) => {
     const actor = graphActors.get(request)!;
@@ -500,7 +511,7 @@ export async function buildServer(options: ApiOptions): Promise<FastifyInstance>
     if (documentError) throw documentError;
     const result=await yoga.fetch('http://api.local'+GRAPHQL_PATH,{
       method:'POST',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify(request.body)
-    },{actor,appPool,transport:tls(request)?'tls':'authenticated_service',
+    },{staffRequest:request,actor,appPool,transport:tls(request)?'tls':'authenticated_service',
         extendCommandTimeout:()=>extendCommandTimeout(request)});
     const retryAfter=result.headers.get('retry-after');
     if (retryAfter) reply.header('retry-after',retryAfter);

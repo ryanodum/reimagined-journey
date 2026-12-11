@@ -6,7 +6,7 @@ import type {
   QuoteBrand,
   PublicLine,
   PublicQuote,
-  AttachSignature,
+  AttachSignature as ClientSignature,
   QuoteActionResult,
 } from '../../contracts/src/quote-proposal.ts';
 export type {
@@ -17,7 +17,6 @@ export type {
   QuoteBrand,
   PublicLine,
   PublicQuote,
-  AttachSignature,
   QuoteActionResult,
 } from '../../contracts/src/quote-proposal.ts';
 import type { TrustedPolicyContext } from '../../policy/src/index.ts';
@@ -45,7 +44,9 @@ export type PublicQuoteSnapshot = Omit<PublicQuote, 'lines' | 'totalMinor' | 'de
   totalMinor: string;
   depositMinor: string;
 };
-export type ApproveQuoteInput = QuoteKey & {
+export type SignatureAttribution = { ipAddress?: string | null; userAgent?: string | null };
+export type AttachSignature = ClientSignature & SignatureAttribution;
+export type ApproveQuoteInput = QuoteKey & SignatureAttribution & {
   selectedOptionId?: string | null;
   selectedIds?: string[] | null;
   consent?: boolean;

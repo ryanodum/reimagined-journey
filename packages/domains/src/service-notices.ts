@@ -10,8 +10,8 @@ import {
 import { configuredBookingRoutes } from './booking-routing.ts';
 import { withCurrentCrews } from './dispatch-read.ts';
 import { memberPolicyColumns, policyFromMemberRow, type LiveRow } from './member-policy.ts';
-import { clientPolicyTarget } from './crm.ts';
-import { quoteSenderAvailable, noticeSmsSender } from '../../connectors/src/quote-messenger.ts';
+import { clientPolicyTarget, normalizePhoneE164 } from './crm.ts';
+import { tenantSenderAvailable, tenantSmsSender } from '../../connectors/src/quote-messenger.ts';
 import { seal, sha } from './receptionist-core.ts';
 import { requireHubOrigin } from './hub-origin.ts';
 const emptyBrand = {displayName:'Client Hub',logoUrl:null,primaryColor:null,accentColor:null,phone:null,email:null,website:null};
@@ -74,7 +74,7 @@ const mail = (v: string) => {
 export function sameCountryNumber(value: string, country: string) {
   if (!['US', 'CA', 'GB'].includes(country)) return null;
   try {
-    const phone = parsePhoneNumberFromString(value, country as CountryCode);
+    const phone = parsePhoneNumberFromString(normalizePhoneE164(value,country), country as CountryCode);
     return phone?.isValid() && phone.country === country ? phone.number : null;
   } catch {
     return null;
@@ -169,12 +169,12 @@ export async function eligibleRecipient(
       optout: boolean;
       billing: boolean;
     }>(
-      `SELECT c.id,c.display_name name,m.normalized_value address,t.country,c.billing_contact billing,coalesce((c.communication_preferences->>CASE WHEN $4='email' THEN 'emailAllowed' ELSE 'smsAllowed' END)::boolean,$4='email') AND coalesce(pref.allowed,true) allowed,EXISTS(SELECT FROM channel_suppressions sup WHERE sup.tenant_id=c.tenant_id AND sup.address=m.normalized_value AND sup.channel=$4 AND sup.scope='all' AND sup.resumed_at IS NULL) optout FROM contacts c JOIN tenants t ON t.id=c.tenant_id JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(c.tenant_id,c.id) LEFT JOIN contact_notice_preferences pref ON pref.tenant_id=c.tenant_id AND pref.contact_id=c.id AND pref.purpose=$5 WHERE c.tenant_id=$1 AND c.client_id=$2 AND c.id=$3 AND m.kind=CASE WHEN $4='email' THEN 'email' ELSE 'phone' END ORDER BY m.is_primary DESC,m.id LIMIT 1`,
+      `SELECT c.id,c.display_name name,m.normalized_value address,t.country,c.billing_contact billing,coalesce((c.communication_preferences->>CASE WHEN $4='email' THEN 'emailAllowed' ELSE 'smsAllowed' END)::boolean,$4='email') AND coalesce(pref.allowed,true) allowed,EXISTS(SELECT FROM channel_suppressions sup WHERE sup.tenant_id=c.tenant_id AND (sup.address=m.normalized_value OR ($4='sms' AND fsm.contact_phone(sup.address,t.country)=fsm.contact_phone(m.normalized_value,t.country))) AND sup.channel=$4 AND sup.scope='all' AND sup.resumed_at IS NULL) optout FROM contacts c JOIN tenants t ON t.id=c.tenant_id JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(c.tenant_id,c.id) LEFT JOIN contact_notice_preferences pref ON pref.tenant_id=c.tenant_id AND pref.contact_id=c.id AND pref.purpose=$5 WHERE c.tenant_id=$1 AND c.client_id=$2 AND c.id=$3 AND m.kind=CASE WHEN $4='email' THEN 'email' ELSE 'phone' END ORDER BY m.is_primary DESC,m.id LIMIT 1`,
       [t, client, uuid(contact), channel, purpose]
     )
   ).rows[0];
   if (!r) return null;
-  const normalized = channel === 'sms' ? sameCountryNumber(r.address, r.country) : r.address;
+  const normalized = channel === 'sms' ? sameCountryNumber(r.address.replace(/^00/,'+'), r.country) : r.address;
   if (!normalized) return null;
   return {
     ...r,
@@ -182,7 +182,7 @@ export async function eligibleRecipient(
     consent: {
       purposeAllowed: r.allowed,
       optedOut: r.optout,
-      verifiedSender: quoteSenderAvailable(t, channel),
+      verifiedSender: await tenantSenderAvailable(db, t, channel),
     },
   };
 }
@@ -607,7 +607,7 @@ export async function configureNotices(
       p,
       'CC-013',
       { tenantId: t, id: t },
-      { purposeAllowed: true, optedOut: false, verifiedSender: quoteSenderAvailable(t, 'email') }
+      { purposeAllowed: true, optedOut: false, verifiedSender: await tenantSenderAvailable(db, t, 'email') }
     );
   if (i.officePhone && !sameCountryNumber(i.officePhone, p.account.country))
     deny('INVALID_INPUT', 'Choose a local office callback number.');
@@ -1042,7 +1042,7 @@ export async function createServiceDelivery(
       {
         ...i.extra,
         workType: type,
-        smsFrom: i.channel === 'sms' ? noticeSmsSender(t, p.account.country) : null,
+        smsFrom: i.channel === 'sms' ? await tenantSmsSender(db,t, p.account.country) : null,
       },
     ]
   );
@@ -1104,7 +1104,7 @@ export async function noticeUpload(
   decide(p, 'CC-014', await clientTarget(db, t, i.clientId), {
     purposeAllowed: true,
     optedOut: false,
-    verifiedSender: quoteSenderAvailable(t, 'email'),
+    verifiedSender: await tenantSenderAvailable(db, t, 'email'),
   });
   if (
     typeof i.base64 !== 'string' ||

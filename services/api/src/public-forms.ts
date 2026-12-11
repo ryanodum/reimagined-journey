@@ -12,8 +12,8 @@ import type { SlotInput } from '../../../packages/domains/src/booking.ts';
 import { currentReferralForm } from '../../../packages/domains/src/referrals.ts';
 import { readBrandLogo } from '../../../packages/domains/src/brand-logo.ts';
 import { randomUUID } from 'node:crypto';
-import {configuredPlaces} from '../../../packages/connectors/src/places.ts';
-import { registerPublicAddresses } from './public-addresses.ts';
+import {geocodeAddress, type GeocodeAddress} from '../../../packages/connectors/src/places.ts';
+import { registerPublicAddresses, verifyTurnstileToken, captchaFailed } from './public-addresses.ts';
 import { setUploadTenant, streamedUploadLimit } from './upload-limit.ts';
 import { admit } from './budget.ts';
 
@@ -28,7 +28,7 @@ const point=object({latitude:lat,longitude:lon,postalCode:string},['latitude','l
 const slotsBody=object({fromDay:string,days:{type:'integer',minimum:1,maximum:31},firstAvailableDay:{type:'boolean'},latitude:lat,longitude:lon,postalCode:string,
   services:serviceList,memberId:uuid},['fromDay','days','latitude','longitude','services']);
 export const submission=object({
-  submissionKey:uuid, version:{type:'integer',minimum:1},name:string,email:string,phone:string,summary:{type:'string',maxLength:5000},
+  turnstileToken:{type:'string'},submissionKey:uuid, version:{type:'integer',minimum:1},name:string,email:string,phone:string,summary:{type:'string',maxLength:5000},
   address:object({line:string,city:string,region:string,postalCode:string,country:string,latitude:lat,longitude:lon},['line','city','country','latitude','longitude']),
   referralCode:{type:'string',maxLength:128},answers:{type:'object',maxProperties:10000},utm:object({source:string,medium:string,campaign:string,term:string,content:string},[]),
   photos:{type:'array',maxItems:10,items:object({questionId:uuid,name:string,mimeType:string,base64:{type:'string',maxLength:13333336}},
@@ -103,37 +103,24 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
   };
   // The address provider gets only a verified tenant, derived from the published link.
   registerPublicAddresses(app,checkForm);
-  app.post<{Params:Token;Body:{line:string;city:string;region?:string;postalCode?:string;country:string}}>(
-    '/public/forms/:token/addresses/geocode',{schema:{params,body:object({line:{...string,minLength:1,maxLength:255},
+  app.post<{Params:Token;Body:GeocodeAddress & {turnstileToken?:string}}>(
+    '/public/forms/:token/addresses/geocode',{schema:{params,body:object({turnstileToken:{type:'string'},line:{...string,minLength:1,maxLength:255},
       city:{...string,minLength:1,maxLength:100},region:string,postalCode:string,country:{type:'string',pattern:'^[A-Z]{2}$'}},['line','city','country'])}},
     async(req,reply)=>{
-      await checkBudget(requestSource(req));
+      const ip = requestSource(req);
+      await checkBudget(ip);
       const form=await published(req.params.token,'OPS030',[],async(_db,f)=>({id:f.id,tenantId:f.tenantId}));
-      const budget=await admit(pool,'booking_form','geocode/'+form.id,6);
+      const visitor=await admit(pool,'login_source','geocode-ip|'+ip+'|'+form.id,10);
+      if (!visitor.allowed) throw new PublicLimit(visitor.wait_seconds);
+      if (!await verifyTurnstileToken(req.body.turnstileToken,ip)) return reply.code(403).send(captchaFailed);
+      const budget=await admit(pool,'booking_form','geocode/'+form.id,1);
       if (!budget.allowed) throw new PublicLimit(budget.wait_seconds);
-      const tenantId=form.tenantId,session=randomUUID(),places=configuredPlaces();
+      const tenantId=form.tenantId,session=randomUUID();
       const unresolved=(mapCenter:unknown=null)=>reply.code(422).send({mapCenter,error:{code:'ADDRESS_UNRESOLVED',message:'We could not pinpoint this address. Place the pin on the map or use your current location.'}});
       const ctx={tenantId,connectionId:'public-places',actorGrantId:'published-intake',idempotencyKey:session,correlationId:req.id,
         deadline:new Date(Date.now()+8000).toISOString()};
-      const {line,city,region,postalCode,country}=req.body;
-      const normalized=(s:string)=>s.toLowerCase().trim().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-      const street=line.replace(/(?:,?\s+(?:apt\.?|apartment|suite|ste\.?|unit)\s*#?\s*[a-z0-9-]+|,?\s+#[a-z0-9-]+)$/i,'');
-      const suffixes:Record<string,string>={st:'street',rd:'road',ave:'avenue',blvd:'boulevard',ln:'lane',dr:'drive',ct:'court'};
-      const streetKey=(value:string)=>normalized(value).replace(/\b(st|rd|ave|blvd|ln|dr|ct)$/i,abbr=>suffixes[abbr]);
-      const search=await places.autocomplete(ctx,{input:[street,city,region,postalCode].filter(Boolean).join(' '),countries:[country],session});
-      if (!search.ok) return unresolved();
-      for (const suggestion of search.value.suggestions.slice(0,3)) {
-        const result=await places.place(ctx,{placeId:suggestion.placeId,session});
-        if (!result.ok) return unresolved();
-        if ( result.value.country===country && normalized(result.value.city)===normalized(city) &&
-            streetKey(result.value.line)===streetKey(street) && (!postalCode || normalized(postalCode)===normalized(result.value.postalCode)))
-          return {point:result.value.point};
-      }
-      // A locality result only centers the map. The homeowner chooses the actual property pin.
-      const locality=await places.autocomplete(ctx,{input:[city,region].filter(Boolean).join(' '),countries:[country],session});
-      const suggestion=locality.ok && locality.value.suggestions[0];
-      const center=suggestion && await places.place(ctx,{placeId:suggestion.placeId,session});
-      return unresolved(center && center.ok ? center.value.point : null);
+      const result = await geocodeAddress(ctx,req.body,session);
+      return result.point ? {point:result.point} : unresolved(result.mapCenter);
     });
   app.get<{Params:Token}>('/public/forms/:token/logo',{schema:{params}},async(req,reply)=>{
     await checkBudget(requestSource(req));
@@ -176,8 +163,10 @@ export function registerPublicForms(app:FastifyInstance,pool:Pool) {
     preParsing:streamedUploadLimit(),
     onRequest:async req=>{setUploadTenant(req, await checkForm(req.params.token,requestSource(req)));}
   },async(req,reply)=>{
-    await published(req.params.token,req.body.booking?'OPS028':'OPS024',Object.keys(req.body),async()=>undefined);
-    const result=await submitIntake(pool,req.params.token,req.body,async form=>{
+    const {turnstileToken,...input} = req.body;
+    if (!await verifyTurnstileToken(turnstileToken,requestSource(req))) return reply.code(403).send(captchaFailed);
+    await published(req.params.token,input.booking?'OPS028':'OPS024',Object.keys(input),async()=>undefined);
+    const result=await submitIntake(pool,req.params.token,input,async form=>{
       const caller=await admit(pool,'booking_source',requestSource(req),1);
       if(!caller.allowed)throw new PublicLimit(caller.wait_seconds);
       const formBudget=await admit(pool,'booking_form',form,1);

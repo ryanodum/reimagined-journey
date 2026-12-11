@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { TeamActor } from './team.ts';
 import { digest } from './intake-validation.ts';
-import { parseTable } from './crm-file-formats.ts';
+import { parseTable, currencyMinor, csvDate, csvIssue, errorReportCsv, detectSource, mapHeaders } from './crm-file-formats.ts';
 import { pricingAdmin, quoteUuid } from './pricebook.ts';
 import { bad, bps, minor,signedMinor, quantityUnits, priceQuote, QuotePricingError } from './quote-pricing.ts';
 
@@ -23,7 +23,7 @@ const columns = [
   'status',
   'approvedAt'
 ] as const;
-const allowed: Set<string> = new Set(columns);
+
 type Column = (typeof columns)[number];
 type CsvRow = Partial<Record<Column, string>>;
 interface Line {
@@ -72,7 +72,7 @@ function instant(value: string | undefined) {
   if (value.length === 10 && iso.slice(0, 10) !== value) bad('Use a valid calendar date.');
   return iso;
 }
-export function parseQuoteCsv(csv: unknown): CsvRow[] {
+export function parseQuoteCsv(csv: unknown, defaultCurrency = 'USD', raw?: string[][]): CsvRow[] {
   if (typeof csv !== 'string' || !csv.length) bad('Choose a nonempty CSV file.');
   let parsed: string[][];
   try {
@@ -80,21 +80,81 @@ export function parseQuoteCsv(csv: unknown): CsvRow[] {
   } catch (e) {
     bad((e as Error).message);
   }
-  const [head, ...rows] = parsed;
-  if (!head || !rows.length || rows.length > 5000) bad('Import between 1 and 5000 data rows.');
-  if (new Set(head).size !== head.length || head.some((k) => !allowed.has(k)))
-    bad('CSV contains an unsupported or duplicate column.');
+  const [headers, ...rows] = parsed;
+  if (!headers || !rows.length) bad('Include a header and at least one quote.');
+  if (raw) raw.push(...rows);
+  const native = detectSource(headers, columns) === 'fieldwork';
+  const head = mapHeaders(headers, columns, {
+    quoteNumber: ['quote #', 'estimate number', 'estimate #'],
+    clientName: ['customer name', 'client', 'customer'],
+    clientEmail: ['email', 'customer email'],
+    itemName: ['line item', 'product/service', 'service name', 'title'],
+    unitPrice: ['price', 'rate'],
+    total: ['quote total', 'estimate total', 'amount'],
+    unitCost: ['cost'],
+    issuedAt: ['issued date', 'quote date', 'estimate date'],
+    approvedAt: ['approved date', 'accepted date'],
+    quantity: ['qty']
+  });
   if (
-    !['quoteNumber', 'currency', 'itemName', 'quantity', 'unitPriceMinor'].every((k) => head.includes(k)) ||
-    !['clientId', 'clientEmail', 'clientName'].some((k) => head.includes(k))
+    new Set(head.filter(Boolean)).size !== head.filter(Boolean).length ||
+    !head.includes('quoteNumber') ||
+    !['clientId', 'clientName', 'clientEmail'].some((f) => head.includes(f)) ||
+    !['total', 'unitPrice', 'unitPriceMinor'].some((f) => head.includes(f)) ||
+    (native && !['currency', 'itemName', 'quantity'].every((f) => head.includes(f)))
   )
-    bad('CSV needs quoteNumber, customer identifier, currency, itemName, quantity, and unitPriceMinor.');
-  return rows.map((row, index) => {
-    if (row.length !== head.length) bad('Invalid column count at row ' + (index + 2) + '.');
-    return Object.fromEntries(head.map((k, i) => [k, row[i].trim()])) as CsvRow;
+    bad('Missing, duplicate or unsupported quote, customer, item or price column.');
+  return rows.map((values, index) => {
+    try {
+      if (values.length !== head.length) bad('Wrong number of columns.');
+      const row = Object.fromEntries(head.flatMap((k, i) => (k ? [[k, values[i].trim()]] : [])));
+      if (!native) row.currency ||= defaultCurrency;
+      const digits = new Intl.NumberFormat('en', {
+        style: 'currency',
+        currency: row.currency
+      }).resolvedOptions().maximumFractionDigits;
+      if (row.total && !row.unitPrice && !row.unitPriceMinor) {
+        if (row.quantity && Number(row.quantity) !== 1)
+          bad('Supply a unit price for a quantity other than one.');
+        row.unitPrice = row.total;
+      }
+      delete row.total;
+      if ('unitPrice' in row) {
+        row.unitPriceMinor = currencyMinor(row.unitPrice, digits);
+        delete row.unitPrice;
+      }
+      if ('unitCost' in row) {
+        row.unitCostMinor = currencyMinor(row.unitCost || '0', digits);
+        delete row.unitCost;
+      }
+      if (!native) {
+        row.itemName ||= row.description || 'Quote ' + row.quoteNumber;
+        row.quantity ||= '1';
+      }
+      for (const key of ['issuedAt', 'approvedAt'])
+        if (row[key] && !row[key].includes('T')) row[key] = csvDate(row[key]);
+      if (row.status) {
+        const status = row.status.toLowerCase().replaceAll(' ', '_');
+        row.status =
+          (
+            { sent: 'awaiting_response', accepted: 'approved', declined: 'archived' } as Record<
+              string,
+              string
+            >
+          )[status] || status;
+      }
+      if (row.clientId) quoteUuid(row.clientId);
+      return row as CsvRow;
+    } catch (error) {
+      const issue = csvIssue(index + 2, values, error);
+      throw Object.assign(
+        new QuotePricingError('INVALID_INPUT', 'Row ' + issue.rowNumber + ': ' + issue.error),
+        { errors: [issue], errorReportCsv: errorReportCsv([issue]) }
+      );
+    }
   });
 }
-async function prepare(db: PoolClient, t: string, rows: CsvRow[]) {
+async function prepare(db: PoolClient, t: string, rows: CsvRow[], raw?: string[][]) {
   const identifiers = new Map<string, Set<string>>();
   function record(key: string, id: string) {
     const v = identifiers.get(key) ?? new Set<string>();
@@ -128,55 +188,64 @@ async function prepare(db: PoolClient, t: string, rows: CsvRow[]) {
   const groups = new Map<string, BatchQuote>(),
     resolved: string[] = [];
   for (const [index, row] of rows.entries()) {
-    const keys = [
-      row.clientId && 'i' + row.clientId.toLowerCase(),
-      row.clientEmail && 'e' + row.clientEmail.toLowerCase(),
-      row.clientName && 'n' + row.clientName.toLowerCase()
-    ].filter((v): v is string => !!v);
-    if (!keys.length) bad('Missing customer identifier at row ' + (index + 2) + '.');
-    const matches = keys.map((k) => identifiers.get(k) ?? new Set<string>());
-    const matching = [...matches[0]].filter((cid) => matches.every((set) => set.has(cid)));
-    if (matching.length !== 1) bad('Customer match is missing or ambiguous at row ' + (index + 2) + '.');
-    const clientId = matching[0],
-      number = str(row.quoteNumber, 100, 'quote number'),
-      currency = str(row.currency, 3, 'currency');
-    if (!/^[A-Z]{3}$/.test(currency)) bad('Use a three-letter currency code.');
-    const status = row.status || 'draft',
-      issuedAt = instant(row.issuedAt),
-      approvedAt = instant(row.approvedAt);
-    if (
-      !['draft', 'awaiting_response', 'approved', 'archived'].includes(status) ||
-      (status === 'approved' && !approvedAt) ||
-      (status !== 'approved' && approvedAt)
-    )
-      bad('Invalid historical quote status or approval date.');
-    if (approvedAt && issuedAt && approvedAt < issuedAt) bad('Approval cannot precede issue.');
-    const q = groups.get(number) ?? { number, clientId, currency, status, issuedAt, approvedAt, lines: [] };
-    if (
-      q.clientId !== clientId ||
-      q.currency !== currency ||
-      q.status !== status ||
-      q.issuedAt !== issuedAt ||
-      q.approvedAt !== approvedAt
-    )
-      bad('Rows for a quote must use matching customer, currency, status and dates.');
-    if (q.lines.length === 100) bad('A quote supports at most 100 line items.');
-    const line = {
-      position: q.lines.length + 1,
-      name: str(row.itemName, 500, 'line name'),
-      description: row.description ? str(row.description, 5000, 'description') : null,
-      quantity: row.quantity ?? '',
-      unitPriceMinor: row.unitPriceMinor ?? '',
-      unitCostMinor: row.unitCostMinor || '0',
-      taxBps: percentage(row.taxBps),
-      discountBps: percentage(row.discountBps)
-    };
-    quantityUnits(line.quantity);
-    signedMinor(line.unitPriceMinor);
-    minor(line.unitCostMinor);
-    q.lines.push(line);
-    groups.set(number, q);
-    resolved.push(clientId);
+    try {
+      const keys = [
+        row.clientId && 'i' + row.clientId.toLowerCase(),
+        row.clientEmail && 'e' + row.clientEmail.toLowerCase(),
+        row.clientName && 'n' + row.clientName.toLowerCase()
+      ].filter((v): v is string => !!v);
+      if (!keys.length) bad('Missing customer identifier at row ' + (index + 2) + '.');
+      const matches = keys.map((k) => identifiers.get(k) ?? new Set<string>());
+      const matching = [...matches[0]].filter((cid) => matches.every((set) => set.has(cid)));
+      if (matching.length !== 1) bad('Customer match is missing or ambiguous at row ' + (index + 2) + '.');
+      const clientId = matching[0],
+        number = str(row.quoteNumber, 100, 'quote number'),
+        currency = str(row.currency, 3, 'currency');
+      if (!/^[A-Z]{3}$/.test(currency)) bad('Use a three-letter currency code.');
+      const status = row.status || 'draft',
+        issuedAt = instant(row.issuedAt),
+        approvedAt = instant(row.approvedAt);
+      if (
+        !['draft', 'awaiting_response', 'approved', 'archived'].includes(status) ||
+        (status === 'approved' && !approvedAt) ||
+        (status !== 'approved' && approvedAt)
+      )
+        bad('Invalid historical quote status or approval date.');
+      if (approvedAt && issuedAt && approvedAt < issuedAt) bad('Approval cannot precede issue.');
+      const q = groups.get(number) ?? { number, clientId, currency, status, issuedAt, approvedAt, lines: [] };
+      if (
+        q.clientId !== clientId ||
+        q.currency !== currency ||
+        q.status !== status ||
+        q.issuedAt !== issuedAt ||
+        q.approvedAt !== approvedAt
+      )
+        bad('Rows for a quote must use matching customer, currency, status and dates.');
+      if (q.lines.length === 100) bad('A quote supports at most 100 line items.');
+      const line = {
+        position: q.lines.length + 1,
+        name: str(row.itemName, 500, 'line name'),
+        description: row.description ? str(row.description, 5000, 'description') : null,
+        quantity: row.quantity ?? '',
+        unitPriceMinor: row.unitPriceMinor ?? '',
+        unitCostMinor: row.unitCostMinor || '0',
+        taxBps: percentage(row.taxBps),
+        discountBps: percentage(row.discountBps)
+      };
+      quantityUnits(line.quantity);
+      signedMinor(line.unitPriceMinor);
+      minor(line.unitCostMinor);
+      q.lines.push(line);
+      groups.set(number, q);
+      resolved.push(clientId);
+    } catch (error) {
+      if (!(error instanceof QuotePricingError)) throw error;
+      const issue = csvIssue(index + 2, raw?.[index] ?? Object.values(row), error);
+      throw Object.assign(new QuotePricingError(error.code, 'Row ' + issue.rowNumber + ': ' + issue.error), {
+        errors: [issue],
+        errorReportCsv: errorReportCsv([issue])
+      });
+    }
   }
   for (const q of groups.values()) priceQuote(q.lines.map((l) => ({ ...l, id: String(l.position) })));
   const existing = await db.query(
@@ -190,6 +259,7 @@ async function prepare(db: PoolClient, t: string, rows: CsvRow[]) {
     );
   return { groups, resolved };
 }
+
 const summarySql = `SELECT id AS "transferId",status,(mapping->>'quoteCount')::int AS "quoteCount",(mapping->>'rowCount')::int AS "rowCount"
  FROM data_transfers WHERE tenant_id=$1 AND kind='quotes' AND direction='import'`;
 async function lookup(db: PoolClient, t: string, id: string) {
@@ -204,8 +274,9 @@ export async function quoteImportHistory(db: PoolClient, a: TeamActor) {
 }
 export async function stageQuoteCsv(db: PoolClient, a: TeamActor, input: { commandId: string; csv: string }) {
   await pricingAdmin(db, a, true);
+  const raw: string[][] = [];
   const id = quoteUuid(input.commandId),
-    rows = parseQuoteCsv(input.csv),
+    rows = parseQuoteCsv(input.csv,(await db.query('SELECT currency FROM tenants WHERE id=$1',[a.tenantId])).rows[0].currency,raw),
     hash = digest(input.csv);
   const prior = (
     await db.query(
@@ -218,7 +289,7 @@ export async function stageQuoteCsv(db: PoolClient, a: TeamActor, input: { comma
       throw new QuotePricingError('CONFLICT', 'Import ID was already used.');
     return lookup(db, a.tenantId, id);
   }
-  const { groups, resolved } = await prepare(db, a.tenantId, rows),
+  const { groups, resolved } = await prepare(db, a.tenantId, rows,raw),
     meta = { quoteCount: groups.size, rowCount: rows.length };
   await db.query(
     `INSERT INTO data_transfers(tenant_id,id,actor_id,kind,direction,file_format,status,object_key,content_sha256,mapping,idempotency_key)

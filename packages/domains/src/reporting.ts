@@ -278,6 +278,7 @@ export async function buildScopedReportSource(db: PoolClient, p: TrustedPolicyCo
     provenanceValues,provenanceSql: `SELECT DISTINCT id FROM (${filtered}) permitted` };
 }
 export async function expenseFilterChoices(db: PoolClient, policy: TrustedPolicyContext) {
+  await db.query("SET LOCAL statement_timeout = '15000ms'");
   const source = await buildScopedReportSource(db, policy, {
     dataset: 'expenses', columns: ['workerId', 'workerName', 'jobId', 'jobName', 'accountingCode']
   });
@@ -337,6 +338,7 @@ export async function runReport(db: PoolClient, p: TrustedPolicyContext, input: 
     );
     return result.rows[0];
   }
+  await db.query("SET LOCAL statement_timeout = '15000ms'");
   const data = await roll(false);
   const benchmark = input.includeAccountBenchmark ? (await roll(true)).summary : null;
   if (d.hasVoidRows && money) {

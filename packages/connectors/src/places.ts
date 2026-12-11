@@ -1,5 +1,22 @@
 import type { Context, MapsPort, Result } from '@fsm/contracts/provider-ports';
 
+// Bump an entry to the end on access; never extend its original expiry.
+export class MapsCache<T> {
+  private entries = new Map<string,{value:T;expires:number}>();
+  get(key:string):T | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.entries.delete(key);
+    if (entry.expires <= Date.now()) return;
+    this.entries.set(key,entry);
+    return entry.value;
+  }
+  set(key:string,value:T) {
+    this.entries.delete(key);
+    if (this.entries.size >= 5000) this.entries.delete(this.entries.keys().next().value!);
+    this.entries.set(key,{value,expires:Date.now()+86400000});
+  }
+}
 export interface Place {
   point: { latitude: number; longitude: number };
   address: string;
@@ -19,6 +36,38 @@ export function configuredPlaces(): AddressPort {
   if (mode === 'simulator') return localPlaces();
   if (mode === 'production') return googlePlaces(process.env.GOOGLE_PLACES_API_KEY ?? '');
   throw new Error('Invalid FSM_PLACES_MODE');
+}
+
+const cache = new MapsCache<Place['point']>();
+export type GeocodeAddress = Pick<Place,'country'|'city'|'line'> & Partial<Pick<Place,'region'|'postalCode'>>;
+export async function geocodeAddress(ctx:Context,address:GeocodeAddress,session:string) {
+  const key = JSON.stringify([process.env.FSM_PLACES_MODE ?? process.env.NODE_ENV,
+    ...[address.country,address.region,address.postalCode,address.city,address.line].map(s=>s?.trim().toLowerCase().replace(/\s+/g,' ') ?? '')]);
+  const point = cache.get(key);
+  if (point) return {point};
+  const places = configuredPlaces();
+  const {line,city,region,postalCode,country}=address;
+  const normalized=(s:string)=>s.toLowerCase().trim().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const street=line.replace(/(?:,?\s+(?:apt\.?|apartment|suite|ste\.?|unit)\s*#?\s*[a-z0-9-]+|,?\s+#[a-z0-9-]+)$/i,'');
+  const suffixes:Record<string,string>={st:'street',rd:'road',ave:'avenue',blvd:'boulevard',ln:'lane',dr:'drive',ct:'court'};
+  const streetKey=(value:string)=>normalized(value).replace(/\b(st|rd|ave|blvd|ln|dr|ct)$/i,abbr=>suffixes[abbr]);
+  const search=await places.autocomplete(ctx,{input:[street,city,region,postalCode].filter(Boolean).join(' '),countries:[country],session});
+  if (!search.ok) return {mapCenter:null};
+  for (const suggestion of search.value.suggestions.slice(0,3)) {
+    const result=await places.place(ctx,{placeId:suggestion.placeId,session});
+    if (!result.ok) return {mapCenter:null};
+    if ( result.value.country===country && normalized(result.value.city)===normalized(city) &&
+        streetKey(result.value.line)===streetKey(street) && (!postalCode || normalized(postalCode)===normalized(result.value.postalCode)))
+    {
+      cache.set(key,result.value.point);
+      return {point:result.value.point};
+    }
+  }
+  // A locality result only centers the map. The homeowner chooses the actual property pin.
+  const locality=await places.autocomplete(ctx,{input:[city,region].filter(Boolean).join(' '),countries:[country],session});
+  const suggestion=locality.ok && locality.value.suggestions[0];
+  const center=suggestion && await places.place(ctx,{placeId:suggestion.placeId,session});
+  return {mapCenter:center && center.ok ? center.value.point : null};
 }
 
 const burlington = { city: 'Burlington', region: 'VT', country: 'US', postalCode: '05401' };

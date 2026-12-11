@@ -135,7 +135,7 @@ async function defer(db: PoolClient, t: string, id: string, reason: string) {
     [t, id, reason],
   );
 }
-/** Extend one live contract per transaction. A conflicting assignment backs off independently. */
+/** Extend one live contract per transaction. The materializer handles individual assignment conflicts. */
 export async function drainJobRecurrence(
   pool: Pool,
   tenantId: string,
@@ -165,14 +165,12 @@ export async function drainJobRecurrence(
             const row = (
               await db.query<{ advanced: boolean }>('SELECT fsm.fill_due_job_pattern($1) advanced', [p.id])
             ).rows[0];
-            // Check any deferrable reservation conflicts inside the savepoint.
-            await db.query('SET CONSTRAINTS ALL IMMEDIATE');
             outcome = row.advanced ? 'advanced' : 'idle';
           } catch (e) {
             const code = (e as { code?: string }).code;
-            if (code !== '23P01' && code !== '22023') throw e;
+            if (code !== '22023') throw e;
             await db.query('ROLLBACK TO calendar_batch');
-            await defer(db, tenantId, p.id, code === '23P01' ? 'time_conflict' : 'invalid_pattern');
+            await defer(db, tenantId, p.id, 'invalid_pattern');
             outcome = 'deferred';
           }
           await db.query('RELEASE calendar_batch');

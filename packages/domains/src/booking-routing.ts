@@ -1,3 +1,5 @@
+import { MapsCache } from '../../connectors/src/places.ts';
+
 export interface BookingPoint {
   latitude: number;
   longitude: number;
@@ -69,9 +71,35 @@ export class GoogleBookingRoutes implements BookingRoutes {
     return Math.ceil(Number(match[1]));
   }
 }
+class CachedGoogleRoutes extends GoogleBookingRoutes {
+  private durations = new MapsCache<number | null>();
+  private paths = new MapsCache<BookingPoint[]>();
+  private key(from:BookingPoint,to:BookingPoint) {
+    return [from.latitude,from.longitude,to.latitude,to.longitude].map(n=>n.toFixed(4)).join(',');
+  }
+  override async seconds(from:BookingPoint,to:BookingPoint) {
+    const key = this.key(from,to), hit = this.durations.get(key);
+    if (hit !== undefined) return hit;
+    const duration = await super.seconds(from,to);
+    this.durations.set(key,duration);
+    return duration;
+  }
+  override async path(from:BookingPoint,to:BookingPoint) {
+    const key = this.key(from,to), hit = this.paths.get(key);
+    if (hit) return structuredClone(hit);
+    const path = await super.path(from,to);
+    this.paths.set(key,structuredClone(path));
+    return path;
+  }
+}
+let google: {key:string;routes:CachedGoogleRoutes} | undefined;
 export function configuredBookingRoutes() {
   const mode = process.env.FSM_ROUTES_MODE ?? 'simulator';
   if (mode === 'simulator') return new LocalBookingRoutes();
-  if (mode === 'google') return new GoogleBookingRoutes(process.env.GOOGLE_ROUTES_API_KEY ?? '');
+  if (mode === 'google') {
+    const key = process.env.GOOGLE_ROUTES_API_KEY ?? '';
+    if (!google || google.key !== key) google = {key,routes:new CachedGoogleRoutes(key)};
+    return google.routes;
+  }
   throw new Error('FSM_ROUTES_MODE must be simulator or google');
 }

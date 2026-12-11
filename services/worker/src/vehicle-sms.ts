@@ -4,6 +4,7 @@ import {
   SimulatedArrivalSms,
   smsMode
 } from '../../../packages/connectors/src/vehicle-sms.ts';
+import { reserveSmsBody } from '../../../packages/domains/src/comms-provisioning.ts';
 import { reauthorizeArrival, verifiedVehicle, VehicleError } from '../../../packages/domains/src/vehicle.ts';
 import { vehicleTransaction } from '../../api/src/vehicle.ts';
 import { currentPolicy } from '../../api/src/staff-context.ts';
@@ -35,6 +36,10 @@ export async function drainVehicleArrivals(pool: Pool, tenant: string) {
         tenant,
         row.id
       ]);
+      return null;
+    }
+    if (!await reserveSmsBody(db, tenant, row.id, row.body)) {
+      await db.query("UPDATE vehicle_arrival_messages SET state='failed' WHERE tenant_id=$1 AND id=$2", [tenant, row.id]);
       return null;
     }
     await db.query(

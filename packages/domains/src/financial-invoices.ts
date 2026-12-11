@@ -154,7 +154,7 @@ export async function priceInvoice(db: PoolClient, i: IssueInput) {
         )
       ).rows
     : [];
-  return priceInvoiceSnapshot(i, { id: tax?.id ?? null, discount_order: tax?.discount_order ?? 'exempt_first', rates });
+  return priceInvoiceSnapshot(i, { id: tax?.id ?? null, discount_order: tax?.discount_order ?? 'proportional', rates });
 }
 
 /** Price an invoice against the resolved, dated tax configuration in its posting transaction. */

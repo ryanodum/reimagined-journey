@@ -4,6 +4,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { apiOrigin, graphPath, staffCookie } from '../../../../lib/origin';
 
 const paths: Record<string, string> = {
+  comms: '/v1/settings/comms',
+  commsSave: '/v1/settings/comms',
+  commsProvision: '/v1/settings/comms/twilio/provision',
+  commsRegister: '/v1/settings/comms/10dlc/submit',
+  commsSync: '/v1/settings/comms/10dlc/status',
+  commsUsage: '/v1/settings/comms/sms-usage',
   signup: '/v1/session/signup',
   'billing-checkout': '/v1/billing/checkout',
   'billing-portal': '/v1/billing/portal',
@@ -61,14 +67,16 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
   const token = request.cookies.get(staffCookie)?.value;
   const publicAction=['signup','login','workspaces','confirmLogin','recover','recoverPhone','confirmRecoveredPhone','resetPassword','invitationPreview','invitationAccept'].includes(action);
   if (!publicAction && !token) return error('Sign in to continue.', 401);
-  const method = action === 'connectStatus' ? 'GET' : 'POST';
+  const method = ['connectStatus','comms','commsUsage'].includes(action) ? 'GET' : action==='commsSave' ? 'PUT' : 'POST';
   const headers = new Headers({ ...signedIngressHeaders(request.headers, method, paths[action]), 'content-type': 'application/json' });
+  const ua=request.headers.get('user-agent');
+  if(ua) headers.set('user-agent',ua.slice(0,512));
   const expectedActor = request.headers.get(expectedWorkspaceHeader);
-  if (['graphql','billing-checkout','billing-portal'].includes(action) && expectedActor !== null) headers.set(expectedWorkspaceHeader, expectedActor);
+  if ((['graphql','billing-checkout','billing-portal'].includes(action) || action.startsWith('comms')) && expectedActor !== null) headers.set(expectedWorkspaceHeader, expectedActor);
   const trustedDevice=request.cookies.get('fw_owner_device')?.value;
   if((action==='login'||action==='switchLocation')&&trustedDevice)headers.set('x-fieldwork-device-trust',trustedDevice);
   if (!publicAction && token) headers.set('authorization', 'Bearer ' + token);
-  const maxBytes = action === 'graphql' ? 3500000 : 128000;
+  const maxBytes = action === 'graphql' ? 18_000_000 : 128000;
   if (Number(request.headers.get('content-length') ?? 0) > maxBytes)
     return error('Request is too large.', 413);
   const reader = request.body?.getReader();
@@ -107,13 +115,13 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
       await fetch(new URL('/v1/session/logout',apiOrigin()),{method:'POST',headers:close,body:'{}',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)}).catch(()=>{});
     }
   }
-  let deadline=20000;
-  if (action==='graphql' && /\b(?:bulkChangeSchedule|importInvoiceCsv|revertInvoiceImport)\b/.test(body)) {
+  let deadline=action==='commsRegister' ? 120000 : action==='commsProvision' ? 60000 : 20000;
+  if (action==='graphql' && /\b(?:bulkChangeSchedule|importInvoiceCsv|revertInvoiceImport|importClients|importCatalogCsv|importJobsCsv)\b/.test(body)) {
     // Old clients still wait synchronously. The API extends its socket deadline
     // only when the authenticated resolver actually executes the bulk command.
     try {
       const {query}=JSON.parse(body);
-      if (typeof query==='string' && /\b(?:bulkChangeSchedule|importInvoiceCsv|revertInvoiceImport)\b/.test(query)) deadline=120000;
+      if (typeof query==='string' && /\b(?:bulkChangeSchedule|importInvoiceCsv|revertInvoiceImport|importClients|importCatalogCsv|importJobsCsv)\b/.test(query)) deadline=120000;
     } catch { return error('Send a valid GraphQL request.',400); }
   }
   let result: Response;

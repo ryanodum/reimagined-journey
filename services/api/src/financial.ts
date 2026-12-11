@@ -52,7 +52,7 @@ export const financialSchema = `
  input TaxRateInput{commandId:ID!,name:String!,jurisdiction:String!,percent:String!,effectiveOn:String!}
  input ReplaceTaxRateInput{commandId:ID!,rateId:ID!,effectiveOn:String!,percent:String!,name:String,jurisdiction:String}
  input RetireTaxRateInput{commandId:ID!,rateId:ID!,effectiveOn:String!}
- input TaxGroupInput{commandId:ID!,name:String!,region:String!,rateIds:[ID!]!,discountOrder:String!}
+ input TaxGroupInput{commandId:ID!,name:String!,region:String!,rateIds:[ID!]!,discountOrder:String! = "proportional"}
  input DefaultTaxInput{commandId:ID!,profileId:ID!}
  input DocumentTaxInput{commandId:ID!,kind:String!,recordId:ID!,profileId:ID!,expectedVersion:Int}
  extend type Query{taxSettings:Answers! invoiceTaxDetail(invoiceId:ID!):Answers!}

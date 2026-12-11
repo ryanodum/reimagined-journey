@@ -28,6 +28,7 @@ export interface PublishFormInput {
   commandId:string;formId?:string;expectedVersion?:number;name:string;slug:string;
   bookingType:'request'|'assessment'|'service';approvalRequired?:boolean;accentColor?:string;logoUpload?:string|null;
   timezone:string;pages:IntakePage[];serviceIds?:string[];workWindows?:Window[];
+  serviceRadius?: { latitude: number; longitude: number; miles: number } | null;
   allowedPostalCodes?: string[] | null;
   serviceArea?:{type:string;coordinates:unknown}|null;leadMinutes?:number;slotIntervalMinutes?:number;
   isDefault?:boolean;visibleInHub?:boolean;
@@ -68,9 +69,16 @@ export function validatePublication(input:PublishFormInput) {
     const hhmm=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
     if(!hhmm.test(window.localStart)||!hhmm.test(window.localEnd)||window.localEnd<=window.localStart)invalid('Invalid local availability window.');
   }
+  if (input.serviceRadius != null) {
+    const { latitude, longitude, miles } = input.serviceRadius;
+    if (![latitude, longitude, miles].every(Number.isFinite) || latitude < -90 || latitude > 90 ||
+        longitude < -180 || longitude > 180 || miles <= 0 || miles > 250)
+      invalid('Enter a valid center and a service radius of up to 250 miles.');
+  }
   if(input.serviceArea && !['MultiPolygon','Polygon'].includes(input.serviceArea.type)) invalid('Service area must be a polygon.');
 }
 export interface SubmissionInput {
+  turnstileToken?: string;
   submissionKey:string;version:number;referralCode?:string;name:string;email:string;phone?:string;summary:string;
   address:{line:string;city:string;country:string;region?:string;postalCode?:string;latitude:number;longitude:number};
   answers: Record<string,unknown>;photos?:{questionId:string;name:string;mimeType:string;base64:string}[];

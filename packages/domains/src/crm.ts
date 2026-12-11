@@ -144,7 +144,17 @@ function revision(value: number) {
   if (!Number.isSafeInteger(value) || value < 1) invalid('A positive revision is required.');
   return value;
 }
-export function normalizeContactMethod(kind: 'phone' | 'email', value: string): string {
+export function normalizePhoneE164(value: string, defaultCountry = 'US'): string {
+  const phone = text(value, 80).replace(/[\s().-]/g, '').replace(/^00/, '+');
+  if (/^\+[1-9]\d{6,14}$/.test(phone)) return phone;
+  const country = defaultCountry.toUpperCase();
+  if (country === 'US' || country === 'CA') {
+    if (/^1?[2-9]\d{9}$/.test(phone)) return '+' + (phone.length === 10 ? '1' : '') + phone;
+  }
+  if (country === 'GB' && /^(?:0[1-9]\d{8,9}|[1-9]\d{9})$/.test(phone)) return '+44' + phone.replace(/^0/, '');
+  return invalid('Enter a valid phone number.');
+}
+export function normalizeContactMethod(kind: 'phone' | 'email', value: string, defaultCountry?: string): string {
   const s = text(value, 320);
   if (kind === 'email') {
     const email = s.toLowerCase();
@@ -152,11 +162,7 @@ export function normalizeContactMethod(kind: 'phone' | 'email', value: string): 
     return email;
   }
   if (kind !== 'phone') invalid('Unknown contact method.');
-  const phone = s.replace(/[\s().-]/g, '');
-  if (/^\+[1-9][0-9]{6,14}$/.test(phone)) return phone;
-  // Local numbers intentionally keep their national form. A country code is required for dialing internationally.
-  if (/^\d{7,15}$/.test(phone)) return phone;
-  return invalid('Enter a valid phone number.');
+  return normalizePhoneE164(s, defaultCountry);
 }
 
 const summary = `c.id,c.display_name AS "displayName",c.kind,c.lifecycle,(c.archived_at IS NOT NULL) AS archived,
@@ -329,13 +335,16 @@ export async function clientDirectory(
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) invalid('Directory page size is 1–100.');
   const search = input.search?.trim() ?? '';
   if (search.length > 320) invalid('Search is too long.');
+  const digits = /^[+\d\s().-]+$/.test(search) ? search.replace(/\D/g,'').replace(/^00/,'') : '';
   const needle = '%' + search.toLowerCase().replace(/[\\%_]/g, '\\$&') + '%';
   return (
     await db.query<ClientSummary>(
       `SELECT ${summary} FROM clients c WHERE c.tenant_id=$1 AND ${scopeTest}
     AND c.merged_into IS NULL AND (c.archived_at IS NOT NULL)=$4 AND ($5::uuid IS NULL OR c.id>$5)
     AND ($6='' OR lower(c.display_name) LIKE $7 OR EXISTS (SELECT FROM contacts ct JOIN contact_methods m
-      ON (m.tenant_id,m.contact_id)=(ct.tenant_id,ct.id) WHERE ct.tenant_id=c.tenant_id AND ct.client_id=c.id AND m.normalized_value LIKE $7))
+      ON (m.tenant_id,m.contact_id)=(ct.tenant_id,ct.id) WHERE ct.tenant_id=c.tenant_id AND ct.client_id=c.id AND ((m.kind<>'phone' AND m.normalized_value LIKE $7) OR
+        (m.kind='phone' AND $10::text IS NOT NULL AND (regexp_replace(m.normalized_value,'[^0-9]','','g') LIKE '%' || $10 || '%' OR
+         fsm.contact_phone(m.normalized_value,(SELECT country FROM tenants WHERE id=$1))=fsm.contact_phone($6,(SELECT country FROM tenants WHERE id=$1)))))))
     AND ($8::text IS NULL OR EXISTS (SELECT FROM client_tag_assignments a JOIN client_tags t ON (t.tenant_id,t.id)=(a.tenant_id,a.tag_id)
       WHERE a.tenant_id=c.tenant_id AND a.client_id=c.id AND t.label=$8)) ORDER BY c.id LIMIT $9`,
       [
@@ -348,6 +357,7 @@ export async function clientDirectory(
         needle,
         opt(input.tag),
         limit,
+        digits.length >= 3 ? digits.replace(/^1(?=\d{10}$)/,'') : null,
       ],
     )
   ).rows;
@@ -402,14 +412,14 @@ export async function clientDetail(
   return { ...client, contacts, properties, tags, attributions };
 }
 function methods(
-  input: readonly MethodInput[],
+  input: readonly MethodInput[], country: string,
 ): { kind: 'phone' | 'email'; value: string; primary: boolean; label: string | null }[] {
   if (!Array.isArray(input)) invalid('Expected an array of contact methods.');
   const seen = new Set<string>(),
     primaries = new Set<string>();
   return input.map((m) => {
     if (!m) invalid('Missing contact method.');
-    const value = normalizeContactMethod(m.kind, m.value);
+    const value = normalizeContactMethod(m.kind, m.value, country);
     const key = m.kind + '|' + value;
     if (seen.has(key)) invalid('Contact method appears more than once.');
     seen.add(key);
@@ -418,8 +428,11 @@ function methods(
     return { kind: m.kind, value, primary: m.primary ?? false, label: opt(m.label) };
   });
 }
+async function tenantCountry(db: Db, tenantId: string): Promise<string> {
+  return (await db.query('SELECT country FROM tenants WHERE id=$1', [tenantId])).rows[0]?.country ?? 'US';
+}
 export async function replaceMethods(db: Db, tenantId: string, contactId: string, input: readonly MethodInput[]) {
-  const rows = methods(input);
+  const rows = methods(input, await tenantCountry(db, tenantId));
   // Keep verified_at for unchanged normalized addresses. Removing then re-adding a method requires fresh verification.
   await db.query(
     `DELETE FROM contact_methods m WHERE m.tenant_id=$1 AND m.contact_id=$2 AND NOT EXISTS
@@ -767,22 +780,23 @@ export async function convertLead(db: Db, actor: Actor, input: ClientCommand) {
   );
 }
 type Match = { email?: string | null; phone?: string | null };
-function contactKeys(input: Match): string[] {
+function contactKeys(input: Match, country: string): string[] {
   const keys = [];
   if (input.email) keys.push(normalizeContactMethod('email', input.email));
-  if (input.phone) keys.push(normalizeContactMethod('phone', input.phone));
+  if (input.phone) keys.push(normalizeContactMethod('phone', input.phone, country));
   if (!keys.length) invalid('Email or phone is required.');
   return keys;
 }
-const matching = `EXISTS (SELECT FROM contacts ct JOIN contact_methods m ON (m.tenant_id,m.contact_id)=(ct.tenant_id,ct.id)
-  WHERE ct.tenant_id=c.tenant_id AND ct.client_id=c.id AND m.normalized_value=ANY`;
+const matching = (param: string) => `EXISTS (SELECT FROM contacts ct JOIN contact_methods m ON (m.tenant_id,m.contact_id)=(ct.tenant_id,ct.id)
+  WHERE ct.tenant_id=c.tenant_id AND ct.client_id=c.id AND (m.normalized_value=ANY(${param}::text[]) OR
+    (m.kind='phone' AND fsm.contact_phone(m.normalized_value,(SELECT country FROM tenants WHERE id=c.tenant_id))=ANY(${param}::text[]))))`;
 /** For trusted intake processing only. Unverified form submissions never receive these IDs or modify matched profiles. */
 export async function findIntakeDuplicateIds(db: Db, tenantId: string, input: Match): Promise<string[]> {
   return (
     await db.query<{ id: string }>(
       `SELECT c.id FROM clients c WHERE c.tenant_id=$1 AND c.tenant_id=fsm.tenant_id()
-    AND c.merged_into IS NULL AND ${matching}($2::text[])) ORDER BY c.id LIMIT 25`,
-      [tenantId, contactKeys(input)],
+    AND c.merged_into IS NULL AND ${matching('$2')} ORDER BY c.id LIMIT 25`,
+      [tenantId, contactKeys(input, await tenantCountry(db,tenantId))],
     )
   ).rows.map((r) => r.id);
 }
@@ -791,8 +805,8 @@ export async function duplicateCandidates(db: Db, actor: Actor, input: Match): P
   return (
     await db.query<ClientSummary>(
       `SELECT ${summary} FROM clients c WHERE c.tenant_id=$1 AND ${scopeTest} AND c.merged_into IS NULL
-    AND ${matching}($4::text[])) ORDER BY c.id LIMIT 25`,
-      [actor.tenantId, actor.memberId, scope, contactKeys(input)],
+    AND ${matching('$4')} ORDER BY c.id LIMIT 25`,
+      [actor.tenantId, actor.memberId, scope, contactKeys(input, await tenantCountry(db,actor.tenantId))],
     )
   ).rows;
 }

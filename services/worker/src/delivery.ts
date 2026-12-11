@@ -27,6 +27,34 @@ export async function activeWorkerTenants(pool: Pool): Promise<ReadonlySet<strin
   return new Set(rows.map(row => row.id));
 }
 
+export class TenantRoundRobin {
+  private last: string | undefined;
+  private readonly running = new Set<string>();
+  readonly concurrency: number;
+  constructor(concurrency = Number(process.env.FSM_WORKER_CONCURRENCY ?? 4)) {
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 128) {
+      throw new Error('Invalid worker concurrency');
+    }
+    this.concurrency = concurrency;
+  }
+  async tick(assignments: ReadonlyMap<string, () => Promise<void>>) {
+    const ids = Array.from(assignments.keys());
+    const available = this.concurrency - this.running.size;
+    if (!ids.length || available === 0) return;
+    const start = this.last ? ids.indexOf(this.last) + 1 : 0;
+    const batch: string[] = [];
+    for (let offset = 0; offset < ids.length && batch.length < available; offset++) {
+      const id = ids[(start + offset) % ids.length];
+      if (!this.running.has(id)) batch.push(id);
+    }
+    if (batch.length) this.last = batch[batch.length - 1];
+    await Promise.all(batch.map(async id => {
+      this.running.add(id);
+      try { await assignments.get(id)!(); }
+      finally { this.running.delete(id); }
+    }));
+  }
+}
 export function readTenants(value: string): ReadonlySet<string> {
   const tenants = value.trim().split(/,|\r?\n/).map((x) => x.trim().toLowerCase());
   if (!tenants.every((id) => uuid.test(id))) throw new Error('FSM_WORKER_TENANTS requires a list of tenant UUIDs');

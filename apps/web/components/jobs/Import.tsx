@@ -9,6 +9,7 @@ export function JobImport() {
   const { t } = useWebLocale();
   const [file, setFile] = useState<File | null>(null),
     [error, setError] = useState(''),
+    [report, setReport] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false),
     [requestId, setRequestId] = useState('');
@@ -20,6 +21,11 @@ export function JobImport() {
       </header>
       <Alert>{error}</Alert>
       <Feedback>{notice}</Feedback>
+      {report && (
+        <a download="job-errors.csv" href={'data:text/csv;charset=utf-8,' + encodeURIComponent(report)}>
+          {t('Download error report')}
+        </a>
+      )}
       <form
         className="job-card job-form"
         onSubmit={async (e) => {
@@ -36,8 +42,9 @@ export function JobImport() {
               body: file
             });
             const r = await response.json();
-            if (!response.ok) throw new Error(r.error ?? 'Import failed.');
-            setNotice(r.count + (r.count === 1 ? ' job imported.' : ' jobs imported.'));
+            setReport(r.errorReportCsv || '');
+            if (!response.ok) throw new Error(r.error ?? t('Import failed.'));
+            setNotice(r.count + (r.count === 1 ? t(' job imported.') : t(' jobs imported.')));
             setFile(null);
           } catch (ex) {
             setError(message(ex));
@@ -48,7 +55,7 @@ export function JobImport() {
       >
         <p>
           {t(
-            'Import up to 1,000 jobs per CSV. Include title and kind, plus existing clientId and propertyId or clientName, addressLine, city and countryCode. Use one_off, recurring or as_needed for kind. Each row is checked before the import commits.'
+            'Import up to 5,000 jobs. Jobber CSV, Housecall Pro CSV and Excel / Spreadsheet CSV are detected automatically. For completed work, include the completion date.'
           )}
         </p>
         <a
@@ -68,6 +75,7 @@ export function JobImport() {
             type="file"
             accept=".csv,text/csv"
             onChange={(e) => {
+              setReport('');
               setFile(e.target.files?.[0] ?? null);
               setRequestId(crypto.randomUUID());
             }}

@@ -3,8 +3,8 @@ import { date as calendarDate } from './jobs-access.ts';
 import type { PoolClient } from 'pg';
 import { CrmError, normalizeContactMethod } from './crm.ts';
 import type { IdentityPrincipal } from './identity.ts';
-import { csvFile, decodeSource, invalid, parseImport, vcardFile } from './crm-file-formats.ts';
-import type { ColumnMap, Format, Row } from './crm-file-formats.ts';
+import { clientImportMaxBytes, countryCode, csvField, csvIssue, currencyMinor, errorReportCsv, csvFile, decodeSource, invalid, parseImport, vcardFile } from './crm-file-formats.ts';
+import type { ColumnMap, CsvIssue, Format, Row, SourceFormat } from './crm-file-formats.ts';
 
 type Actor = Pick<IdentityPrincipal, 'tenantId' | 'memberId' | 'sessionId'>;
 type Json = Record<string, unknown>;
@@ -13,6 +13,8 @@ export interface ClientImport {
   format: Format;
   contentBase64: string;
   mapping?: ColumnMap[];
+  sourceFormat?: SourceFormat;
+  skipInvalid?: boolean;
 }
 export interface ClientExport {
   requestId: string;
@@ -20,7 +22,7 @@ export interface ClientExport {
   tag?: string;
 }
 type FileResult = { name: string; contentBase64: string };
-type ImportResult = { transferId: string; clientCount: number; createdCount: number; updatedCount: number };
+type ImportResult = { transferId: string; clientCount: number; createdCount: number; updatedCount: number; skippedCount?: number; errors?: CsvIssue[]; errorReportCsv?: string };
 type ExportResult = { transferId: string; clientCount: number; files: FileResult[] };
 function id(v: unknown) {
   if (typeof v !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(v))
@@ -74,13 +76,17 @@ async function atomic<T>(db: PoolClient, fn: () => Promise<T>) {
     throw err;
   }
 }
+export async function lockBulkImport(db: PoolClient, tenant: string, scope: 'jobs_import' | 'pricebook_import') {
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [tenant + '/' + scope]);
+  await db.query('SELECT id FROM tenants WHERE id=$1 AND id=fsm.tenant_id() FOR KEY SHARE', [tenant]);
+}
 type FieldImportPolicy = { fieldsEnabled:boolean; fieldGrants:string[] };
 export async function requireCrmTransferAdmin(db: PoolClient, actor: Actor, action: 'import' | 'export') {
   const t = id(actor.tenantId);
-  // Hold the same tenant lock as subscription, record mutation, and access changes until commit.
-  await db.query('SELECT id FROM tenants WHERE id=$1 AND id=fsm.tenant_id() FOR UPDATE', [t]);
-  const r = await db.query<{currency:string} & FieldImportPolicy>(
-    `SELECT t.currency,fsm.custom_fields_enabled(t.id) AS "fieldsEnabled",
+  // Stabilize the tenant identity without blocking unrelated foreign-key inserts.
+  await db.query('SELECT id FROM tenants WHERE id=$1 AND id=fsm.tenant_id() ' + (action === 'import' ? 'FOR KEY SHARE' : 'FOR UPDATE'), [t]);
+  const r = await db.query<{currency:string; country:string} & FieldImportPolicy>(
+    `SELECT t.currency,t.country,fsm.custom_fields_enabled(t.id) AS "fieldsEnabled",
     ARRAY(SELECT cap.capability FROM role_capabilities cap
       LEFT JOIN member_permissions override ON(override.tenant_id,override.member_id,override.capability,override.action)=(t.id,m.id,cap.capability,cap.action)
       WHERE cap.role_key=m.role_key AND ((cap.capability IN ('clients','properties') AND cap.action='edit')
@@ -92,7 +98,7 @@ export async function requireCrmTransferAdmin(db: PoolClient, actor: Actor, acti
     LEFT JOIN member_permissions p ON p.tenant_id=t.id AND p.member_id=m.id AND p.capability='clients' AND p.action=$4
     WHERE t.id=$1 AND t.id=fsm.tenant_id() AND t.access_state='open' AND m.id=$2 AND m.state='active'
       AND m.role_key IN ('owner','admin') AND a.id=$3 AND a.revoked_at IS NULL AND a.expires_at>clock_timestamp()
-      AND CASE WHEN p.effect='deny' THEN false WHEN p.effect='allow' THEN p.scope='all' ELSE g.scope='all' END FOR SHARE OF m,a`,
+      AND CASE WHEN p.effect='deny' THEN false WHEN p.effect='allow' THEN p.scope='all' ELSE g.scope='all' END FOR SHARE OF m,a,s`,
     [t, actor.memberId, actor.sessionId, action]
   );
   if (!r.rowCount) throw new CrmError('FORBIDDEN', 'This transfer requires active administrator access.');
@@ -159,7 +165,7 @@ function methods(contact: Json) {
     if (m.kind !== 'phone' && m.kind !== 'email') invalid('Unsupported contact method.');
     return {
       kind: m.kind as 'phone' | 'email',
-      value: normalizeContactMethod(m.kind, m.value as string),
+      value: csvField(m.kind,()=>normalizeContactMethod(m.kind as 'phone'|'email',m.value as string)),
       label: optional(m.label),
       primary: bool(m.primary)
     };
@@ -171,36 +177,91 @@ function methods(contact: Json) {
       invalid('Only one primary method per kind.');
   return result;
 }
-function contacts(row: Row) {
+function contacts(row: Row, country: string) {
   const explicit = cells(row.contacts).map(obj);
   if (explicit.length) return explicit;
   const flat: Json[] = [];
-  if (row.email || row.phone)
+  const phones = new Map<string, string>();
+  for (const [label, value] of [
+    ['Main', row.phone],
+    ['Mobile', row.mobilePhone],
+    ['Home', row.homePhone],
+    ['Work', row.workPhone]
+  ]) {
+    if (value) {
+      const normalized = csvField(label === 'Main' ? 'phone' : label.toLowerCase() + 'Phone', () =>
+        normalizeContactMethod('phone', value, country)
+      );
+      if (!phones.has(normalized)) phones.set(normalized, label);
+    }
+  }
+  if (row.email || phones.size)
     flat.push({
       displayName: str(row.displayName),
       methods: [
-        ...(row.email ? [{ kind: 'email', value: row.email }] : []),
-        ...(row.phone ? [{ kind: 'phone', value: row.phone }] : [])
+        ...(row.email ? [{ kind: 'email', value: row.email, primary: true }] : []),
+        ...[...phones].map(([value, label], i) => ({ kind: 'phone', value, label, primary: i === 0 }))
       ]
     });
   return flat;
 }
-async function importContact(db: PoolClient, t: string, client: string, c: Json) {
+
+function clientTags(row: Row): string[] {
+  const tags = row.tags?.trimStart().startsWith('[')
+    ? cells(row.tags)
+    : (row.tags
+        ?.split(/[,;|]/)
+        .map((v) => v.trim())
+        .filter(Boolean) ?? []);
+  return [...new Set(tags.map((v) => str(v, 100)))];
+}
+
+function csvAddress(line: string, city: string, region: string, zip: string, country: string) {
+  if (!line) return null;
+  const code = countryCode(country);
+  if (!/^[A-Z]{2}$/.test(code)) invalid('Use a two-letter country code.');
+  return {
+    addressLine: str(line, 500),
+    city: str(city),
+    region: optional(region),
+    postalCode: optional(zip),
+    countryCode: code
+  };
+}
+
+// Each branch uses the (tenant_id, kind, normalized_value) directory index.
+const matchingMethods = `SELECT contact_id, normalized_value FROM contact_methods
+  WHERE tenant_id=(SELECT $1::uuid) AND kind='email' AND normalized_value=ANY($2::text[])
+  UNION ALL SELECT contact_id, normalized_value FROM contact_methods
+  WHERE tenant_id=(SELECT $1::uuid) AND kind='phone' AND normalized_value=ANY($3::text[])`;
+function methodValues(values: ReturnType<typeof methods>, kind: 'email' | 'phone') {
+  return values.filter(m => m.kind === kind).map(m => m.value);
+}
+type MatchedContact = { id: string; client_id: string; merged_into: string | null };
+async function contactsById(db: PoolClient, t: string, ids: string[]) {
+  if (!ids.length) return [];
+  // The scalar tenant parameter avoids estimating one row for an unanalyzed tenant
+  // and scanning its entire covering index instead of probing the composite PK.
+  return (await db.query<MatchedContact>(
+    `SELECT ct.id,ct.client_id,(SELECT c.merged_into FROM clients c WHERE c.tenant_id=(SELECT $1::uuid) AND c.id=ct.client_id) AS merged_into
+     FROM contacts ct WHERE ct.tenant_id=(SELECT $1::uuid) AND ct.id=ANY($2::uuid[])`,
+    [t, [...new Set(ids)]]
+  )).rows;
+}
+async function matchingContacts(db: PoolClient, t: string, values: ReturnType<typeof methods>) {
+  if (!values.length) return [];
+  const matches = await db.query<{ contact_id: string }>(
+    matchingMethods, [t, methodValues(values, 'email'), methodValues(values, 'phone')]
+  );
+  return contactsById(db, t, matches.rows.map(m => m.contact_id));
+}
+async function importContact(db: PoolClient, t: string, client: string, c: Json, known?: MatchedContact[]) {
   const vals = methods(c);
   let key = c.id ? id(c.id) : null;
-  const matches = await db.query<{ id: string }>(
-    `SELECT DISTINCT ct.id FROM contacts ct JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(ct.tenant_id,ct.id)
-    WHERE ct.tenant_id=$1 AND ct.client_id=$2 AND m.normalized_value=ANY($3::text[])`,
-    [t, client, vals.map((m) => m.value)]
-  );
-  if (matches.rows.length > 1 || (key && matches.rows.some((m) => m.id !== key)))
+  const matches = (known ?? await matchingContacts(db, t, vals)).filter(m => m.client_id === client);
+  if (matches.length > 1 || (key && matches.some((m) => m.id !== key)))
     conflict('Contact methods identify different contacts.');
-  key = key ?? matches.rows[0]?.id ?? randomUUID();
-  const exists = await db.query<{ client_id: string }>(
-    'SELECT client_id FROM contacts WHERE tenant_id=$1 AND id=$2',
-    [t, key]
-  );
-  if (exists.rowCount && exists.rows[0].client_id !== client) conflict('Contact belongs to another client.');
+  key = key ?? matches[0]?.id ?? randomUUID();
   const preferences: Json = {};
   if (c.emailAllowed != null) preferences.emailAllowed = bool(c.emailAllowed);
   if (c.smsAllowed != null) preferences.smsAllowed = bool(c.smsAllowed);
@@ -222,12 +283,12 @@ async function importContact(db: PoolClient, t: string, client: string, c: Json)
       JSON.stringify(preferences)
     ]
   );
-  if (!result.rowCount) conflict('Unable to apply contact to this client.');
+  if (!result.rowCount) conflict('Contact belongs to another client.');
   for (const m of vals) {
     if (m.primary)
       await db.query(
-        'UPDATE contact_methods SET is_primary=false WHERE tenant_id=$1 AND contact_id=$2 AND kind=$3 AND is_primary',
-        [t, key, m.kind]
+        'UPDATE contact_methods SET is_primary=false WHERE tenant_id=(SELECT $1::uuid) AND contact_id=$2 AND kind=$3 AND is_primary AND normalized_value<>$4',
+        [t, key, m.kind, m.value]
       );
     await db.query(
       `INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,label,is_primary) VALUES($1,$2,$3,$4,$5,$6)
@@ -260,7 +321,7 @@ async function customFields(
       invalid('Dropdown value must be one of its declared options.');
     const definition = await db.query<{ id: string; field_type: string; options: unknown }>(
       `SELECT id,field_type,options FROM custom_field_definitions
-      WHERE tenant_id=$1 AND entity_kind=$2 AND name=$3`,
+      WHERE tenant_id=(SELECT $1::uuid) AND entity_kind=$2 AND name=$3`,
       [t, kind, name]
     );
     let key = definition.rows[0]?.id;
@@ -330,7 +391,7 @@ async function importProperty(db: PoolClient, t: string, client: string, p: Json
   let key = p.id ? id(p.id) : null;
   if (!key) {
     const r = await db.query<{ id: string }>(
-      `SELECT id FROM properties WHERE tenant_id=$1 AND client_id=$2 AND lower(address_line)=lower($3)
+      `SELECT id FROM properties WHERE tenant_id=(SELECT $1::uuid) AND client_id=$2 AND lower(address_line)=lower($3)
     AND lower(city)=lower($4) AND country_code=$5 AND coalesce(postal_code,'')=$6 AND merged_into IS NULL`,
       [t, client, address, city, country, p.postalCode ?? '']
     );
@@ -382,9 +443,11 @@ async function setOpening(
   const t = a.tenantId;
   const current = (
     await db.query<{ amount: string }>(
-      `SELECT coalesce(sum(l.debit_minor-l.credit_minor),0)::text AS amount FROM journal_entries e
-    JOIN journal_lines l ON(l.tenant_id,l.entry_id)=(e.tenant_id,e.id) JOIN chart_accounts a ON(a.tenant_id,a.id)=(l.tenant_id,l.account_id)
-    WHERE e.tenant_id=$1 AND l.client_id=$2 AND a.control_role='accounts_receivable' AND e.event_type='client.opening_balance' AND e.currency=$3 AND e.posted`,
+      `SELECT coalesce(sum(l.debit_minor-l.credit_minor),0)::text AS amount FROM journal_lines l
+       WHERE l.tenant_id=(SELECT $1::uuid) AND l.client_id=$2 AND l.account_id=(
+         SELECT id FROM chart_accounts WHERE tenant_id=(SELECT $1::uuid) AND control_role='accounts_receivable')
+       AND (SELECT e.posted AND e.event_type='client.opening_balance' AND e.currency=$3
+            FROM journal_entries e WHERE e.tenant_id=(SELECT $1::uuid) AND e.id=l.entry_id)`,
       [t, client, currency]
     )
   ).rows[0].amount;
@@ -418,21 +481,42 @@ async function setOpening(
   await db.query('UPDATE journal_entries SET posted=true WHERE tenant_id=$1 AND id=$2', [t, entry]);
 }
 
-export async function importClients(db: PoolClient, actor: Actor, input: ClientImport): Promise<ImportResult> {
+export async function importClients(
+  db: PoolClient,
+  actor: Actor,
+  input: ClientImport
+): Promise<ImportResult> {
   return atomic(db, async () => {
-    const config = await requireCrmTransferAdmin(db, actor, 'import'),
-      t = actor.tenantId;
-    const bytes = decodeSource(input.contentBase64),
+    const t = id(actor.tenantId);
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [t + '/crm-import']);
+    const config = await requireCrmTransferAdmin(db, actor, 'import');
+    const bytes = decodeSource(input.contentBase64, clientImportMaxBytes),
       mapping = input.mapping ?? [];
     const digest = hash(
-      JSON.stringify([input.format, hash(bytes).toString('hex'), mapping.map((m) => [m.header, m.field])])
+      JSON.stringify([
+        input.format,
+        hash(bytes).toString('hex'),
+        mapping.map((m) => [m.header, m.field]),
+        ...(input.skipInvalid || input.sourceFormat
+          ? [input.skipInvalid ?? false, input.sourceFormat ?? 'auto']
+          : [])
+      ])
     );
-    const { transfer, prior } = await openTransfer(db, actor, input.requestId, input.format, 'import', digest);
+    const { transfer, prior } = await openTransfer(
+      db,
+      actor,
+      input.requestId,
+      input.format,
+      'import',
+      digest
+    );
     if (prior) {
       if (!('createdCount' in prior)) conflict('Invalid existing import receipt.');
       return prior;
     }
-    const rows = parseImport(bytes, input.format, mapping);
+    const rawRows: string[][] = [],
+      errors: CsvIssue[] = [];
+    const rows = parseImport(bytes, input.format, mapping, 25000, input.sourceFormat, rawRows);
     if (!rows.length) invalid('Import has no client records.');
     await db.query(
       'INSERT INTO crm_transfer_files(tenant_id,transfer_id,part,name,content) VALUES($1,$2,1,$3,$4)',
@@ -441,17 +525,35 @@ export async function importClients(db: PoolClient, actor: Actor, input: ClientI
     const created = new Set<string>(),
       processed = new Set<string>(),
       groups = new Map<string, string>();
-    for (const [i, row] of rows.entries()) {
-      const name = str(row.displayName),
-        cs = contacts(row),
-        normalized = cs.flatMap((c) => methods(c).map((m) => m.value));
-      const matches = await db.query<{ id: string }>(
-        `SELECT DISTINCT c.id FROM contact_methods m JOIN contacts ct ON(ct.tenant_id,ct.id)=(m.tenant_id,m.contact_id)
-        JOIN clients c ON(c.tenant_id,c.id)=(ct.tenant_id,ct.client_id) WHERE m.tenant_id=$1 AND m.normalized_value=ANY($2::text[])
-        AND c.merged_into IS NULL`,
-        [t, normalized]
+    async function applyRow(i: number, row: Row) {
+      if (row.__invalid) invalid(row.__invalid);
+      if (!row.displayName)
+        row.displayName = [row.firstName, row.lastName].filter(Boolean).join(' ') || row.companyName;
+      if (!row.kind && row.companyName === row.displayName) row.kind = 'company';
+      if (row.lifecycle) row.lifecycle = row.lifecycle.trim().toLowerCase();
+      if (row.openingBalance) {
+        try {
+          row.openingBalanceMinor = currencyMinor(
+            row.openingBalance,
+            new Intl.NumberFormat('en', { style: 'currency', currency: config.currency }).resolvedOptions()
+              .maximumFractionDigits
+          );
+        } catch {
+          invalid('Invalid opening balance.');
+        }
+      }
+      const billing = csvAddress(
+        row.billingStreet,
+        row.billingCity,
+        row.billingRegion,
+        row.billingZip,
+        row.billingCountry || config.country
       );
-      const candidate = new Set(matches.rows.map((m) => m.id));
+      const name = csvField('displayName', () => str(row.displayName)),
+        cs = contacts(row, config.country),
+        normalized = cs.flatMap(methods);
+      const matches = await matchingContacts(db, t, normalized);
+      const candidate = new Set(matches.filter(m => !m.merged_into).map(m => m.client_id));
       if (row.clientId) candidate.add(id(row.clientId));
       if (row.groupKey && groups.has(row.groupKey)) candidate.add(groups.get(row.groupKey)!);
       if (candidate.size > 1)
@@ -459,9 +561,9 @@ export async function importClients(db: PoolClient, actor: Actor, input: ClientI
           'Data row ' + (i + 1) + ' matches multiple clients. Resolve ambiguous identifiers before import.'
         );
       const client = [...candidate][0] ?? randomUUID();
-      if (row.groupKey) groups.set(row.groupKey, client);
+
       const existing = await db.query<{ merged_into: string | null }>(
-        'SELECT merged_into FROM clients WHERE tenant_id=$1 AND id=$2',
+        'SELECT merged_into FROM clients WHERE tenant_id=(SELECT $1::uuid) AND id=$2 FOR UPDATE',
         [t, client]
       );
       if (existing.rows[0]?.merged_into) conflict('A client ID references a merged record.');
@@ -470,40 +572,79 @@ export async function importClients(db: PoolClient, actor: Actor, input: ClientI
       if (row.lifecycle && !['lead', 'client'].includes(row.lifecycle)) invalid('Unknown client lifecycle.');
       if (!existing.rowCount) {
         await db.query(
-          `INSERT INTO clients(tenant_id,id,created_by,display_name,kind,lifecycle,converted_at)
-          VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $6='client' THEN now() END)`,
-          [t, client, actor.memberId, name, row.kind || 'person', row.lifecycle || 'lead']
+          `INSERT INTO clients(tenant_id,id,created_by,display_name,kind,lifecycle,converted_at,company_name)
+          VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $6='client' THEN now() END,$7)`,
+          [
+            t,
+            client,
+            actor.memberId,
+            name,
+            row.kind || 'person',
+            row.lifecycle || 'client',
+            optional(row.companyName)
+          ]
         );
-        created.add(client);
       } else {
         await db.query(
-          `UPDATE clients SET display_name=$3,kind=coalesce($4,kind),
+          `UPDATE clients SET display_name=$3,kind=coalesce($4,kind),company_name=coalesce($6,company_name),
           lifecycle=CASE WHEN $5='client' THEN 'client' ELSE lifecycle END,
           converted_at=CASE WHEN $5='client' THEN coalesce(converted_at,now()) ELSE converted_at END,
-          revision=revision+1 WHERE tenant_id=$1 AND id=$2`,
-          [t, client, name, row.kind || null, row.lifecycle || null]
+          revision=revision+1 WHERE tenant_id=(SELECT $1::uuid) AND id=$2`,
+          [
+            t,
+            client,
+            name,
+            row.kind || null,
+            row.lifecycle || (row.firstName || row.lastName || row.companyName ? 'client' : null),
+            optional(row.companyName)
+          ]
         );
       }
       if (row.archived) {
         if (row.archived !== 'true' && row.archived !== 'false') invalid('Archived must be true or false.');
         await db.query(
-          'UPDATE clients SET archived_at=CASE WHEN $3 THEN coalesce(archived_at,now()) ELSE NULL END WHERE tenant_id=$1 AND id=$2',
+          'UPDATE clients SET archived_at=CASE WHEN $3 THEN coalesce(archived_at,now()) ELSE NULL END WHERE tenant_id=(SELECT $1::uuid) AND id=$2',
           [t, client, row.archived === 'true']
         );
       }
-      processed.add(client);
-      for (const c of cs) await importContact(db, t, client, c);
+      if (billing)
+        await db.query('UPDATE clients SET billing_address=$3 WHERE tenant_id=(SELECT $1::uuid) AND id=$2', [
+          t,
+          client,
+          JSON.stringify(billing)
+        ]);
+      if (row.notes?.trim()) {
+        const noteId = randomUUID();
+        await db.query(
+          "WITH added AS (INSERT INTO field_notes(tenant_id,id,author_id,body) VALUES($1,$2,$3,$4) RETURNING id) INSERT INTO note_links(tenant_id,note_id,record_kind,record_id) SELECT $1,id,'client',$5 FROM added",
+          [t, noteId, actor.memberId, str(row.notes, 20000), client]
+        );
+      }
+      for (const c of cs) await importContact(db, t, client, c, cs.length === 1 ? matches : undefined);
       const properties = cells(row.properties).map(obj);
-      if (!properties.length && row.addressLine) properties.push(row);
-      for (const property of properties) await importProperty(db, t, client, property, config);
-      const tags = row.tags?.startsWith('[') ? cells(row.tags) : (row.tags?.split('|') ?? []);
-      for (const tag of new Set(tags.map((v) => str(v, 100)))) {
+      if (!properties.length) {
+        if (row.addressLine) properties.push({
+          addressLine: row.addressLine, city: row.city, region: row.region,
+          postalCode: row.postalCode, countryCode: row.countryCode
+        });
+        else if (billing) properties.push(billing);
+      }
+      for (const property of properties) {
+        await importProperty(
+          db,
+          t,
+          client,
+          { ...property, countryCode: countryCode(String(property.countryCode || config.country)) },
+          config
+        );
+      }
+      for (const tag of clientTags(row)) {
         await db.query(
           'INSERT INTO client_tags(tenant_id,label) VALUES($1,$2) ON CONFLICT(tenant_id,label) DO NOTHING',
           [t, tag]
         );
         await db.query(
-          `INSERT INTO client_tag_assignments(tenant_id,client_id,tag_id) SELECT $1,$2,id FROM client_tags WHERE tenant_id=$1 AND label=$3
+          `INSERT INTO client_tag_assignments(tenant_id,client_id,tag_id) SELECT $1,$2,id FROM client_tags WHERE tenant_id=(SELECT $1::uuid) AND label=$3
           ON CONFLICT(tenant_id,client_id,tag_id) DO NOTHING`,
           [t, client, tag]
         );
@@ -511,17 +652,310 @@ export async function importClients(db: PoolClient, actor: Actor, input: ClientI
       await customFields(db, t, client, 'client', cells(row.customFields), config);
       if (row.openingBalanceMinor)
         await setOpening(db, actor, client, config.currency, row.openingBalanceMinor, input.requestId, i + 1);
+      const {
+        rows: [saved]
+      } = await db.query('SELECT revision FROM clients WHERE tenant_id=(SELECT $1::uuid) AND id=$2', [t, client]);
+      return { client, revision: saved.revision, created: !existing.rowCount };
+    }
+    const basic = new Set([
+      'displayName',
+      'firstName',
+      'lastName',
+      'companyName',
+      'email',
+      'phone',
+      'mobilePhone',
+      'homePhone',
+      'workPhone',
+      'kind',
+      'lifecycle',
+      'status',
+      'archived',
+      'addressLine',
+      'addressLine2',
+      'city',
+      'region',
+      'postalCode',
+      'countryCode',
+      'billingStreet',
+      'billingStreet2',
+      'billingCity',
+      'billingRegion',
+      'billingZip',
+      'billingCountry',
+      'notes',
+      'tags'
+    ]);
+    function prepareNew(row: Row, i: number) {
+      if (Object.keys(row).some(k => row[k] && !basic.has(k))) return null;
+      if (row.archived && !['true', 'false'].includes(row.archived)) return null;
+      const name =
+        row.displayName || [row.firstName, row.lastName].filter(Boolean).join(' ') || row.companyName;
+      const kind = row.kind || (row.companyName === name ? 'company' : 'person'),
+        lifecycle = row.lifecycle || 'client';
+      if (!['person', 'company'].includes(kind) || !['client', 'lead'].includes(lifecycle)) return null;
+      try {
+        const contact = contacts({ ...row, displayName: str(name), kind }, config.country)[0];
+        const vals = contact ? methods(contact) : [];
+        const billing = csvAddress(
+          row.billingStreet,
+          row.billingCity,
+          row.billingRegion,
+          row.billingZip,
+          row.billingCountry || config.country
+        );
+        const property =
+          csvAddress(
+            row.addressLine,
+            row.city,
+            row.region,
+            row.postalCode,
+            row.countryCode || config.country
+          ) ?? billing;
+        const note = optional(row.notes, 20000);
+        return {
+          id: randomUUID(),
+          n: i + 1,
+          archived: row.archived === 'true',
+          name: str(name),
+          kind,
+          lifecycle,
+          raw: row,
+          contact: contact ? randomUUID() : null,
+          company: optional(row.companyName),
+          methods: vals,
+          billing,
+          property,
+          tags: clientTags(row),
+          note,
+          noteId: note ? randomUUID() : null
+        };
+      } catch (e) {
+        if (e instanceof CrmError) return null;
+        throw e;
+      }
+    }
+    type NewContact = Omit<NonNullable<ReturnType<typeof prepareNew>>, 'id' | 'contact'> & {
+      id: string;
+      contact: string | null;
+    };
+    async function writeFlatContacts(docs: NewContact[], merging: boolean) {
+      const data = JSON.stringify(docs);
+      const revisions = new Map<string, string>();
+      if (merging) {
+        const updated = await db.query<{id: string; revision: string}>(
+          `UPDATE clients c SET display_name=d.name,
+            kind=coalesce(nullif(d.raw->>'kind',''),c.kind),company_name=coalesce(d.company,c.company_name),
+            lifecycle=CASE WHEN d.lifecycle='client' THEN 'client' ELSE c.lifecycle END,
+            converted_at=CASE WHEN d.lifecycle='client' THEN coalesce(c.converted_at,now()) ELSE c.converted_at END,
+            billing_address=coalesce(d.billing,c.billing_address),
+            archived_at=CASE d.raw->>'archived' WHEN 'true' THEN coalesce(c.archived_at,now()) WHEN 'false' THEN NULL ELSE c.archived_at END,
+            revision=c.revision+1
+           FROM jsonb_to_recordset($2) d(id uuid,name text,company text,raw jsonb,billing jsonb,lifecycle text)
+           WHERE c.tenant_id=(SELECT $1::uuid) AND c.id=d.id AND c.merged_into IS NULL RETURNING c.id,c.revision`,
+          [t, data]
+        );
+        if (updated.rowCount !== docs.length) conflict('A matched client is no longer active.');
+        for (const row of updated.rows) revisions.set(row.id, row.revision);
+      } else {
+        await db.query(
+          `INSERT INTO clients(tenant_id,id,created_by,display_name,kind,lifecycle,converted_at,company_name,billing_address,archived_at)
+        SELECT $1,id,$3,name,kind,lifecycle,CASE WHEN lifecycle='client' THEN now() END,company,billing,CASE WHEN archived THEN now() END FROM jsonb_to_recordset($2)
+        d(id uuid,name text,kind text,lifecycle text,company text,billing jsonb,archived boolean)`,
+          [t, data, actor.memberId]
+        );
+      }
+      const savedContacts = await db.query(
+        `INSERT INTO contacts(tenant_id,id,client_id,display_name)
+        SELECT $1,contact,id,name FROM jsonb_to_recordset($2) d(id uuid,contact uuid,name text) WHERE contact IS NOT NULL
+        ${merging ? `ON CONFLICT(tenant_id,id) DO UPDATE SET display_name=EXCLUDED.display_name,revision=contacts.revision+1
+          WHERE contacts.client_id=EXCLUDED.client_id` : ''}`,
+        [t, data]
+      );
+      if (merging && savedContacts.rowCount !== docs.length) conflict('Contact belongs to another client.');
+      if (merging) {
+        await db.query(
+          `UPDATE contact_methods old SET is_primary=false
+           FROM jsonb_to_recordset($2) d(contact uuid,methods jsonb)
+           CROSS JOIN LATERAL jsonb_to_recordset(d.methods) m(kind text,value text,"primary" boolean)
+           WHERE old.tenant_id=(SELECT $1::uuid) AND old.contact_id=d.contact AND old.kind=m.kind AND old.is_primary
+             AND m."primary" AND old.normalized_value<>m.value`, [t,data]
+        );
+      }
+      await db.query(
+        `INSERT INTO contact_methods(tenant_id,contact_id,kind,normalized_value,label,is_primary)
+        SELECT $1,contact,m.kind,m.value,m.label,m."primary" FROM jsonb_to_recordset($2) d(contact uuid,methods jsonb)
+        CROSS JOIN LATERAL jsonb_to_recordset(d.methods) m(kind text,value text,label text,"primary" boolean)
+        ${merging ? `ON CONFLICT(tenant_id,contact_id,kind,normalized_value) DO UPDATE SET
+          label=coalesce(EXCLUDED.label,contact_methods.label), is_primary=EXCLUDED.is_primary OR contact_methods.is_primary` : ''}`,
+        [t, data]
+      );
+      const propertyCount = docs.filter(d => d.property).length;
+      if (propertyCount) {
+        const saved = await db.query(
+          `INSERT INTO properties(tenant_id,id,client_id,address_line,city,region,postal_code,country_code)
+        SELECT $1,${merging ? `coalesce((SELECT p.id FROM properties p WHERE p.tenant_id=(SELECT $1::uuid) AND p.client_id=d.id
+          AND lower(p.address_line)=lower(property->>'addressLine') AND lower(p.city)=lower(property->>'city')
+          AND p.country_code=property->>'countryCode' AND coalesce(p.postal_code,'')=coalesce(property->>'postalCode','')
+          AND p.merged_into IS NULL),gen_random_uuid())` : 'gen_random_uuid()'},
+          id,property->>'addressLine',property->>'city',property->>'region',property->>'postalCode',property->>'countryCode'
+        FROM jsonb_to_recordset($2) d(id uuid,property jsonb) WHERE property IS NOT NULL
+        ${merging ? `ON CONFLICT(tenant_id,id) DO UPDATE SET address_line=EXCLUDED.address_line,city=EXCLUDED.city,
+          region=coalesce(EXCLUDED.region,properties.region),revision=properties.revision+1
+          WHERE properties.client_id=EXCLUDED.client_id AND properties.merged_into IS NULL` : ''}`,
+          [t, data]
+        );
+        if (saved.rowCount !== propertyCount) conflict('Property is not active on this client.');
+      }
+      if (docs.some((d) => d.tags.length)) {
+        await db.query(
+          `INSERT INTO client_tags(tenant_id,label) SELECT DISTINCT $1::uuid,tag
+          FROM jsonb_to_recordset($2) d(tags jsonb) CROSS JOIN LATERAL jsonb_array_elements_text(tags) tag
+          ON CONFLICT(tenant_id,label) DO NOTHING`,
+          [t, data]
+        );
+        await db.query(
+          `INSERT INTO client_tag_assignments(tenant_id,client_id,tag_id)
+          SELECT $1,d.id,t.id FROM jsonb_to_recordset($2) d(id uuid,tags jsonb)
+          CROSS JOIN LATERAL jsonb_array_elements_text(tags) label(value)
+          JOIN client_tags t ON t.tenant_id=(SELECT $1::uuid) AND t.label=label.value
+          ON CONFLICT(tenant_id,client_id,tag_id) DO NOTHING`,
+          [t, data]
+        );
+      }
+      if (docs.some((d) => d.note)) {
+        await db.query(
+          `INSERT INTO field_notes(tenant_id,id,author_id,body)
+          SELECT $1,"noteId",$3,note FROM jsonb_to_recordset($2) d("noteId" uuid,note text) WHERE note IS NOT NULL`,
+          [t, data, actor.memberId]
+        );
+        await db.query(
+          `INSERT INTO note_links(tenant_id,note_id,record_kind,record_id)
+          SELECT $1,"noteId",'client',id FROM jsonb_to_recordset($2) d(id uuid,"noteId" uuid) WHERE "noteId" IS NOT NULL`,
+          [t, data]
+        );
+      }
       await db.query(
         `INSERT INTO data_transfer_rows(tenant_id,transfer_id,row_number,raw_values,entity_kind,entity_id,committed_revision)
-        SELECT $1,$2,$3,$4,'client',id,revision FROM clients WHERE tenant_id=$1 AND id=$5`,
-        [t, transfer, i + 1, JSON.stringify(row), client]
+        SELECT $1,$3,n,raw,'client',id,coalesce(($4::jsonb->>id::text)::bigint,1) FROM jsonb_to_recordset($2) d(n integer,id uuid,raw jsonb)`,
+        [t, data, transfer, JSON.stringify(Object.fromEntries(revisions))]
       );
+      for (const doc of docs) {
+        if (!merging) created.add(doc.id);
+        processed.add(doc.id);
+      }
+    }
+    async function mergeFlatContacts(docs: NewContact[], matches: {normalized_value: string; contact_id: string}[]) {
+      if (docs.length < 2) return false;
+      const contacts = await contactsById(db, t, matches.map(m => m.contact_id));
+      const byId = new Map(contacts.map(c => [c.id, c]));
+      const byValue = new Map<string, MatchedContact[]>();
+      for (const m of matches) {
+        const contact = byId.get(m.contact_id);
+        if (contact) {
+          const list = byValue.get(m.normalized_value) ?? [];
+          list.push(contact);
+          byValue.set(m.normalized_value, list);
+        }
+      }
+      // Repeated clients and ambiguous identities need the ordinary, ordered row semantics.
+      const clients = new Set<string>();
+      const batch: NewContact[] = [];
+      for (const doc of docs) {
+        const found = new Set(doc.methods.flatMap(m => byValue.get(m.value) ?? []));
+        if (found.size !== 1) return false;
+        const [match] = found;
+        if (match.merged_into || clients.has(match.client_id)) return false;
+        clients.add(match.client_id);
+        const raw: Row = { ...doc.raw, displayName: doc.raw.displayName || doc.name };
+        if (!raw.kind && raw.companyName === raw.displayName) raw.kind = 'company';
+        const lifecycle = raw.lifecycle || (raw.firstName || raw.lastName || raw.companyName ? 'client' : '');
+        batch.push({ ...doc, raw, id: match.client_id, contact: match.id, lifecycle });
+      }
+      try {
+        await atomic(db, () => writeFlatContacts(batch, true));
+        return true;
+      } catch (err) {
+        // Retry row by row for precise errors (including ambiguous property addresses).
+        if (err instanceof CrmError || ['21000','23503','23505','23514','22003'].includes((err as {code:string}).code)) return false;
+        throw err;
+      }
+    }
+    for (let offset = 0; offset < rows.length; offset += 250) {
+      const page = rows.slice(offset, offset + 250);
+      const auditRows: { n: number; raw: Row; id: string; revision: number }[] = [];
+      async function mergeRow(i: number, row: Row) {
+        try {
+          const applied = input.skipInvalid
+            ? await atomic(db, () => applyRow(i, row))
+            : await applyRow(i, row);
+          if (row.groupKey) groups.set(row.groupKey, applied.client);
+          if (applied.created) created.add(applied.client);
+          processed.add(applied.client);
+          auditRows.push({ n: i + 1, raw: row, id: applied.client, revision: applied.revision });
+        } catch (error) {
+          const dbCode = (error as { code?: string }).code;
+          const reason = ['23503', '23505', '23514', '22003'].includes(dbCode || '')
+            ? new CrmError(
+                'INVALID_INPUT',
+                'A value conflicts with an existing record or exceeds its allowed range.'
+              )
+            : error;
+          if (!(reason instanceof CrmError) || !['INVALID_INPUT', 'CONFLICT'].includes(reason.code))
+            throw error;
+          const issue = csvIssue(i + 2, rawRows[i] ?? Object.values(row), reason);
+          if (!input.skipInvalid)
+            throw Object.assign(new CrmError(reason.code, 'Row ' + (i + 2) + ': ' + reason.message), {
+              errors: [issue],
+              errorReportCsv: errorReportCsv([issue])
+            });
+          errors.push(issue);
+        }
+      }
+      let pending: NewContact[] = [];
+      const seen = new Set<string>();
+      async function flush() {
+        if (!pending.length) return;
+        const values = pending.flatMap(d => d.methods);
+        const matches = values.length ? (await db.query<{ normalized_value: string; contact_id: string }>(
+          matchingMethods, [t, methodValues(values, 'email'), methodValues(values, 'phone')]
+        )).rows : [];
+        const existing = new Set(matches.map(m => m.normalized_value));
+        const fresh: NewContact[] = [], merges: NewContact[] = [];
+        for (const doc of pending)
+          (doc.methods.some(m => existing.has(m.value)) ? merges : fresh).push(doc);
+        if (fresh.length) await writeFlatContacts(fresh, false);
+        if (merges.length && !await mergeFlatContacts(merges, matches))
+          for (const doc of merges) await mergeRow(doc.n - 1, doc.raw);
+        pending = [];
+        seen.clear();
+      }
+      // A rich row or repeated identifier must see changes made by its predecessors.
+      for (const [n, row] of page.entries()) {
+        const i = offset + n;
+        const doc = prepareNew(row, i);
+        if (!doc || doc.methods.some(m => seen.has(m.value))) await flush();
+        if (doc) {
+          pending.push(doc);
+          doc.methods.forEach(m => seen.add(m.value));
+        } else await mergeRow(i, row);
+      }
+      await flush();
+      if (auditRows.length)
+        await db.query(
+          `INSERT INTO data_transfer_rows(tenant_id,transfer_id,row_number,raw_values,entity_kind,entity_id,committed_revision)
+         SELECT $1,$2,n,raw,'client',id,revision FROM jsonb_to_recordset($3) r(n integer,raw jsonb,id uuid,revision bigint)`,
+          [t, transfer, JSON.stringify(auditRows)]
+        );
     }
     const result = {
       transferId: transfer,
       clientCount: processed.size,
       createdCount: created.size,
-      updatedCount: processed.size - created.size
+      updatedCount: processed.size - created.size,
+      ...(errors.length
+        ? { skippedCount: errors.length, errors, errorReportCsv: errorReportCsv(errors) }
+        : {})
     };
     await finish(db, t, transfer, { mapping, result }, hash(bytes));
     return result;

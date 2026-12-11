@@ -1,13 +1,16 @@
 import { partnerCredentialContext } from '../../../packages/domains/src/partner-credential-context.ts';
+import type { FastifyRequest } from 'fastify';
 import { GraphQLError } from 'graphql';
 import type { Pool, PoolClient } from 'pg';
 import type { TrustedPolicyContext } from '../../../packages/policy/src/types.ts';
 import type { IdentityPrincipal } from '../../../packages/domains/src/identity.ts';
+import { lockBulkImport } from '../../../packages/domains/src/crm-files.ts';
 import { lockInvoiceImportSlot } from '../../../packages/domains/src/financial-ledger.ts';
 import { TeamError } from '../../../packages/domains/src/team.ts';
 
 export interface ApiContext {
   appPool: Pool;
+  staffRequest?: FastifyRequest;
   actor: IdentityPrincipal;
   transport: TrustedPolicyContext['transport'];
   extendCommandTimeout?: () => void;
@@ -15,9 +18,15 @@ export interface ApiContext {
 export {memberPolicyColumns,policyFromMemberRow,type LiveRow} from '../../../packages/domains/src/member-policy.ts';
 import {memberPolicyColumns,policyFromMemberRow,type LiveRow} from '../../../packages/domains/src/member-policy.ts';
 
-type PolicyLock = boolean | 'field-snapshot' | 'invoice-batch' | 'crm-command' | 'command-intake';
+export class InactiveStaffSession extends GraphQLError {
+  constructor() {
+    super('The session is no longer active.', { extensions: { code: 'FORBIDDEN' } });
+  }
+}
+type PolicyLock = boolean | 'field-snapshot' | 'invoice-batch' | 'crm-command' | 'command-intake' | 'pricebook_import' | 'jobs_import';
 async function liveConfiguration(db: PoolClient, actor: IdentityPrincipal, write: PolicyLock): Promise<LiveRow> {
   // Serialize a command with policy changes before loading the snapshot used for its decision.
+  if (write === 'jobs_import' || write === 'pricebook_import') await lockBulkImport(db, actor.tenantId, write);
   if (write === true) await db.query('SELECT id FROM tenants WHERE id=$1 FOR UPDATE', [actor.tenantId]);
   // Device registrations update different rows; snapshot readers can run together
   // while still serializing with policy changes and other staff write commands.
@@ -34,10 +43,10 @@ async function liveConfiguration(db: PoolClient, actor: IdentityPrincipal, write
     SELECT sess.expires_at <= clock_timestamp() AS expired, statement_timestamp() AS "asOf", sess.expires_at AS "expiresAt", ${memberPolicyColumns}
     FROM tenants t JOIN members m ON m.tenant_id=t.id JOIN access_sessions sess ON (sess.tenant_id,sess.member_id)=(t.id,m.id)
     WHERE t.id=$1 AND m.id=$2 AND sess.id=$3 AND m.state='active' AND sess.revoked_at IS NULL
-      ${write === 'invoice-batch' ? 'FOR SHARE OF sess' : ''}`,
+      ${write === 'pricebook_import' || write === 'jobs_import' ? 'FOR SHARE OF m,sess' : write === 'invoice-batch' ? 'FOR SHARE OF sess' : ''}`,
     [actor.tenantId, actor.memberId, actor.sessionId],
   );
-  if (!result.rowCount) throw new TeamError('FORBIDDEN', 'The session is no longer active.');
+  if (!result.rowCount) throw new InactiveStaffSession();
   if (result.rows[0].expired)
     throw new GraphQLError('Your session has expired. Sign in again.', {
       extensions: { code: 'SESSION_EXPIRED' },

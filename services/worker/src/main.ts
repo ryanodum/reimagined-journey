@@ -46,7 +46,8 @@ import { drainQuoteDelivery, drainQuoteReceipt, drainSimQuoteCallback } from './
 import { drainWalletDetachment } from '../../../packages/domains/src/wallet.ts';
 import { globalStorageLimit, storageDriver } from '../../../packages/connectors/src/object-storage.ts';
 import { offloadMedia } from '../../../packages/domains/src/media-storage.ts';
-import { OutboxWorker, readTenants, activeWorkerTenants } from './delivery.ts';
+import { drainHubMail } from '../../../packages/domains/src/client-hub-mail.ts';
+import { OutboxWorker, readTenants, activeWorkerTenants, TenantRoundRobin } from './delivery.ts';
 import { connectConsumer, connectRelay, enqueue, openQueueConnections } from './queue.ts';
 
 function required(name: string): string {
@@ -67,6 +68,10 @@ const pool = new pg.Pool({
   idle_in_transaction_session_timeout: 15000,
   connectionTimeoutMillis: 5000
 });
+const mailPool=process.env.FSM_HUB_MAIL_MODE==='production' && process.env.FSM_HUB_MAIL_DATABASE_URL
+  ? new pg.Pool({connectionString:process.env.FSM_HUB_MAIL_DATABASE_URL,max:4}) : pool;
+const scheduler=new TenantRoundRobin();
+const polls=new Map<string,()=>Promise<void>>();
 const runtime = new OutboxWorker(pool, tenants);
 const stop = new AbortController();
 process.once('SIGTERM', () => stop.abort());
@@ -89,12 +94,12 @@ function assign(tenantId: string) {
     }
   });
   worker.on('failed', (job) => console.error('Event consumption failed', tenantId, job?.id));
-  const controller = new AbortController();
+  let polling:Promise<void>|undefined;
   const failed = () => { process.exitCode = 1; stop.abort(); };
   const processing = worker.run().catch(failed);
-  const polling = poll(tenantId,queue,controller.signal).catch(failed);
+  polls.set(tenantId, () => polling = poll(tenantId, queue).catch(failed));
   return async () => {
-    controller.abort();
+    polls.delete(tenantId);
     await polling;
     await worker.close();
     await processing;
@@ -107,8 +112,7 @@ function assign(tenantId: string) {
 pool.on('connect', client => client.on('error', () => {}));
 pool.on('error', () => console.error('Idle worker database connection lost'));
 const subsystemRetries=new Map<string,{after:number,attempt:number}>();
-async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, signal: AbortSignal) {
-  while (!signal.aborted && !stop.signal.aborted) {
+async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>) {
     try {
       await runtime.relay(tenantId, (pointer) => enqueue(queue, pointer));
     } catch {
@@ -282,13 +286,19 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>, si
         console.error('Wallet detachment reconciliation failed', tenantId);
       }
     }
-    await delay(500, undefined, { signal }).catch(() => {});
-  }
+    try {await drainHubMail(mailPool,tenantId);} catch {console.error('Hub mail delivery failed',tenantId);}
 }
 
 // Orchestrators compare mtime with twice the configured discovery interval.
 const heartbeat = process.env.FSM_WORKER_HEARTBEAT_FILE;
 const assignments = new Map<string, () => Promise<void>>();
+const dispatch=(async()=>{
+  while(!stop.signal.aborted) {
+    // A slow tenant occupies one slot while later ticks can use the others.
+    void scheduler.tick(polls).catch(()=>{process.exitCode=1;stop.abort();});
+    await delay(500,undefined,{signal:stop.signal}).catch(()=>{});
+  }
+})().catch(()=>{process.exitCode=1;stop.abort();});
 try {
   const interval = Number(process.env.FSM_WORKER_DISCOVERY_INTERVAL_MS ?? 30000);
   if (!Number.isSafeInteger(interval) || interval < 100 || interval > 3600000) throw new Error('Invalid worker discovery interval');
@@ -327,7 +337,9 @@ try {
 } finally {
   stop.abort();
   if (heartbeat) await rm(heartbeat, {force:true}).catch(() => {});
+  await dispatch;
   await Promise.all([...assignments.values()].map(release => release()));
+  if(mailPool!==pool) await mailPool.end();
   queueConnections.close();
   await pool.end();
 }

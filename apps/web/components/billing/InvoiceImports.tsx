@@ -3,6 +3,8 @@ import { useWebLocale } from '../WebLocale';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Feedback } from '../ui';
 import { OfficeOperations, useOfficeOperations } from '../OfficeOperations';
+import { useWorkspaceActor } from '../WorkspaceActor';
+import { expectedWorkspaceHeader } from '../../../../packages/contracts/src/workspace-actor';
 import { graph, message } from '../../lib/staff';
 
 type Batch = {
@@ -24,20 +26,48 @@ export function InvoiceImports() {
     [confirm, setConfirm] = useState('');
   const key = useRef(''),
     authorized = useRef(false);
-  const reversal = useRef<{batch:string;key:string}|null>(null);
-  const operations = useOfficeOperations('billing', op => {
-    if (op.state === 'failed') {
-      setError(op.errorMessage ?? t('Import failed.'));
-      // A confirmed rejection has no financial effects. A corrected attempt needs a new receipt.
-      if (op.id === key.current) key.current = '';
+  const reversal = useRef<{ batch: string; key: string } | null>(null);
+  const operations = useOfficeOperations(
+    'billing',
+    (op) => {
+      if (op.state === 'failed') {
+        setError(op.errorMessage ?? t('Import failed.'));
+        // A confirmed rejection has no financial effects. A corrected attempt needs a new receipt.
+        if (op.id === key.current) key.current = '';
+      } else if (op.kind === 'invoice-import') {
+        setNotice(op.affected + t(' invoices imported.'));
+        if (op.id === key.current) {
+          setFile(null);
+          key.current = '';
+        }
+      } else {
+        setNotice(t('Import reversed.'));
+        setConfirm('');
+      }
+      if (op.kind === 'invoice-revert') reversal.current = null;
+      void load().catch((e) => setError(message(e)));
+    },
+    authorized.current
+  );
+  const actor = useWorkspaceActor();
+  async function downloadReport(id: string) {
+    try {
+      const response = await fetch('/api/staff/operations/' + id, {
+        cache: 'no-store',
+        headers: actor ? { [expectedWorkspaceHeader]: actor } : {}
+      });
+      const result = await response.json();
+      if (!response.ok || !result.errorReportCsv) throw Error(t('Error report unavailable.'));
+      const url = URL.createObjectURL(new Blob([result.errorReportCsv], { type: 'text/csv;charset=utf-8' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'invoice-errors.csv';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setError(message(e));
     }
-    else if (op.kind==='invoice-import') {
-      setNotice(op.affected+t(' invoices imported.'));
-      if (op.id===key.current) { setFile(null);key.current=''; }
-    } else { setNotice(t('Import reversed.'));setConfirm(''); }
-    if (op.kind==='invoice-revert') reversal.current=null;
-    void load().catch(e=>setError(message(e)));
-  },authorized.current);
+  }
   async function load() {
     const r = await graph<{ invoiceImports: Batch[] }>('{invoiceImports{' + fields + '}}');
     authorized.current = true;
@@ -63,7 +93,7 @@ export function InvoiceImports() {
   async function upload() {
     if (!file) return;
     if (!key.current) key.current = crypto.randomUUID();
-    await operations.submit(key.current,file);
+    await operations.submit(key.current, file);
   }
   return (
     <section>
@@ -74,10 +104,23 @@ export function InvoiceImports() {
         <>
           <p>
             {t(
-              'Import historical invoices as UTF-8 CSV. Group line items by invoice number and identify each customer by ID, email or exact name. Enter each complete line price in currency minor units.'
+              'Jobber CSV, Housecall Pro CSV and Excel / Spreadsheet CSV are detected automatically. Group lines by invoice number. Include the paid amount or remaining balance for partially paid invoices.'
             )}
           </p>
           <OfficeOperations rows={operations.rows} unavailable={operations.unavailable} />
+          {operations.rows.map(
+            (op) =>
+              op.kind === 'invoice-import' &&
+              'hasErrorReport' in op &&
+              op.hasErrorReport === true && (
+                <p key={op.id}>
+                  {op.label} ·{' '}
+                  <button type="button" onClick={() => void downloadReport(op.id)}>
+                    {t('Download error report')}
+                  </button>
+                </p>
+              )
+          )}
           <a href="/invoice-import-template.csv" download>
             {t('Download CSV template')}
           </a>
@@ -123,9 +166,12 @@ export function InvoiceImports() {
                           disabled={busy || operations.pending}
                           onClick={() =>
                             run(async () => {
-                              if (reversal.current?.batch!==b.id)
-                                reversal.current={batch:b.id,key:crypto.randomUUID()};
-                              await operations.submit(reversal.current.key,{kind:'invoice-revert',batchId:b.id});
+                              if (reversal.current?.batch !== b.id)
+                                reversal.current = { batch: b.id, key: crypto.randomUUID() };
+                              await operations.submit(reversal.current.key, {
+                                kind: 'invoice-revert',
+                                batchId: b.id
+                              });
                             })
                           }
                         >

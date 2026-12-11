@@ -1,4 +1,4 @@
-import { submitDelivery } from './delivery-submission.ts';
+import {prepareSms} from '../../../packages/domains/src/comms-provisioning.ts';
 import { outboundImages } from '../../../packages/domains/src/message-images.ts';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -6,7 +6,7 @@ import {
   policyFromMemberRow,
   type LiveRow
 } from '../../../packages/domains/src/member-policy.ts';
-import { telephony } from '../../../packages/connectors/src/telephony.ts';
+import { telephony,TwilioTelephony } from '../../../packages/connectors/src/telephony.ts';
 import { vehicleTransaction as tx } from '../../api/src/vehicle.ts';
 import { reveal, VoiceError } from '../../../packages/domains/src/receptionist-core.ts';
 import {
@@ -117,12 +117,22 @@ export async function drainCommunicationTexts(pool: Pool, t: string, limit = 30)
     if (!item) break;
     if (item.skipped) continue;
     const rail = telephony();
-    const result = await submitDelivery(pool,t,async db=>{
+    const dispatch = await tx(pool,t,async db=>{
       const urls = await outboundImages(db,t,item.id);
       const started = await db.query("UPDATE comms_sms_queue SET send_started_at=clock_timestamp(),submitted_at=clock_timestamp() WHERE tenant_id=$1 AND message_id=$2 AND attempts=$3 AND state='submitting' AND send_started_at IS NULL",[t,item.id,item.attempt]);
-      return started.rowCount ? urls : null;
-    }, (db,mediaUrls)=>rail.send(db,{tenant:t,...item,mediaUrls}));
-    if (!result) continue;
+      if(!started.rowCount) return null;
+      const sms=await prepareSms(db,t,item.id,item.to,item.body);
+      if(sms.address===undefined){
+        await db.query("UPDATE comms_sms_queue SET state='failed',error_code=$3 WHERE tenant_id=$1 AND message_id=$2",[t,item.id,sms.error]);
+        await db.query("UPDATE missed_call_recoveries SET disposition='failed' WHERE tenant_id=$1 AND message_id=$2",[t,item.id]);
+        return null;
+      }
+      const envelope={tenant:t,...item,to:sms.address,mediaUrls:urls};
+      // The Twilio transport accepts the legacy client argument but performs only HTTP.
+      return rail instanceof TwilioTelephony ? ()=>rail.send(db,envelope) : ()=>tx(pool,t,client=>rail.send(client,envelope));
+    });
+    if(!dispatch) continue;
+    const result=await dispatch();
     await tx(pool, t, async (db) => {
       await db.query(
         `UPDATE comms_sms_queue SET state=CASE WHEN state IN('delivered','failed') THEN state WHEN $3='retryable' AND attempts<8 THEN 'queued' WHEN $3='retryable' THEN 'failed' ELSE $3 END,provider_sid=coalesce(provider_sid,$4),next_at=now()+least(3600,2^least(attempts,10))::int*interval '1 second' WHERE tenant_id=$1 AND message_id=$2`,

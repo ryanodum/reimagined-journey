@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { GraphQLError } from 'graphql';
-import { withStaffContext, type ApiContext } from './staff-context.ts';
+import { InactiveStaffSession, withStaffContext, type ApiContext } from './staff-context.ts';
 import { WorkError } from '../../../packages/domains/src/workforce-access.ts';
 import {protectOwnerLogin} from '../../../packages/domains/src/account-security.ts';
 import { switchLocationSession } from '../../../packages/domains/src/identity.ts';
@@ -121,7 +121,14 @@ export function registerCentralRoutes(
 ) {
   app.post<{Body:{tenantId:string}}>('/v1/session/switch-location',{schema:{body:{type:'object',additionalProperties:false,properties:{tenantId:{type:'string',format:'uuid'}},required:['tenantId']}}},async(req,reply)=>{
     const c=await session(req);
-    const accounts=await scope(c,false,linkedAccounts);
+    let accounts;
+    try {
+      accounts = await scope(c,false,linkedAccounts);
+    } catch (error) {
+      if (error instanceof InactiveStaffSession || (error instanceof GraphQLError && error.extensions.code === 'SESSION_EXPIRED'))
+        return reply.code(401).send({error:{code:'UNAUTHORIZED',message:'Sign in again to switch locations.'}});
+      throw error;
+    }
     const target=accounts.find(a=>a.id===req.body.tenantId);
     if(!target)return reply.code(403).send({error:{code:'FORBIDDEN',message:'Location unavailable.'}});
     const issued=await switchLocationSession(identityPool,c.actor,target.id);

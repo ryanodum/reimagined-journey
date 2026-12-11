@@ -1,10 +1,13 @@
 import type { PoolClient } from 'pg';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
+import { reserveSmsBody } from './comms-provisioning.ts';
 import { retentionGuard, retentionClock, serviceMember, workerPermission } from './retention-core.ts';
 import { fieldCommand, uuid, label, fail, type FieldRecordContext } from './field-records-access.ts';
 import {
   canUseCampaignSender,
   ProductionQuoteMessenger,
+  prepareDispatch,
+  type QuoteMessenger,
   simulatedMessagingFailure,
   type DeliveryResult,
   type Envelope
@@ -96,6 +99,14 @@ export async function previewEmail(
     return { id };
   });
 }
+// Campaign sends and review reminders share the retention delivery queue.
+export async function prepareMarketingDispatch(db: PoolClient, m: Envelope, rail: QuoteMessenger) {
+  if (m.channel === 'sms' && !await reserveSmsBody(db, m.tenantId, m.id, m.body))
+    return async (): Promise<DeliveryResult> => ({ state: 'rejected', code: 'sms_quota_exceeded' });
+  return prepareDispatch(db, m, rail);
+}
+
+// Sender verification and campaign previews are email-only.
 export async function drainCampaignDiagnostic(db: PoolClient, t: string) {
   const row = (
     await db.query(

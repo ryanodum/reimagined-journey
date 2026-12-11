@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { timingSafeEqual } from 'node:crypto';
 import {
-  ProductionQuoteMessenger,
+  ProductionQuoteMessenger, prepareDispatch, type DeliveryResult,
   quoteSenderAvailable,
   simulatedMessagingFailure,
   type QuoteMessenger,
@@ -10,6 +10,7 @@ import { authorizeJobWorker } from './jobs-worker.ts';
 import { mandateEvidence, mandateRecipient } from './recurring-billing.ts';
 import { financeTenant } from './financial-ledger.ts';
 
+import { nextSmsWindow, reserveSmsBody } from './comms-provisioning.ts';
 import { recurringTransaction } from './recurring-transaction.ts';
 
 const simulated = () =>
@@ -37,7 +38,7 @@ async function canDeliver(db: PoolClient, t: string, row: SmsRow) {
     !receiver ||
     receiver.address !== row.recipient ||
     receiver.opted_out ||
-    !quoteSenderAvailable(t, 'sms')
+    !(await quoteSenderAvailable(t, 'sms', db))
   )
     return false;
   const merchant = (
@@ -65,13 +66,20 @@ export async function drainMandateSms(pool: Pool, t: string) {
   // A committed "sending" marker prevents two sends if Twilio accepted the first call before a crash.
   const id = await recurringTransaction(pool, t, async (db) => {
     const found = (
-      await db.query<{ id: string }>(
-        `SELECT m.id FROM recurring_mandate_messages m WHERE tenant_id=$1
+      await db.query<{ id: string; state: string }>(
+        `SELECT m.id,m.state FROM recurring_mandate_messages m WHERE tenant_id=$1
       AND state IN('queued','sending') AND retry_at<=now() ORDER BY retry_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
         [t],
       )
     ).rows[0];
     if (!found) return null;
+    if (found.state === 'queued') {
+      const due = await nextSmsWindow(db, t);
+      if (due) {
+        await db.query('UPDATE recurring_mandate_messages SET retry_at=$3 WHERE tenant_id=$1 AND id=$2', [t, found.id, due]);
+        return null;
+      }
+    }
     const claim = (
       await db.query(
         `UPDATE recurring_mandate_messages SET
@@ -85,7 +93,7 @@ export async function drainMandateSms(pool: Pool, t: string) {
     return claim.state === 'sending' ? found.id : null;
   });
   if (!id) return false;
-  await recurringTransaction(pool, t, async (db) => {
+  const dispatch = await recurringTransaction(pool, t, async (db) => {
     await financeTenant(db, t, true);
     const row = (
       await db.query<SmsRow>(
@@ -97,29 +105,28 @@ export async function drainMandateSms(pool: Pool, t: string) {
     ).rows[0];
     if (!row) return;
     const allowed = await canDeliver(db, t, row);
-    const result = allowed
-      ? await (simulated() ? simulator : new ProductionQuoteMessenger()).send(db, {
-          tenantId: t,
-          id: row.id,
-          channel: 'sms',
-          callbackKind: 'recurring',
-          recipient: row.recipient,
-          body: row.body,
-          subject: 'Automatic payment authorization requested',
-          files: [],
-        })
-      : ({ state: 'rejected', code: 'authorization_changed' } as const);
+    if (!allowed) return async (): Promise<DeliveryResult> => ({ state: 'rejected', code: 'authorization_changed' });
+    if (!await reserveSmsBody(db, t, row.id, row.body))
+      return async (): Promise<DeliveryResult> => ({ state: 'rejected', code: 'sms_quota_exceeded' });
+    return prepareDispatch(db, {
+      tenantId: t, id: row.id, channel: 'sms', callbackKind: 'recurring',
+      recipient: row.recipient, body: row.body, subject: 'Automatic payment authorization requested', files: [],
+    }, simulated() ? simulator : new ProductionQuoteMessenger());
+  });
+  if (!dispatch) return false;
+  const result = await dispatch(work => recurringTransaction(pool, t, work));
+  await recurringTransaction(pool, t, async (db) => {
     if (result.state === 'sent') {
       await db.query(
         `UPDATE recurring_mandate_messages SET state='accepted',provider_ref=$3,last_error=NULL,
-        callback_due_at=CASE WHEN $4 THEN now() END WHERE tenant_id=$1 AND id=$2`,
+        callback_due_at=CASE WHEN $4 THEN now() END WHERE tenant_id=$1 AND id=$2 AND state='sending'`,
         [t, id, result.providerRef, simulated()],
       );
     } else {
       await db.query(
         `UPDATE recurring_mandate_messages SET state=CASE WHEN $3='retryable' AND attempts<8 THEN 'queued'
         WHEN $3='uncertain' THEN 'uncertain' ELSE 'failed' END,last_error=$4,retry_at=now()+make_interval(secs=>15*2^least(attempts,7)::int)
-        WHERE tenant_id=$1 AND id=$2`,
+        WHERE tenant_id=$1 AND id=$2 AND state='sending'`,
         [t, id, result.state, result.code],
       );
     }

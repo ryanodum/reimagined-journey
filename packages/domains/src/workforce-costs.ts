@@ -8,6 +8,7 @@ import {
   bad,
   command,
   config,
+  deny,
   conflict,
   day,
   id,
@@ -72,13 +73,17 @@ export interface ExpenseInput {
   receiptReference?: string;
   receiptAssetId?: string;
   reimbursable: boolean;
+  requiresReview?: boolean;
 }
 export async function logExpense(db: PoolClient, c: WorkContext, i: ExpenseInput) {
   const date = day(i.expenseOn),
     m = id(i.workerId),
     bs = await memberTarget(db, c, m),
-    j = i.jobId ? await workJob(db, c, i.jobId) : {row: {currency:(await config(db,c.actor.tenantId)).currency,client_id:null}};
-  if (i.currency != null && i.currency !== j.row.currency) return bad('Expense currency must match the job currency.');
+    j = i.jobId
+      ? await workJob(db, c, i.jobId)
+      : { row: { currency: (await config(db, c.actor.tenantId)).currency, client_id: null } };
+  if (i.currency != null && i.currency !== j.row.currency)
+    return bad('Expense currency must match the job currency.');
   access(bs.ctx, 'OPS096', bs.target);
   if (
     !/^-?\d{1,18}$/.test(i.amountMinor) ||
@@ -90,22 +95,38 @@ export async function logExpense(db: PoolClient, c: WorkContext, i: ExpenseInput
     supplier = note(i.supplier, 200),
     ref = note(i.receiptReference, 200);
   if (!title) return bad('An expense requires a title.');
-  return command(db, c, 'expense.create', i, async () => {
+  const submission = {
+    ...i,
+    workerId: m,
+    title,
+    supplier,
+    receiptReference: ref,
+    expenseOn: date,
+    currency: j.row.currency,
+  };
+  const receipt = await command(db, c, 'expense.create', i, async () => {
     const t = c.actor.tenantId;
     const duplicate = (
       await db.query(
         `SELECT e.id FROM expenses e LEFT JOIN media_assets old ON(old.tenant_id,old.id)=(e.tenant_id,e.receipt_asset_id)
  WHERE e.tenant_id=$1 AND ((nullif($2,'') IS NOT NULL AND lower(e.receipt_reference)=lower($2)) OR ($3::uuid IS NOT NULL AND (e.receipt_asset_id=$3 OR old.sha256=(SELECT sha256 FROM media_assets WHERE tenant_id=$1 AND id=$3))))
+ UNION ALL
+ SELECT w.id FROM workforce_commands w LEFT JOIN media_assets held
+   ON (held.tenant_id,held.id)=(w.tenant_id,(w.expense_submission->>'receiptAssetId')::uuid)
+ WHERE w.tenant_id=$1 AND w.expense_review_state='pending' AND (
+   (nullif($2,'') IS NOT NULL AND lower(w.expense_submission->>'receiptReference')=lower($2))
+   OR ($3::uuid IS NOT NULL AND (held.id=$3 OR held.sha256=(SELECT sha256 FROM media_assets WHERE tenant_id=$1 AND id=$3))))
  LIMIT 1`,
-        [t, ref, i.receiptAssetId ? id(i.receiptAssetId) : null]
+        [t, ref, i.receiptAssetId ? id(i.receiptAssetId) : null],
       )
     ).rows[0];
-    if (duplicate) return conflict('This receipt was already recorded. A second reimbursement was prevented.');
+    if (duplicate)
+      return conflict('This receipt was already recorded. A second reimbursement was prevented.');
     if (
       (
         await db.query(
           "SELECT FROM pay_periods WHERE tenant_id=$1 AND $2 BETWEEN starts_on AND ends_on AND status<>'open'",
-          [t, date]
+          [t, date],
         )
       ).rowCount &&
       i.reimbursable
@@ -116,124 +137,208 @@ export async function logExpense(db: PoolClient, c: WorkContext, i: ExpenseInput
         `SELECT FROM media_assets m WHERE m.tenant_id=$1 AND m.id=$2 AND m.scan_state='ready' AND
  (m.created_by=$3 OR EXISTS(SELECT FROM field_attachments f WHERE f.tenant_id=m.tenant_id AND f.asset_id=m.id AND f.record_kind='job' AND f.record_id=$4)
  OR EXISTS(SELECT FROM ocr_documents d WHERE d.tenant_id=m.tenant_id AND d.id=$5 AND d.asset_id=m.id AND d.reviewer_id=$3 AND d.state='approved'))`,
-        [t, i.receiptAssetId, c.actor.memberId, i.jobId ?? null, i.ocrDocumentId ?? null]
+        [t, i.receiptAssetId, c.actor.memberId, i.jobId ?? null, i.ocrDocumentId ?? null],
       );
       if (!permitted.rowCount) return lost('Receipt unavailable on this job.');
     }
-    const category = (
-      await db.query(
-        'SELECT account_id FROM expense_categories WHERE tenant_id=$1 AND id=$2 AND retired_at IS NULL',
-        [t, id(i.categoryId)]
-      )
-    ).rows[0];
-    if (!category) return lost('Expense category unavailable.');
-    const offset = await chart(
-      db,
-      t,
-      i.reimbursable ? 'worker_payable' : 'workforce_cash',
-      i.reimbursable ? 'Employee reimbursements payable' : 'Operating cash',
-      i.reimbursable ? 'liability' : 'asset',
-      i.reimbursable ? 'WF-L-REIMBURSE' : 'WF-A-CASH'
-    );
-    const expense = randomUUID(),
-      journal = randomUUID(),
-      amount = BigInt(i.amountMinor),
-      absolute = (amount < 0n ? -amount : amount).toString(),
-      positive = amount > 0n;
-    await db.query(
-      "INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by) VALUES($1,$2,$3,'expense.recorded',$4,$5,$6,$7,$8)",
-      [t, journal, 'expense:' + expense, i.commandId, date, j.row.currency, title, c.actor.memberId]
-    );
-    await db.query(
-      `INSERT INTO journal_lines(tenant_id,entry_id,sequence,account_id,client_id,job_id,debit_minor,credit_minor) VALUES
- ($1,$2,1,$3,$5,$6,$7,$8),($1,$2,2,$4,$5,$6,$8,$7)`,
-      [
-        t,
-        journal,
-        category.account_id,
-        offset,
-        j.row.client_id,
-        i.jobId,
-        positive ? absolute : '0',
-        positive ? '0' : absolute,
-      ]
-    );
-    await db.query('UPDATE journal_entries SET posted=true WHERE tenant_id=$1 AND id=$2', [t, journal]);
-    await db.query(
-      `INSERT INTO expenses(tenant_id,id,job_id,category_id,worker_id,receipt_asset_id,title,supplier,amount_minor,currency,expense_on,reimbursable,entry_id,receipt_reference,ocr_document_id)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-      [
-        t,
-        expense,
-        i.jobId,
-        i.categoryId,
-        m,
-        i.receiptAssetId ?? null,
-        title,
-        supplier || null,
-        amount.toString(),
-        j.row.currency,
-        date,
-        i.reimbursable,
-        journal,
-        ref || null,
-        i.ocrDocumentId ?? null,
-      ]
-    );
+    const account = await expenseAccount(db, t, i.categoryId);
+    const expense = i.commandId;
+    const pending = i.requiresReview === true || !canReviewExpense(bs);
+    const journal = pending ? null : await postExpense(db, c, submission, account, j.row.client_id);
+    if (journal && i.reimbursable && permitsExpense(bs, 'OPS099')) {
+      await confirmExpense(db, c, expense, true, date);
+    }
     const materialMatch = await db.query(
       'SELECT FROM job_lines WHERE tenant_id=$1 AND job_id=$2 AND lower(description)=lower($3) AND round(unit_cost_minor*quantity)=$4 LIMIT 1',
-      [t, i.jobId, title, amount.toString()]
+      [t, i.jobId, title, i.amountMinor],
     );
     return {
       id: expense,
       entryId: journal,
+      approvalState: pending ? 'pending' : 'approved',
       warning: materialMatch.rowCount ? 'A matching line-item cost is already included in this job.' : null,
     };
   });
+  // A replay returns the original receipt even after a reviewer has acted.
+  if (receipt.approvalState === 'pending') {
+    await db.query(
+      `UPDATE workforce_commands SET expense_submission=$3,expense_review_state='pending'
+       WHERE tenant_id=$1 AND id=$2 AND expense_review_state IS NULL`,
+      [c.actor.tenantId, receipt.id, submission],
+    );
+  }
+  return receipt;
 }
-export async function approveExpense(
+
+function permitsExpense(scope: Awaited<ReturnType<typeof memberTarget>>, feature: 'OPS096' | 'OPS099') {
+  try {
+    access(scope.ctx, feature, scope.target);
+    return true;
+  } catch (e) {
+    if ((e as { code?: string }).code === 'FORBIDDEN') return false;
+    throw e;
+  }
+}
+
+export function canReviewExpense(scope: Awaited<ReturnType<typeof memberTarget>>) {
+  const { ctx } = scope;
+  // Bookkeeping-only plans allow direct owner/admin expenses without payroll.
+  const direct =
+    ['owner', 'admin'].includes(String(ctx.policy.principal.role)) &&
+    grantedScope(ctx.policy.grants, 'expense_reimbursements', 'confirm') === 'all';
+  return permitsExpense(scope, direct ? 'OPS096' : 'OPS099');
+}
+
+async function expenseAccount(db: PoolClient, tenant: string, category: string): Promise<string> {
+  const { rows } = await db.query<{ account_id: string }>(
+    'SELECT account_id FROM expense_categories WHERE tenant_id=$1 AND id=$2 AND retired_at IS NULL',
+    [tenant, id(category)],
+  );
+  return rows[0]?.account_id ?? lost('Expense category unavailable.');
+}
+
+async function postExpense(
   db: PoolClient,
   c: WorkContext,
-  i: { commandId: string; expenseId: string }
+  i: ExpenseInput & { currency: string },
+  account: string,
+  client: string | null,
 ) {
   const t = c.actor.tenantId,
-    r = (await db.query('SELECT * FROM expenses WHERE tenant_id=$1 AND id=$2 FOR UPDATE', [t, id(i.expenseId)]))
-      .rows[0];
-  if (!r) return lost('Expense unavailable.');
-  const b = await memberTarget(db, c, r.worker_id, r.id);
-  access(b.ctx, 'OPS099', b.target);
+    expense = i.commandId,
+    currency = i.currency;
+  const offset = await chart(
+    db,
+    t,
+    i.reimbursable ? 'worker_payable' : 'workforce_cash',
+    i.reimbursable ? 'Employee reimbursements payable' : 'Operating cash',
+    i.reimbursable ? 'liability' : 'asset',
+    i.reimbursable ? 'WF-L-REIMBURSE' : 'WF-A-CASH',
+  );
+  const journal = randomUUID(),
+    amount = BigInt(i.amountMinor),
+    absolute = (amount < 0n ? -amount : amount).toString(),
+    positive = amount > 0n;
+  await db.query(
+    "INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by) VALUES($1,$2,$3,'expense.recorded',$4,$5,$6,$7,$8)",
+    [t, journal, 'expense:' + expense, i.commandId, i.expenseOn, currency, i.title, c.actor.memberId],
+  );
+  await db.query(
+    `INSERT INTO journal_lines(tenant_id,entry_id,sequence,account_id,client_id,job_id,debit_minor,credit_minor) VALUES
+ ($1,$2,1,$3,$5,$6,$7,$8),($1,$2,2,$4,$5,$6,$8,$7)`,
+    [t, journal, account, offset, client, i.jobId, positive ? absolute : '0', positive ? '0' : absolute],
+  );
+  await db.query('UPDATE journal_entries SET posted=true WHERE tenant_id=$1 AND id=$2', [t, journal]);
+  await db.query(
+    `INSERT INTO expenses(tenant_id,id,job_id,category_id,worker_id,receipt_asset_id,title,supplier,amount_minor,currency,expense_on,reimbursable,entry_id,receipt_reference,ocr_document_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+    [
+      t,
+      expense,
+      i.jobId,
+      i.categoryId,
+      i.workerId,
+      i.receiptAssetId ?? null,
+      i.title,
+      i.supplier || null,
+      amount.toString(),
+      currency,
+      i.expenseOn,
+      i.reimbursable,
+      journal,
+      i.receiptReference || null,
+      i.ocrDocumentId ?? null,
+    ],
+  );
+  return journal;
+}
+
+export async function reviewExpense(
+  db: PoolClient,
+  c: WorkContext,
+  i: { commandId: string; expenseId: string; decision?: 'approved' | 'rejected' },
+) {
+  const t = c.actor.tenantId,
+    expense = id(i.expenseId),
+    decision = i.decision ?? 'approved';
+  if (!['approved', 'rejected'].includes(decision)) return bad('Choose an expense review decision.');
+  const held = (
+    await db.query<{ expense_submission: ExpenseInput & { currency: string }; expense_review_state: string }>(
+      'SELECT expense_submission,expense_review_state FROM workforce_commands WHERE tenant_id=$1 AND id=$2 AND expense_submission IS NOT NULL FOR UPDATE',
+      [t, expense],
+    )
+  ).rows[0];
+  let r = (await db.query('SELECT * FROM expenses WHERE tenant_id=$1 AND id=$2 FOR UPDATE', [t, expense]))
+    .rows[0];
+  if (!held && !r) return lost('Expense unavailable.');
+  const scope = await memberTarget(db, c, held?.expense_submission.workerId ?? r.worker_id, expense);
+  if (held) {
+    if (!canReviewExpense(scope)) return deny();
+  } else {
+    access(scope.ctx, 'OPS099', scope.target);
+  }
   return command(db, c, 'expense.approve', i, async () => {
-    if (r.paid_period_id) return conflict('Reimbursement is already paid.');
-    if (
-      r.reimbursable &&
-      !(
-        await db.query(
-          "SELECT FROM payroll_extras WHERE tenant_id=$1 AND kind='expense_reimbursement' AND source_id=$2",
-          [t, r.id]
-        )
-      ).rowCount
-    ) {
-      if (
-        (
-          await db.query(
-            "SELECT FROM pay_periods WHERE tenant_id=$1 AND $2::date BETWEEN starts_on AND ends_on AND status<>'open'",
-            [t, r.expense_on]
-          )
-        ).rowCount
-      )
-        return conflict('Pay period is locked.');
+    if (held && held.expense_review_state !== 'pending' && held.expense_review_state !== decision)
+      return conflict('This expense has already been reviewed.');
+    if (decision === 'rejected') {
+      if (!held) return conflict('A posted expense cannot be rejected.');
       await db.query(
-        `INSERT INTO payroll_extras(tenant_id,member_id,kind,source_id,amount_minor,currency,earned_on) SELECT tenant_id,worker_id,'expense_reimbursement',id,amount_minor,currency,expense_on FROM expenses WHERE tenant_id=$1 AND id=$2`,
-        [t, r.id]
+        "UPDATE workforce_commands SET expense_review_state='rejected' WHERE tenant_id=$1 AND id=$2 AND expense_review_state='pending'",
+        [t, expense],
       );
+      return { id: expense, approved: false };
     }
-    await db.query(
-      'UPDATE expenses SET approved_by=coalesce(approved_by,$3),approved_at=coalesce(approved_at,now()) WHERE tenant_id=$1 AND id=$2',
-      [t, r.id, c.actor.memberId]
-    );
-    return { id: r.id, approved: true };
+    if (held?.expense_review_state === 'pending') {
+      const draft = held.expense_submission;
+      const job = draft.jobId ? await workJob(db, c, draft.jobId) : null;
+      const account = await expenseAccount(db, t, draft.categoryId);
+      await postExpense(db, c, draft, account, job?.row.client_id ?? null);
+      await db.query(
+        "UPDATE workforce_commands SET expense_review_state='approved' WHERE tenant_id=$1 AND id=$2",
+        [t, expense],
+      );
+      r = { reimbursable: draft.reimbursable, expense_on: draft.expenseOn };
+    }
+    if (!held && r.paid_period_id) return conflict('Reimbursement is already paid.');
+    if (!r.approved_at && (!r.reimbursable || permitsExpense(scope, 'OPS099'))) {
+      await confirmExpense(db, c, expense, r.reimbursable, r.expense_on);
+    }
+    return { id: expense, approved: true };
   });
 }
+
+async function confirmExpense(
+  db: PoolClient,
+  c: WorkContext,
+  expense: string,
+  reimbursable: boolean,
+  date: string | Date,
+) {
+  const t = c.actor.tenantId;
+  if (reimbursable) {
+    if (
+      (
+        await db.query(
+          "SELECT FROM pay_periods WHERE tenant_id=$1 AND $2::date BETWEEN starts_on AND ends_on AND status<>'open'",
+          [t, date],
+        )
+      ).rowCount
+    )
+      return conflict('Pay period is locked.');
+    await db.query(
+      `INSERT INTO payroll_extras(tenant_id,member_id,kind,source_id,amount_minor,currency,earned_on)
+       SELECT tenant_id,worker_id,'expense_reimbursement',id,amount_minor,currency,expense_on FROM expenses WHERE tenant_id=$1 AND id=$2
+       ON CONFLICT(tenant_id,source_id) WHERE kind='expense_reimbursement' DO NOTHING`,
+      [t, expense],
+    );
+  }
+  await db.query(
+    'UPDATE expenses SET approved_by=$3,approved_at=now() WHERE tenant_id=$1 AND id=$2 AND approved_at IS NULL',
+    [t, expense, c.actor.memberId],
+  );
+}
+export { reviewExpense as approveExpense };
+
 export async function setThreshold(
   db: PoolClient,
   c: WorkContext,

@@ -66,17 +66,18 @@ interface Group {
   name: string;
   region: string;
   rateIds: string[];
-  discountOrder: string;
+  discountOrder?: string;
 }
 async function insertGroup(db: PoolClient, t: string, i: Omit<Group, 'commandId'>) {
   const name = text(i.name, 120),
     region = text(i.region, 80),
-    ids = i.rateIds.map(id);
+    ids = i.rateIds.map(id),
+    order = i.discountOrder ?? 'proportional';
   if (
     !ids.length ||
     ids.length > 50 ||
     new Set(ids).size !== ids.length ||
-    !['exempt_first', 'proportional'].includes(i.discountOrder)
+    !['exempt_first', 'proportional'].includes(order)
   )
     return bad('Choose distinct tax components and a supported discount order.');
   const known = await db.query(
@@ -90,7 +91,7 @@ async function insertGroup(db: PoolClient, t: string, i: Omit<Group, 'commandId'
   } = await db.query(
     `INSERT INTO tax_profiles(tenant_id,name,region,discount_order,is_default)
     VALUES($1,$2,$3,$4,NOT EXISTS(SELECT FROM tax_profiles WHERE tenant_id=$1 AND is_default AND retired_at IS NULL)) RETURNING id,name,is_default AS "isDefault"`,
-    [t, name, region, i.discountOrder],
+    [t, name, region, order],
   );
   await db.query(
      `WITH RECURSIVE versions(id,successor) AS (
@@ -126,7 +127,6 @@ export async function createTaxRate(
       name,
       region,
       rateIds: [rate.id],
-      discountOrder: 'exempt_first',
     });
     return { rateId: rate.id, profileId: profile.id };
   });

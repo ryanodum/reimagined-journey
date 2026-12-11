@@ -49,6 +49,8 @@ function priceKey(plan: BillingPlan, term: BillingTerm, extra = false) {
     (term === 'annual_prepaid' ? '_ANNUAL' : '_MONTHLY')
   );
 }
+export class IgnoredBillingEvent extends Error {}
+
 export function subscriptionSelection(
   s: StripeSubscription,
   env: Env = process.env
@@ -64,7 +66,7 @@ export function subscriptionSelection(
         if (
           others.length &&
           (others.length !== 1 ||
-            plan !== 'Crew' ||
+            plan !== 'Crew' || extraSeats < 1 ||
             others[0].price.id !== env[priceKey(plan, commitment, true)])
         )
           continue;
@@ -72,7 +74,7 @@ export function subscriptionSelection(
           return { plan, commitment, extraSeats, priceId };
       }
   }
-  throw new Error('Unrecognized Stripe subscription prices or quantities.');
+  throw new IgnoredBillingEvent('unrecognized_subscription_items');
 }
 export function verifyBillingWebhook(rawBody: Buffer | string, signatureHeader: string, secret: string) {
   if (!secret || typeof signatureHeader !== 'string') return false;

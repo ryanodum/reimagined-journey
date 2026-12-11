@@ -131,7 +131,7 @@ export function priceQuote(items: PricingLine[], options: QuotePriceOptions = {}
     {
       bps: options.globalDiscountBps ?? 0,
       fixed: minor(options.globalDiscountFixedMinor ?? '0'),
-      order: options.discountOrder ?? 'exempt_first',
+      order: options.discountOrder ?? 'proportional',
     },
     bad,
   );

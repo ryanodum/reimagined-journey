@@ -43,7 +43,7 @@ type FieldSearchPage {clients:[ClientSummary!]!,jobs:[JobSummary!]!}
  type VisitNavigation {id:ID!,jobId:ID!,clientId:ID!,clientName:String!,title:String!,instructions:String!,address:String!,latitude:Float,longitude:Float,localDay:String,timezone:String!,routePosition:Int}
  type JobSummary {${base}}
 type ServiceJobLine {id:ID!,description:String!,quantity:String!,discountBps:Int,discountFixedMinor:String,unitPriceMinor:String,unitCostMinor:String,sourceQuoteLineId:ID,imageId:ID}
-type ServiceJobVisit {id:ID!,scheduleItemId:ID!,version:Int!,state:String!,day:String,startsAt:String,endsAt:String,tzid:String!,durationMinutes:Int!,memberIds:[ID!]!,instructions:String!,instructionOverride:String,roundId:ID,oneOffSlot:Int}
+type ServiceJobVisit {id:ID!,scheduleItemId:ID!,version:Int!,state:String!,day:String,startsAt:String,endsAt:String,tzid:String!,durationMinutes:Int!,memberIds:[ID!]!,instructions:String!,instructionOverride:String,roundId:ID,oneOffSlot:Int,conflictException:Boolean!,conflictNote:String}
 type ServiceJobPattern {id:ID!,rrule:String!,tzid:String!,startsOn:String!,endsOn:String,localTime:String,durationMinutes:Int!,through:String,fillError:String,retryAt:String}
 type ServiceJobBilling {id:ID!,mode:String!,rrule:String,fixedAmountMinor:String,anchorDate:String!,nextBillAt:String,tzid:String!,autocollect:Boolean!}
 type ServiceJob {${base},globalDiscountBps:Int,globalDiscountFixedMinor:String,instructions:String!,jobType:String!,tzid:String!,arrivalWindowMinutes:Int,memberIds:[ID!]!,visits:[ServiceJobVisit!]!,lines:[ServiceJobLine!]!,pattern:ServiceJobPattern,billing:ServiceJobBilling,canPrice:Boolean!,canCreateInvoice:Boolean!,canCost:Boolean!,canReadMargin:Boolean!,canEdit:Boolean!}
@@ -77,7 +77,7 @@ extend type Mutation {recordEquipmentService(input:EquipmentServiceInput!):Equip
 `;
 export async function jobsTx<T>(
   ctx: ApiContext,
-  write: boolean,
+  write: boolean | 'jobs_import',
   work: (db: PoolClient, bound: JobContext) => Promise<T>,
 ) {
   try {
@@ -86,7 +86,7 @@ export async function jobsTx<T>(
     );
   } catch (e) {
     if (e instanceof CrmError || e instanceof QuotePricingError)
-      throw new GraphQLError(e.message, { extensions: { code: e.code } });
+      throw new GraphQLError(e.message, { extensions: { code: e.code, ...("errorReportCsv" in e ? {errorReportCsv:e.errorReportCsv} : {}) } });
     const code = (e as { code?: string }).code;
     if (code === '23P01' || code === '23505')
       throw new GraphQLError('A team member has overlapping timed work or this job number is already used.', {
@@ -143,7 +143,10 @@ export const jobsResolvers = {
   },
   Mutation: {
     recordEquipmentService:command(recordEquipmentService),
-    importJobsCsv: command(importJobsCsv),
+    importJobsCsv: (_:unknown, {input}:{input:Parameters<typeof importJobsCsv>[2]}, ctx:ApiContext) => {
+      ctx.extendCommandTimeout?.();
+      return jobsTx(ctx,'jobs_import',(db,bound)=>importJobsCsv(db,bound,input));
+    },
     createJob: edit(createJob),
     reviseJob: edit(reviseJob),
     setJobStatus: edit(setJobStatus),

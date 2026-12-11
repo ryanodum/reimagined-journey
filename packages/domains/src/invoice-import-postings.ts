@@ -1,19 +1,32 @@
+import { recordInvoicePayment } from './financial-payments.ts';
+import { csvIssue } from './crm-file-formats.ts';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import type { ImportGroup } from './invoice-imports.ts';
+import { invoiceRowError, paymentContradiction, type ImportGroup } from './invoice-imports.ts';
 import { invoiceSalePostings, priceInvoiceSnapshot, type IssueInput } from './financial-invoices.ts';
-import { bad, conflict, fingerprint, invoiceControlAccounts, type Posting } from './financial-ledger.ts';
+import { conflict, fingerprint, invoiceControlAccounts, type Posting } from './financial-ledger.ts';
 
 type TaxSnapshot = NonNullable<IssueInput['taxSnapshot']>;
 
-async function requireOpenPeriods(db: PoolClient, tenant: string, dates: string[]) {
-  const result = await db.query(
-    `SELECT FROM book_periods p WHERE p.tenant_id=$1 AND p.state='closed' AND
-    EXISTS (SELECT FROM unnest($2::date[]) day WHERE day BETWEEN p.starts_on AND p.ends_on) LIMIT 1`,
-    [tenant, [...new Set(dates)]],
+async function requireOpenPeriods(db: PoolClient, tenant: string, dates: string[], groups?: ImportGroup[]) {
+  const result = await db.query<{ date: string }>(
+    `SELECT d::text AS date FROM unnest($2::date[]) d WHERE EXISTS (
+      SELECT FROM book_periods p WHERE p.tenant_id=$1 AND p.state='closed' AND d BETWEEN p.starts_on AND p.ends_on)`,
+    [tenant, [...new Set(dates)]]
   );
-  if (result.rowCount) return conflict('The invoice journal falls in a closed accounting period.');
+  if (!result.rowCount) return;
+  const message = 'The invoice journal falls in a closed accounting period.';
+  if (!groups) return conflict(message);
+  const closed = new Set(result.rows.map((r) => r.date));
+  throw invoiceRowError(
+    groups.flatMap(({ header, sourceRows }) => {
+      const field = closed.has(header.issuedOn) ? 'issuedOn' : closed.has(header.paidOn) ? 'paidOn' : null;
+      return field ? sourceRows.map((row) => csvIssue(row.number, row.values, message, field)) : [];
+    }),
+    'CONFLICT'
+  );
 }
+
 async function resolveHeaders(db: PoolClient, tenant: string, groups: ImportGroup[]) {
   const headers = groups.map(({ header: h }) => ({
     number: h.invoiceNumber,
@@ -55,7 +68,7 @@ async function resolveHeaders(db: PoolClient, tenant: string, groups: ImportGrou
         ) found
       ) m
     ), tax_keys AS MATERIALIZED (SELECT DISTINCT property,issued FROM headers), taxes AS MATERIALIZED (
-      SELECT k.property,k.issued,jsonb_build_object('id',tp.id,'discount_order',coalesce(tp.discount_order,'exempt_first'),'rates',
+      SELECT k.property,k.issued,jsonb_build_object('id',tp.id,'discount_order',coalesce(tp.discount_order,'proportional'),'rates',
         coalesce((SELECT jsonb_agg(jsonb_build_object('id',r.id,'name',r.name,'rate',r.rate::text) ORDER BY r.id)
         FROM tax_components tc JOIN tax_rates r ON(r.tenant_id,r.id)=(tc.tenant_id,tc.tax_rate_id)
         WHERE tc.tenant_id=$1 AND tc.tax_profile_id=tp.id AND r.effective_on<=k.issued
@@ -78,11 +91,13 @@ export async function issueImportedGroups(
   member: string,
   batch: string,
   groups: ImportGroup[],
+  today: string
 ) {
   await requireOpenPeriods(
     db,
     tenant,
-    groups.map((group) => group.header.issuedOn),
+    groups.flatMap(({ header }) => [header.issuedOn, ...(header.paidOn ? [header.paidOn] : [])]),
+    groups
   );
   const resolved = await resolveHeaders(db, tenant, groups);
   const docs = [],
@@ -90,12 +105,17 @@ export async function issueImportedGroups(
     discounts = [],
     taxes = [],
     postings = [];
+  const settlements: { invoiceId: string; amountMinor: string; receivedOn: string; reference: string }[] = [];
   const roles = new Set<Posting['account']>();
-  for (const { header: h, lines: sourceLines } of groups) {
+  for (const { header: h, lines: sourceLines, sourceRows } of groups) {
+    const fail = (message: string, field: string): never => {
+      throw invoiceRowError(sourceRows.map((r) => csvIssue(r.number, r.values, message, field)));
+    };
     const match = resolved.get(h.invoiceNumber);
     if (!match?.client || match.matches !== 1)
-      return bad('Invoice ' + h.invoiceNumber + ' must identify exactly one active customer.');
-    if (!match.valid) return bad('Property and customer differ on invoice ' + h.invoiceNumber + '.');
+      return fail('Invoice ' + h.invoiceNumber + ' must identify exactly one active customer.', 'clientName');
+    if (!match.valid)
+      return fail('Property and customer differ on invoice ' + h.invoiceNumber + '.', 'propertyId');
     const input: IssueInput = {
       tenantId: tenant,
       clientId: match.client,
@@ -108,11 +128,53 @@ export async function issueImportedGroups(
       issuedOn: h.issuedOn,
       dueOn: h.dueOn,
       currency: h.currency,
-      lines: sourceLines,
+      lines: sourceLines
     };
-    const priced = priceInvoiceSnapshot(input, match.tax);
+    let priced: ReturnType<typeof priceInvoiceSnapshot>;
+    try {
+      priced = priceInvoiceSnapshot(input, match.tax);
+    } catch (e) {
+      return fail((e as Error).message, 'lineTotal');
+    }
+    if (h.totalMinor != null && BigInt(h.totalMinor) !== priced.total)
+      return fail('Invoice total differs from the sum of its priced lines.', 'total');
+    const contradiction = paymentContradiction(h, priced.total.toString());
+    if (contradiction) return fail(contradiction, 'status');
+    const balance = h.balanceMinor != null ? BigInt(h.balanceMinor) : undefined;
+    const paid =
+      h.paidMinor != null
+        ? BigInt(h.paidMinor)
+        : balance != null
+          ? priced.total - balance
+          : h.status === 'paid' || h.paidOn
+            ? priced.total
+            : 0n;
+    if (h.status === 'paid' && ((balance ?? 0n) > 0n || paid < priced.total))
+      return fail("Row status 'paid' contradicts remaining balance or paid amount.", 'status');
+    if (h.status && h.status !== 'paid' && !h.status.startsWith('partial') &&
+        ((h.paidMinor != null && paid > 0n && paid >= priced.total) || (balance === 0n && priced.total > 0n)))
+      return fail('Row status contradicts full payment amount.', 'status');
+    if (h.status === 'draft') return fail('Draft invoices cannot be issued by this import.', 'status');
+    if (paid > 0n && (h.paidOn || h.issuedOn) > today)
+      return fail('Payment date cannot be in the future.', 'paidOn');
+    if (
+      (h.status === 'paid' && paid === 0n) ||
+      paid < 0n ||
+      paid > priced.total ||
+      (balance != null && priced.total - paid !== balance)
+    )
+      return fail('Payment and balance must reconcile to the invoice total.', 'amountPaid');
+    if (h.status.startsWith('partial') && (paid <= 0n || paid >= priced.total))
+      return fail('A partial payment requires its amount or remaining balance.', 'amountPaid');
     const doc = randomUUID(),
       entry = randomUUID();
+    if (paid)
+      settlements.push({
+        invoiceId: doc,
+        amountMinor: String(paid),
+        receivedOn: h.paidOn || h.issuedOn,
+        reference: h.invoiceNumber
+      });
     docs.push({
       doc,
       entry,
@@ -128,7 +190,7 @@ export async function issueImportedGroups(
       discount: String(priced.discount),
       tax: String(priced.tax),
       source: input.sourceKey,
-      hash: fingerprint(input).toString('hex'),
+      hash: fingerprint(input).toString('hex')
     });
     let sequence = 0;
     for (const [index, l] of priced.lines.entries()) {
@@ -142,7 +204,7 @@ export async function issueImportedGroups(
         price: l.item.unitPriceMinor,
         taxable: l.item.taxable,
         net: String(net),
-        bps: l.item.taxRateBps,
+        bps: l.item.taxRateBps
       });
       if (l.lineDiscount) discounts.push({ doc, line: l.id, amount: String(l.lineDiscount) });
       for (const { rate, amount } of l.taxes)
@@ -153,13 +215,13 @@ export async function issueImportedGroups(
           label: rate.name,
           rate: rate.rate,
           net: String(net),
-          amount: String(amount),
+          amount: String(amount)
         });
       for (const { account, amount } of invoiceSalePostings(
         net,
         l.gross,
         [l.lineDiscount],
-        l.taxes.map((tax) => tax.amount),
+        l.taxes.map((tax) => tax.amount)
       )) {
         if (!amount) continue;
         roles.add(account);
@@ -178,7 +240,7 @@ export async function issueImportedGroups(
       coalesce((SELECT max(substr(s.val->>'number',5)::bigint+$3-s.pos) FROM jsonb_array_elements($2) WITH ORDINALITY s(val,pos)
       WHERE s.pos<$3 AND s.val->>'number'~'^INV-[0-9]{1,18}$'),0))
     ON CONFLICT(tenant_id) DO UPDATE SET last_invoice=greatest(financial_document_sequences.last_invoice+$3,excluded.last_invoice)`,
-    [tenant, documents, groups.length],
+    [tenant, documents, groups.length]
   );
   await db.query(
     `INSERT INTO invoices(tenant_id,id,number,client_id,property_id,state,currency,issued_on,due_on,
@@ -186,40 +248,48 @@ export async function issueImportedGroups(
     SELECT $1,doc,number,client,property,'draft',currency,issued,due,profile,ordering,subtotal,discount,tax,true,false,false,source,decode(hash,'hex'),$3,$4
     FROM jsonb_to_recordset($2) s(doc uuid,number text,client uuid,property uuid,currency text,issued date,due date,profile uuid,
       ordering text,subtotal bigint,discount bigint,tax bigint,source text,hash text)`,
-    [tenant, documents, member, batch],
+    [tenant, documents, member, batch]
   );
   await db.query(
     `INSERT INTO invoice_lines(tenant_id,id,invoice_id,sequence,description,quantity,unit_price_minor,taxable,net_minor,fixed_tax_bps)
     SELECT $1,line,doc,seq,description,qty,price,taxable,net,bps FROM jsonb_to_recordset($2)
     s(line uuid,doc uuid,seq integer,description text,qty numeric,price numeric,taxable boolean,net bigint,bps integer)`,
-    [tenant, JSON.stringify(lines)],
+    [tenant, JSON.stringify(lines)]
   );
   if (discounts.length)
     await db.query(
       `INSERT INTO invoice_discounts(tenant_id,invoice_id,invoice_line_id,description,fixed_minor,applied_minor)
     SELECT $1,doc,line,'Line discount',amount,amount FROM jsonb_to_recordset($2) s(doc uuid,line uuid,amount bigint)`,
-      [tenant, JSON.stringify(discounts)],
+      [tenant, JSON.stringify(discounts)]
     );
   if (taxes.length)
     await db.query(
       `INSERT INTO invoice_tax_lines(tenant_id,invoice_id,invoice_line_id,rate_id,label,rate_snapshot,tax_base_minor,tax_minor)
     SELECT $1,doc,line,rate_id,label,rate,net,amount FROM jsonb_to_recordset($2)
     s(doc uuid,line uuid,rate_id uuid,label text,rate numeric,net bigint,amount bigint)`,
-      [tenant, JSON.stringify(taxes)],
+      [tenant, JSON.stringify(taxes)]
     );
   await db.query(
     `INSERT INTO journal_entries(tenant_id,id,document_key,event_type,idempotency_key,effective_on,currency,memo,created_by)
     SELECT $1,entry,'invoice/'||doc,'invoice.issued','invoice/'||doc,issued,currency,number,$3 FROM jsonb_to_recordset($2)
     s(doc uuid,entry uuid,issued date,currency text,number text)`,
-    [tenant, documents, member],
+    [tenant, documents, member]
   );
   await db.query(
     `INSERT INTO journal_lines(tenant_id,entry_id,sequence,account_id,client_id,debit_minor,credit_minor)
     SELECT $1,entry,seq,account,client,greatest(amount,0),greatest(-amount,0) FROM jsonb_to_recordset($2)
     s(entry uuid,seq integer,account uuid,client uuid,amount bigint)`,
-    [tenant, JSON.stringify(postings.map((p) => ({ ...p, account: control.get(p.account) })))],
+    [tenant, JSON.stringify(postings.map((p) => ({ ...p, account: control.get(p.account) })))]
   );
   await recordTransition(db, tenant, member, documents, docs.length, false);
+  for (const payment of settlements)
+    await recordInvoicePayment(db, {
+      ...payment,
+      tenantId: tenant,
+      memberId: member,
+      commandId: randomUUID(),
+      method: 'other'
+    });
 }
 
 type ImportDocument = { id: string; revision: number; issue_entry_id: string; currency: string };

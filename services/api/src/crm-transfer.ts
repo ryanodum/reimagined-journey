@@ -12,6 +12,7 @@ import {
   mergeProperties,
   type HistoryInput,
 } from '../../../packages/domains/src/crm-transfer.ts';
+import { ClientFileTooLarge } from '../../../packages/domains/src/crm-file-formats.ts';
 import { importClients, exportClients } from '../../../packages/domains/src/crm-files.ts';
 import { withStaffContext, type ApiContext } from './staff-context.ts';
 
@@ -27,9 +28,10 @@ export const crmTransferSchema = `
     requestId:ID!,clientId:ID!,primaryPropertyId:ID!,secondaryPropertyId:ID!,expectedPrimaryRevision:Int!,expectedSecondaryRevision:Int!
   }
   input CrmColumnMapping {header:String!,field:String!}
-  input ImportClientsInput {requestId:ID!,format:String!,contentBase64:String!,mapping:[CrmColumnMapping!]}
+  input ImportClientsInput {requestId:ID!,format:String!,contentBase64:String!,mapping:[CrmColumnMapping!],sourceFormat:String,skipInvalid:Boolean}
   input ExportClientsInput {requestId:ID!,format:String!,tag:String}
-  type CrmImportResult {transferId:ID!,clientCount:Int!,createdCount:Int!,updatedCount:Int!}
+  type CsvImportIssue {rowNumber:Int!,field:String!,error:String!,rawRow:[String!]!}
+  type CrmImportResult {transferId:ID!,clientCount:Int!,createdCount:Int!,updatedCount:Int!,skippedCount:Int,errors:[CsvImportIssue!],errorReportCsv:String}
   type CrmExportFile {name:String!,contentBase64:String!}
   type CrmExportResult {transferId:ID!,clientCount:Int!,files:[CrmExportFile!]!}
   type CustomerCurrencyBalance { currency:String!,balanceMinor:String! }
@@ -66,7 +68,7 @@ const inputs = {
     'expectedPrimaryRevision',
     'expectedSecondaryRevision',
   ],
-  OPS016: ['requestId', 'format', 'contentBase64', 'mapping'],
+  OPS016: ['requestId', 'format', 'contentBase64', 'mapping', 'sourceFormat','skipInvalid'],
   OPS017: ['requestId', 'format', 'tag'],
 };
 const identifier = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -146,12 +148,15 @@ function resolver<I extends { requestId: string }, O>(
 ) {
   return async (_: unknown, { input }: { input: I }, ctx: ApiContext) => {
     try {
-      return await withStaffContext(ctx, true, async (db, policy) => {
+      if (feature==='OPS016') ctx.extendCommandTimeout?.();
+      return await withStaffContext(ctx, feature === 'OPS016' ? 'command-intake' : true, async (db, policy) => {
         await authorizeTransfer(db, ctx.actor, policy, feature, input);
         return fn(db, ctx.actor, input);
       });
     } catch (e) {
-      if (e instanceof CrmError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
+      if (e instanceof ClientFileTooLarge)
+        throw new GraphQLError(e.message, { extensions: { code: 'PAYLOAD_TOO_LARGE', http: { status: 413 } } });
+      if (e instanceof CrmError) throw new GraphQLError(e.message, { extensions: { code: e.code, ...("errorReportCsv" in e ? {errorReportCsv:e.errorReportCsv} : {}) } });
       throw e;
     }
   };
@@ -174,7 +179,7 @@ function history(communications: boolean, finances=false) {
         return finances ? clientFinancialContext(db,ctx.actor,input) : clientTimeline(db, ctx.actor, input, communications, grantedScope(policy.grants,'invoices','read')==='all');
       });
     } catch (e) {
-      if (e instanceof CrmError) throw new GraphQLError(e.message, { extensions: { code: e.code } });
+      if (e instanceof CrmError) throw new GraphQLError(e.message, { extensions: { code: e.code, ...("errorReportCsv" in e ? {errorReportCsv:e.errorReportCsv} : {}) } });
       throw e;
     }
   };

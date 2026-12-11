@@ -1,3 +1,5 @@
+import {decodeCsv} from '../../../packages/contracts/src/competitor-csv.ts';
+import { GraphQLError } from 'graphql';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { authorize, authorizeNamed, type TrustedPolicyContext } from '../../../packages/policy/src/index.ts';
@@ -23,7 +25,7 @@ type Claim = { tenant_id: string; id: string; claim_id: string };
 
 const table = 'fsm_office.operations';
 const summary =
-  'id,kind,state,label,requested,affected,error_code AS "errorCode",error_message AS "errorMessage",created_at AS "createdAt",finished_at AS "finishedAt"';
+  'id,kind,state,label,requested,affected,error_code AS "errorCode",error_message AS "errorMessage",(error_report_csv IS NOT NULL) AS "hasErrorReport",created_at AS "createdAt",finished_at AS "finishedAt"';
 
 function requireAccess(policy: TrustedPolicyContext, kind: Command['kind'], write: boolean) {
   const target = { tenantId: policy.account.id, id: policy.account.id };
@@ -46,10 +48,10 @@ function readCommand(req: FastifyRequest): Command {
   if (Buffer.isBuffer(req.body)) {
     let csv: string, filename: string;
     try {
-      csv = new TextDecoder('utf-8', { fatal: true }).decode(req.body);
+      csv = decodeCsv(req.body);
       filename = decodeURIComponent(String(req.headers['x-invoice-filename'] ?? 'invoices.csv'));
     } catch {
-      throw new WorkError('INVALID_INPUT', 'Choose a UTF-8 CSV file with a valid filename.');
+      throw new WorkError('INVALID_INPUT', 'Choose a CSV file with a valid filename.');
     }
     if (!filename.trim() || filename.length > 180 || /[\\/\x00-\x1f]/.test(filename))
       throw new WorkError('INVALID_INPUT', 'Choose a CSV filename.');
@@ -125,6 +127,8 @@ async function enqueue(ctx: ApiContext, key: string, command: Command) {
 }
 
 function knownFailure(error: unknown): { code: string; message: string } | undefined {
+  if (error instanceof GraphQLError && ['FORBIDDEN','SESSION_EXPIRED'].includes(String(error.extensions.code)))
+    return {code:'FORBIDDEN',message:error.message};
   if (
     error instanceof WorkError ||
     error instanceof CrmError ||
@@ -198,6 +202,7 @@ export async function executeOfficeClaim(appPool: Pool, claim: Claim) {
       await db.query('SAVEPOINT office_work');
       let affected: number | null = null;
       let failure: ReturnType<typeof knownFailure>;
+      let report: string | null = null;
       try {
         affected = await applyCommand(
           db,
@@ -210,13 +215,15 @@ export async function executeOfficeClaim(appPool: Pool, claim: Claim) {
       } catch (error) {
         affected = null;
         failure = knownFailure(error);
+        if (error instanceof WorkError && 'errorReportCsv' in error && typeof error.errorReportCsv === 'string')
+          report = error.errorReportCsv;
         if (!failure) throw error;
         await db.query('ROLLBACK TO SAVEPOINT office_work');
       }
       // Keep the claimed row locked across its ten-second lease while the terminal receipt commits.
       await db.query("SET LOCAL lock_timeout = '30s'");
       await db.query(
-        `UPDATE ${table} SET state=$3,affected=$4,error_code=$5,error_message=$6,
+        `UPDATE ${table} SET state=$3,affected=$4,error_code=$5,error_message=$6,error_report_csv=$7,
         claim_id=NULL,payload=NULL,finished_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2`,
         [
           claim.tenant_id,
@@ -225,6 +232,7 @@ export async function executeOfficeClaim(appPool: Pool, claim: Claim) {
           affected,
           failure?.code ?? null,
           failure?.message ?? null,
+          report,
         ]
       );
     }
@@ -308,7 +316,7 @@ export function registerOfficeOperations(
       const ctx = await session(req);
       return withStaffContext(ctx, false, async (db, p) => {
         const row = (
-          await db.query(`SELECT ${summary} FROM ${table} WHERE tenant_id=$1 AND member_id=$2 AND id=$3`, [
+          await db.query(`SELECT ${summary},error_report_csv AS "errorReportCsv" FROM ${table} WHERE tenant_id=$1 AND member_id=$2 AND id=$3`, [
             ctx.actor.tenantId,
             ctx.actor.memberId,
             id(req.params.id),

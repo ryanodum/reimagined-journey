@@ -51,6 +51,44 @@ export function BoundaryEditor({boundary,onChange}:{boundary:Boundary|null;onCha
     <Alert>{error}</Alert></>}
  </div>;
 }
+function RadiusEditor({radius,onChange}:{radius:Definition['serviceRadius'];onChange:(v:Definition['serviceRadius'])=>void}) {
+ const [line,setLine]=useState(''),[city,setCity]=useState(''),[region,setRegion]=useState(''),[postalCode,setPostalCode]=useState('');
+ const [lat,setLat]=useState(String(radius?.latitude??'')),[lng,setLng]=useState(String(radius?.longitude??''));
+ const [miles,setMiles]=useState(String(radius?.miles??'')),[manual,setManual]=useState(Boolean(radius));
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function apply(){
+  setError(''); setBusy(true);
+  try {
+   if (!(Number(miles)>0 && Number(miles)<=250)) throw Error('Enter a radius between 0.01 and 250 miles.');
+   let center;
+   if(manual) {
+    if (!lat.trim() || !lng.trim() || !Number.isFinite(+lat) || !Number.isFinite(+lng) || Math.abs(+lat)>90 || Math.abs(+lng)>180)
+      throw Error('Enter valid center coordinates.');
+    center={latitude:+lat,longitude:+lng};
+   } else {
+    center=(await graph<{bookingRadiusCenter:{latitude:number;longitude:number}}>(
+      'query($line:String!,$city:String!,$region:String,$postalCode:String){bookingRadiusCenter(line:$line,city:$city,region:$region,postalCode:$postalCode)}',
+      {line,city,region,postalCode})).bookingRadiusCenter;
+    setLat(String(center.latitude));setLng(String(center.longitude));
+   }
+   onChange({...center,miles:+miles});
+  } catch(e) {setError(message(e));} finally {setBusy(false);}
+ }
+ return <fieldset className="builder-block" disabled={busy}><legend>Service radius</legend>
+  {radius && <p>{radius.miles} miles from {radius.latitude}, {radius.longitude}</p>}
+  <label className="builder-check"><input type="checkbox" checked={manual} onChange={e=>setManual(e.target.checked)}/>Enter center coordinates</label>
+  {manual ? <div className="builder-columns">
+    <label>Center latitude<input type="number" step="any" value={lat} onChange={e=>setLat(e.target.value)}/></label>
+    <label>Center longitude<input type="number" step="any" value={lng} onChange={e=>setLng(e.target.value)}/></label></div> : <>
+    <label>Center street address<input value={line} onChange={e=>setLine(e.target.value)}/></label>
+    <div className="builder-columns"><label>City<input value={city} onChange={e=>setCity(e.target.value)}/></label>
+    <label>State or province<input value={region} onChange={e=>setRegion(e.target.value)}/></label>
+    <label>Postal code<input value={postalCode} onChange={e=>setPostalCode(e.target.value)}/></label></div></>}
+  <label>Radius in miles<input type="number" min="0.01" max="250" step="0.01" value={miles} onChange={e=>setMiles(e.target.value)}/></label>
+  <button type="button" onClick={apply}>Apply radius</button>
+  {radius && <button type="button" onClick={()=>onChange(null)}>Remove radius</button>}
+  <Alert>{error}</Alert></fieldset>;
+}
 export function FormBuilderScheduling({form,update,services,workers,currency,onService}:{form:Definition;update:(p:Partial<Definition>)=>void;services:Service[];workers:Worker[];currency:string;onService:(s:Service)=>void}){
  const windows=form.workWindows;
  function patch(i:number,value:Partial<Definition['workWindows'][number]>){update({workWindows:windows.map((w,index)=>index===i?{...w,...value}:w)});}
@@ -70,5 +108,6 @@ export function FormBuilderScheduling({form,update,services,workers,currency,onS
    <label>Allowed postal codes (one per line)
      <textarea defaultValue={(form.allowedPostalCodes ?? []).join('\n')} onChange={e=>update({allowedPostalCodes:e.target.value.split(/\r?\n/).map(code=>code.trim().toUpperCase()).filter(Boolean)})}/>
    </label>
-   <BoundaryEditor boundary={form.serviceArea} onChange={serviceArea=>update({serviceArea})}/></>;
+   <RadiusEditor radius={form.serviceRadius} onChange={serviceRadius=>update({serviceRadius,serviceArea:null})}/>
+   {!form.serviceRadius && <BoundaryEditor boundary={form.serviceArea} onChange={serviceArea=>update({serviceArea,serviceRadius:null})}/>}</>;
 }

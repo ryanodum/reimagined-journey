@@ -6,7 +6,7 @@ export type WorkWindow={memberId:string;isoWeekday:number;localStart:string;loca
 export type Boundary={type:'Polygon'|'MultiPolygon';coordinates:unknown[]};
 export type Definition={
  formId?:string;expectedVersion?:number;name:string;slug:string;bookingType:'request'|'assessment'|'service';
- approvalRequired:boolean;accentColor:string;logoUpload?:string|null;timezone:string;pages:Page[];serviceIds:string[];serviceArea:Boundary|null;allowedPostalCodes:string[];
+ approvalRequired:boolean;accentColor:string;logoUpload?:string|null;timezone:string;pages:Page[];serviceIds:string[];serviceArea:Boundary|null;serviceRadius?:{latitude:number;longitude:number;miles:number}|null;allowedPostalCodes:string[];
  workWindows:WorkWindow[];leadMinutes:number;slotIntervalMinutes:number;isDefault:boolean;visibleInHub:boolean
 };
 export type Summary={id:string;name:string;slug:string;version:number;bookingType:Definition['bookingType'];token:string;isDefault:boolean};

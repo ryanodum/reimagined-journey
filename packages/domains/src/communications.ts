@@ -1,4 +1,4 @@
-import { clientPolicyTarget } from './crm.ts';
+import { clientPolicyTarget,normalizePhoneE164 } from './crm.ts';
 import { classifySmsConsentReply } from './sms-opt-out.ts';
 import { bindTextImages } from './message-images.ts';
 import { randomUUID } from 'node:crypto';
@@ -19,7 +19,7 @@ import { telephonyMode } from '../../connectors/src/telephony.ts';
 export async function smsConsent(db: PoolClient, t: string, n: string, replyNumber?: string) {
   const r = (
     await db.query<{ allowed: boolean; stopped: boolean }>(
-      `SELECT EXISTS(SELECT FROM contact_methods m JOIN contacts c ON(c.tenant_id,c.id)=(m.tenant_id,m.contact_id) WHERE m.tenant_id=$1 AND m.kind='phone' AND m.normalized_value=$2 AND c.communication_preferences->>'smsAllowed'='true') OR ($3::uuid IS NOT NULL AND EXISTS(SELECT FROM communication_threads th JOIN communication_messages im ON(im.tenant_id,im.thread_id)=(th.tenant_id,th.id) WHERE th.tenant_id=$1 AND th.remote_address=$2 AND th.local_number_id=$3 AND im.direction='inbound' AND im.source IN ('manual','receptionist') AND im.sent_at>now()-interval '24 hours') AND NOT EXISTS(SELECT FROM contact_methods cm JOIN contacts opt ON(opt.tenant_id,opt.id)=(cm.tenant_id,cm.contact_id) WHERE cm.tenant_id=$1 AND cm.kind='phone' AND cm.normalized_value=$2 AND opt.communication_preferences->>'smsAllowed'='false')) allowed,EXISTS(SELECT FROM channel_suppressions WHERE tenant_id=$1 AND address=$2 AND channel='sms' AND scope='all' AND resumed_at IS NULL) stopped`,
+      `SELECT EXISTS(SELECT FROM contact_methods m JOIN contacts c ON(c.tenant_id,c.id)=(m.tenant_id,m.contact_id) WHERE m.tenant_id=$1 AND m.kind='phone' AND fsm.contact_phone(m.normalized_value,(SELECT country FROM tenants WHERE id=$1))=fsm.contact_phone($2,(SELECT country FROM tenants WHERE id=$1)) AND c.communication_preferences->>'smsAllowed'='true') OR ($3::uuid IS NOT NULL AND EXISTS(SELECT FROM communication_threads th JOIN communication_messages im ON(im.tenant_id,im.thread_id)=(th.tenant_id,th.id) WHERE th.tenant_id=$1 AND th.remote_address=$2 AND th.local_number_id=$3 AND im.direction='inbound' AND im.source IN ('manual','receptionist') AND im.sent_at>now()-interval '24 hours') AND NOT EXISTS(SELECT FROM contact_methods cm JOIN contacts opt ON(opt.tenant_id,opt.id)=(cm.tenant_id,cm.contact_id) WHERE cm.tenant_id=$1 AND cm.kind='phone' AND fsm.contact_phone(cm.normalized_value,(SELECT country FROM tenants WHERE id=$1))=fsm.contact_phone($2,(SELECT country FROM tenants WHERE id=$1)) AND opt.communication_preferences->>'smsAllowed'='false')) allowed,EXISTS(SELECT FROM channel_suppressions WHERE tenant_id=$1 AND fsm.contact_phone(address,(SELECT country FROM tenants WHERE id=$1))=fsm.contact_phone($2,(SELECT country FROM tenants WHERE id=$1)) AND channel='sms' AND scope='all' AND resumed_at IS NULL) stopped`,
       [t, n, replyNumber ?? null]
     )
   ).rows[0];
@@ -36,7 +36,7 @@ export async function consentForThread(
   if (!client) return live;
   const consent = await db.query(
     `SELECT FROM contacts c JOIN contact_methods m ON(m.tenant_id,m.contact_id)=(c.tenant_id,c.id)
-    WHERE c.tenant_id=$1 AND c.client_id=$2 AND m.kind='phone' AND m.normalized_value=$3
+    WHERE c.tenant_id=$1 AND c.client_id=$2 AND m.kind='phone' AND fsm.contact_phone(m.normalized_value,(SELECT country FROM tenants WHERE id=$1))=fsm.contact_phone($3,(SELECT country FROM tenants WHERE id=$1))
     AND (c.communication_preferences->>'smsAllowed'='true' OR (c.communication_preferences->>'smsAllowed' IS DISTINCT FROM 'false' AND EXISTS(SELECT FROM communication_threads th JOIN communication_messages im ON(im.tenant_id,im.thread_id)=(th.tenant_id,th.id) WHERE th.tenant_id=$1 AND th.local_number_id=$4 AND th.remote_address=$3 AND im.direction='inbound' AND im.sent_at>now()-interval '24 hours')))`,
     [t, client, address, line]
   );
@@ -60,6 +60,9 @@ export async function message(
     alertMemberId?: string;
   }
 ) {
+  if (i.direction==='outbound' && !/^\+[1-9]\d{6,14}$/.test(i.remote)) {
+    i={...i,remote:normalizePhoneE164(i.remote,(await db.query('SELECT country FROM tenants WHERE id=$1',[t])).rows[0]?.country)};
+  }
   if ([...i.body].length > 1600 || (!i.body.trim() && !i.mediaOnly))
     fail('INVALID_INPUT', 'SMS supports 1 to 1,600 characters.');
   const prior = (
@@ -207,7 +210,7 @@ export async function inboundStop(
   if (consent === 'none') return false;
   if (consent === 'opt_in')
     await db.query(
-      "UPDATE channel_suppressions SET resumed_at=now() WHERE tenant_id=$1 AND address=$2 AND channel='sms' AND scope='all' AND resumed_at IS NULL",
+      "UPDATE channel_suppressions SET resumed_at=now() WHERE tenant_id=$1 AND fsm.contact_phone(address,(SELECT country FROM tenants WHERE id=$1))=fsm.contact_phone($2,(SELECT country FROM tenants WHERE id=$1)) AND channel='sms' AND scope='all' AND resumed_at IS NULL",
       [t, addr]
     );
   else
@@ -472,6 +475,7 @@ export async function startCustomerThread(
     )
   ).rows[0];
   if (!method) fail('NOT_FOUND', 'A telephone contact is required.');
+  method.phone=normalizePhoneE164(method.phone,p.account.country);
   permission(p, 'AP-099', 'write', target, {
     humanBoundNumber: !!line,
     communication: await smsConsent(db, t, method.phone, line?.id)
