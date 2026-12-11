@@ -405,10 +405,10 @@ test('Office money, dispatch and request readers round-trip through the authoriz
       VALUES($1,'wisetack','simulator','Wisetack','test','simulator:track1','consent',now())`,
         [t]
       );
-      const eligible = (await finance('60000')).quoteFinancingEstimate;
-      assert.equal(eligible.eligible, true);
-      assert.deepEqual(eligible.plans[0], { months: 6, monthlyMinor: '10000' });
-      assert.equal((await finance('49999')).quoteFinancingEstimate.eligible, false);
+      // A legacy simulator agreement cannot supply lender quotes at either amount.
+      const unavailable = { eligible: false, plans: [] };
+      assert.deepEqual((await finance('60000')).quoteFinancingEstimate, unavailable);
+      assert.deepEqual((await finance('49999')).quoteFinancingEstimate, unavailable);
       const statement = await graph('query($id:ID!){financialStatement(clientId:$id,currency:"JPY")}', {
         id: client,
       });

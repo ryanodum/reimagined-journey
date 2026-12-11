@@ -11,7 +11,8 @@
     "@fsm/connectors": "workspace:*",
     "bullmq": "^5",
     "ioredis": "^5.11.1",
-    "pg": "^8"
+    "pg": "^8",
+    "pino": "^10.4.0"
   },
   "scripts": {
     "start": "node src/main.ts",

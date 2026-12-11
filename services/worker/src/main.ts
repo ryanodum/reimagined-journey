@@ -50,13 +50,20 @@ import { offloadMedia } from '../../../packages/domains/src/media-storage.ts';
 import { drainHubMail } from '../../../packages/domains/src/client-hub-mail.ts';
 import { OutboxWorker, readTenants, activeWorkerTenants, TenantRoundRobin } from './delivery.ts';
 import { connectConsumer, connectRelay, enqueue, openQueueConnections } from './queue.ts';
+import { log } from './logger.ts';
 
 function required(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`Missing ${name}`);
   return value;
 }
-requireProductionRuntime(process.env, { role: 'worker' });
+try {
+  requireProductionRuntime(process.env, { role: 'worker' });
+} catch (error) {
+  // This guard reports configuration field names and never their values.
+  log.fatal({ reason: (error as Error).message }, 'Worker configuration rejected');
+  process.exit(1);
+}
 const pinned = process.env.FSM_WORKER_TENANTS ? readTenants(process.env.FSM_WORKER_TENANTS) : undefined;
 const tenants = new Set<string>();
 const externalStorage = storageDriver() !== 'postgres';
@@ -78,25 +85,34 @@ const stop = new AbortController();
 process.once('SIGTERM', () => stop.abort());
 process.once('SIGINT', () => stop.abort());
 const queueConnections = openQueueConnections(redisUrl);
+function outboxLogId(tenantId: string, id: string | undefined): string | undefined {
+  const prefix = `member-deactivated-${tenantId}-`;
+  // A malformed Redis job can carry arbitrary text in its ID.
+  if (id?.startsWith(prefix) && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id.slice(prefix.length))) return id;
+}
 function assign(tenantId: string) {
   tenants.add(tenantId);
   const queue = connectRelay(queueConnections.relay, tenantId);
   const worker = connectConsumer(queueConnections.consumer, tenantId, runtime);
   // Error messages from transports can contain endpoint or connection details.
-  queue.on('error', () => console.error('Outbox Redis connection unavailable', tenantId));
-  worker.on('error', () => console.error('Consumer connection unavailable', tenantId));
-  worker.on('stalled', (jobId) => console.info(JSON.stringify({ event: 'outbox.stalled', tenantId, jobId })));
+  queue.on('error', () => log.error({ tenantId }, 'Outbox Redis connection unavailable'));
+  worker.on('error', () => log.error({ tenantId }, 'Consumer connection unavailable'));
+  worker.on('stalled', (id) => log.warn({ event: 'outbox.stalled', tenantId, jobId: outboxLogId(tenantId, id) }, 'Outbox job stalled'));
   worker.on('completed', (job) => {
     if (job.stalledCounter > 0 && job.finishedOn !== undefined) {
-      console.info(JSON.stringify({
-        event: 'outbox.recovered', tenantId, jobId: job.id,
+      log.info({
+        event: 'outbox.recovered', tenantId, jobId: outboxLogId(tenantId, job.id),
         stalledCount: job.stalledCounter, enqueueToCompletionMs: job.finishedOn - job.timestamp,
-      }));
+      }, 'Outbox job recovered');
     }
   });
-  worker.on('failed', (job) => console.error('Event consumption failed', tenantId, job?.id));
+  worker.on('failed', (job) => log.error({ tenantId, jobId: outboxLogId(tenantId, job?.id) }, 'Event consumption failed'));
   let polling:Promise<void>|undefined;
-  const failed = () => { process.exitCode = 1; stop.abort(); };
+  const failed = () => {
+    log.fatal({ tenantId }, 'Tenant processing stopped unexpectedly');
+    process.exitCode = 1;
+    stop.abort();
+  };
   const processing = worker.run().catch(failed);
   polls.set(tenantId, () => polling = poll(tenantId, queue).catch(failed));
   return async () => {
@@ -111,61 +127,61 @@ function assign(tenantId: string) {
 }
 
 pool.on('connect', client => client.on('error', () => {}));
-pool.on('error', () => console.error('Idle worker database connection lost'));
+pool.on('error', () => log.error('Idle worker database connection lost'));
 const subsystemRetries=new Map<string,{after:number,attempt:number}>();
 async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>) {
     try {
       await runtime.relay(tenantId, (pointer) => enqueue(queue, pointer));
     } catch {
-      console.error('Tenant outbox reconciliation failed', tenantId);
+      log.error({ tenantId }, 'Tenant outbox reconciliation failed');
     }
     try { await recurringTransaction(pool, tenantId, db => db.query('SELECT fsm.prune_portability_parts()')); }
-    catch { console.error('Expired workspace download cleanup failed',tenantId); }
+    catch { log.error({ tenantId }, 'Expired workspace download cleanup failed'); }
     if (await batchReady(pool, tenantId, 'messages')) {
       try {
         await drainQuoteReceipt(pool, tenantId);
         await drainQuoteDelivery(pool, tenantId);
         await drainSimQuoteCallback(pool, tenantId);
       } catch {
-        console.error('Quote delivery reconciliation failed', tenantId);
+        log.error({ tenantId }, 'Quote delivery reconciliation failed');
       }
       try {
         await drainTerminalCallback(pool, tenantId);
       } catch {
-        console.error('Local terminal delivery failed', tenantId);
+        log.error({ tenantId }, 'Local terminal delivery failed');
       }
       try {
         await drainInvoiceCallback(pool, tenantId);
       } catch {
-        console.error('Invoice callback delivery failed', tenantId);
+        log.error({ tenantId }, 'Invoice callback delivery failed');
       }
       try {
         await drainVehicleArrivals(pool, tenantId);
       } catch {
-        console.error('Arrival notice delivery failed', tenantId);
+        log.error({ tenantId }, 'Arrival notice delivery failed');
       }
       try {
         await drainExpenseOcr(pool, tenantId);
       } catch {
-        console.error('Expense OCR processing failed', tenantId);
+        log.error({ tenantId }, 'Expense OCR processing failed');
       }
       try {
         await drainCommunicationTexts(pool, tenantId);
       } catch {
-        console.error('Communication delivery failed', tenantId);
+        log.error({ tenantId }, 'Communication delivery failed');
       }
       try {
         await drainAutomation(pool, tenantId);
         await drainAutomationNotice(pool, tenantId);
         await drainAutomationCallback(pool, tenantId);
       } catch {
-        console.error('Automation processing failed', tenantId);
+        log.error({ tenantId }, 'Automation processing failed');
       }
       try {
         await drainDeveloperExport(pool, tenantId);
         await drainDeveloperHook(pool, tenantId,process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:'+(process.env.FSM_PORT ?? 4000));
       } catch {
-        console.error('Developer export processing failed', tenantId);
+        log.error({ tenantId }, 'Developer export processing failed');
       }
     }
     const engagementReady = await batchReady(pool, tenantId, 'engagement');
@@ -173,22 +189,22 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>) {
       try {
         await drainRetention(pool, tenantId);
       } catch {
-        console.error('Marketing delivery failed', tenantId);
+        log.error({ tenantId }, 'Marketing delivery failed');
       }
       try {
         await drainReportExport(pool, tenantId);
       } catch {
-        console.error('Report export delivery failed', tenantId);
+        log.error({ tenantId }, 'Report export delivery failed');
       }
       try {
         await drainMarketing(pool, tenantId);
       } catch {
-        console.error('Marketing schedule processing failed', tenantId);
+        log.error({ tenantId }, 'Marketing schedule processing failed');
       }
       try {
         await drainManagedBooks(pool, tenantId);
       } catch {
-        console.error('Bookkeeping feed and notice processing failed', tenantId);
+        log.error({ tenantId }, 'Bookkeeping feed and notice processing failed');
       }
     }
     const integrationsReady = await batchReady(pool, tenantId, 'integrations');
@@ -224,22 +240,23 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>) {
       try { await processTenant(pool, tenantId); subsystemRetries.delete(key); }
       catch (error) {
         const attempt=(previous?.attempt??0)+1;subsystemRetries.set(key,{attempt,after:Date.now()+Math.min(300000,2500*2**Math.min(attempt,7))});
-        const sqlState = error && typeof error === 'object' && 'code' in error && /^[A-Z0-9]{5}$/.test(String(error.code)) ? error.code : '';
-        console.error(name + ' failed', tenantId, sqlState);
+        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        const sqlState = typeof code === 'string' && /^[A-Z0-9]{5}$/.test(code) ? code : undefined;
+        log.error({ tenantId, subsystem: name, attempt, sqlState }, 'Tenant subsystem failed');
       }
     }
     try { await offloadMedia(pool, tenantId, !externalStorage); }
-    catch { console.error('Media offload failed', tenantId); }
+    catch { log.error({ tenantId }, 'Media offload failed'); }
     if (await batchReady(pool, tenantId, 'finance')) {
       try {
         await drainAccountingPull(pool, tenantId);
       } catch {
-        console.error('Accounting pull failed', tenantId);
+        log.error({ tenantId }, 'Accounting pull failed');
       }
       try {
         await drainAccounting(pool, tenantId);
       } catch {
-        console.error('Accounting export failed', tenantId);
+        log.error({ tenantId }, 'Accounting export failed');
       }
       try {
         await drainBookCallback(
@@ -248,7 +265,7 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>) {
           process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:' + (process.env.FSM_PORT ?? 4000)
         );
       } catch {
-        console.error('Accounting reconciliation failed', tenantId);
+        log.error({ tenantId }, 'Accounting reconciliation failed');
       }
       try {
         await drainSimulatedSettlement(
@@ -257,38 +274,38 @@ async function poll(tenantId: string, queue: ReturnType<typeof connectRelay>) {
           process.env.FSM_API_ORIGIN ?? 'http://127.0.0.1:' + (process.env.FSM_PORT ?? 4000)
         );
       } catch {
-        console.error('Processor settlement delivery failed', tenantId);
+        log.error({ tenantId }, 'Processor settlement delivery failed');
       }
       try {
         await drainRecurringBilling(pool, tenantId);
         await drainMandateSms(pool, tenantId);
         await drainMandateSmsCallback(pool, tenantId);
       } catch {
-        console.error('Recurring invoice reconciliation failed', tenantId);
+        log.error({ tenantId }, 'Recurring invoice reconciliation failed');
       }
       try {
         await drainJobRecurrence(pool, tenantId);
       } catch {
-        console.error('Recurring visit generation failed', tenantId);
+        log.error({ tenantId }, 'Recurring visit generation failed');
       }
       try {
         await flushWorkforceWorker(pool, tenantId);
       } catch {
-        console.error('Workforce reconciliation failed', tenantId);
+        log.error({ tenantId }, 'Workforce reconciliation failed');
       }
       try {
         await drainFieldShare(pool, tenantId);
         await drainFieldPush(pool, tenantId);
       } catch {
-        console.error('Field document delivery failed', tenantId);
+        log.error({ tenantId }, 'Field document delivery failed');
       }
       try {
         await drainWalletDetachment(pool, tenantId);
       } catch {
-        console.error('Wallet detachment reconciliation failed', tenantId);
+        log.error({ tenantId }, 'Wallet detachment reconciliation failed');
       }
     }
-    try {await drainHubMail(mailPool,tenantId);} catch {console.error('Hub mail delivery failed',tenantId);}
+    try {await drainHubMail(mailPool,tenantId);} catch {log.error({ tenantId }, 'Hub mail delivery failed');}
 }
 
 // Orchestrators compare mtime with twice the configured discovery interval.
@@ -304,11 +321,14 @@ const dispatch=(async()=>{
 try {
   const interval = Number(process.env.FSM_WORKER_DISCOVERY_INTERVAL_MS ?? 30000);
   if (!Number.isSafeInteger(interval) || interval < 100 || interval > 3600000) throw new Error('Invalid worker discovery interval');
+  const mode = pinned ? 'pinned' : 'discovery';
+  log.info({ mode }, 'Worker started');
+  let initialized = false;
   do {
     let desired = pinned;
     if (!desired) {
       try { desired = await activeWorkerTenants(pool); }
-      catch { console.error('Worker tenant discovery unavailable'); }
+      catch { log.error('Worker tenant discovery unavailable'); }
     }
     if (!pinned) {
       try {
@@ -317,22 +337,30 @@ try {
           try {
             await recurringTransaction(pool,row.id,db=>db.query('SELECT fsm.prune_portability_parts()'));
             await offloadMedia(pool,row.id,true);
-          } catch { console.error('Closed workspace cleanup failed',row.id); }
+          } catch { log.error({ tenantId: row.id }, 'Closed workspace cleanup failed'); }
         }
-      } catch { console.error('Closed workspace media cleanup failed'); }
+      } catch { log.error('Closed workspace media cleanup failed'); }
     }
     if (desired) {
+      let added = 0;
+      let removed = 0;
       for (const [id, release] of assignments) {
-        if (!desired.has(id)) { await release(); assignments.delete(id); }
+        if (!desired.has(id)) { await release(); assignments.delete(id); removed++; }
       }
-      for (const id of desired) if (!assignments.has(id)) assignments.set(id,assign(id));
+      for (const id of desired) {
+        if (!assignments.has(id)) { assignments.set(id, assign(id)); added++; }
+      }
+      if (!initialized || added || removed) {
+        log.info({ mode, tenantCount: assignments.size, added, removed }, 'Worker tenant assignments ready');
+        initialized = true;
+      }
     }
     if (heartbeat && desired) {
       try {
         await pool.query('SELECT 1');
         await writeFile(heartbeat + '.' + process.pid, JSON.stringify({pid:process.pid, tenants:assignments.size, at:new Date()}), {mode:0o600});
         await rename(heartbeat + '.' + process.pid, heartbeat);
-      } catch { console.error('Worker readiness heartbeat unavailable'); }
+      } catch { log.error('Worker readiness heartbeat unavailable'); }
     }
     await delay(interval,undefined,{signal:stop.signal}).catch(() => {});
   } while (!stop.signal.aborted);

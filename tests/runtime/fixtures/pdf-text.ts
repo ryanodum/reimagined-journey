@@ -3,10 +3,20 @@ import { inflateSync } from 'node:zlib';
  * Read the actual text-showing operands. Ignore image streams and other binary objects. */
 export function printableText(pdf: Buffer): string {
   const text: string[] = [];
-  for (const match of pdf.toString('latin1').matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+  const source = pdf.toString('latin1');
+  const streamHeader = /^stream\r?\n/gm;
+  for (let header = streamHeader.exec(source); header; header = streamHeader.exec(source)) {
+    const dictionary = source.slice(source.lastIndexOf(' obj', header.index) + 4, header.index);
+    // PDFKit writes direct lengths. A trailing CR can belong to the compressed bytes.
+    const length = /\/Length\s+(\d+)\b(?!\s+\d+\s+R\b)/.exec(dictionary);
+    if (!length) continue;
+    const start = streamHeader.lastIndex;
+    const end = start + Number(length[1]);
+    if (end > pdf.length) continue;
+    streamHeader.lastIndex = end;
     let stream: string;
     try {
-      stream = inflateSync(Buffer.from(match[1], 'latin1')).toString('latin1');
+      stream = inflateSync(pdf.subarray(start, end)).toString('latin1');
     } catch {
       continue;
     }

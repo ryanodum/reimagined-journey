@@ -1,3 +1,8 @@
+// Match template words at token boundaries so ordinary hostnames and opaque keys
+// containing similar text (e.g. myexample.com) remain usable.
+const templateWord = /(?:^|[^a-z0-9])(?:your-|(?:replace-with|changeme\d*|placeholder\d*)(?=$|[^a-z0-9]))/i;
+const exampleDomain = /(?:^|[^a-z0-9-])example\.(?:com|test)(?=$|[^a-z0-9.-])/i;
+
 export function requireProductionRuntime(
   env: NodeJS.ProcessEnv,
   { role }: { role?: 'api' | 'worker' } = {},
@@ -21,8 +26,21 @@ export function requireProductionRuntime(
   for (const name of [
     'FSM_STORAGE_ENDPOINT', 'FSM_STORAGE_BUCKET', 'FSM_STORAGE_REGION',
     'FSM_STORAGE_ACCESS_KEY_ID', 'FSM_STORAGE_SECRET_ACCESS_KEY',
+    'FSM_SECURITY_KEY', 'FSM_COMMS_VAULT_KEY', 'FSM_EXPORT_ENCRYPTION_KEY',
+    'FSM_DEVELOPER_HOOK_KEY', 'FSM_AI_HISTORY_KEY', 'FSM_ACCOUNTING_VAULT_KEY',
+    'FSM_HUB_MAIL_KEY', 'FSM_STRIPE_SECRET_KEY',
   ]) {
-    if (!env[name]?.trim()) violations.push(`${name} is required`);
+    const value = env[name]?.trim();
+    if (!value) {
+      violations.push(`${name} is required`);
+      continue;
+    }
+    const hostname = name === 'FSM_STORAGE_ENDPOINT' ? URL.parse(value)?.hostname : undefined;
+    const subject = hostname?.replace(/\.$/, '') || value;
+    if (templateWord.test(value) || exampleDomain.test(subject) ||
+        (name === 'FSM_STORAGE_BUCKET' && value.toLowerCase() === 'fieldwork-example')) {
+      violations.push(`${name} must be configured with a non-placeholder value`);
+    }
   }
 
   // Both dispatch and booking currently implement Google as their live transport.

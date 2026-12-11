@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parseEnv } from 'node:util';
@@ -10,11 +12,19 @@ import { requireProductionRuntime } from '../../packages/contracts/src/productio
 const production = {
   NODE_ENV: 'production',
   FSM_STORAGE_MODE: 's3',
-  FSM_STORAGE_ENDPOINT: 'https://storage.example.com',
+  FSM_STORAGE_ENDPOINT: 'https://s3.us-east-1.amazonaws.com',
   FSM_STORAGE_BUCKET: 'fieldwork',
   FSM_STORAGE_REGION: 'auto',
   FSM_STORAGE_ACCESS_KEY_ID: 'example-id',
   FSM_STORAGE_SECRET_ACCESS_KEY: 'test-value-only',
+  FSM_SECURITY_KEY: randomBytes(32).toString('base64'),
+  FSM_COMMS_VAULT_KEY: randomBytes(32).toString('base64'),
+  FSM_EXPORT_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+  FSM_DEVELOPER_HOOK_KEY: randomBytes(32).toString('base64'),
+  FSM_AI_HISTORY_KEY: randomBytes(32).toString('base64'),
+  FSM_ACCOUNTING_VAULT_KEY: randomBytes(32).toString('base64'),
+  FSM_HUB_MAIL_KEY: randomBytes(32).toString('hex'),
+  FSM_STRIPE_SECRET_KEY: 'sk_test_fixture',
   FSM_ROUTES_MODE: 'google',
   FSM_VEHICLE_SMS_MODE: 'production',
   FSM_QUOTE_MESSAGES_MODE: 'production',
@@ -50,7 +60,7 @@ test('production requires a public and secret Turnstile key together', () => {
 test('production validates an explicitly configured QuickBooks environment', () => {
   for (const value of [undefined, 'sandbox', 'production'])
     requireProductionRuntime({ ...production, FSM_QBO_ENVIRONMENT: value });
-  for (const value of ['', '  ', 'sandbx'])
+  for (const value of ['', '  ', 'sandbx', 'prod', 'Sandbox', ' true', 'sandbox '])
     assert.throws(() => requireProductionRuntime({ ...production, FSM_QBO_ENVIRONMENT: value }), /FSM_QBO_ENVIRONMENT/);
 });
 
@@ -64,13 +74,32 @@ test('production accepts the default Stripe mode and rejects unsupported billing
 for (const name of [
   'FSM_STORAGE_ENDPOINT', 'FSM_STORAGE_BUCKET', 'FSM_STORAGE_REGION',
   'FSM_STORAGE_ACCESS_KEY_ID', 'FSM_STORAGE_SECRET_ACCESS_KEY',
+  'FSM_SECURITY_KEY', 'FSM_COMMS_VAULT_KEY', 'FSM_EXPORT_ENCRYPTION_KEY',
+  'FSM_DEVELOPER_HOOK_KEY', 'FSM_AI_HISTORY_KEY', 'FSM_ACCOUNTING_VAULT_KEY',
+  'FSM_HUB_MAIL_KEY', 'FSM_STRIPE_SECRET_KEY',
 ]) {
-  test(`production requires a nonblank ${name}`, () => {
-    for (const value of [undefined, '', '  ']) {
-      assert.throws(() => requireProductionRuntime({ ...production, [name]: value }), new RegExp(name));
+  test(`production requires a nonblank, non-placeholder ${name}`, () => {
+    for (const value of [undefined, '', '  ', 'RePlAcE-With-a-key', 'CHANGEME', 'ChangeMe123!', 'fixture_PLACEHOLDER',
+      'Your-bucket', 'storage.EXAMPLE.com', 'example.TEST']) {
+      assert.throws(() => requireProductionRuntime({ ...production, [name]: value }), (error: Error) => {
+        assert.match(error.message, new RegExp(name));
+        if (value?.trim()) assert.ok(!error.message.includes(value));
+        return true;
+      });
     }
   });
 }
+
+test('storage guards distinguish example domains and template words from real names', () => {
+  for (const endpoint of ['https://storage.Example.COM:9443', 'https://EXAMPLE.test./bucket',
+    'https://s3.company.net/replace-with-account']) {
+    assert.throws(() => requireProductionRuntime({ ...production, FSM_STORAGE_ENDPOINT: endpoint }), /FSM_STORAGE_ENDPOINT/);
+  }
+  assert.throws(() => requireProductionRuntime({ ...production, FSM_STORAGE_BUCKET: 'fieldwork-example' }), /FSM_STORAGE_BUCKET/);
+  for (const endpoint of ['https://storage.myexample.com', 'https://example.com.au', 'https://s3.company.net/import/example.test']) {
+    requireProductionRuntime({ ...production, FSM_STORAGE_ENDPOINT: endpoint, FSM_SECURITY_KEY: 'xYour-n7tR5changemeZ' });
+  }
+});
 
 for (const name of ['FSM_ROUTES_MODE', 'FSM_VEHICLE_SMS_MODE', 'FSM_QUOTE_MESSAGES_MODE', 'FSM_TELEPHONY_MODE',
   'FSM_HUB_MAIL_MODE', 'FSM_WORKFORCE_MAIL_MODE']) {
@@ -125,10 +154,20 @@ test('the command timeout hook supports injected Fastify requests', async (t) =>
   assert.equal((await app.inject('/')).statusCode, 200);
 });
 
-test('example production settings satisfy the API and worker boot guards', () => {
+test('both boot guards reject the unconfigured example and accept it after provisioning', () => {
   const env = parseEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'));
   assert.equal(env.NODE_ENV, 'production');
-  for (const role of ['api', 'worker'] as const) requireProductionRuntime(env, { role });
+  for (const role of ['api', 'worker'] as const) {
+    assert.throws(() => requireProductionRuntime(env, { role }), (error: Error) => {
+      for (const name of ['FSM_STORAGE_ENDPOINT', 'FSM_STORAGE_BUCKET', 'FSM_STORAGE_ACCESS_KEY_ID',
+        'FSM_STORAGE_SECRET_ACCESS_KEY', 'FSM_SECURITY_KEY', 'FSM_COMMS_VAULT_KEY', 'FSM_EXPORT_ENCRYPTION_KEY',
+        'FSM_DEVELOPER_HOOK_KEY', 'FSM_AI_HISTORY_KEY', 'FSM_ACCOUNTING_VAULT_KEY', 'FSM_HUB_MAIL_KEY', 'FSM_STRIPE_SECRET_KEY']) {
+        assert.ok(error.message.includes(name), name);
+      }
+      return true;
+    });
+    requireProductionRuntime({ ...env, ...production }, { role });
+  }
 });
 
 test('reports independent violations together without disclosing credential values', () => {
@@ -162,6 +201,25 @@ test('request AI and enabled media indexing use the tenant subsystem retry loop'
   assert.match(retryLoop, /\['Media index update',\s*drainMediaIndex\]/);
   assert.match(retryLoop, /processTenant === drainMediaIndex\)\s*\{\s*if \(process.env.FSM_MEDIA_EMBEDDINGS_MODE === 'disabled'\) continue/);
   assert.match(retryLoop, /subsystemRetries\.get\(key\)[\s\S]+await processTenant\(pool, tenantId\)[\s\S]+subsystemRetries\.set\(key,/);
+});
+
+test('worker Redis listeners report both connections as JSON and suppress transport secrets', () => {
+  const child = spawnSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import { openQueueConnections } from './services/worker/src/queue.ts';
+    import { log } from './services/worker/src/logger.ts';
+    const connections = openQueueConnections('redis://:private-sentinel@127.0.0.1:1');
+    for (const client of [connections.relay, connections.consumer]) {
+      client.emit('error', new Error('Redis authentication failed: private-sentinel'));
+    }
+    connections.close();
+    log.info({ fields: { access_token: 'private-sentinel' } }, 'redaction check');
+  `], { cwd: new URL('../../', import.meta.url), encoding: 'utf8',
+    env: { ...process.env, FSM_LOG_LEVEL: 'info' }, timeout: 10000 });
+  assert.equal(child.status, 0, child.stderr);
+  assert.doesNotMatch(child.stderr + child.stdout, /Unhandled error event|private-sentinel/);
+  const lines = child.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.deepEqual(lines.filter(entry => entry.level === 50).map(entry => entry.connection), ['relay', 'consumer']);
+  assert.equal(lines.find(entry => entry.msg === 'redaction check').fields.access_token, '[Redacted]');
 });
 
 test('API request logs omit raw URLs and redact credentials with an explicit logger', async () => {

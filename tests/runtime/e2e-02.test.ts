@@ -808,14 +808,16 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
         {name:'Warranty allowance',quantity:'1',unitPriceMinor:'-300',useDocumentTax:false},
         {name:'Courtesy credit',quantity:'1',unitPriceMinor:'-100',useDocumentTax:false}
       ]},baseFields+' totalMinor');
-    assert.equal(discounted.totalMinor,'11140');
+    // The fixed discount splits 342/58 across repair and travel, leaving 906 in tax.
+    const fixedDiscountTotal = '11106';
+    assert.equal(discounted.totalMinor,fixedDiscountTotal);
     await mutate('captureOnsiteApproval','ApproveQuoteInput',{requestId:uuid(),quoteId:discounted.id,expectedRevision:discounted.revision,consent:true},'status');
     const dl=await mutate<{jobId:string}>('convertQuoteToJob','ConvertQuoteInput',{requestId:uuid(),quoteId:discounted.id,expectedRevision:discounted.revision},'jobId');
     const date=new Date().toISOString().slice(0,10);
     const billJob=async()=> (await graph<{issueFinancialInvoice:{id:string;totalMinor:string}}>('mutation($i:FinancialIssue!){issueFinancialInvoice(input:$i)}',
       {i:{commandId:uuid(),jobId:dl.jobId,clientId:client.id,propertyId:property.id,currency:'USD',issuedOn:date}})).issueFinancialInvoice;
     const firstBill=await billJob();
-    assert.equal(firstBill.totalMinor,'11140');
+    assert.equal(firstBill.totalMinor,fixedDiscountTotal);
     const jr=(await graph<{serviceJob:{version:number;lines:{id:string;description:string;quantity:string;discountFixedMinor:string;discountBps:number}[]}}>(
       'query($j:ID!){serviceJob:job(id:$j){version lines{id description quantity discountFixedMinor discountBps}}}',{j:dl.jobId})).serviceJob;
     await mutate('reviseJob','ReviseJobInput',{requestId:uuid(),jobId:dl.jobId,expectedVersion:jr.version,globalDiscountBps:1000,lines:jr.lines.map(l=>({
@@ -823,7 +825,7 @@ test('E2E-02 | Reusable proposal, option pricing, scoped review and media, signa
     }))},'id');
     assert.equal((await billJob()).totalMinor,'10346');
     const posted=await db.query('SELECT total_minor::text total FROM invoices WHERE tenant_id=$1 AND id=$2',[tenant,firstBill.id]);
-    assert.equal(posted.rows[0].total,'11140');
+    assert.equal(posted.rows[0].total,fixedDiscountTotal);
     const copiedLines = await db.query(
       'SELECT description FROM job_lines WHERE tenant_id=$1 AND job_id=$2 ORDER BY position',
       [tenant, secondJob.jobId]

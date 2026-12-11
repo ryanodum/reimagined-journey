@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -35,7 +35,15 @@ test('signature user agents preserve word boundaries, strip directional controls
 });
 
 test('the production booking guard requires the public Turnstile key when enforcing challenges', () => {
-  const production = parseEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'));
+  const production = {
+    ...parseEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8')),
+    FSM_STORAGE_ENDPOINT: 'https://s3.us-east-1.amazonaws.com', FSM_STORAGE_BUCKET: 'booking-fixture',
+    FSM_STORAGE_ACCESS_KEY_ID: 'fixture-id', FSM_STORAGE_SECRET_ACCESS_KEY: 'fixture-secret',
+    FSM_SECURITY_KEY: randomBytes(32).toString('base64'), FSM_COMMS_VAULT_KEY: randomBytes(32).toString('base64'),
+    FSM_EXPORT_ENCRYPTION_KEY: randomBytes(32).toString('base64'), FSM_DEVELOPER_HOOK_KEY: randomBytes(32).toString('base64'),
+    FSM_AI_HISTORY_KEY: randomBytes(32).toString('base64'), FSM_ACCOUNTING_VAULT_KEY: randomBytes(32).toString('base64'),
+    FSM_HUB_MAIL_KEY: randomBytes(32).toString('hex'), FSM_STRIPE_SECRET_KEY: 'sk_test_fixture',
+  };
   requireProductionRuntime(production, { role: 'api' });
   for (const siteKey of [undefined, '', '  ']) {
     assert.throws(() => requireProductionRuntime({ ...production, FSM_TURNSTILE_SECRET_KEY: 'secret',

@@ -1,7 +1,14 @@
 name: fieldwork
 
+x-api-image: &api-image
+  image: ${FSM_API_IMAGE:-fieldwork-api:local}
+  build:
+    context: ..
+    dockerfile: infra/api/Dockerfile
+
 x-backend-env: &backend-env
   NODE_ENV: production
+  FSM_LOG_LEVEL:
   FSM_STORAGE_MODE:
   FSM_STORAGE_ENDPOINT:
   FSM_STORAGE_BUCKET:
@@ -57,7 +64,7 @@ x-backend-env: &backend-env
   FSM_STRIPE_TERMINAL_WEBHOOK_SECRETS:
   FSM_PROCESSOR_SETTLEMENT_WEBHOOK_SECRET:
   FSM_QBO_SANDBOX:
-  FSM_QBO_ENVIRONMENT:
+  FSM_QBO_ENVIRONMENT: ${FSM_QBO_ENVIRONMENT:-production}
   FSM_QBO_CLIENT_ID:
   FSM_QBO_CLIENT_SECRET:
   FSM_QBO_WEBHOOK_VERIFIER:
@@ -79,6 +86,11 @@ x-backend-env: &backend-env
 
 x-frontend: &frontend
   restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
   environment:
     FSM_API_ORIGIN:
     FSM_INGRESS_HMAC_KEY:
@@ -90,9 +102,7 @@ x-frontend: &frontend
 
 services:
   api:
-    build:
-      context: ..
-      dockerfile: infra/api/Dockerfile
+    <<: *api-image
     # The API authenticates TLS forwarding only from a loopback peer.
     network_mode: host
     restart: unless-stopped
@@ -107,12 +117,19 @@ services:
       FSM_TRUSTED_BFF_IPS:
       FSM_TRUST_INGRESS_CLIENT_HEADER:
       FSM_INGRESS_HMAC_KEY:
-      FSM_LOG_LEVEL:
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
+
+  migrate:
+    <<: *api-image
+    profiles: ["migrate"]
+    network_mode: host
+    command: ["node", "tools/migrate.ts"]
+    environment:
+      FSM_MIGRATION_DATABASE_URL:
 
   worker:
     build:

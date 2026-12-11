@@ -2,12 +2,13 @@ import { Queue, Worker } from 'bullmq';
 import { Redis, type RedisOptions } from 'ioredis';
 import { jobId, topic } from './delivery.ts';
 import type { EventPointer, OutboxWorker } from './delivery.ts';
+import { log } from './logger.ts';
 
 const queueName = 'fsm-committed-events-v1';
 
 function connectionOptions(redisUrl: string, blocking: boolean): RedisOptions {
-  const url = new URL(redisUrl);
-  if (!['redis:','rediss:'].includes(url.protocol)) throw new Error('Expected a Redis connection URL');
+  const url = URL.parse(redisUrl);
+  if (!url || !['redis:','rediss:'].includes(url.protocol)) throw new Error('Expected a Redis connection URL');
   const db = url.pathname.replace(/^\//,'') || '0';
   if (!/^\d+$/.test(db)) throw new Error('Expected a numeric Redis DB');
   return {
@@ -25,6 +26,9 @@ function connectionOptions(redisUrl: string, blocking: boolean): RedisOptions {
 export function openQueueConnections(redisUrl: string) {
   const relay = new Redis(connectionOptions(redisUrl, false));
   const consumer = new Redis(connectionOptions(redisUrl, true));
+  // Transport errors may include credentials or connection URLs.
+  relay.on('error', () => log.error({ connection: 'relay' }, 'Redis connection unavailable'));
+  consumer.on('error', () => log.error({ connection: 'consumer' }, 'Redis connection unavailable'));
   return {
     relay, consumer,
     close() {

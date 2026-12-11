@@ -64,7 +64,13 @@ export function streamedUploadLimit(threshold = 8_000_000, maxLarge = 1, idleMil
       reply.raw.off('close', cleanup);
       reply.raw.off('finish', cleanup);
     }
-    const onEnd = () => clearTimeout(timer);
+    // An early response must close the connection while unread upload bytes remain.
+    const keepAlive = reply.raw.shouldKeepAlive;
+    reply.raw.shouldKeepAlive = false;
+    const onEnd = () => {
+      clearTimeout(timer);
+      if (!reply.raw.headersSent) reply.raw.shouldKeepAlive = keepAlive;
+    };
     const onError = (error: Error) => stream.destroy(error);
     const onAbort = () => stream.destroy(new Error('Upload interrupted.'));
     payload.once('end', onEnd);
