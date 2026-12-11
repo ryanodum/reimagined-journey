@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { isLaunchHrefEnabled } from '../../../packages/contracts/src/launch-scope.ts';
 import { graph } from '../lib/staff';
 import { useOffice } from './workspace/OfficeContext';
 import { useWorkspace } from './WorkspaceContext';
@@ -18,6 +19,11 @@ const groups: { title: string; settings: Setting[] }[] = [
   {
     title: 'Running the business',
     settings: [
+      {
+        title: 'Launch setup',
+        detail: 'Review the 10-minute setup checklist for your workspace.',
+        href: '/today/setup', icon: 'clipboard', access: 'admin',
+      },
       {
         title: 'Team and permissions',
         detail: 'Invite your team and manage access.',
@@ -60,6 +66,21 @@ const groups: { title: string; settings: Setting[] }[] = [
   {
     title: 'Your customers',
     settings: [
+      {
+        title: 'Google Reviews',
+        detail: 'Add your Google Review link and automate post-job review requests.',
+        href: '/marketing/retention', icon: 'users', access: 'admin',
+      },
+      {
+        title: 'Email sending',
+        detail: 'Set your reply-to address and transactional email sending.',
+        href: '/settings/email-routing', icon: 'form', access: 'admin',
+      },
+      {
+        title: 'Text messaging & 10DLC',
+        detail: 'Set up your texting number, 10DLC registration and monthly SMS allowance.',
+        href: '/settings/phone/routing', icon: 'form', access: 'admin',
+      },
       {
         title: 'Booking forms',
         detail: 'Choose what customers can request or book.',
@@ -143,6 +164,16 @@ const groups: { title: string; settings: Setting[] }[] = [
         access: 'admin',
       },
       {
+        title: 'Import customers & history',
+        detail: 'Bring clients, pricebook, jobs and invoices from Jobber, Housecall Pro or CSV.',
+        href: '/clients/tools', icon: 'users', access: 'admin',
+      },
+      {
+        title: 'Invoice imports',
+        detail: 'Import historical paid or open invoices from CSV.',
+        href: '/settings/imports/invoices', icon: 'clipboard', access: 'admin',
+      },
+      {
         title: 'Deletion history',
         detail: 'Review the audit trail for deleted records.',
         href: '/settings/audit/deletions',
@@ -174,11 +205,13 @@ export default function SettingsDirectory() {
     };
   }, [admin, legacyModules]);
   const needle = filter.toLocaleLowerCase().trim();
+  const launchEnv = { FSM_ENABLE_LEGACY_MODULES: String(legacyModules) };
   const visible = groups
     .map((g) => ({
       ...g,
       settings: g.settings.filter(
         (x) =>
+          isLaunchHrefEnabled(x.href, launchEnv) &&
           (x.href !== '/settings/security' || card?.tools.includes('accountSecurity')) &&
           (x.href !== '/settings/exports' || card?.tools.includes('workspaceExport')) &&
           (!x.access || (admin && (x.access !== 'terminal' || (legacyModules && terminal)) && (x.access !== 'owner' || role==='owner'))) &&

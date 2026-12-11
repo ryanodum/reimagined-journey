@@ -62,6 +62,17 @@ const visible = (x: unknown): string =>
   typeof x === 'string' && x.trim().length
     ? x.trim()
     : fail('INVALID_INPUT', 'A nonempty account mapping is required.');
+const qboInvoiceTaxWarning = `c.active AND c.authorized_by IS NOT NULL AND c.provider='qbo' AND m.entity_type='invoice'
+  AND (m.synced_snapshot#>>'{invoiceEvidence,taxDiscrepancyMinor}' <> '0'
+    OR m.synced_snapshot#>>'{invoiceEvidence,taxVerification}' = 'unverified')`;
+
+// Identify what the user reviewed. Payment updates and provider sync tokens do not change a tax warning.
+function taxWarningVersion(snapshot: 'm.synced_snapshot' | 'excluded.synced_snapshot') {
+  return `jsonb_build_array(${snapshot}->>'currency', ${snapshot}->>'taxMinor',
+    ${snapshot}#>>'{invoiceEvidence,taxDiscrepancyMinor}', ${snapshot}#>>'{invoiceEvidence,taxVerification}',
+    (${snapshot}#>>'{invoiceEvidence,remoteTotalMinor}') IS NULL)::text`;
+}
+
 export async function accountingDashboard(db: PoolClient, p: TrustedPolicyContext) {
   workspace(p);
   const t = p.account.id;
@@ -88,17 +99,16 @@ export async function accountingDashboard(db: PoolClient, p: TrustedPolicyContex
     f.conflict_reason AS reason,f.local_snapshot AS "localSnapshot",f.remote_snapshot AS "remoteSnapshot"
     FROM accounting_sync_conflicts f JOIN accounting_connections c ON(c.tenant_id,c.id)=(f.tenant_id,f.connection_id)
     WHERE f.tenant_id=$1 AND c.active AND f.state='open' ORDER BY f.created_at,f.id`,[t])).rows;
-  const taxWarnings = (await db.query(`SELECT m.connection_id AS "connectionId",m.local_id AS "invoiceId",
+  const taxWarnings = (await db.query(`SELECT m.id AS "mappingId", ${taxWarningVersion('m.synced_snapshot')} AS "warningVersion",
+    m.connection_id AS "connectionId",m.local_id AS "invoiceId",
     m.external_id AS "externalId",m.synced_snapshot->>'title' AS number,m.synced_snapshot->>'currency' AS currency,
     m.synced_snapshot->>'taxMinor' AS "localTaxMinor",m.synced_snapshot#>>'{invoiceEvidence,remoteTaxMinor}' AS "remoteTaxMinor",
     m.synced_snapshot#>>'{invoiceEvidence,remoteTotalMinor}' AS "remoteTotalMinor",
     m.synced_snapshot#>>'{invoiceEvidence,taxDiscrepancyMinor}' AS "taxDiscrepancyMinor",
     m.synced_snapshot#>>'{invoiceEvidence,taxVerification}' AS "taxVerification"
     FROM accounting_mappings m JOIN accounting_connections c ON (c.tenant_id,c.id)=(m.tenant_id,m.connection_id)
-    WHERE m.tenant_id=$1 AND c.active AND c.authorized_by IS NOT NULL AND c.provider='qbo' AND m.entity_type='invoice'
-    AND (m.synced_snapshot#>>'{invoiceEvidence,taxDiscrepancyMinor}' <> '0'
-      OR m.synced_snapshot#>>'{invoiceEvidence,taxVerification}' = 'unverified')
-    ORDER BY m.last_synced_at DESC`, [t])).rows;
+    WHERE m.tenant_id=$1 AND ${qboInvoiceTaxWarning} AND m.synced_snapshot->>'taxWarningDismissedAt' IS NULL
+    ORDER BY m.last_synced_at DESC NULLS LAST, m.id LIMIT 50`, [t])).rows;
   const connections = links.map(c => {
     let environment: ReturnType<typeof qboEnvironment> | null = null;
     let environmentError: string | null = null;
@@ -114,6 +124,23 @@ export async function accountingDashboard(db: PoolClient, p: TrustedPolicyContex
   });
   return { connections, queue, candidates, conflicts, taxWarnings };
 }
+export async function dismissAccountingTaxWarning(
+  db: PoolClient, p: TrustedPolicyContext, input: { mappingId: string; warningVersion: string },
+) {
+  workspace(p, true);
+  if (!p.principal.memberId || (p.principal.role !== 'owner' && p.principal.role !== 'admin'))
+    fail('FORBIDDEN', 'Only an owner or administrator can dismiss tax warnings.');
+  const result = await db.query(`UPDATE accounting_mappings AS m
+    SET synced_snapshot = CASE WHEN m.synced_snapshot->>'taxWarningDismissedAt' IS NULL
+      THEN m.synced_snapshot || jsonb_build_object('taxWarningDismissedAt', now(), 'taxWarningDismissedBy', $3::uuid)
+      ELSE m.synced_snapshot END
+    FROM accounting_connections c WHERE (c.tenant_id,c.id)=(m.tenant_id,m.connection_id)
+      AND m.tenant_id=$1 AND m.id=$2 AND ${qboInvoiceTaxWarning} AND ${taxWarningVersion('m.synced_snapshot')}=$4`,
+    [p.account.id, uuid(input.mappingId), p.principal.memberId, input.warningVersion]);
+  if (!result.rowCount) fail('NOT_FOUND', 'Refresh to see the current tax warnings.');
+  return true;
+}
+
 export async function configureBooks(
   db: PoolClient,
   p: TrustedPolicyContext,
@@ -180,8 +207,15 @@ async function mapped(
   doc?: BookObject,
 ) {
   await db.query(
-    `INSERT INTO accounting_mappings(tenant_id,connection_id,entity_type,local_id,external_id,external_version,last_synced_at,last_sequence,synced_snapshot) VALUES($1,$2,$3,$4,$5,$6,now(),$7,$8)
- ON CONFLICT(tenant_id,connection_id,entity_type,local_id) DO UPDATE SET external_id=excluded.external_id,external_version=excluded.external_version,last_synced_at=now(),last_sequence=excluded.last_sequence,synced_snapshot=excluded.synced_snapshot WHERE accounting_mappings.last_sequence<=excluded.last_sequence`,
+    `INSERT INTO accounting_mappings AS m (tenant_id,connection_id,entity_type,local_id,external_id,external_version,last_synced_at,last_sequence,synced_snapshot) VALUES($1,$2,$3,$4,$5,$6,now(),$7,$8)
+ ON CONFLICT(tenant_id,connection_id,entity_type,local_id) DO UPDATE SET external_id=excluded.external_id,
+ external_version=excluded.external_version,last_synced_at=now(),last_sequence=excluded.last_sequence,
+ synced_snapshot=CASE WHEN m.synced_snapshot->>'taxWarningDismissedAt' IS NOT NULL
+   AND ${taxWarningVersion('m.synced_snapshot')} = ${taxWarningVersion('excluded.synced_snapshot')}
+   THEN excluded.synced_snapshot || jsonb_build_object('taxWarningDismissedAt', m.synced_snapshot->'taxWarningDismissedAt',
+     'taxWarningDismissedBy', m.synced_snapshot->'taxWarningDismissedBy')
+   ELSE excluded.synced_snapshot END
+ WHERE m.last_sequence<=excluded.last_sequence`,
     [
       c.tenant,
       c.id,

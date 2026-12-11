@@ -215,6 +215,32 @@ test('catalog and historical quote auxiliary reads enforce admin, pricing, clien
   assert(authorizeNamed(ctx,'quoteCatalogChoices',read('FIN-001',{target:{...target,ownerId:'operator'}})).allowed);
 });
 
+for (const [plan, status, allowed] of [
+  ['Solo', 'trial', true], ['Crew', 'trial', true], ['Grow', 'trial', false],
+  ['Solo', 'paid', true], ['Crew', 'paid', true],
+]) {
+  test(`${plan} ${status} owner ${allowed ? 'can' : 'cannot'} read and edit the Pricebook`, () => {
+    const ctx = makeCtx({grants: [grant('margin', 'read'), grant('margin', 'edit')], evidence: {transition}});
+    ctx.account.subscription = {plan, status, startsAt, endsAt: status === 'trial' ? '2026-12-07T00:00:00Z' : null};
+    assert.equal(authorizeNamed(ctx, 'pricebookCatalog', read('GAP-001')).allowed, allowed);
+    assert.equal(authorizeNamed(ctx, 'pricebookAssemblyEditAccess', read('GAP-001')).allowed, allowed);
+    assert.equal(authorize(ctx, write('GAP-001')).allowed, allowed);
+  });
+}
+
+for (const plan of ['Solo', 'Crew']) {
+  test(`${plan} trial owner gets the paid subscription fact only for the Pricebook`, () => {
+    const ctx = makeCtx();
+    ctx.account.subscription = {plan, status: 'trial', startsAt, endsAt: '2026-12-07T00:00:00Z'};
+    for (const id of Object.keys(entitlements.features)) {
+      assert.equal(commercialFacts(ctx, write(id)).has('subscription.paid'), id === 'GAP-001', id);
+    }
+    for (const id of ['FIN-079', 'FIN-058', 'FIN-064', 'FIN-080', 'FIN-090']) {
+      assert.equal(authorize(ctx, write(id)).allowed, false, id);
+    }
+  });
+}
+
 test('quote conversion applies job creation scope on the approved quote target', async () => {
   const { authorizeNamed } = await import('../src/index.ts');
   const ctx = makeCtx({ evidence: { transition } });

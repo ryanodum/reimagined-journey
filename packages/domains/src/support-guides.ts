@@ -368,7 +368,342 @@ export const supportGuides = {
 } as const satisfies Record<string, SupportGuide>;
 
 export type SupportTopic = keyof typeof supportGuides;
-export const supportGuideIndex = Object.entries(supportGuides).map(([topic, guide]) => ({
-  topic, category: guide.category, readMinutes: guide.readMinutes, title: guide.title,
-  summary: guide.summary, href: '/help/' + topic,
-}));
+const spanishCategories = {
+  'Getting Started': 'Primeros pasos',
+  'Customers & Sales': 'Clientes y ventas',
+  'Jobs & Field Mobile': 'Trabajos y móvil en campo',
+  'Billing, Comms & Growth': 'Facturación, mensajes y crecimiento',
+} as const satisfies Record<SupportGuide['category'], string>;
+
+const spanishGuides = {
+  'getting-started': {
+    title: 'Tus primeros diez minutos',
+    heading: 'Configura tu empresa de servicios a domicilio',
+    summary: 'Empieza con un servicio, un cliente y un trabajo concreto.',
+    page: 'Configuración inicial',
+    steps: [
+      'Abre la configuración inicial y confirma el nombre de la empresa, la zona horaria y la moneda.',
+      'Añade un cliente con la dirección donde se prestará el servicio. Agrega tu servicio más habitual al catálogo de precios.',
+      'Sigue los pasos de configuración de pagos, enlace de reseñas y contabilidad para las cuentas que uses.',
+      'Inicia sesión desde tu teléfono y prepara un presupuesto para el cliente que acabas de añadir.',
+    ],
+    tip: 'Toma como ejemplo una visita de ayer para que el primer presupuesto refleje el trabajo realizado y su precio real.',
+  },
+  'switching-imports': {
+    title: 'Cómo cambiar de sistema',
+    heading: 'Importa tu lista de clientes',
+    summary: 'Importa los clientes y sus direcciones de servicio desde un archivo CSV de tu hoja de cálculo o de la aplicación que usabas antes.',
+    page: 'Herramientas de importación de clientes',
+    steps: [
+      'Exporta los clientes de tu sistema anterior a un archivo CSV. Guarda el original para poder consultarlo.',
+      'En Herramientas de clientes, elige el sistema de origen o indica qué columnas contienen el nombre, el correo electrónico, el teléfono y la dirección.',
+      'Revisa la vista previa. Comprueba los datos de una empresa con varias propiedades y los de un cliente residencial.',
+      'Inicia la importación. Usa el informe de errores para corregir las filas rechazadas y vuelve a importar solo esas filas.',
+    ],
+    tip: 'Al editar un CSV, usa el formato de texto para los códigos postales y los teléfonos. Así conservarás los ceros iniciales.',
+  },
+  'team-roles': {
+    title: 'Invita a tus técnicos',
+    heading: 'Da a cada persona el acceso que necesita',
+    summary: 'Invita al personal de oficina y a los técnicos de campo para que cada uno use su propia cuenta.',
+    page: 'Configuración del equipo',
+    steps: [
+      'Abre la configuración del equipo e introduce el correo de trabajo de la persona que quieres invitar.',
+      'Elige un rol de campo para quien atienda las visitas asignadas y un rol de oficina para quien coordine las rutas.',
+      'Envía la invitación y pide que la acepten desde el dispositivo que usan para trabajar.',
+      'Asigna una visita y pide al técnico que confirme la dirección y las instrucciones en su agenda.',
+    ],
+    tip: 'Cuando un técnico deje la empresa, desactiva su acceso al equipo y reasigna sus próximas visitas.',
+  },
+  'account-security': {
+    title: 'Protege el acceso a tu cuenta',
+    heading: 'Protege las cuentas del titular y del personal de oficina',
+    summary: 'Configura un segundo factor de autenticación antes de empezar a trabajar a diario con los datos de clientes y pagos.',
+    page: 'Seguridad de la cuenta',
+    steps: [
+      'Abre la configuración de seguridad y revisa las medidas que protegen el acceso a tu espacio de trabajo.',
+      'Abre la configuración de autenticación y escanea el código de registro con tu aplicación de autenticación.',
+      'Introduce el código vigente para confirmar el registro. Guarda los códigos de recuperación en un lugar seguro.',
+      'Revisa las sesiones activas y revoca el acceso de cualquier dispositivo que se haya perdido o dejado de usar.',
+    ],
+    tip: 'Pide a cada coordinador que configure su propio autenticador para que se pueda recuperar el acceso aunque alguien esté ausente.',
+  },
+  clients: {
+    title: 'Fichas de clientes',
+    heading: 'Busca un cliente y actualiza sus datos',
+    summary: 'Guarda en un mismo sitio las direcciones de servicio, los contactos y las instrucciones de acceso para futuras visitas.',
+    page: 'Directorio de clientes',
+    steps: [
+      'En Clientes, busca por nombre o datos de contacto. Si no encuentras a un cliente anterior, incluye las fichas archivadas.',
+      'Abre la ficha del cliente o elige Añadir cliente. Indica quién recibe las facturas y por qué medio prefiere que le contacten.',
+      'Añade la propiedad donde se prestará el servicio. Comprueba la calle, el número de unidad y su ubicación en el mapa.',
+      'Anota cómo debe acceder la cuadrilla y confirma en qué propiedad se hará el próximo trabajo.',
+    ],
+    tip: 'Registra por separado al propietario que recibe las facturas y al inquilino que abrirá la puerta.',
+  },
+  pricebook: {
+    title: 'Crea tu catálogo de precios de servicios',
+    heading: 'Pon precio a un servicio habitual',
+    summary: 'Asegúrate de que la oficina y la cuadrilla usen los mismos precios para las reparaciones y el mantenimiento habituales.',
+    page: 'Catálogo de precios',
+    steps: [
+      'Abre el catálogo de precios y añade un servicio que ofrezcas a menudo, como la puesta a punto de un equipo de calefacción.',
+      'Escribe una descripción que explique al cliente qué incluye el servicio.',
+      'Indica la unidad de cobro, el precio de venta y el impuesto aplicable. Añade los materiales habituales como partidas separadas cuando corresponda.',
+      'Añade la partida a un borrador de presupuesto y comprueba la cantidad y el total que verá el cliente.',
+    ],
+    tip: 'Usa nombres distintos para las visitas en horario normal y fuera de horario. Así la oficina encontrará la tarifa correcta.',
+  },
+  quotes: {
+    title: 'Presupuestos y propuestas',
+    heading: 'Prepara una propuesta para que el cliente la apruebe',
+    summary: 'Después de la visita, detalla el trabajo previsto y su precio para que el cliente pueda aprobarlo.',
+    page: 'Presupuestos',
+    steps: [
+      'Crea un borrador para el cliente y la propiedad donde se hará el trabajo. Si es un trabajo habitual, puedes partir de una plantilla.',
+      'Añade la mano de obra y los materiales desde el catálogo de precios. Marca como opcionales las mejoras, como un termostato de mayor eficiencia.',
+      'Comprueba en la vista previa el total de las opciones elegidas, el anticipo y la descripción del trabajo que verá el cliente.',
+      'Envía la propuesta a la persona que autoriza el trabajo. Cuando la acepte, convierte el presupuesto aprobado en una orden de trabajo.',
+    ],
+    tip: 'Explica qué incluye cada opción de reparación para que el cliente pueda compararlas.',
+  },
+  deposits: {
+    title: 'Cobro y aplicación de anticipos',
+    heading: 'Cobra un anticipo antes de pedir las piezas',
+    summary: 'Pide un anticipo para el equipo de reemplazo y descuéntalo de la factura final.',
+    page: 'Facturación',
+    steps: [
+      'Indica en el presupuesto el anticipo requerido y revisa el importe con el cliente en la vista previa.',
+      'Una vez aprobado el presupuesto, confirma que se cobró el anticipo. Si recibiste el pago por fuera de la plataforma, abre Anticipo del cliente en Facturación.',
+      'Selecciona al cliente e indica el importe, el método de pago, la fecha y la referencia del recibo.',
+      'Antes de emitir la factura final, comprueba en la vista previa el anticipo descontado y el saldo pendiente.',
+    ],
+    tip: 'Consulta el historial de pagos antes de registrar un cobro externo para evitar descontar dos veces el mismo anticipo.',
+  },
+  'online-booking': {
+    title: 'Formularios de reserva en línea',
+    heading: 'Recibe solicitudes con los datos que necesita la oficina',
+    summary: 'Permite que los propietarios soliciten servicios desde tu sitio web y den los detalles necesarios para programar la visita.',
+    page: 'Formularios de reserva',
+    steps: [
+      'Crea un formulario de reserva y elige los servicios que pueden solicitar los clientes.',
+      'Pide la dirección de servicio, los datos de contacto y una descripción del problema o del trabajo solicitado.',
+      'Publica el formulario y copia su enlace en tu sitio web o en un correo para el cliente.',
+      'Envía una solicitud de prueba y revisa sus datos en Solicitudes antes de asignar una visita.',
+    ],
+    tip: 'En un servicio de plomería, pregunta si el problema está en el grifo, el inodoro u otro aparato. Así el técnico podrá llevar los repuestos adecuados.',
+  },
+  'client-hub': {
+    title: 'Autoservicio para clientes',
+    heading: 'Ayuda a tu cliente a usar el portal',
+    summary: 'Da acceso a los presupuestos, las facturas y los datos de pago a la persona que se encarga de ellos.',
+    page: 'Ajustes del portal del cliente',
+    steps: [
+      'Revisa los ajustes del portal del cliente en tu espacio de trabajo.',
+      'Abre la ficha del cliente y confirma el correo de la persona que aprueba los trabajos o paga las facturas.',
+      'Habilita el acceso al portal para ese contacto y envíale su enlace de inicio de sesión.',
+      'Pídele que abra su presupuesto o factura y compruebe que figure la dirección de servicio correcta.',
+    ],
+    tip: 'Da acceso al administrador de la propiedad desde su propia ficha de contacto para que los avisos al inquilino y los de facturación lleguen a quien corresponda.',
+  },
+  schedule: {
+    title: 'Coordinación diaria de visitas',
+    heading: 'Revisa las visitas del día y organiza las rutas',
+    summary: 'Coordina las visitas, los horarios de llegada y las asignaciones antes de que salgan los vehículos.',
+    page: 'Calendario',
+    steps: [
+      'Abre la vista diaria y elige la fecha de servicio. Busca las visitas pendientes de asignar.',
+      'Abre cada visita y comprueba la dirección, la duración, el intervalo de llegada y el técnico asignado.',
+      'Consulta en el mapa los trayectos entre paradas y acomoda las visitas flexibles alrededor de las citas con horario fijo.',
+      'Guarda los cambios y revisa la hoja de ruta del día o la agenda actualizada del técnico.',
+    ],
+    tip: 'Deja tiempo libre después de una visita de diagnóstico por si el cliente autoriza la reparación ese mismo día.',
+  },
+  'recurring-jobs': {
+    title: 'Programa trabajos recurrentes',
+    heading: 'Organiza una ruta de servicio periódica',
+    summary: 'Programa servicios periódicos de jardinería, limpieza o mantenimiento preventivo sin tener que crear cada visita por separado.',
+    page: 'Trabajos',
+    steps: [
+      'Crea una orden de trabajo recurrente para el cliente y la propiedad donde se prestará el servicio.',
+      'Indica la fecha de la primera visita, la frecuencia y la duración de cada visita.',
+      'Asigna la cuadrilla e incluye las instrucciones que deberá seguir en todas las visitas.',
+      'Revisa las próximas visitas en la agenda y cambia las fechas que coincidan con cierres o días festivos.',
+    ],
+    tip: 'Crea órdenes recurrentes separadas para propiedades que tengan distintas frecuencias de servicio o instrucciones de acceso.',
+  },
+  memberships: {
+    title: 'Membresías de servicio',
+    heading: 'Configura un contrato de mantenimiento',
+    summary: 'Lleva el control de las visitas y los beneficios incluidos en un plan de servicios a domicilio.',
+    page: 'Membresías',
+    steps: [
+      'Define el precio del plan, su vigencia y los servicios incluidos.',
+      'Inscribe al cliente y comprueba la propiedad cubierta y la fecha de inicio.',
+      'Programa las visitas de mantenimiento incluidas y anota en la orden de trabajo las tarifas especiales para miembros.',
+      'Consulta qué beneficios quedan disponibles antes de programar una visita adicional o renovar el contrato.',
+    ],
+    tip: 'En un plan de climatización (HVAC), programa la revisión del aire acondicionado y la de la calefacción en fechas distintas.',
+  },
+  'mobile-offline': {
+    title: 'Fieldwork en el móvil: modo sin conexión y sincronización',
+    heading: 'Atiende una visita asignada sin conexión',
+    summary: 'Usa las instrucciones, fotos y listas de verificación guardadas en el móvil cuando trabajes en sótanos o zonas con poca señal.',
+    page: 'Agenda de visitas asignadas',
+    steps: [
+      'Cuando tengas conexión, inicia sesión en la aplicación móvil de Fieldwork y abre Hoy para cargar tus visitas asignadas.',
+      'Antes de perder la señal, abre la visita y revisa la dirección, las instrucciones y la lista de verificación.',
+      'En modo sin conexión, anota el tiempo trabajado, añade notas y fotos y marca la visita como terminada cuando corresponda.',
+      'Cuando recuperes la conexión, abre Más y selecciona Sincronización y conexión. Revisa si la visita se reasignó o cambió de horario antes de volver a sincronizar.',
+    ],
+    tip: 'Al terminar el turno, revisa la cola de sincronización antes de cerrar sesión o cambiar de espacio de trabajo.',
+  },
+  'job-costing-expenses': {
+    title: 'Costos y gastos por trabajo',
+    heading: 'Calcula el costo real de una visita de servicio',
+    summary: 'Asigna las piezas, los recibos y las horas del técnico al trabajo que generó el ingreso.',
+    page: 'Gastos',
+    steps: [
+      'Abre Gastos y selecciona el trabajo para el que compraste los materiales en la tienda de suministros.',
+      'Registra el proveedor, la fecha, el importe y la categoría del gasto. Adjunta el recibo.',
+      'Comprueba que las horas del técnico y los materiales instalados estén registrados en la misma orden de trabajo.',
+      'Después de facturar, revisa el margen del trabajo e investiga cualquier diferencia de costo inesperada.',
+    ],
+    tip: 'Si compras materiales para dos trabajos, reparte las partidas del recibo entre ambos. Por ejemplo, carga el cable y los conectores al trabajo de electricidad donde se usaron.',
+  },
+  'timesheets-payroll': {
+    title: 'Registro de horas y nómina',
+    heading: 'Aprueba las horas de campo de la semana',
+    summary: 'Revisa las horas de cada trabajo y corrige los registros sin hora de salida antes de preparar la nómina.',
+    page: 'Personal',
+    steps: [
+      'Pide a cada técnico que inicie y detenga el registro de tiempo desde la visita que tiene asignada.',
+      'Abre Personal y revisa los registros del período de pago.',
+      'Comprueba con el técnico si hay registros abiertos, horarios superpuestos u horas sin trabajo asignado.',
+      'Aprueba los registros corregidos y exporta o sincroniza las horas aprobadas del período para preparar la nómina.',
+    ],
+    tip: 'Revisa la última visita del viernes antes de que se vaya la cuadrilla para detectar registros de tiempo que sigan abiertos.',
+  },
+  billing: {
+    title: 'Facturación de trabajos',
+    heading: 'Factura una visita de servicio terminada',
+    summary: 'Factura el trabajo realizado, descuenta el anticipo y cobra el saldo pendiente.',
+    page: 'Facturación',
+    steps: [
+      'Abre Facturación y crea una factura a partir del trabajo terminado. Revisa la mano de obra, las piezas y los impuestos.',
+      'Comprueba los anticipos cobrados y confirma el importe pendiente en la vista previa de la factura.',
+      'Elige la fecha de vencimiento y los métodos de pago aceptados. Luego emite la factura y envíala al contacto de facturación.',
+      'Para un servicio recurrente, comprueba que el cliente haya autorizado los cobros automáticos con el método de pago guardado. Revisa el recibo en cada fecha de cobro.',
+    ],
+    tip: 'Al facturar el reemplazo de un calentador de agua, compara el saldo final con el presupuesto aprobado y el recibo del anticipo antes de enviar la factura.',
+  },
+  'stripe-connect': {
+    title: 'Configura los pagos con Stripe Connect',
+    heading: 'Acepta pagos por tus servicios',
+    summary: 'Vincula la cuenta bancaria donde recibirás los fondos y comprueba que esté activa antes de enviar un enlace de pago.',
+    page: 'Configuración de pagos',
+    steps: [
+      'Inicia sesión como titular de la empresa y abre la configuración de pagos.',
+      'Selecciona Conectar con Stripe y completa en Stripe los datos de la empresa y de su cuenta bancaria.',
+      'Vuelve a Fieldwork y comprueba el estado de la conexión. Si Stripe pide más datos, retoma la configuración.',
+      'Una vez activa la conexión, habilita el pago con tarjeta en una factura y comprueba en la vista previa cuánto deberá pagar el cliente.',
+    ],
+    tip: 'Usa el nombre legal de la empresa y los datos bancarios que figuran en sus documentos para evitar demoras en la verificación.',
+  },
+  'quickbooks-sync': {
+    title: 'Sincronización con QuickBooks Online',
+    heading: 'Conecta la empresa correcta en QuickBooks',
+    summary: 'Configura las correspondencias contables de tu empresa y verifica una factura antes de usar la sincronización a diario.',
+    page: 'Configuración de contabilidad',
+    steps: [
+      'Abre la configuración de contabilidad y elige QuickBooks Online.',
+      'Autoriza la conexión en Intuit y confirma que seleccionaste la empresa correcta.',
+      'Revisa con la persona que lleva la contabilidad cómo se corresponden las cuentas, los servicios y los impuestos de ambos sistemas.',
+      'Comprueba el resultado de la sincronización de una factura emitida. Si hay una correspondencia incorrecta, corrígela antes de volver a intentarlo.',
+    ],
+    tip: 'Al verificar la primera sincronización, busca la misma factura en ambos sistemas y compara el cliente, el número de factura y el importe.',
+  },
+  'email-sms-10dlc': {
+    title: 'Configuración del correo y los mensajes de texto',
+    heading: 'Configura las respuestas por correo y verifica tu número para SMS',
+    summary: 'Envía avisos de servicio desde tu empresa y completa el registro necesario para enviar mensajes de texto comerciales en Estados Unidos.',
+    page: 'Configuración de enrutamiento telefónico',
+    steps: [
+      'En Configuración, abre Enrutamiento de correo. Indica el nombre del remitente y el buzón que recibirá las respuestas de los clientes.',
+      'Abre Enrutamiento telefónico y elige un número comercial local o uno sin costo para quien llama.',
+      'Si el número es local de Estados Unidos, envía el registro A2P 10DLC con los datos de la empresa y explica cómo obtienes el consentimiento de los clientes.',
+      'Espera a que el número aparezca como verificado antes de activar los avisos por SMS. Confirma que el destinatario haya aceptado recibir mensajes de texto.',
+    ],
+    tip: 'Usa el mismo texto de consentimiento en el formulario de reserva y en el registro para que el cliente sepa qué mensajes recibirá.',
+  },
+  'google-reviews': {
+    title: 'Solicitudes de reseñas en Google',
+    heading: 'Pide una reseña después de terminar el trabajo',
+    summary: 'Envía la misma invitación a todos los clientes, estén satisfechos o no, para que compartan su experiencia.',
+    page: 'Solicitudes de reseñas',
+    steps: [
+      'Abre tu Perfil de Empresa en la Búsqueda de Google o en Google Maps y selecciona la opción para solicitar o conseguir más reseñas.',
+      'Copia el enlace de reseñas, pégalo en Solicitudes de reseñas e indica el nombre de la empresa.',
+      'Guarda el enlace y activa para esa sucursal la regla que envía un correo cuando termina el trabajo.',
+      'Cierra un trabajo terminado que tenga un contacto habilitado para recibir la invitación. Los clientes habituales reciben como máximo una solicitud inicial cada seis meses.',
+    ],
+    tip: 'Copia el enlace de la sucursal que realizó el trabajo y comprueba el nombre de la empresa antes de guardarlo.',
+  },
+  reports: {
+    title: 'Informes semanales de la empresa',
+    heading: 'Revisa los trabajos de la semana',
+    summary: 'Comprueba los ingresos, las cuentas por cobrar y los resultados de los trabajos antes de planificar la próxima semana.',
+    page: 'Informes',
+    steps: [
+      'Abre Informes y selecciona la semana en la que trabajó la cuadrilla.',
+      'Revisa por separado los importes facturados y los cobrados. Abre las facturas vencidas para dar seguimiento al cobro.',
+      'Revisa los trabajos con poco margen y comprueba la mano de obra, los materiales y los gastos registrados.',
+      'Compara las visitas programadas para la próxima semana con las horas disponibles de la cuadrilla antes de añadir más servicios.',
+    ],
+    tip: 'Usa el mismo intervalo de fechas cada semana para que sea más fácil detectar el efecto de un día festivo o de un pago atrasado.',
+  },
+} satisfies Record<SupportTopic, Omit<SupportGuide, 'category' | 'readMinutes' | 'href'>>;
+
+export type LocalizedSupportGuide = Omit<SupportGuide, 'category'> & {
+  category: SupportGuide['category'] | (typeof spanishCategories)[SupportGuide['category']];
+};
+
+export function isSupportTopic(topic: string): topic is SupportTopic {
+  return Object.hasOwn(supportGuides, topic);
+}
+
+const isSpanish = (locale?: string | null) => /^es(?:-|$)/i.test(locale ?? '');
+
+export function localizeSupportGuide(topic: SupportTopic, locale?: string | null): LocalizedSupportGuide;
+export function localizeSupportGuide(topic: string, locale?: string | null): LocalizedSupportGuide | null;
+export function localizeSupportGuide(topic: string, locale?: string | null): LocalizedSupportGuide | null {
+  if (!isSupportTopic(topic)) return null;
+  const guide = supportGuides[topic];
+  return isSpanish(locale)
+    ? { ...guide, ...spanishGuides[topic], category: spanishCategories[guide.category] }
+    : guide;
+}
+
+const topics = Object.keys(supportGuides) as SupportTopic[];
+export type SupportGuideEntry = Pick<LocalizedSupportGuide, 'category' | 'readMinutes' | 'title' | 'summary' | 'href'> & {
+  topic: SupportTopic;
+  page?: string;
+};
+
+function indexEntry(topic: SupportTopic, guide: LocalizedSupportGuide): SupportGuideEntry {
+  return {
+    topic, category: guide.category, readMinutes: guide.readMinutes, title: guide.title,
+    summary: guide.summary, href: '/help/' + topic,
+  };
+}
+
+export const supportGuideIndex = topics.map(topic => indexEntry(topic, supportGuides[topic]));
+
+export function listSupportGuides(locale?: string | null): SupportGuideEntry[] {
+  // Existing English Answers responses have no action label in the directory.
+  if (!isSpanish(locale)) return supportGuideIndex;
+  return topics.map(topic => {
+    const guide = localizeSupportGuide(topic, locale);
+    return { ...indexEntry(topic, guide), page: guide.page };
+  });
+}

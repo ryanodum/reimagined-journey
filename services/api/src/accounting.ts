@@ -18,6 +18,7 @@ export const accountingSchema = `
  input AccountingFinishInput {state:String!,code:String!,accountRef:String,syncOn:String,syncDirection:String}
  input BookAccountInput {name:String!,reference:String!}
  input ConfigureBooksInput {connectionId:ID!,syncOn:String,syncDirection:String,accounts:[BookAccountInput!],payrollEnabled:Boolean}
+ input DismissAccountingTaxWarningInput {mappingId:ID!,warningVersion:String!}
  input SimBookInput {connectionId:ID!,kind:String!,externalId:String!,name:String!,priceMinor:String,validationError:String,email:String,invoiceRef:String,amountMinor:String,currency:String,day:String}
  input SimDisputeMovement {ref:String!,amount:String!,fee:String!,day:String!}
  input SimSettlementInput {kind:String!,commandId:ID!,orderId:ID,paymentId:ID,amountMinor:String,day:String!,paymentIds:[ID!],refundIds:[ID!],disputeState:String,disputeId:ID,disputeMovements:[SimDisputeMovement!]}
@@ -29,6 +30,7 @@ export const accountingSchema = `
  extend type Mutation {
  connectQuickBooks(mode:String!):Answers!,connectXero(mode:String!):Answers!,authorizeAccountingSimulator(state:String!):Answers!,completeAccountingConnection(input:AccountingFinishInput!):Answers!,
  pullAccountingChanges(connectionId:ID!):Answers!,resolveAccountingConflict(conflictId:ID!,resolution:String!):Boolean!,
+ dismissAccountingTaxWarning(input:DismissAccountingTaxWarningInput!):Boolean!,
  migrateLegacyQuickBooks(connectionId:ID!):Boolean!,configureAccounting(input:ConfigureBooksInput!):Boolean!,disconnectAccounting(connectionId:ID!):Boolean!,importQuickBooksDirectory(connectionId:ID!):Answers!,
  resolveAccountingDuplicate(candidateId:ID!,localId:ID):ID!,backfillQuickBooks(connectionId:ID!,from:String!):Int!,syncAccountingRecord(itemId:ID!):Boolean!,
  changeSimulatorAccountingRecord(input:SimBookInput!):Boolean!,prepareProcessorDeposit(input:ProcessorDepositInput!):Answers!,
@@ -89,6 +91,7 @@ export const accountingResolvers = {
       s.pullAccountingChanges(c.appPool,work => tx(c,true,work),connectionId).catch(providerError),
     resolveAccountingConflict:(_:unknown,i:Parameters<typeof s.resolveAccountingConflict>[2],c:ApiContext)=>tx(c,true,(db,p)=>s.resolveAccountingConflict(db,p,i)),
     configureAccounting: input(s.configureBooks),
+    dismissAccountingTaxWarning: input(s.dismissAccountingTaxWarning),
     disconnectAccounting: (_: unknown, { connectionId }: { connectionId: string }, c: ApiContext) =>
       tx(c, true, async (db, p) => {
         a.workspace(p, true);

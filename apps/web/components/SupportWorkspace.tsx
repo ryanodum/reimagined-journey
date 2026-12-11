@@ -1,9 +1,11 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
+import type { LocalizedSupportGuide, SupportGuideEntry } from '../../../packages/domains/src/support-guides';
 import { graph, message } from '../lib/staff';
+import { useStaffRead } from '../lib/use-staff-read';
 import { Alert } from './ui';
-import { useWebLocale } from './WebLocale';
+import { useWebLocale, type WebLocale } from './WebLocale';
 type Hub = {
   plan: string;
   live: boolean;
@@ -13,7 +15,7 @@ type Hub = {
   phone: string | null;
   priorityPhone: string | null;
   email: string | null;
-  guides: { topic: string; category: string; readMinutes: number; title: string; summary: string; href: string }[];
+  guides: SupportGuideEntry[];
   cases: { id: string; summary: string; queue: string; status: string }[];
   canGrant: boolean;
   canExport: boolean;
@@ -44,57 +46,87 @@ type Detail = {
     completedAt: string | null;
   }[];
 };
-export function HelpSupportLabel() {
-  return useWebLocale().t('Help & support');
+type GuideEdition = {
+  guide: LocalizedSupportGuide;
+  related: { href: string; title: string; readMinutes: number }[];
+};
+
+export function HelpGuideArticle({ editions, showClientVideo }: {
+  editions: Record<WebLocale, GuideEdition>;
+  showClientVideo: boolean;
+}) {
+  const { locale, t } = useWebLocale();
+  const { guide, related } = editions[locale];
+  return (
+    <main>
+      <nav aria-label={t('Breadcrumbs')}>
+        <Link href="/support">{t('Back to Help & support')}</Link>
+        <span aria-hidden="true"> / </span>
+        <span aria-current="page">{guide.title}</span>
+      </nav>
+      <header className="pagehead">
+        <p>{guide.category} · {guide.readMinutes} {t('min read')}</p>
+        <h1>{guide.heading}</h1>
+        <p>{guide.summary}</p>
+      </header>
+      <article className="panel">
+        {showClientVideo && (
+          <video controls preload="metadata" style={{ width: '100%', maxWidth: 800 }}
+            aria-label={t('Finding a customer on desktop and mobile')}>
+            <source src="/help/client-directory.mp4" type="video/mp4" />
+            <track default kind="captions" srcLang="en" label={t('English')} src="/help/client-directory.vtt" />
+          </video>
+        )}
+        <ol>{guide.steps.map(step => <li style={{ margin: '1rem 0' }} key={step}>{step}</li>)}</ol>
+        <aside><h2>{t('Pro tip')}</h2><p>{guide.tip}</p></aside>
+        <Link className="office-button dark" href={guide.href}>{t('Open')} {guide.page}</Link>
+      </article>
+      <nav aria-labelledby="related-guides" className="panel">
+        <h2 id="related-guides">{t('Related guides')}</h2>
+        <ul>{related.map(g => <li key={g.href}><Link href={g.href}>{g.title}</Link> · {g.readMinutes} min</li>)}</ul>
+      </nav>
+    </main>
+  );
 }
 
-const categoryNames: Record<string, string> = {
-  'Getting Started': 'Primeros pasos',
-  'Customers & Sales': 'Clientes y ventas',
-  'Jobs & Field Mobile': 'Trabajos y aplicación móvil',
-  'Billing, Comms & Growth': 'Facturación, comunicación y crecimiento',
-};
-export function HelpLabel({ en, es }: { en: string; es: string }) {
-  return useWebLocale().locale === 'es' ? es : en;
-}
-export function GuideCategory({ category }: { category: string }) {
-  return <HelpLabel en={category} es={categoryNames[category] ?? category} />;
+function searchText(value: string, locale: WebLocale) {
+  return value.toLocaleLowerCase(locale).normalize('NFD').replace(/\p{M}/gu, '');
 }
 function GuideDirectory({ guides }: { guides: Hub['guides'] }) {
-  const { locale } = useWebLocale();
+  const { locale, t } = useWebLocale();
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
-  const terms = search.toLocaleLowerCase(locale).trim().split(/\s+/);
+  const terms = searchText(search, locale).trim().split(/\s+/);
   const filtered = guides.filter((guide) => {
-    const haystack = [guide.title, guide.summary, guide.topic, guide.category, categoryNames[guide.category]]
-      .join(' ').toLocaleLowerCase(locale);
+    const haystack = searchText([guide.title, guide.summary, guide.topic, guide.category, guide.page].join(' '), locale);
     return (!category || guide.category === category) && terms.every(term => haystack.includes(term));
   });
   return <section className="ab-card" aria-labelledby="guide-directory">
-    <h2 id="guide-directory"><HelpLabel en="Help resources" es="Guías de ayuda" /></h2>
-    <label><HelpLabel en="Search guides" es="Buscar guías" />
+    <h2 id="guide-directory">{t('Help resources')}</h2>
+    <label>{t('Search guides')}
       <input type="search" value={search} onChange={e => setSearch(e.target.value)}
-        placeholder={locale === 'es' ? 'Por tema o palabra clave' : 'By topic or keyword'} />
+        placeholder={t('By topic or keyword')} />
     </label>
-    <div className="actions" role="group" aria-label={locale === 'es' ? 'Categorías de guías' : 'Guide categories'}>
+    <div className="actions" role="group" aria-label={t('Guide categories')}>
       {['', ...new Set(guides.map(g => g.category))].map(name =>
         <button type="button" key={name} aria-pressed={name === category}
           className={name === category ? 'primary' : 'secondary'} onClick={() => setCategory(name)}>
-          {name ? <GuideCategory category={name} /> : <HelpLabel en="All guides" es="Todas las guías" />}
+          {name || t('All guides')}
         </button>)}
     </div>
-    <p role="status">{filtered.length} {locale === 'es' ? 'guías' : 'guides'}</p>
+    <p role="status">{filtered.length} {filtered.length === 1 ? t('guide') : t('guides')}</p>
     <ul>{filtered.map(g => <li key={g.topic}>
-      <Link href={g.href}>{g.title}</Link> · <GuideCategory category={g.category} /> · {g.readMinutes} min
+      <Link href={g.href}>{g.title}</Link> · {g.category} · {g.readMinutes} min
       <p>{g.summary}</p>
     </li>)}</ul>
     {!filtered.length && <button type="button" onClick={() => { setCategory(''); setSearch(''); }}>
-      <HelpLabel en="Clear search and filters" es="Borrar búsqueda y filtros" /></button>}
+      {t('Clear search and filters')}</button>}
   </section>;
 }
 
 export function SupportWorkspace() {
-  const [hub, setHub] = useState<Hub | null>(null),
+  const { locale, t, systemValue } = useWebLocale();
+  const [revision, refreshHub] = useState(0),
     [record, setRecord] = useState<Detail | null>(null),
     [error, fail] = useState(''),
     [busy, lock] = useState(false),
@@ -108,8 +140,11 @@ export function SupportWorkspace() {
     [length, setLength] = useState(60),
     [format, setFormat] = useState('csv'),
     [file, setFile] = useState<File | null>(null);
-  const fetchAll = async () =>
-    setHub((await graph<{ supportAvailability: Hub }>('{supportAvailability}')).supportAvailability);
+  const availability = useStaffRead<Hub>(
+    'query($locale:String!){result:supportAvailability(locale:$locale)}', { locale }, revision, true, locale,
+  );
+  const hub = availability?.data;
+  const caseStatus = (status: string) => locale === 'en' ? status : t('Case ' + status);
   const load = async (id: string) =>
     setRecord(
       (await graph<{ supportCase: Detail }>('query($id:ID!){supportCase(id:$id)}', { id })).supportCase,
@@ -119,7 +154,7 @@ export function SupportWorkspace() {
     fail('');
     try {
       await fn();
-      await fetchAll();
+      refreshHub(value => value + 1);
       if (refresh && record) await load(record.id);
     } catch (e) {
       fail(message(e));
@@ -127,9 +162,6 @@ export function SupportWorkspace() {
       lock(false);
     }
   };
-  useEffect(() => {
-    fetchAll().catch((e) => fail(message(e)));
-  }, []);
   async function transfer() {
     const result = await graph<{ ownerSupportExport: { files: { name: string; contentBase64: string }[] } }>(
       'mutation($c:ID!,$id:ID!){ownerSupportExport(caseId:$c,requestId:$id,format:"csv")}',
@@ -147,18 +179,18 @@ export function SupportWorkspace() {
   }
   return (
     <section className="ab">
-      <h1><HelpSupportLabel /></h1>
-      <Alert>{error}</Alert>
+      <h1>{t('Help & support')}</h1>
+      <Alert>{t(error || availability?.error || '')}</Alert>
+      {!availability && <p role="status">{t('Loading help resources…')}</p>}
       {hub && (
         <>
-          <GuideDirectory guides={hub.guides} />
+          <GuideDirectory key={locale} guides={hub.guides} />
           <div className="ab-card">
-            <h2>Contact support</h2>
+            <h2>{t('Contact support')}</h2>
             <p>
               {hub.asyncTickets
-                ? <HelpLabel en="Use the guides any time. Open a support ticket and check Your cases for a reply."
-                    es="Consulta las guías cuando quieras. Abre un ticket y revisa Tus casos para ver la respuesta." />
-                : <>{hub.live ? 'Live support is open' : 'Live support is closed'} · {hub.hours}</>}
+                ? t('Use the guides any time. Open a support ticket and check Your cases for a reply.')
+                : <>{hub.live ? t('Live support is open') : t('Live support is closed')} · {hub.hours && t(hub.hours)}</>}
             </p>
             {hub.email && (
               <p>
@@ -172,7 +204,7 @@ export function SupportWorkspace() {
             )}
             {hub.priorityPhone && (
               <p>
-                Priority line <a href={'tel:' + hub.priorityPhone}>{hub.priorityPhone}</a>
+                {t('Priority line')} <a href={'tel:' + hub.priorityPhone}>{hub.priorityPhone}</a>
               </p>
             )}
             <form
@@ -189,41 +221,41 @@ export function SupportWorkspace() {
               }}
             >
               <label>
-                Case type
-                <select aria-label="Case type" value={queue} onChange={(e) => q(e.target.value)}>
-                  <option value="standard">General support</option>
-                  {!hub.asyncTickets && hub.plan !== 'Core' && <option value="onboarding">Training and onboarding</option>}
+                {t('Case type')}
+                <select aria-label={t('Case type')} value={queue} onChange={(e) => q(e.target.value)}>
+                  <option value="standard">{t('General support')}</option>
+                  {!hub.asyncTickets && hub.plan !== 'Core' && <option value="onboarding">{t('Training and onboarding')}</option>}
                   {hub.plan === 'Plus' && (
                     <>
-                      <option value="priority">Priority support</option>
-                      <option value="migration">Assisted data import</option>
-                      <option value="api_specialist">API specialist tour</option>
+                      <option value="priority">{t('Priority support')}</option>
+                      <option value="migration">{t('Assisted data import')}</option>
+                      <option value="api_specialist">{t('API specialist tour')}</option>
                     </>
                   )}
                 </select>
               </label>
               <label>
-                Channel
-                <select aria-label="Channel" value={channel || hub.channels[0]} onChange={(e) => ch(e.target.value)}>
+                {t('Channel')}
+                <select aria-label={t('Channel')} value={channel || hub.channels[0]} onChange={(e) => ch(e.target.value)}>
                   {hub.channels.map((c) => (
-                    <option key={c} value={c}>{c === 'self_service' ? <HelpLabel en="Support ticket" es="Ticket de soporte" /> : c}</option>
+                    <option key={c} value={c}>{c === 'self_service' ? t('Support ticket') : systemValue(c)}</option>
                   ))}
                 </select>
               </label>
               <label>
-                Case summary
+                {t('Case summary')}
                 <textarea required value={summary} onChange={(e) => setSummary(e.target.value)} />
               </label>
               <button className="primary" disabled={busy}>
-                Open case
+                {t('Open case')}
               </button>
             </form>
           </div>
           <div className="ab-card">
-            <h2>Your cases</h2>
+            <h2>{t('Your cases')}</h2>
             {hub.cases.map((c) => (
               <button key={c.id} disabled={busy} onClick={() => void act(() => load(c.id), false)}>
-                {c.summary} · {c.status}
+                {c.summary} · {caseStatus(c.status)}
               </button>
             ))}
           </div>
@@ -233,14 +265,14 @@ export function SupportWorkspace() {
         <div className="ab-card">
           <h2>{record.summary}</h2>
           <p>
-            {record.status} · {record.specialist ?? 'In support queue'}
+            {caseStatus(record.status)} · {record.specialist ?? t('In support queue')}
           </p>
           <button disabled={busy} onClick={() => void act(async () => {})}>
-            Refresh case
+            {t('Refresh case')}
           </button>
           {record.messages.map((m) => (
             <p key={m.at}>
-              {m.author} · {m.body}
+              {systemValue(m.author)} · {m.body}
             </p>
           ))}
           {record.status !== 'closed' && (
@@ -257,15 +289,15 @@ export function SupportWorkspace() {
               }}
             >
               <label>
-                Message
+                {t('Message')}
                 <textarea required value={body} onChange={(e) => setBody(e.target.value)} />
               </label>
-              <button disabled={busy}>Send message</button>
+              <button disabled={busy}>{t('Send message')}</button>
             </form>
           )}
           {hub?.canGrant && record.specialist && record.status !== 'closed' && (
             <fieldset>
-              <legend>Temporary read-only access</legend>
+              <legend>{t('Temporary read-only access')}</legend>
               {['preview.account', 'preview.clients', 'preview.schedule'].map((s) => (
                 <label key={s}>
                   <span>
@@ -276,12 +308,12 @@ export function SupportWorkspace() {
                         select((v) => (e.target.checked ? [...v, s] : v.filter((i) => i !== s)))
                       }
                     />
-                    {s.slice(8)}
+                    {systemValue(s.slice(8))}
                   </span>
                 </label>
               ))}
               <label>
-                Minutes
+                {t('Minutes')}
                 <input
                   type="number"
                   min="1"
@@ -300,7 +332,7 @@ export function SupportWorkspace() {
                   })
                 }
               >
-                Approve specialist access
+                {t('Approve specialist access')}
               </button>{' '}
               <button
                 disabled={busy}
@@ -310,30 +342,30 @@ export function SupportWorkspace() {
                   })
                 }
               >
-                Revoke access
+                {t('Revoke access')}
               </button>
             </fieldset>
           )}
           {record.access.map((a) => (
             <p key={a.id}>
-              {a.revokedAt ? 'Revoked' : new Date(a.expiresAt) < new Date() ? 'Expired' : 'Approved'} ·{' '}
-              {a.actions.join(', ')} · expires {new Date(a.expiresAt).toLocaleTimeString()}
+              {a.revokedAt ? t('Revoked') : new Date(a.expiresAt) < new Date() ? t('Expired') : t('Approved')} ·{' '}
+              {a.actions.join(', ')} · {t('expires')} {new Date(a.expiresAt).toLocaleTimeString(locale)}
             </p>
           ))}
           {record.audit.map((a, i) => (
             <p key={i}>
-              {a.outcome} · {a.action} · {new Date(a.at).toLocaleString()}
+              {systemValue(a.outcome)} · {a.action} · {new Date(a.at).toLocaleString(locale)}
             </p>
           ))}
-          {!hub?.asyncTickets && ['onboarding', 'api_specialist'].includes(record.queue) && record.specialist && (
+          {hub && !hub.asyncTickets && ['onboarding', 'api_specialist'].includes(record.queue) && record.specialist && (
             <fieldset>
-              <legend>Schedule a session</legend>
+              <legend>{t('Schedule a session')}</legend>
               <label>
-                Start time
+                {t('Start time')}
                 <input type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} />
               </label>
               <label>
-                Duration in minutes
+                {t('Duration in minutes')}
                 <input
                   type="number"
                   min="15"
@@ -357,13 +389,13 @@ export function SupportWorkspace() {
                   })
                 }
               >
-                Book session
+                {t('Book session')}
               </button>
             </fieldset>
           )}
           {record.training.map((a) => (
             <p key={a.id}>
-              {new Date(a.startsAt).toLocaleString()} · {a.minutes} minutes · {a.status}{' '}
+              {new Date(a.startsAt).toLocaleString(locale)} · {a.minutes} {t('minutes')} · {systemValue(a.status)}{' '}
               {a.service === 'api_tour' && a.status === 'completed' && (
                 <button
                   disabled={busy}
@@ -376,24 +408,24 @@ export function SupportWorkspace() {
                     })
                   }
                 >
-                  Link sandbox
+                  {t('Link sandbox')}
                 </button>
               )}
             </p>
           ))}
           {record.queue === 'migration' && (
             <fieldset>
-              <legend>Assisted import</legend>
+              <legend>{t('Assisted import')}</legend>
               <label>
-                Source format
-                <select aria-label="Source format" value={format} onChange={(e) => setFormat(e.target.value)}>
+                {t('Source format')}
+                <select aria-label={t('Source format')} value={format} onChange={(e) => setFormat(e.target.value)}>
                   {['csv', 'tsv', 'psv', 'vcard'].map((s) => (
                     <option key={s}>{s}</option>
                   ))}
                 </select>
               </label>
               <label>
-                Source file
+                {t('Source file')}
                 <input type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
               </label>
               <button
@@ -411,12 +443,12 @@ export function SupportWorkspace() {
                   })
                 }
               >
-                Stage source
+                {t('Stage source')}
               </button>
               {record.files.map((f) => (
                 <p key={f.id}>
-                  {f.staged} valid · {f.rejected} rejected ·{' '}
-                  {f.error ?? (f.completedAt ? 'Imported' : 'Ready for approval')}{' '}
+                  {f.staged} {t('valid')} · {f.rejected} {t('rejected')} ·{' '}
+                  {f.error ?? (f.completedAt ? t('Imported') : t('Ready for approval'))}{' '}
                   {!f.error && !f.completedAt && (
                     <button
                       disabled={busy}
@@ -429,7 +461,7 @@ export function SupportWorkspace() {
                         })
                       }
                     >
-                      Approve import
+                      {t('Approve import')}
                     </button>
                   )}
                 </p>
@@ -438,7 +470,7 @@ export function SupportWorkspace() {
           )}
           {hub?.canExport && (
             <button disabled={busy} onClick={() => void act(transfer)}>
-              Download customer export
+              {t('Download customer export')}
             </button>
           )}
         </div>

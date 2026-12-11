@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { Pool } from 'pg';
+import { hashPassword } from '../../packages/domains/src/identity.ts';
 import { supportGuides, supportGuideIndex } from '../../packages/domains/src/support-guides.ts';
 import { buildServer } from '../../services/api/src/server.ts';
 import { drainRetention } from '../../services/worker/src/retention.ts';
@@ -24,13 +25,14 @@ async function workspace(tc: TestContext, plan: 'Solo' | 'Crew' = 'Solo') {
   async function staff(role: string) {
     const member = randomUUID(), identityId = randomUUID(), session = randomUUID();
     const token = 'fs1.' + tenant + '.' + randomBytes(32).toString('base64url');
-    await sql.query('INSERT INTO identities(id,email) VALUES($1,$2)', [identityId, identityId + '@example.test']);
+    const email = identityId + '@example.test';
+    await sql.query('INSERT INTO identities(id,email) VALUES($1,$2)', [identityId, email]);
     await sql.query(`INSERT INTO members(tenant_id,id,identity_id,display_name,state,role_key)
       VALUES($1,$2,$3,'Test member','active',$4)`, [tenant, member, identityId, role]);
     await sql.query(`INSERT INTO access_sessions(tenant_id,id,member_id,access_digest,device_ref,generation,authenticated_at,expires_at)
       VALUES($1,$2,$3,$4,'browser',1,now(),now()+interval '1 day')`,
       [tenant, session, member, createHash('sha256').update(token).digest()]);
-    return { member, token, session };
+    return { member, token, session, email };
   }
   const owner = await staff('owner');
   async function graph(query: string, variables: object = {}, token = owner.token) {
@@ -58,7 +60,7 @@ async function workspace(tc: TestContext, plan: 'Solo' | 'Crew' = 'Solo') {
     for (let n=0; n<64; n++) if (!await drainRetention(sql, tenant, { apiOrigin: origin })) return;
     assert.fail('Retention worker did not drain');
   }
-  return { tenant, sql, staff, owner, read, graph, mutate, direct, home, clock, drain };
+  return { tenant, sql, server, staff, owner, read, graph, mutate, direct, home, clock, drain };
 }
 
 test('All 22 guides expose their reading time, category and action in Solo and Crew support', async tc => {
@@ -102,7 +104,8 @@ test('Direct Google links are owner/admin commands with stable profile IDs, stri
   }, token);
   const admin = await staff('admin'), crew = await staff('field_crew');
   for (const url of ['https://search.google.com/local/writereview?placeid=ChIJ42',
-    'https://maps.app.goo.gl/Shop42', 'https://www.google.com/maps/place/Oak', 'https://google.com/maps?q=Oak']) {
+    'https://maps.app.goo.gl/Shop42', 'https://www.google.com/maps/place/Oak', 'https://google.com/maps?q=Oak',
+    'https://g.page/r/Caf%C3%A9%20Oak/review']) {
     const result = await submit(url, admin.token);
     assert.deepEqual(result.data.saveDirectReviewUrl, listing);
     assert.equal((await read('{directReviewListing{id reviewUrl}}')).directReviewListing.reviewUrl, url);
@@ -111,6 +114,8 @@ test('Direct Google links are owner/admin commands with stable profile IDs, stri
     'https://g.page.evil.example/r/shop', 'https://user:pw@g.page/r/shop', 'https://@g.page/r/shop',
     'https://g.page/nope', 'https://search.google.com/local/writereview', 'https://google.com/mapsBAD',
     'https://maps.app.goo.gl:444/shop', 'https://g.page/r/a b', 'https://g.page/r/a\nb', 'https://g.page/r/%xx',
+    'https://g.page/r/%0d%0a', 'https://g.page/r/%00test', 'https://g.page/r/shop?name=%1F', 'https://g.page/r/shop#%7F',
+    'https://search.google.com/local/writereview?placeid=%20',
     'https://g.page/r/' + 's'.repeat(500)]) {
     assert.equal((await submit(bad)).errors?.[0]?.extensions.code, 'INVALID_INPUT', JSON.stringify(bad));
   }
@@ -146,8 +151,32 @@ test('Direct Google links are owner/admin commands with stable profile IDs, stri
     { retentionAvailable: false, reviewAutomationAvailable: true });
 });
 
+test('Review setup counts active direct and connected listings and drops when the last listing is revoked', async tc => {
+  const { tenant, sql, direct, mutate, home } = await workspace(tc);
+  const url = 'https://g.page/r/oak/review';
+  const directListing = await direct(url);
+  const connectedListing = await mutate('connectReviewListing', 'GoogleListingInput', {
+    commandId: randomUUID(), locationId: 'local-main',
+  });
+  async function revoke(profileId: string) {
+    const result = await sql.query(`UPDATE social_accounts a SET revoked_at=now() FROM business_profiles p
+      WHERE (a.tenant_id,a.id)=(p.tenant_id,p.social_account_id) AND p.tenant_id=$1 AND p.id=$2`, [tenant, profileId]);
+    assert.equal(result.rowCount, 1);
+  }
+  await revoke(directListing.id);
+  assert.equal((await home()).reviews, true, 'The connected Google listing is still active');
+  await revoke(connectedListing.id);
+  const revoked = await home();
+  assert.equal(revoked.reviews, false);
+  assert.equal(revoked.completedSteps, 1);
+  await direct(url);
+  const restored = await home();
+  assert.equal(restored.reviews, true);
+  assert.equal(restored.completedSteps, 2);
+});
+
 test('Direct review rules queue real job, visit and payment events via platform email and verified DB SMS and enforce a six-month cooldown', async tc => {
-  const { tenant, owner, sql, mutate, direct, clock, drain, home } = await workspace(tc);
+  const { tenant, owner, sql, server, mutate, direct, clock, drain, home } = await workspace(tc);
   const reviewUrl = 'https://g.page/r/oak-heating/review';
   const listing = await direct(reviewUrl);
   const env = {
@@ -250,9 +279,22 @@ test('Direct review rules queue real job, visit and payment events via platform 
     VALUES($1,'service','Tune-up','USD',3000,9900)`, [tenant]);
   await sql.query(`INSERT INTO accounting_connections(tenant_id,provider,account_ref,credential_ref,country,profile,sync_on,authorized_by)
     VALUES($1,'qbo',$3,'vault:test','US','current','sent',$2)`, [tenant,owner.member,randomUUID()]);
-  await sql.query(`UPDATE access_sessions SET device_ref='fieldwork-ios',refresh_expires_at=now()+interval '1 month'
-    WHERE tenant_id=$1 AND id=$2`, [tenant,owner.session]);
+  const password = randomUUID();
+  await sql.query('UPDATE identities SET password_hash=$2 WHERE email=$1', [owner.email, await hashPassword(password)]);
+  async function signIn(deviceRef: string) {
+    const response = await server.inject({ method: 'POST', url: '/v1/session/login',
+      payload: { tenantId: tenant, email: owner.email, password, deviceRef } });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.ok(response.json().refreshToken);
+  }
+  await signIn('staff-web');
+  await signIn('fieldwork-web');
+  const web = await home();
+  assert.equal(web.mobile, false);
+  assert.equal(web.completedSteps, 7);
+  await signIn('fieldwork-ios');
   const ready = await home();
+  assert.equal(ready.mobile, true);
   assert.equal(ready.crew, false);
   assert.equal(ready.quote, false);
   assert.equal(ready.completedSteps, 8, 'Solo can finish with a first job and one member');

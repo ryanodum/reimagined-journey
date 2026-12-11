@@ -16,7 +16,7 @@ export const supportSchema = `
  input AssistedFile {caseId:ID!,format:String!,contentBase64:String!,mapping:[AssistedColumn!]}
  extend type Query {
    """Workspace support channels, ticket access, and categorized help guides."""
-   supportAvailability:Answers!
+   supportAvailability(locale:String):Answers!
    supportCase(id:ID!):Answers!
  }
  extend type Mutation {openSupportCase(input:SupportCaseInput!):Answers!,openPriorityCase(summary:String!,channel:String!):Answers!,
@@ -44,7 +44,8 @@ const training = (
 ) => staff(c, true, (db, p) => s.scheduleTraining(db, p, input));
 export const supportResolvers = {
   Query: {
-    supportAvailability: (_: unknown, _a: unknown, c: ApiContext) => staff(c, false, s.supportHome),
+    supportAvailability: (_: unknown, { locale }: { locale?: string | null }, c: ApiContext) =>
+      staff(c, false, (db, p) => s.supportHome(db, p, locale)),
     supportCase: (_: unknown, { id }: { id: string }, c: ApiContext) =>
       staff(c, true, (db, p) => s.staffCase(db, p, id)),
   },

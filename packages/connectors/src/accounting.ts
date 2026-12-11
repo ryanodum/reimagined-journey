@@ -820,7 +820,10 @@ class LiveBooks implements BookRail {
       let evidence = d.kind === 'invoice' ? invoiceEvidence('qbo', obj) : undefined;
       if (invoiceTax) {
         const remoteTotalMinor = responseMinor(obj, 'TotalAmt', invoiceTax.digits);
-        const remoteTaxMinor = responseMinor(obj.TxnTaxDetail, 'TotalTax', invoiceTax.digits);
+        // US QuickBooks omits tax detail on untaxed invoices. The posted total corroborates the zero.
+        const omittedZeroTax = (d.country ?? 'US') === 'US' && invoiceTax.localMinor === 0n &&
+          obj.TxnTaxDetail === undefined && remoteTotalMinor !== null && remoteTotalMinor === d.totalMinor;
+        const remoteTaxMinor = omittedZeroTax ? '0' : responseMinor(obj.TxnTaxDetail, 'TotalTax', invoiceTax.digits);
         evidence = {
           ...evidence,
           remoteTaxMinor,

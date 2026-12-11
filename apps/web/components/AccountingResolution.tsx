@@ -8,46 +8,55 @@ import { message } from '../lib/staff';
 import { useWebLocale } from './WebLocale';
 
 export interface TaxWarning {
+  mappingId: string;
+  warningVersion: string;
   connectionId: string;
   invoiceId: string;
   number: string;
-  currency: string;
-  localTaxMinor: string;
+  currency?: string | null;
+  localTaxMinor?: string | null;
   remoteTaxMinor: string | null;
   remoteTotalMinor: string | null;
   taxDiscrepancyMinor: string | null;
   taxVerification: 'unverified' | null;
 }
-export function InvoiceTaxWarnings({ warnings }: { warnings: TaxWarning[] }) {
-  const { locale } = useWebLocale();
+export function InvoiceTaxWarnings({ warnings, busy, onDismiss }: {
+  warnings: TaxWarning[];
+  busy: boolean;
+  onDismiss: (warning: TaxWarning) => void;
+}) {
+  const { locale, t } = useWebLocale();
   if (!warnings.length) return null;
-  const spanish = locale === 'es';
   return (
-    <section className="ab-card" aria-label={spanish ? 'Conciliación de impuestos' : 'Tax reconciliation'}>
-      <h2>{spanish ? 'Revisar impuestos de facturas' : 'Review invoice tax'}</h2>
+    <section className="ab-card" aria-label={t('Tax reconciliation')}>
+      <h2>{t('Review invoice tax')}</h2>
       {warnings.map((w) => {
-        const money = (minor: string) => formatMinor(minor, w.currency, spanish ? 'es-US' : 'en-US');
+        const money = (minor: string | null | undefined) =>
+          minor != null && /^-?\d+$/.test(minor) && w.currency && /^[A-Z]{3}$/i.test(w.currency)
+            ? formatMinor(minor, w.currency, locale === 'es' ? 'es-US' : 'en-US')
+            : t('Amount unavailable');
         const unreadable = [
-          w.remoteTaxMinor === null && (spanish ? 'impuesto' : 'tax amount'),
-          w.remoteTotalMinor === null && (spanish ? 'total de la factura' : 'invoice total'),
+          w.remoteTaxMinor == null && t('tax amount'),
+          w.remoteTotalMinor == null && t('invoice total'),
         ].filter(Boolean).join(', ');
         return (
-          <p className="alert" key={w.invoiceId}>
-            <strong>{w.number}</strong>
-            {' · '}
-            {w.taxVerification === 'unverified' && (spanish
-              ? `Factura sincronizada. Revise los importes ausentes o ilegibles en QuickBooks (${unreadable}). `
-              : `Invoice synced. Review the missing or unreadable amounts in QuickBooks (${unreadable}). `)}
-            {w.remoteTaxMinor !== null && w.taxDiscrepancyMinor !== null && w.taxDiscrepancyMinor !== '0' && (
-              <>
-                {spanish
-                  ? 'El impuesto recalculado por QuickBooks difiere en '
-                  : 'QuickBooks recalculated tax differs by '}
-                {money(w.taxDiscrepancyMinor)} (Fieldwork: {money(w.localTaxMinor)} vs QuickBooks:{' '}
-                {money(w.remoteTaxMinor)})
-              </>
+          <div className="alert" key={w.mappingId}>
+            <strong>{w.number || w.invoiceId}</strong>
+            {w.taxVerification === 'unverified' && (
+              <p>{t('Invoice synced. Review the missing or unreadable amounts in QuickBooks ({amounts}).')
+                .replace('{amounts}', unreadable)}</p>
             )}
-          </p>
+            {w.remoteTaxMinor != null && w.taxDiscrepancyMinor != null && w.taxDiscrepancyMinor !== '0' && (
+              <p>{t('QuickBooks recalculated tax differs by {difference} (Fieldwork {local}, QuickBooks {remote}).')
+                .replace('{difference}', money(w.taxDiscrepancyMinor))
+                .replace('{local}', money(w.localTaxMinor))
+                .replace('{remote}', money(w.remoteTaxMinor))}</p>
+            )}
+            <button type="button" className="secondary" disabled={busy} onClick={() => onDismiss(w)}
+              aria-label={t('Dismiss tax warning for {invoice}').replace('{invoice}', w.number || w.invoiceId)}>
+              {t('Dismiss')}
+            </button>
+          </div>
         );
       })}
     </section>

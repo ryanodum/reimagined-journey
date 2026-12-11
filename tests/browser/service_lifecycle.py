@@ -57,7 +57,9 @@ def sign_in(page, origin, role, field=False):
     page.goto(origin if field else origin + '/login')
     address = (os.getenv('FSM_TEST_ADMIN_EMAIL', os.environ['FSM_TEST_EMAIL']) if role == 'ADMIN'
                else os.environ['FSM_TEST_' + role + '_EMAIL'])
-    for label, value in [('Workspace ID', tenant), ('Email', address),
+    button(page, 'Company code').click()
+    page.get_by_role('textbox', name='Company code', exact=True).fill(tenant)
+    for label, value in [('Email', address),
                          ('Password', os.getenv('FSM_TEST_' + role + '_PASSWORD', os.environ['FSM_TEST_PASSWORD']))]:
         page.get_by_label(label, exact=True).fill(value)
     button(page, 'Sign in').click()
@@ -91,12 +93,17 @@ def verify_lifecycle():
         browser = playwright.chromium.launch(executable_path=os.getenv('FSM_CHROMIUM'))
         expect.set_options(timeout=30000)
         errors = []
+        server_errors = []
+        def record_response(response):
+            if 500 <= response.status < 600:
+                server_errors.append(f'{response.status} {urlsplit(response.url).path}')
+
         def persona(phone=False):
             ctx = browser.new_context(viewport={'width': 390 if phone else 1440, 'height': 900},
                                       locale='en-US', timezone_id='Etc/UTC')
-            page = ctx.new_page()
-            page.on('pageerror', lambda exc: errors.append(str(exc)))
-            return page
+            ctx.on('weberror', lambda event: errors.append(str(event.error)))
+            ctx.on('response', record_response)
+            return ctx.new_page()
 
         customer, dispatch, field, admin = persona(True), persona(), persona(True), persona()
         customer.goto(sites + '/book/' + assessment)
@@ -114,7 +121,8 @@ def verify_lifecycle():
             button(customer, 'Send request').click()
         assert submission.value.status == 201
         request_id = str(UUID(submission.value.json()['requestId']))
-        receipt = customer.get_by_text(request_id, exact=True)
+        reference = 'REQ-' + UUID(request_id).hex[:10].upper()
+        receipt = customer.get_by_text(reference, exact=True)
         expect(receipt).to_be_visible()
         customer.reload()
         expect(receipt).to_be_visible()
@@ -124,7 +132,7 @@ def verify_lifecycle():
         dispatch.goto(web + '/requests/' + request_id)
         client_href = dispatch.get_by_role('link', name='Open client').get_attribute('href')
         client_id = str(UUID(client_href.rsplit('/', 1)[1]))
-        button(dispatch, 'Approve request').click()
+        button(dispatch, 'Confirm assessment').click()
         expect(button(dispatch, 'Complete assessment')).to_be_visible()
         button(dispatch, 'Draft quote for review').click()
         dispatch.get_by_role('link', name='Open quote for review').click()
@@ -305,12 +313,12 @@ def verify_lifecycle():
                           AND r.id=:'receipt' AND f.refund_id IS NULL AND encode(digest(f.pdf,'sha256'),'hex')=:'sha' ''',
                      invoice=invoice_id, client=client_id, receipt=receipt_id, sha=receipt_sha)
         payment_id, journal_id = (str(UUID(x)) for x in linked.split('|'))
-        assert not errors, errors
+        browser.close()
+        assert not errors and not server_errors, (errors, server_errors)
         print(json.dumps({'requestId':request_id, 'jobId':job_id, 'invoice':number, 'invoiceId':invoice_id,
                           'receiptId':receipt_id,'paymentId':payment_id,'journalId':journal_id,'receiptPdfBytes':len(pdf_bytes),
                           'settlementAllocations':1,'journalLines':2,'debitMinor':12500,'creditMinor':12500,
-                          'browserPageErrors':errors}), flush=True)
-        browser.close()
+                          'browserPageErrors':errors, 'http5xx':server_errors}), flush=True)
 
 
 if __name__ == '__main__':

@@ -85,9 +85,10 @@ fi
 if [[ "$mode" == browser-run ]]; then
   case "${2:-}" in
     lifecycle)
-      suites=(tests/browser/service_lifecycle.py)
+      suites=(tests/browser/service_lifecycle.py tests/browser/launch_onboarding_flow.py)
       export FSM_TEST_DISPATCH_EMAIL='dispatcher@lifecycle.example.test' FSM_TEST_FIELD_EMAIL='tech@lifecycle.example.test'
       export FSM_TEST_ADMIN_EMAIL='admin@lifecycle.example.test' FSM_QUOTE_MESSAGES_MODE=simulator
+      export FSM_CONNECT_ONBOARDING_MODE=simulator FSM_SAAS_BILLING_MODE=simulator
       export FSM_MOBILE_PORT="${FSM_MOBILE_PORT:-3216}"
       export FSM_MOBILE_ORIGIN="http://127.0.0.1:$FSM_MOBILE_PORT"
       ;;

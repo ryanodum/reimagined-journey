@@ -143,7 +143,12 @@ function SetupView({ data, compact = false }: { data: Setup; compact?: boolean }
           <div className="actions" style={{marginTop: '0.5rem'}}>
             <Link className="office-button" href={step.href}>{es ? step.accion : step.action}</Link>
             {step.key === 'clients' && <Link href="/clients/tools">{es ? 'Importar CSV' : 'Import CSV'}</Link>}
-            {step.key === 'firstWork' && <Link href="/jobs/new">{es ? 'Crear un trabajo' : 'Create a job'}</Link>}
+            {step.key === 'pricebook' && <Link href="/pricebook">{es ? 'Lista de precios e importación CSV' : 'Pricebook & CSV import'}</Link>}
+            {step.key === 'firstWork' && <>
+              <Link href="/jobs/new">{es ? 'Crear un trabajo' : 'Create a job'}</Link>
+              <Link href="/jobs/import">{es ? 'Importar trabajos históricos' : 'Import historical jobs'}</Link>
+              <Link href="/settings/imports/invoices">{es ? 'Importar facturas históricas' : 'Import historical invoices'}</Link>
+            </>}
           </div>
           </div>
         </li>)}</ol>
@@ -155,7 +160,11 @@ function SetupView({ data, compact = false }: { data: Setup; compact?: boolean }
         </aside>
       </>}
     </>}
-    {!compact && <Link href="/today?view=work">{t('View today')}</Link>}
+    {!compact && <footer className="actions">
+      <Link href="/support">{es ? '22 guías de ayuda' : '22 Help Guides'}</Link>
+      <Link href="/settings/phone/routing">{es ? 'Configurar el correo electrónico y los SMS' : 'Email & SMS setup'}</Link>
+      <Link href="/today?view=work">{t('View today')}</Link>
+    </footer>}
   </section>;
 }
 export function Today({ setupOnly = false }: { setupOnly?: boolean; showWork?: boolean }) {

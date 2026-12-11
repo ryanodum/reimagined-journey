@@ -228,11 +228,12 @@ async function home(db: PoolClient, p: TrustedPolicyContext, includeProfit: bool
         AND credential_ref NOT LIKE 'simulator:%') payments,
       EXISTS(SELECT FROM quotes WHERE tenant_id=t.id AND issued_at IS NOT NULL) quote,
       t.id AS "tenantId",
-      EXISTS(SELECT FROM business_profiles WHERE tenant_id=t.id AND verification_state='verified' AND review_url IS NOT NULL) reviews,
+      EXISTS(SELECT FROM business_profiles p JOIN social_accounts a ON (a.tenant_id,a.id)=(p.tenant_id,p.social_account_id)
+             WHERE p.tenant_id=t.id AND p.verification_state='verified' AND p.review_url IS NOT NULL AND a.revoked_at IS NULL) reviews,
       EXISTS(SELECT FROM accounting_connections c JOIN members m ON (m.tenant_id,m.id)=(c.tenant_id,c.authorized_by)
              WHERE c.tenant_id=t.id AND c.active AND m.state='active') accounting,
       (EXISTS(SELECT 1 FROM field_push_subscriptions WHERE tenant_id=t.id) OR
-       EXISTS(SELECT 1 FROM access_sessions WHERE tenant_id=t.id AND device_ref IN ('fieldwork-ios','fieldwork-android','fieldwork-web')
+       EXISTS(SELECT 1 FROM access_sessions WHERE tenant_id=t.id AND device_ref IN ('fieldwork-ios','fieldwork-android','fieldwork-mobile')
               AND refresh_expires_at IS NOT NULL)) mobile,
       EXISTS(SELECT FROM payment_gateways WHERE tenant_id=t.id AND country=t.country AND enabled
              AND provider='stripe_connect' AND onboarding_state='active') AS "stripePayments",

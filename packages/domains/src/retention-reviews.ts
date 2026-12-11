@@ -57,7 +57,7 @@ export async function connectReviewListing(
 function googleReviewUrl(input: string) {
   const invalid = () => fail('INVALID_INPUT', 'Paste a valid HTTPS Google review link.');
   if (typeof input !== 'string' || input.length > 500 || !/^https:\/\/[^/@?#]+\//i.test(input) ||
-      /[\s\p{Cc}\\]/u.test(input) || /%(?![\da-f]{2})/i.test(input)) return invalid();
+      /[\s\p{Cc}\\]/u.test(input) || /%(?![\da-f]{2})/i.test(input) || /%([01][0-9a-f]|7f)/i.test(input)) return invalid();
   let url: URL;
   try {
     url = new URL(input);

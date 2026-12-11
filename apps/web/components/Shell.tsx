@@ -45,6 +45,7 @@ const business: Page[] = [
   { href: '/reports', label: 'Reports', icon: 'reports', area: 'reports' },
 ];
 const settings: Page = { href: '/settings', label: 'Settings', icon: 'settings' };
+const reviews: Page = { href: '/marketing/retention', label: 'Google Reviews', icon: 'clients' };
 type Panel = 'new' | 'work' | 'tools' | 'search' | 'account';
 type Access = {
   pipelineAccess: boolean;
@@ -202,13 +203,17 @@ export function Shell({
   tool(card?.tools.includes('developer'), '/developers', 'Developer applications');
   tool(true, '/activity', 'Account activity');
   tool(admin, '/forms', 'Booking forms');
+  tool(admin, '/today/setup', 'Launch setup', 'today');
+  tool(admin, '/clients/tools', 'Import data', 'clients');
   tool(admin, '/settings/team', 'Team invitations', 'team');
   tool(admin, '/settings/custom-fields', 'Custom fields');
   tool(card?.tools.includes('workspaceExport'), '/settings/exports', 'Data exports');
   tool(admin, '/settings/client-hub', 'Client Hub settings');
+  tool(admin, '/settings/email-routing', 'Email sending');
+  tool(admin, '/settings/phone/routing', 'Text messaging & 10DLC');
   tool(card?.tools.includes('accountSecurity'), '/settings/security', 'Account security');
   tool(!!card && !card.tools.includes('accountSecurity'),'/me/authenticator','Authenticator app');
-  tool(admin && access?.terminalEnrollmentAccess, '/settings/imports/invoices', 'Invoice imports');
+  tool(admin, '/settings/imports/invoices', 'Invoice imports');
   tool(admin && access?.terminalEnrollmentAccess, '/settings/field-terminals', 'Field terminals');
   tool(admin, '/settings/accounting', 'Accounting connections');
   tool(admin, '/settings/documents', 'Document settings');
@@ -224,10 +229,11 @@ export function Shell({
   tool(card?.tools.includes('commissions'),'/workforce/commissions','Commissions','team');
   tool(admin,'/bookkeeping','Bookkeeping','invoices');
   tool(admin,'/financial-services','Financial services','invoices');
-  const corePages = [...primary, ...work, ...business].filter((p) => has(p.area));
+  const launchReviews = admin && !legacyModules && isLaunchHrefEnabled(reviews.href, launchEnv) ? [reviews] : [];
+  const corePages = [...primary, ...launchReviews, ...work, ...business].filter((p) => has(p.area));
   const pages = [...corePages, settings, ...more];
   const groupFor=(href:string)=>{
-    if(['/requests','/quotes','/clients','/pipeline','/pricebook','/memberships','/forms'].includes(href))return 'Sales';
+    if(['/requests','/quotes','/clients','/pipeline','/pricebook','/memberships','/forms',reviews.href].includes(href))return 'Sales';
     if(['/billing','/expenses','/reports','/financial-services','/bookkeeping'].includes(href))return 'Finance';
     if(href.startsWith('/workforce') && !href.endsWith('dispatch-pro'))return 'Workforce';
     if(['/marketing','/automations','/website','/communications','/receptionist','/messages'].includes(href))return 'Marketing';
@@ -471,7 +477,7 @@ export function Shell({
                     <OfficeIcon name="search" />
                     {t('Search workspace')}
                   </button>
-                  {[...business.filter((p) => has(p.area)), settings, ...more].map(link)}
+                  {[...business.filter((p) => has(p.area)), ...launchReviews, settings, ...more].map(link)}
                   <button onClick={signout} disabled={busy}>
                     {t('Sign out')}
                   </button>

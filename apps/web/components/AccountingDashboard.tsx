@@ -68,7 +68,8 @@ function money(s: string, currency: string) {
   return f.format(Number(s) / scale);
 }
 export function AccountingDashboard() {
-  const spanish = useWebLocale().locale === 'es';
+  const { locale, t } = useWebLocale();
+  const spanish = locale === 'es';
   const [dashboard, setDashboard] = useState<{
       connections: Connection[];
       queue: Job[];
@@ -147,8 +148,8 @@ export function AccountingDashboard() {
           Refresh
         </button>
       </header>
-      <Alert>{error}</Alert>
-      <Feedback>{notice}</Feedback>
+      <Alert>{t(error)}</Alert>
+      <Feedback>{t(notice)}</Feedback>
       {dashboard && (
         <>
           <div className="ab-card">
@@ -204,7 +205,15 @@ export function AccountingDashboard() {
           )}
           {c && (
             <>
-              <InvoiceTaxWarnings warnings={dashboard.taxWarnings.filter(w => w.connectionId === id)} />
+              <InvoiceTaxWarnings
+                warnings={dashboard.taxWarnings.filter(w => w.connectionId === id)}
+                busy={busy}
+                onDismiss={({ mappingId, warningVersion }) => void act(
+                  () => graph('mutation($input:DismissAccountingTaxWarningInput!){dismissAccountingTaxWarning(input:$input)}',
+                    { input: { mappingId, warningVersion } }),
+                  'Tax warning dismissed.',
+                )}
+              />
               <section className="ab-card">
                 <h2>{providerName(c.provider)} settings</h2>
                 {c.provider === 'qbo' && <div className="ab-row">

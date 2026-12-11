@@ -8,7 +8,7 @@ import { checkMember, stop, uuid } from './developer-oauth.ts';
 import { createSandbox } from './developer-oauth.ts';
 import { decodeSource, parseImport } from './crm-file-formats.ts';
 import { importClients, exportClients, type ClientImport } from './crm-files.ts';
-import { supportGuideIndex } from './support-guides.ts';
+import { listSupportGuides } from './support-guides.ts';
 const digest = (s: string) => createHash('sha256').update(s).digest();
 function words(v: unknown, n: number) {
   if (typeof v !== 'string' || !v.trim() || v.trim().length > n)
@@ -29,7 +29,7 @@ type Case = {
   summary: string;
   status: string;
 };
-export function availability(now: Date) {
+export function availability(now: Date, locale?: string | null) {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/New_York',
@@ -51,13 +51,13 @@ export function availability(now: Date) {
       (process.env.NODE_ENV === 'production' ? null : 'support@fieldwork.test'),
     phone: process.env.FSM_SUPPORT_PHONE ?? null,
     channels: ['chat', 'email', 'phone', 'self_service'],
-    guides: supportGuideIndex,
+    guides: listSupportGuides(locale),
   };
 }
 function memberSupport(p: TrustedPolicyContext) {
   checkMember(p, 'AP-151');
 }
-export async function supportHome(db: PoolClient, p: TrustedPolicyContext) {
+export async function supportHome(db: PoolClient, p: TrustedPolicyContext, locale?: string | null) {
   memberSupport(p);
   const admin = ['owner', 'admin'].includes(p.principal.role ?? '');
   const c = (
@@ -74,7 +74,7 @@ export async function supportHome(db: PoolClient, p: TrustedPolicyContext) {
   const asyncTickets = plan === 'Solo' || plan === 'Crew';
   return {
     cases: c,
-    ...availability(new Date(p.asOf)),
+    ...availability(new Date(p.asOf), locale),
     asyncTickets,
     ...(asyncTickets && { channels: ['self_service', 'email'], live: false, phone: null, hours: null }),
     plan,
